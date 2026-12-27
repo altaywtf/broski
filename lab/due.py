@@ -85,6 +85,14 @@ async def autonomous(root, binary, db):
         await c.call("confirm", "confirmed", 10, attempt, text="receiver ledger")
         assert (await completed(db, 11))["commitment"] == "review after receipt"
         await clean_exit(c.app)
+    await queue(root, binary, (16, 12, 3, "recheck flood warning"))
+    async with daemon(root, binary) as d:
+        await d.call("authorize_refresh", "authorized", 16, revision=3)
+        await d.call("stop", "admitted", 16, revision=3, text="withdraw case")
+        await d.read("saved", 16)
+        earlier = await d.check(13, 2, state="stopping", effect="completed", next="worker")
+        assert earlier["refresh"] == refresh and earlier["reason"] == "withdraw case"
+        await clean_exit(d.app)
 
 
 async def invalidated(root, binary, db):
