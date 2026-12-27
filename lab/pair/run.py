@@ -124,7 +124,7 @@ def read(app, kind, timeout=8):
     reply = json.loads(raw)
     if reply["kind"] == "request":
         evidence(reply, "recorded")
-    assert reply["kind"] == kind, (kind, reply)
+    assert reply["kind"] == kind or isinstance(kind, tuple) and reply["kind"] in kind, (kind, reply)
     return reply
 
 
@@ -945,6 +945,112 @@ def revoked(root, db):
     print("revocation interrupted inference, denied late proof, preserved uncertainty and allowed another account")
 
 
+def stop_priority(root, db, fault):
+    reset()
+    initial = [*range(100, 108), 1, *range(108, 156)]
+    refill = list(range(156, 172))
+    with process(root, "--intake", "first") as app:
+        deliver(app, 1, "stall")
+        deliver(app, 2, "finish")
+        deliver(app, 3, "record")
+        for event in initial + refill:
+            if event != 1:
+                deliver(app, event, "finish")
+    with daemon(root, db, fault) as d:
+        a = d.think(1, "stall")
+        assert Provider.stalled.wait(8)
+        d.wait(1, a, "running")
+        b = d.claim(2, "finish")
+        if not fault:
+            c = d.think(3, "record")
+            d.wait(3, c, "proposed")
+            assert Provider.received.wait(5)
+        traffic = list(Provider.requests)
+        saved = []
+
+        def committed(frame):
+            saved.append(frame["id"])
+            if frame["id"] == 1:
+                record("backlog A through commit", start)
+
+        def during(op, kind, event, attempt=0, text=""):
+            frame = dict(v=1, owner=d.owner, op=op, id=event, revision=1, attempt=attempt,
+                         destination="private" if op == "send" else "", text=text)
+            data = encode(frame)
+            began = monotonic_ns()
+            assert d.app.stdin.write(data) == len(data)
+            counts["requests"] += 1
+            while True:
+                reply = read(d.app, (kind, "saved"))
+                if reply["kind"] == "saved":
+                    committed(reply)
+                    continue
+                assert reply["id"] == event
+                counts["replies"] += 1
+                record("backlog " + op, began)
+                return reply
+
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            for event in initial:
+                if event == 1:
+                    start = monotonic_ns()
+                d.call("stop", "admitted", event, text="cancel")
+                if event == 1:
+                    record("backlog A admission", start)
+            d.call("nudge", "stopping", 1, a, "late")
+            d.check(2, effect="claimed")
+            assert not db.execute("SELECT 1 FROM stops").fetchone()
+            assert not Provider.disconnected.is_set()
+        finally:
+            db.rollback()
+        committed(read(d.app, "saved"))
+        during("think", "queued", 2, b)
+        for event in refill:
+            during("stop", "admitted", event, text="refill")
+        assert json.loads(during("status", "status", 2)["text"])["sent"] is None
+        while len(saved) < len(initial + refill):
+            if fault == "missing":
+                if db.execute("SELECT stage FROM turns WHERE attempt=?", (a,)).fetchone() == ("stop_sent",):
+                    break
+            elif Provider.disconnected.is_set():
+                break
+            committed(read(d.app, "saved"))
+        if fault != "missing":
+            assert Provider.disconnected.wait(3)
+            record("backlog A observed disconnect", start)
+        pending = len(initial + refill) - db.execute("SELECT count(*) FROM stops").fetchone()[0]
+        assert pending > 0, "saved cancellation waited for unrelated stops to drain"
+        assert 1 in saved and saved == (initial + refill)[:len(saved)], saved
+        assert db.execute("SELECT stage,session FROM turns WHERE attempt=?", (b,)).fetchone() == ("create", None)
+        if not fault:
+            during("send", "busy", 3, c, "record")
+        during("stop", "admitted", 2, text="cancel queued work")
+        during("send", "stopping", 2, b, "finish")
+        while len(saved) < len(initial + refill) + 1:
+            committed(read(d.app, "saved"))
+        assert saved == initial + refill + [2], saved
+        d.wait(2, b, "abandoned", session=None, prompt=None)
+        d.check(1, state="stopping", ended=None, proof=None)
+        d.check(2, state="stopping", sent=None)
+        assert not (root / "sink").exists() and Provider.requests == traffic
+        if fault == "lost":
+            d.wait(1, a, "stop_sent", interrupted=None, answer=None)
+            d.crash()
+        else:
+            if fault == "missing":
+                assert not Provider.disconnected.wait(1)
+            Provider.release.set()
+            assert d.wait(1, a, "idle", answer=None)["interrupted"]
+    if fault == "lost":
+        with daemon(root, db) as fresh:
+            fresh.wait(1, a, "idle", answer=None)
+            fresh.check(1, state="stopping", ended=None, proof=None)
+            assert Provider.requests == traffic
+    print("stop priority:", fault or "packaged", "pending at observation", pending,
+          "FIFO saves; queued B never dispatched; provider disconnected", Provider.disconnected.is_set())
+
+
 def main(binary):
     if not __debug__ or os.getpid() != 1 or socket.if_nameindex() != [(1, "lo")]:
         raise SystemExit("requires assertions and unshare -mnpf --mount-proc")
@@ -953,6 +1059,9 @@ def main(binary):
     with ThreadingHTTPServer(("127.0.0.1", 18473), Provider) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
+            for fault in (None, "lost", "missing"):
+                with installation(binary) as (root, db):
+                    stop_priority(root, db, fault)
             with installation(binary) as (root, db):
                 survival(root, db)
                 queued_after_death(root, db)
