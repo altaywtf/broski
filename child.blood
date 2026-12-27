@@ -16,20 +16,20 @@ fn Daemon.supervise(mut d: Daemon, instance: i64) needs { Storage, std.os.Libc, 
     if Storage.step("INSERT INTO children(owner,pid,started) VALUES(?1,?2,unixepoch())", "${d.owner}", "${child.pid()}") == 0 &&
         pair_owned(mut child) && recover_turns() && execute("PRAGMA busy_timeout=0") &&
         emit(Answer { kind: "ready", owner: d.owner, instance: instance.to_u64() }) {
+        d.helper_pid = child.pid().to_i32()
         reason = "control"
         while d.tick() catch { std.sys.IoError { .. } => false } {
-            if d.fences.len() > 0 {
+            if !d.helper_lost {
                 let status = child.try_wait() catch { std.sys.IoError { .. } => .Some(std.sys.Exit.Unknown) }
-                if status is .None { continue }
-                reason = "exit"
-                break
+                d.helper_lost = status is .Some
             }
+            if d.fences.len() > 0 { continue }
             let result = pipe.drain(mut child, d.owner)
             if !result.is_empty() {
                 reason = result
                 break
             }
-            if !pair_write(mut child, d.owner) {
+            if !d.helper_lost && !pair_write(mut child, d.owner) {
                 reason = "write"
                 break
             }
@@ -37,8 +37,8 @@ fn Daemon.supervise(mut d: Daemon, instance: i64) needs { Storage, std.os.Libc, 
     } else {
         let _ = emit(Answer { kind: "unavailable" })
     }
-    let outcome = pair_close(move child)
     d.helper_lost = reason != "control" && reason != "startup"
+    let outcome = pair_close(move child, if d.helper_lost { 50000000 } else { 2000000000 })
     let exit = std.json.encode(ChildExit { reason, outcome })
     if d.helper_lost {
         let saved = record_exit(d.owner, exit)
@@ -51,6 +51,15 @@ fn Daemon.supervise(mut d: Daemon, instance: i64) needs { Storage, std.os.Libc, 
     }
     if Storage.step("PRAGMA busy_timeout=3000", "", "") != 3000 || record_exit(d.owner, exit) != 1 {
         let _ = emit(Answer { kind: "unavailable" })
+    }
+}
+
+fn Daemon.helper_available(d: Daemon) -> bool {
+    if !d.paired { return true }
+    if d.helper_lost { return false }
+    provide { std.sys.ProcSys } {
+        let status = std.sys.peek_child_exit(d.helper_pid) catch { std.sys.IoError { .. } => return false }
+        status is .None
     }
 }
 
@@ -109,9 +118,9 @@ fn pair_spawn(instance: i64) -> std.sys.IoChild needs { std.sys.Fs, std.os.Libc,
     std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
 }
 
-fn pair_close(move child: std.sys.IoChild) -> str needs { std.sys.Process, std.sys.Clock } {
+fn pair_close(move child: std.sys.IoChild, grace: u64) -> str needs { std.sys.Process, std.sys.Clock } {
     child.close_stdin()
-    let deadline = std.sys.Clock.now() + 2000000000
+    let deadline = std.sys.Clock.now() + grace
     let scratch = std.bytes.Bytes.new()
     while std.sys.Clock.now() < deadline {
         let status = child.try_wait() catch { std.sys.IoError { .. } => break }
