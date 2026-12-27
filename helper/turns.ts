@@ -11,6 +11,7 @@ const phase = Schema.Literals(["prepared", "running", "stopping", "idle", "compl
 const row = Schema.Struct({
   session: Schema.String, binding: Schema.String, prompt: Schema.String, phase,
   pin: Schema.NullOr(Schema.String),
+  answered_input: Schema.NullOr(Schema.String),
   call: Schema.NullOr(Schema.String), receipt: Schema.NullOr(Schema.String), answer: Schema.NullOr(Schema.String),
 })
 const decode = Schema.decodeUnknownSync(row)
@@ -60,6 +61,9 @@ export function openJournal(path: string, directory: string) {
     }
     if (!db.query("SELECT 1 FROM pragma_table_info('turns') WHERE name='pin'").get()) {
       db.exec("ALTER TABLE turns ADD COLUMN pin TEXT")
+    }
+    if (!db.query("SELECT 1 FROM pragma_table_info('turns') WHERE name='answered_input'").get()) {
+      db.exec("ALTER TABLE turns ADD COLUMN answered_input TEXT")
     }
     return { db, directory, live: new Map<string, Running>() }
   }), journal => Effect.sync(() => journal.db.close()))
@@ -121,7 +125,7 @@ function submit(
     send(frame, { event: "accepted", input: id })
     if (steering || active.failed) return
     yield* host.experimental.session.wait({ sessionID })
-    const messages = yield* host.message.list({ sessionID, limit: 8 })
+    const messages = yield* host.message.list({ sessionID, limit: 8, order: "desc" })
     const inbox = yield* host.sessions.inbox.list({ sessionID })
     const last = messages.data.find(message => message.type === "assistant")
     const turn = read(journal.db, sessionID)
@@ -129,10 +133,12 @@ function submit(
     if (!last || last.finish !== "stop" || active.pending.size || turn.call || inbox.length || active.failure) throw Error()
     const text = last.content.map(part => part.type === "text" ? part.text : "").join("")
     if (!text || Buffer.byteLength(JSON.stringify(text)) > 2048) throw Error()
-    journal.db.run("UPDATE turns SET phase='completed',answer=? WHERE session=?", [text, sessionID])
+    const input = messages.data.find(message => message.type === "user")
+    if (!input || messages.data.indexOf(input) < messages.data.indexOf(last)) throw Error()
+    journal.db.run("UPDATE turns SET phase='completed',answer=?,answered_input=? WHERE session=?", [text, input.id, sessionID])
     active.transport.abort()
     journal.live.delete(sessionID)
-    send(frame, { event: "answer", text })
+    send(frame, { event: "answer", text, input: input.id })
   })
 }
 
@@ -209,7 +215,8 @@ export function control(host: OpenCode.Interface, journal: Journal, frame: Contr
       `).get(frame.case, session)
       return send(frame, {
         event: "status", phase: turn.phase, call: turn.call, receipt: turn.receipt, pending: active?.pending.size ?? 0,
-        ...(turn.phase === "completed" && turn.answer !== null && !superseded ? { text: turn.answer } : {}),
+        ...(turn.phase === "completed" && turn.answer !== null && turn.answered_input !== null && !superseded
+          ? { text: turn.answer, input: turn.answered_input } : {}),
       })
     }
     if (frame.op === "reconcile") {

@@ -13,13 +13,13 @@ build("split", "main.ts", [
     }'''),
 ])
 build("answered", "turns.ts", [
-    ('send(frame, { event: "answer", text })', 'return'),
+    ('send(frame, { event: "answer", text, input: input.id })', 'return'),
 ])
 build("buffered", "turns.ts", [
     ('import { writeSync }', 'import { writeFileSync, writeSync }'),
-    ('send(frame, { event: "answer", text })', '''for (let i = 0; i < 5; i++)
-      send({ ...frame, audience: "foreign" }, { event: "answer", text: "obsolete" })
-    send(frame, { event: "answer", text })
+    ('send(frame, { event: "answer", text, input: input.id })', '''for (let i = 0; i < 5; i++)
+      send({ ...frame, audience: "foreign" }, { event: "answer", text: "obsolete", input: input.id })
+    send(frame, { event: "answer", text, input: input.id })
     writeFileSync("/state/answered", frame.prompt)'''),
 ])
 build("live", "main.ts", [
