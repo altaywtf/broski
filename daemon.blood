@@ -163,7 +163,7 @@ fn Daemon.receive(mut d: Daemon, line: std.bytes.Bytes) -> bool needs { Storage,
 }
 
 fn Fence.interrupt(mut f: Fence) -> bool needs { Storage, std.os.Libc, std.sys.Clock } {
-    let count = 0
+    let count: u64 = 0
     while count < 4 {
         let attempt = Storage.step(r#"SELECT coalesce(min(attempt),0) FROM pending_cessation
             WHERE target=?1 AND attempt>CAST(?2 AS INTEGER)"#, "${f.run}", "${f.after}")
