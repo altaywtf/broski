@@ -22,6 +22,7 @@ class Sink(BaseHTTPRequestHandler):
     errors = []
     title = threading.Event()
     deny_title = threading.Event()
+    quota = None
 
     def log_message(self, *args):
         pass
@@ -47,7 +48,21 @@ class Sink(BaseHTTPRequestHandler):
         assert self.path == "/v1/chat/completions"
         assert not self.headers.get("x-broski-synthetic-session")
         assert self.headers.get("Authorization") == f"Bearer fixture-{provider}"
-        if kind == "title":
+        content = "ready"
+        if kind in ("generate", "compaction"):
+            if kind == "generate":
+                assert "private generation" in str(body["messages"][-1])
+                content = "generated response"
+            else:
+                assert "## Objective" in str(body["messages"][-1])
+                content = "## Objective\n- checkpoint saved"
+            if kind == Sink.quota:
+                self.send_response(429)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"error":{"message":"quota"}}')
+                return
+        elif kind == "title":
             if self.deny_title.is_set():
                 self.send_response(429)
                 self.send_header("Content-Type", "application/json")
@@ -68,11 +83,19 @@ class Sink(BaseHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(json.dumps({"error": {"message": text}}).encode())
                 return
-        chunk = dict(id="reply", object="chat.completion.chunk", model=body["model"], created=10,
-                     choices=[dict(index=0, delta=dict(role="assistant", content="ready"), finish_reason="stop")])
-        result = f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n".encode()
+        message = dict(role="assistant", content=content)
+        if body.get("stream"):
+            chunk = dict(id="reply", object="chat.completion.chunk", model=body["model"], created=10,
+                         choices=[dict(index=0, delta=message, finish_reason="stop")])
+            result = f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n".encode()
+            mime = "text/event-stream"
+        else:
+            assert kind == "generate"
+            result = json.dumps(dict(id="reply", object="chat.completion", model=body["model"], created=10,
+                                     choices=[dict(index=0, message=message, finish_reason="stop")])).encode()
+            mime = "application/json"
         self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(len(result)))
         self.end_headers()
         self.wfile.write(result)
@@ -124,6 +147,32 @@ def misroute(root):
         print("control caught an auxiliary request sent to the alternate provider")
         return
     raise AssertionError("missed misrouted title")
+
+
+def auxiliary(root):
+    for kind in ("compaction", "generate"):
+        for provider, model, mode in [
+            ("synthetic", "mini", "success"), ("alternate", "fixture", "success"),
+            ("synthetic", "fixture", "quota"), ("synthetic", "fixture", "drift"),
+        ]:
+            start = len(Sink.traffic)
+            Sink.quota = kind if mode == "quota" else None
+            with helper(root) as pipe:
+                frame = prepare(pipe, f"{kind}-{provider}-{mode}", provider, model)
+                request = pipe.send(frame, "dispatch", text=f"{kind}:{mode}")
+                pipe.read("accepted", request)
+                if mode == "success":
+                    assert pipe.read("verified", request)["kind"] == kind
+                    assert pipe.read("answer", request)["text"] == "ready"
+                else:
+                    if mode == "drift":
+                        assert pipe.read("injected", request)["kind"] == kind
+                    failure = pipe.read("unknown", request, timeout=125 if kind == "generate" else 12)
+                    if mode == "quota":
+                        assert failure.get("reason") == "quota", failure
+                    pipe.ask(frame, "dispatch", "rejected", text="retry")
+            check(start, frame, ["initial", "primary"] + ([] if mode == "drift" else [kind]))
+            print(kind, mode, "wire:", Sink.traffic[start:])
 
 
 def exercise(root):
@@ -204,7 +253,7 @@ if __name__ == "__main__":
         root = Path(temp) / "root"
         root.mkdir()
         fault = sys.argv[1] if len(sys.argv) > 1 else None
-        run = {None: exercise, "misroute": misroute, "drift": drift}[fault]
+        run = {None: exercise, "misroute": misroute, "drift": drift, "auxiliary": auxiliary}[fault]
         install(root, Path(f"controls/{fault}" if fault else "broski-helper"))
         subprocess.run(["mount", "-t", "proc", "proc", root / "proc"], check=True)
         stack.callback(subprocess.run, ["umount", root / "proc"], check=True)

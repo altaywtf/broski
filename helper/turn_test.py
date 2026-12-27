@@ -1,6 +1,6 @@
 """Synthetic daemon and provider. Run in a fresh Linux mount/network namespace."""
 
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import fcntl
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import itertools
@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import select
+import shutil
 import socket
 import sqlite3
 import struct
@@ -367,6 +368,68 @@ def lost_replies(root):
     print("lost prepare and answer recovered across two kills without redispatch")
 
 
+def receiver_transition(path, prompt, outcome, call):
+    with closing(sqlite3.connect(path)) as db, db:
+        return db.execute("""UPDATE receiver SET outcome=?,call=? WHERE prompt=? AND outcome='open'
+                             RETURNING prompt,call,outcome""", (outcome, call, prompt)).fetchone()
+
+
+def before_delivery(root):
+    receiver = root.parent / "receiver.db"
+    with helper(root) as pipe:
+        binding = pipe.prepare("journal")
+        prompt = binding["prompt"]
+        with closing(sqlite3.connect(receiver)) as db, db:
+            db.execute("""CREATE TABLE receiver(prompt TEXT PRIMARY KEY,call TEXT,
+                          outcome TEXT NOT NULL CHECK(outcome IN ('open','recorded','closed')))""")
+            db.executemany("INSERT INTO receiver VALUES(?,NULL,'open')", [(prompt,), ("control",)])
+        pipe.ask(binding, "dispatch", "accepted", text="record")
+        assert pipe.child.wait(timeout=10) == -9
+        assert not pipe.buffer and not pipe.child.stdout.read(), "proposal reached the daemon"
+    with closing(sqlite3.connect(root / "state/turns.db")) as db:
+        call, phase, receipt = db.execute("SELECT call,phase,receipt FROM turns WHERE session=? AND prompt=?",
+                                         (binding["session"], prompt)).fetchone()
+        assert call and phase == "running" and receipt is None
+    assert Provider.requests == ["record"] and not Provider.received.is_set()
+    shutil.copyfile("broski-helper", root / "broski-helper")
+    retry = dict(v=1, instance="i", case="journal", revision=2, attempt="next", evidence=2,
+                 audience="a", provider="synthetic", model="fixture")
+    with helper(root) as pipe:
+        status = pipe.ask(binding, "status", "status")
+        assert status["phase"] == "unknown" and status["call"] == call and status["receipt"] is None
+        pipe.ask(binding, "dispatch", "rejected", text="record")
+        pipe.ask(binding, "stop", "stopping")
+        pipe.read("interrupt")
+        assert pipe.read("idle")["remote"] == "unknown"
+        retry["session"] = pipe.ask(retry, "create", None)["session"]
+        pipe.ask(retry, "prepare", "rejected")
+        complete(pipe, "unrelated")
+    with helper(root) as pipe:
+        pipe.ask(retry, "prepare", "rejected")
+        status = pipe.ask(binding, "status", "status")
+        assert status["phase"] == "idle" and status["receipt"] is None and status["call"] == call
+        assert receiver_transition(receiver, "control", "recorded", "prior")
+        assert receiver_transition(receiver, "control", "closed", "prior") is None
+        proof = receiver_transition(receiver, prompt, "closed", call)
+        assert proof == (prompt, call, "closed")
+        assert receiver_transition(receiver, prompt, "recorded", call) is None
+        pipe.ask(binding, "reconcile", "rejected", call="wrong", receipt="closed")
+        pipe.ask(retry, "prepare", "rejected")
+        result = pipe.ask(binding, "reconcile", "reconciled", call=proof[1], receipt=proof[2])
+        assert (result["call"], result["receipt"]) == proof[1:]
+        retry["prompt"] = pipe.ask(retry, "prepare", "prepared")["prompt"]
+        request = pipe.send(retry, "dispatch", text="finish")
+        pipe.read("accepted", request)
+        assert pipe.read("answer", request)["text"] == "done"
+    with helper(root) as pipe:
+        assert pipe.ask(binding, "status", "status")["receipt"] == "closed"
+        pipe.ask(binding, "dispatch", "rejected", text="record")
+    with closing(sqlite3.connect(receiver)) as db:
+        assert db.execute("SELECT * FROM receiver WHERE prompt=?", (prompt,)).fetchone() == proof
+    assert Provider.requests == ["record", "finish", "finish"], Provider.requests
+    print("SIGKILL after journal commit: no proposal, held across restart until receiver closed, zero executions")
+
+
 def recovery(root):
     sink = root.parent / "sink.jsonl"
     unrelated = root / "state/home-ABCDEF"
@@ -428,13 +491,17 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as temp, ThreadingHTTPServer(("127.0.0.1", 18473), Provider) as server:
         root = Path(temp) / "root"
         root.mkdir()
-        missing = sys.argv[1:] == ["missing"]
-        install(root, Path("controls/missing" if missing else "broski-helper"))
+        fault = sys.argv[1] if len(sys.argv) > 1 else None
+        assert fault in (None, "missing", "journal")
+        install(root, Path(f"controls/{fault}" if fault else "broski-helper"))
         subprocess.run(["mount", "-t", "proc", "proc", root / "proc"], check=True)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
-            race(root, missing)
-            if not missing:
+            if fault == "journal":
+                before_delivery(root)
+            else:
+                race(root, fault == "missing")
+            if not fault:
                 initial_after_timeout(root)
                 withheld(root)
                 lost_stop(root)

@@ -32,3 +32,5 @@ jobs:
       - run: sudo unshare -mn python3 -u turn_test.py missing
       - run: sudo unshare -mn python3 -u provider_test.py drift
       - run: sudo unshare -mn python3 -u provider_test.py misroute
+      - run: sudo unshare -mn python3 -u turn_test.py journal
+      - run: sudo unshare -mn python3 -u provider_test.py auxiliary
