@@ -710,18 +710,76 @@ def survival(root, db):
     print("SIGKILL: original pipe served status and saved stops; no inference or send fallback; recovered without replay")
 
 
-def busy_death(root, db):
+def queued_after_death(root, db):
     reset()
     with process(root, "--intake", "first") as app:
-        deliver(app, 4, "stall")
-        deliver(app, 5, "finish")
+        deliver(app, 6, "record")
+        deliver(app, 7, "stall")
+        deliver(app, 8, "finish")
     with daemon(root, db) as d:
+        a = d.think(6, "record")
+        d.wait(6, a, "proposed")
+        assert Provider.received.wait(5)
+        b = d.think(7, "stall")
+        assert Provider.stalled.wait(8)
+        d.wait(7, b, "running")
+        c = d.claim(8, "finish")
+        before = (root / "sink").read_bytes()
+        frames = [
+            ("send", 6, a, "record", "private", "stale"),
+            ("think", 8, c, "", "", "unavailable"),
+            ("nudge", 7, b, "late", "", "unavailable"),
+        ]
+        raw = b"".join(encode(dict(v=1, op=op, owner=d.owner, id=event, revision=1, attempt=attempt,
+                                   text=text, destination=dest)) for op, event, attempt, text, dest, _ in frames)
+        fd = os.pidfd_open(d.pid)
+        os.kill(d.app.pid, signal.SIGSTOP)
+        try:
+            assert os.WIFSTOPPED(os.waitpid(d.app.pid, os.WUNTRACED)[1])
+            os.kill(d.pid, signal.SIGKILL)
+            assert select.select([fd], [], [], 3)[0]
+            assert Provider.disconnected.wait(3)
+            assert len(raw) <= 4096 and d.app.stdin.write(raw) == len(raw)
+            counts["requests"] += len(frames)
+        finally:
+            os.kill(d.app.pid, signal.SIGCONT)
+            os.close(fd)
+            Provider.release.set()
+        for _, event, _, _, _, kind in frames:
+            assert read(d.app, kind)["id"] == event
+            counts["replies"] += 1
+        child_exit(d, "eof", "signal:9")
+        d.check(6, effect="claimed", sent=None)
+        assert (root / "sink").read_bytes() == before
+        assert not db.execute("SELECT 1 FROM turns WHERE attempt=?", (c,)).fetchone()
+        assert db.execute("SELECT correction FROM turns WHERE attempt=?", (b,)).fetchone() == (None,)
+    print("paused daemon: after verified helper death, queued proposed send, think and nudge all rejected")
+
+
+def busy_death(root, db):
+    reset()
+    Provider.concurrent.clear()
+    Provider.answer.clear()
+    with process(root, "--intake", "first") as app:
+        deliver(app, 4, "stall")
+        deliver(app, 5, "concurrent")
+    with daemon(root, db, "buffered") as d:
         a = d.think(4, "stall")
         assert Provider.stalled.wait(8)
         d.wait(4, a, "running")
+        b = d.think(5, "concurrent")
+        assert Provider.concurrent.wait(5)
+        running = d.wait(5, b, "running")
         db.execute("BEGIN IMMEDIATE")
         try:
             d.call("stop", "admitted", 4, text="busy")
+            Provider.answer.set()
+            marker = root / "state/answered"
+            deadline = monotonic() + 3
+            while not marker.exists() or not marker.stat().st_size:
+                assert monotonic() < deadline
+                select.select([], [], [], 0.01)
+            assert marker.read_text() == running["prompt"]
             os.kill(d.pid, signal.SIGKILL)
             assert Provider.disconnected.wait(3)
             deadline = monotonic() + 2
@@ -730,18 +788,23 @@ def busy_death(root, db):
                 select.select([], [], [], 0.01)
             d.call("status", "stopping", 4)
             d.check(5, saved=None)
+            d.call("nudge", "unavailable", 5, b, "late")
+            d.wait(5, b, "running", answer=None)
             assert not db.execute("SELECT 1 FROM stops JOIN deliveries USING(run) WHERE event=4").fetchone()
         finally:
             db.rollback()
         saved = read(d.app, "saved")
         assert (saved["owner"], saved["id"]) == (d.owner, 4)
-        child_exit(d, "exit", "signal:9")
+        child_exit(d, "eof", "signal:9")
+        d.wait(5, b, "answered", answer="done")
+        d.wait(4, a, "stop", idle=None, answer=None)
         assert d.check(4, state="stopping", reason="busy", ended=None, proof=None)["saved"]
         d.call("ended", "stale", 4, text="no proof")
     with daemon(root, db) as fresh:
         fresh.wait(4, a, "idle", answer=None)
+        fresh.wait(5, b, "answered", answer="done")
         assert fresh.check(4, state="stopping", reason="busy", ended=None)["saved"]
-    print("busy stop: admitted, helper killed and reaped, unrelated status served, stop committed after writer release")
+    print("busy stop: reaped under lock, saved A first, recovered B's buffered answer on the original pipe")
 
 
 def controls(root, db):
@@ -780,6 +843,19 @@ def controls(root, db):
             d.stop(event)
             assert d.check(event, state="stopping", ended=None, proof=None)["saved"]
     print("foreign reply and forged proof ignored; control survived EOF, CRLF, truncated EOF and oversized output")
+    with process(root, "--intake", "first") as app:
+        deliver(app, 16, "finish")
+    with daemon(root, db, "live") as d:
+        deadline = monotonic() + 5
+        while not (root / "state/malformed").exists():
+            assert monotonic() < deadline
+            select.select([], [], [], 0.01)
+        start = monotonic_ns()
+        d.check(16, saved=None)
+        d.stop(16)
+        child_exit(d, "crlf", "signal:9")
+        record("live malformed through saved stop and reap", start)
+        assert monotonic_ns() - start < 1_000_000_000
 
 
 def backpressure(root, db):
@@ -860,6 +936,7 @@ def main(binary):
         try:
             with installation(binary) as (root, db):
                 survival(root, db)
+                queued_after_death(root, db)
                 busy_death(root, db)
             with installation(binary) as (root, db):
                 (root / "broski-helper").unlink()
@@ -886,6 +963,7 @@ def main(binary):
             counts["errors"] += 1
             raise
         finally:
+            Provider.answer.set()
             Provider.admit.set()
             Provider.release.set()
             server.shutdown()
