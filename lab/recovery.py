@@ -273,6 +273,7 @@ async def case_stop(root, binary, db):
         await clean_exit(other)
     async with (daemon(root, binary) as a, writer(root, binary) as intake,
                 receiver(root) as worker_one, receiver(root) as worker_two):
+        await deliver(intake, "duplicate", 1, id=9, case_id=9)
         first = await a.claim(9)
         await accept(a, worker_one, 9, first)
         await a.call("confirm", "confirmed", 9, first, text="accepted, still running")
