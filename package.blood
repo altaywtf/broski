@@ -2,5 +2,5 @@ Package {
     name: "broski"
     version: "0.0.0"
     entry: "broski.main"
-    caps: [.Stdio]
+    caps: [.Stdio, .Fs]
 }

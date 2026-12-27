@@ -13,6 +13,7 @@ network access. The lab runs offline after setup.
 ```sh
 mise trust
 mise install
+mise run replay-setup
 mise run lab
 ```
 
@@ -22,9 +23,29 @@ other waits. The driver kills the waiting worker, reports the disconnect and
 submits a late answer. The process must reject it and still answer status.
 
 The driver supplies chat input and routes requests to recording workers.
-It also checks malformed and oversized input. The binary has only stdio
-access. State lasts for one process. Storage, live providers and worker
-supervision are [planned](https://github.com/altaywtf/broski/issues/1).
+It also checks malformed and oversized input.
+
+## Replay a receipt
+
+Run `mise run replay` to exercise the packaged binary with [Tear](https://github.com/anomalyco/tear).
+Each trial uses one synthetic message and a fresh working directory.
+The binary needs stdio and filesystem access. Use a separate directory per
+instance: it replaces `receipt` there with the latest accepted ID before
+emitting `request`. IDs must increase. Repeating the latest ID returns
+`duplicate`, even after restart. A restart abandons pending work. A late
+completion returns `stale`. This lab checks process crashes only. It does
+not recover unfinished work or simulate power loss.
+
+Tear reorders delivery, worker completion and `SIGKILL` followed by restart.
+It checks the client responses, the worker's recorded requests and the ID
+reported by the reopened process. The negative control deletes the receipt
+after the kill. CI requires Tear to shrink the failure to delivery and restart,
+reproduce it twice and pass the same sequence with the receipt intact.
+
+Use `mise run replay TOKEN` with the token printed for a failure.
+Keep the `drop:` prefix to repeat the deletion. Remove it to test the intact file.
+Exit codes: `0` passed, `1` failed, `2` unavailable (including invalid tokens).
+Run `mise run replay-setup` again when the Bun lockfile changes.
 
 Run `mise run verify` to check the package, lint, run unit tests and exercise
 the installed binary.
