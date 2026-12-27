@@ -18,7 +18,7 @@ import subprocess
 import sys
 import tempfile
 import threading
-from time import monotonic, monotonic_ns
+from time import monotonic, monotonic_ns, time
 
 HELPER = Path(__file__).resolve().parents[2] / "helper"
 sys.path.insert(0, str(HELPER))
@@ -697,6 +697,25 @@ def survival(root, db):
         d.stop(3)
         assert d.check(3, state="stopping", effect="cancelled")["saved"]
         assert not db.execute("SELECT 1 FROM turns WHERE attempt=?", (c,)).fetchone()
+        due = int(time()) - 60
+        with process(root, "--intake", "first") as app:
+            exchange(app, dict(source="pipe", account="a", id=9, case_id=9, expected=0,
+                               deadline=due, text="review"), "queued")
+        run = d.check(9, state="pending", refresh=None)["run"]
+        d.call("authorize_refresh", "authorized", 9)
+        deadline = monotonic() + 5
+        while not db.execute("SELECT 1 FROM refreshes WHERE run=? AND result IS NOT NULL", (run,)).fetchone():
+            assert monotonic() < deadline, "overdue refresh stalled after helper death"
+            select.select([], [], [], 0.01)
+        refresh = d.check(9, state="completed", effect="completed", attempt=0, sent=None, next="operator")["refresh"]
+        result = refresh["result"]
+        assert refresh["authorized_by"] == result["completed_by"] == d.owner
+        assert (result["event"], result["revision"], result["due"]) == (9, 1, due)
+        assert result["overdue_seconds"] == result["as_of"] - due > 0
+        assert set(residents()) == {d.app.pid, receiver.pid}
+        assert Provider.requests == before
+        assert [json.loads(line) for line in (root / "sink").read_bytes().splitlines()] == [request]
+        print("original daemon completed an unrelated overdue refresh after helper death; no inference or receiver call")
     with daemon(root, db) as fresh:
         assert fresh.instance == d.instance and fresh.owner != d.owner
         fresh.wait(1, a, "idle", prompt=running["prompt"], answer=None)
