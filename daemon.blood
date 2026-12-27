@@ -4,7 +4,7 @@ struct Daemon {
     owner: u64
     controlled: bool
     paired: bool
-    helper_pid: i32 = 0
+    helper_pid: u32 = 0
     helper_lost: bool = false
     line: std.bytes.Bytes = std.bytes.Bytes.new()
     eof: bool = false
@@ -105,7 +105,7 @@ fn transact(c: Control, paired: bool) -> Answer needs { Storage } {
     c.answer("unavailable")
 }
 
-fn Daemon.transport(d: Daemon, c: Control, request: Answer) -> bool needs { Storage, std.os.Libc, std.sys.Clock } {
+fn Daemon.transport(d: Daemon, c: Control, request: Answer) -> bool needs { Storage, std.os.Libc, std.sys.Clock, std.sys.Fs } {
     if !execute("BEGIN IMMEDIATE") { return emit(c.answer("uncertain")) }
     let run = scoped_run(c)
     let allowed = run > 0 && !d.blocked(request.case_id, c.revision) && current("$run") == 1 &&

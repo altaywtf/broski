@@ -16,7 +16,7 @@ fn Daemon.supervise(mut d: Daemon, instance: i64) needs { Storage, std.os.Libc, 
     if Storage.step("INSERT INTO children(owner,pid,started) VALUES(?1,?2,unixepoch())", "${d.owner}", "${child.pid()}") == 0 &&
         pair_owned(mut child) && recover_turns() && execute("PRAGMA busy_timeout=0") &&
         emit(Answer { kind: "ready", owner: d.owner, instance: instance.to_u64() }) {
-        d.helper_pid = child.pid().to_i32()
+        d.helper_pid = child.pid()
         reason = "control"
         while d.tick() catch { std.sys.IoError { .. } => false } {
             if !d.helper_lost {
@@ -54,13 +54,22 @@ fn Daemon.supervise(mut d: Daemon, instance: i64) needs { Storage, std.os.Libc, 
     }
 }
 
-fn Daemon.helper_available(d: Daemon) -> bool {
+fn Daemon.helper_available(d: Daemon) -> bool needs { std.sys.Fs } {
     if !d.paired { return true }
     if d.helper_lost { return false }
-    provide { std.sys.ProcSys } {
-        let status = std.sys.peek_child_exit(d.helper_pid) catch { std.sys.IoError { .. } => return false }
-        status is .None
+    let stat = std.bytes.Bytes.new()
+    std.sys.Fs.read_into("/proc/${d.helper_pid}/stat", mut stat) catch { std.sys.IoError { .. } => return false }
+    // Linux stat field 3 follows the last ')' because the command name may contain parentheses.
+    let i = stat.len()
+    while i > 0 {
+        i -= 1
+        if stat.view_of()[i] == 41 {
+            if i + 2 >= stat.len() { return false }
+            let state = stat.to_str_range(i + 2, i + 3) catch { std.Malformed { .. } => return false }
+            return state == "R" || state == "S" || state == "D" || state == "T" || state == "t"
+        }
     }
+    false
 }
 
 fn record_exit(owner: u64, exit: str) -> i64 needs { Storage } {
