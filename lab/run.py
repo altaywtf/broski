@@ -85,6 +85,9 @@ async def exercise(binary, name, fast_finished, both_started):
                 app.stdin.write(frame(kind="status", id=3))
                 await expect(app, kind="status", id=3, text="hold")
                 await kill(worker)
+                app.stdin.write(frame(kind="stop", id=1) + frame(kind="status", id=3))
+                await expect(app, kind="hold", id=1, text="")
+                await expect(app, kind="status", id=3, text="hold")
                 app.stdin.write(frame(kind="killed", id=1))
                 await expect(app, kind="stopped", id=1, text="")
                 app.stdin.write(frame(kind="completed", id=1, text="late"))
@@ -105,6 +108,15 @@ async def exercise(binary, name, fast_finished, both_started):
             await expect(app, kind="invalid")
             await expect(app, kind="status", id=4, text="idle")
             await clean_exit(app)
+
+        if name == "slow":
+            async with child(directory, installed) as reopened:
+                reopened.stdin.write(frame(kind="status", id=5) + frame(kind="receipt", id=6))
+                await expect(reopened, kind="status", id=5, text="idle")
+                await expect(reopened, kind="receipt", id=1, text="")
+                reopened.stdin.write(frame(kind="completed", id=1, text="late"))
+                await expect(reopened, kind="stale", id=1, text="")
+                await clean_exit(reopened)
 
 
 async def frame_limit(binary):
@@ -136,4 +148,4 @@ def exercise_installed(scenario):
 
 if __name__ == "__main__":
     exercise_installed(run)
-    print("Two isolated processes: fast reply, stalled worker, interruption, late reply rejected.")
+    print("Isolated processes: fast reply, stalled worker, stop, late reply rejected before and after restart.")

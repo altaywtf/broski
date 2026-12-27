@@ -35,7 +35,7 @@ enum State {
     Unavailable
     Pending
     Hold
-    Waiting { id: u64 }
+    Waiting
 }
 
 struct Session {
@@ -48,7 +48,7 @@ struct Session {
 fn Session.snapshot(s: Session) -> Snapshot {
     let phase: i32 = match s.state {
         .Pending => 1
-        .Waiting { .. } | .Hold => 2
+        .Waiting | .Hold => 2
         .Idle | .Unavailable => 0
     }
     Snapshot { id: s.last_id, phase, revoked: if s.revoked { 1 } else { 0 } }
@@ -67,7 +67,7 @@ fn Session.receive(mut s: Session, input: Input) -> Output {
                 .Unavailable => "unavailable"
                 .Pending => "pending"
                 .Hold => "hold"
-                .Waiting { .. } => "waiting"
+                .Waiting => "waiting"
             }
             Output { kind: "status", id, text }
         }
@@ -76,7 +76,7 @@ fn Session.receive(mut s: Session, input: Input) -> Output {
             s.revoked = true
             s.body = ""
             if s.state is .Pending { s.state = .Idle }
-            if s.state is .Waiting { .. } { s.state = .Hold }
+            if s.state is .Waiting { s.state = .Hold }
             Output { kind: "revoked", id }
         }
         "stop" | "disconnected" | "killed" => {
@@ -92,7 +92,7 @@ fn Session.receive(mut s: Session, input: Input) -> Output {
         }
         "wake" => {
             if id != s.last_id || !(s.state is .Pending) { return Output { kind: "stale", id } }
-            s.state = .Waiting { id }
+            s.state = .Waiting
             Output { kind: "request", id, text: s.body.clone() }
         }
         "message" | "enqueue" => {
@@ -106,15 +106,13 @@ fn Session.receive(mut s: Session, input: Input) -> Output {
                 s.state = .Pending
                 return Output { kind: "queued", id }
             }
-            s.state = .Waiting { id }
+            s.state = .Waiting
             Output { kind: "request", id, text: input.text.clone() }
         }
         "completed" => {
-            if s.state is .Waiting { id: active } {
-                if id == active {
-                    s.state = .Idle
-                    return Output { kind: "reply", id, text: input.text.clone() }
-                }
+            if s.state is .Waiting && id == s.last_id {
+                s.state = .Idle
+                return Output { kind: "reply", id, text: input.text.clone() }
             }
             Output { kind: "stale", id }
         }

@@ -6,9 +6,15 @@ The assistant is not ready for personal data or live accounts.
 
 ## Run the lab
 
-Use macOS or Linux with [mise](https://mise.jdx.dev/), Clang, `ar` and
-Python 3.11+ with SQLite 3.37+. Review `mise.toml` before trusting it.
-Run this once per checkout with network access:
+Install [mise](https://mise.jdx.dev/), `ar` and Python 3.11+ with SQLite
+3.37+. The lab targets these [Blood 0.0.25 platforms](https://github.com/anomalyco/blood/blob/v0.0.25/README.md):
+
+- macOS 15+ on Apple Silicon with Xcode Command Line Tools.
+- Linux with glibc 2.27+ and Clang 16+. Default x86-64 builds require
+  Intel Haswell, AMD Zen or newer. Default arm64 builds require AWS
+  Graviton2, Raspberry Pi 5 or newer. For older CPUs, set `BLOOD_CPU=generic`.
+
+Review `mise.toml` before trusting it. Run once per checkout with network access:
 
 ```sh
 mise trust
@@ -16,17 +22,18 @@ mise install
 mise run setup
 ```
 
-[Setup](lab/setup_sqlite.py) checks the SQLite 3.55.0 archive against its
+[SQLite setup](lab/setup_sqlite.py) checks the SQLite 3.55.0 archive against its
 published SHA3-256 and builds a static library with FTS5 and mutexes.
-It also installs the locked replay tools. Repeat setup after changing
+`mise run setup` also installs the locked replay tools. Repeat setup after changing
 the compiler, SQLite pin or replay lockfile.
 
 Run `mise run verify` offline. It checks the Blood package, lint, unit tests,
 isolated processes, SQLite recovery, work counts and receipt replay.
 
 - `mise run lab` installs two copies in temporary directories. One worker
-  answers while the other stalls. The driver checks disconnect, verified
-  termination, late answers, malformed input and the frame limit.
+  answers while the other stalls. The driver checks stop and status after
+  killing the worker, then verifies late answers stay stale after restart.
+  It also checks malformed input and the frame limit.
 - `mise run integrated` exercises [crash cuts and revocation](lab/integrated.md).
   The installed executable uses stdio and its own `broski.db`. Python
   supplies synthetic input and recording workers. Bun runs Tear separately.
@@ -100,4 +107,6 @@ reports aggregate user and system CPU, including waited descendants.
   count individual helpers already reaped by their parents.
 - macOS supports single-process candidates only. `/usr/bin/sandbox-exec`
   denies child creation. Both wall and CPU measurements include this launcher.
+  Run `verify` and `bench` outside any other `sandbox-exec` invocation.
+  Nested launchers can exit with status 71.
   Compare binaries on the same machine with the same launcher.

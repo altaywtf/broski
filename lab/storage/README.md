@@ -5,8 +5,8 @@ recovered an empty external-content index from the restored events.
 [Blood 0.0.25](https://github.com/anomalyco/blood/tree/v0.0.25/pkg/sql/sqlite)
 returned `Error.Usage` and still matched zero rows. The lab pins that
 difference. Both engines handled a transactional drop, recreate and
-`INSERT ... SELECT`, with 23 hits after reopening. Using upstream from
-Broski still needs a binding or a separate process.
+`INSERT ... SELECT`, with 23 hits after reopening. The [integrated lab](../integrated.md)
+links upstream SQLite through a [native binding](../../native/store.c).
 
 ## Reproduce
 
