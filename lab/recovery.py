@@ -3,10 +3,12 @@
 import asyncio
 from contextlib import AsyncExitStack, asynccontextmanager, closing
 import json
+import os
+import select
 import socket
 import sqlite3
 import sys
-from time import monotonic_ns
+from time import monotonic, monotonic_ns
 
 from coordination import EVENT, deliver, writer
 from integrated import install
@@ -321,6 +323,23 @@ async def case_stop(root, binary, db):
         raise AssertionError("stop crossed account boundary")
 
 
+def hold_after_commit(app, db):
+    # Keep the event loop from draining stdout until the writer owns SQLite again.
+    with open(f"/proc/{app.pid}/fd/1", "wb", buffering=0) as pipe:
+        os.set_blocking(pipe.fileno(), False)
+        size = 0
+        while n := pipe.write(b"x" * 4096):
+            size += n
+        assert size
+        db.rollback()
+        deadline = monotonic() + 0.8
+        while not db.execute("SELECT 1 FROM stops JOIN deliveries USING(run) WHERE event=25").fetchone():
+            assert monotonic() < deadline, "first stop did not commit"
+            select.select([], [], [], 0.001)
+        db.execute("BEGIN IMMEDIATE")
+        return size
+
+
 async def busy_interrupts(root, binary, db):
     async with daemon(root, binary) as d, writer(root, binary) as intake, AsyncExitStack() as workers:
         sent = []
@@ -339,22 +358,17 @@ async def busy_interrupts(root, binary, db):
         try:
             await d.call("stop", "admitted", 25, revision=5, text="whole case")
             await d.call("stop", "admitted", 2, text="other case")
-        finally:
-            db.rollback()
-        await d.read("saved", 25)
-        for event, revision, attempt, worker in sent:
-            if revision == 5:
-                db.execute("BEGIN IMMEDIATE")
-            try:
+            size = hold_after_commit(d.app, db)
+            assert await d.app.stdout.readexactly(size) == b"x" * size
+            await d.read("saved", 25)
+            for event, revision, attempt, worker in sent:
                 async with asyncio.timeout(2):
                     interrupt = await d.read("interrupt", event)
                 assert (interrupt["revision"], interrupt["attempt"]) == (revision, attempt)
                 worker.stdin.write(frame(**interrupt))
-                if revision == 5:
-                    assert not db.execute("SELECT 1 FROM stops JOIN deliveries USING(run) WHERE event=2").fetchone()
-            finally:
-                if revision == 5:
-                    db.rollback()
+            assert not db.execute("SELECT 1 FROM stops JOIN deliveries USING(run) WHERE event=2").fetchone()
+        finally:
+            db.rollback()
         await d.read("saved", 2)
         for _, _, _, worker in sent:
             await clean_exit(worker)

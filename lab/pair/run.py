@@ -7,6 +7,7 @@ from http.server import ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import re
 import resource
 import select
 import shutil
@@ -945,6 +946,105 @@ def revoked(root, db):
     print("revocation interrupted inference, denied late proof, preserved uncertainty and allowed another account")
 
 
+def fence_cost(db, attempt):
+    source = HELPER.parent
+    for name in ("intake", "deadlines", "pair"):
+        for sql in re.findall(r'r#"(.*?)"#', (source / f"{name}.blood").read_text(), re.S):
+            if sql.startswith(("CREATE TEMP TABLE pair_principal ", "CREATE TEMP VIEW ")):
+                db.execute(sql)
+    body = (source / "child.blood").read_text().split("fn Daemon.accept_reply(", 1)[1]
+    lookup = body.split('r#"', 1)[1].split('"#', 1)[0]
+    run, = db.execute("SELECT run FROM attempts WHERE attempt=?", (attempt,)).fetchone()
+
+    def steps():
+        count = 0
+
+        def step():
+            nonlocal count
+            count += 1
+            return 0
+
+        db.set_progress_handler(step, 1)
+        try:
+            for op in ("stop", "status"):
+                data = json.dumps(dict(request=f"{op}{attempt}", attempt=f"a{attempt}"))
+                assert db.execute(lookup, (data,)).fetchone() == (run,)
+        finally:
+            db.set_progress_handler(None, 0)
+        return count
+
+    costs = [steps()]
+    for first, last in [(1000, 1999), (2000, 10999)]:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("""WITH RECURSIVE ids(i) AS (VALUES(?) UNION ALL SELECT i+1 FROM ids WHERE i<?)
+            INSERT INTO deliveries SELECT i,'pipe','a',i,i,1,'finish','owner','private',10 FROM ids""",
+                   (first, last))
+        db.execute("INSERT INTO runs SELECT run,10,'completed' FROM deliveries WHERE run>=?", (first,))
+        db.execute("INSERT INTO effects SELECT run,'investigate','confirmed' FROM runs WHERE run>=?", (first,))
+        db.execute("""INSERT INTO attempts(attempt,owner,run,destination,arguments,action,evidence_version,approved,claimed)
+            SELECT run,owner,run,'private','finish','investigate',1,10,11 FROM runs CROSS JOIN owners
+            WHERE active=1 AND run>=?""", (first,))
+        db.execute("""INSERT INTO turns(attempt,scope,stage,session,prompt,updated)
+            SELECT run,run,'answered','s'||run,'p'||run,12 FROM runs WHERE run>=?""", (first,))
+        db.commit()
+        costs.append(steps())
+    print("Fence stop + status VM steps (0, 1000, 10000 answered):", costs)
+    return costs
+
+
+def fenced_receipts(root, db):
+    reset()
+    backlog = [2, *range(100, 164), 1]
+    with process(root, "--intake", "first") as app:
+        deliver(app, 1, "record")
+        for event in backlog[:-1]:
+            deliver(app, event, "finish")
+    with daemon(root, db) as old:
+        a = old.think(1, "record")
+        old.wait(1, a, "proposed")
+        assert Provider.received.wait(5)
+        old.crash()
+        Provider.release.set()
+    traffic = list(Provider.requests)
+
+    def marker(name):
+        path = root / "state" / name
+        deadline = monotonic() + 5
+        while not path.exists() or not path.stat().st_size:
+            assert monotonic() < deadline, name
+            select.select([], [], [], 0.005)
+        return path.read_text()
+
+    with daemon(root, db, "fenced") as d:
+        d.wait(1, a, "idle", next="receiver")
+        b = d.think(2, "finish")
+        d.wait(2, b, "prepare_sent", prompt=None)
+        prompt = marker("prepared")
+        proof = seal(old, 1, a)
+        d.call("absent", "absent", 1, a, proof)
+        d.wait(1, a, "reconcile_sent", evidence=proof)
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            for event in backlog:
+                d.call("stop", "admitted", event, text="cancel")
+            (root / "state/resume").touch()
+            assert marker("replied") == f"r{a}"
+            d.call("turn", "stopping", 1, a)
+        finally:
+            db.rollback()
+        for event in backlog:
+            assert read(d.app, "saved")["id"] == event
+            if event == 140:
+                assert not db.execute("SELECT 1 FROM stops JOIN deliveries USING(run) WHERE event=1").fetchone()
+                rows = db.execute("""SELECT stage,reconciled IS NOT NULL,prompt,admitted FROM turns
+                                     ORDER BY attempt""").fetchall()
+                print("Under admitted fence: receipt", rows[0][:2], "prepared cancellation", rows[1][0])
+                assert rows[0][:2] == ("reconciled", 1) and rows[1] == ("idle", 0, prompt, None), rows
+        d.wait(1, a, "reconciled", evidence=proof)
+        d.wait(2, b, "idle", prompt=prompt, admitted=None)
+        assert Provider.requests == traffic and not (root / "sink").exists()
+
+
 def stop_priority(root, db, fault):
     reset()
     initial = [*range(100, 108), 1, *range(108, 156)]
@@ -974,6 +1074,7 @@ def stop_priority(root, db, fault):
             c = d.think(3, "record")
             d.wait(3, c, "proposed")
             assert Provider.received.wait(5)
+            costs = fence_cost(db, a)
         traffic = list(Provider.requests)
         saved = []
 
@@ -1083,6 +1184,8 @@ def stop_priority(root, db, fault):
             assert Provider.requests == traffic
     print("stop priority:", fault or "packaged", "pending at observation", pending,
           "FIFO saves; queued B never dispatched; provider disconnected", Provider.disconnected.is_set())
+    if not fault:
+        return costs
 
 
 def main(binary):
@@ -1095,7 +1198,12 @@ def main(binary):
         try:
             for fault in (None, "lost", "missing"):
                 with installation(binary) as (root, db):
-                    stop_priority(root, db, fault)
+                    measured = stop_priority(root, db, fault)
+                    if not fault:
+                        costs = measured
+            with installation(binary) as (root, db):
+                fenced_receipts(root, db)
+            assert max(costs) < 2 * costs[0], costs
             with installation(binary) as (root, db):
                 survival(root, db)
                 queued_after_death(root, db)
