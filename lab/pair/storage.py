@@ -8,7 +8,7 @@ import socket
 import subprocess
 import sys
 
-from run import daemon, enter, installation, process, read
+from run import HELPER, daemon, enter, installation, process, read
 
 
 def probe(root, program):
@@ -78,6 +78,16 @@ if __name__ == "__main__":
     if not __debug__ or os.getpid() != 1 or socket.if_nameindex() != [(1, "lo")]:
         raise SystemExit("requires assertions and unshare -mnpf --mount-proc")
     daemon_path, probe_path = (Path(arg).resolve() for arg in sys.argv[1:])
+    with installation(daemon_path) as (root, db):
+        shutil.copy2(HELPER / "diagnostic/broski-helper", root / "broski-helper")
+        command = ["strace", "-f", "-o", str(root / "trace"), "-e", "trace=%file", "-e", "status=failed",
+                   sys.executable, "-I", "-c",
+                   "import os; os.chroot('.'); os.chdir('/ambient'); os.setgroups([]); os.setgid(65534); os.setuid(65534); "
+                   "os.execve('/broski-launcher',['/broski-launcher','/state','i1','--supervised'],{})"]
+        result = subprocess.run(command, cwd=root, input=b"", capture_output=True, timeout=15)
+        print("diagnostic", result.returncode, result.stdout[:80], result.stderr[-2000:])
+        print("denied", sorted({line.split("(",1)[-1].split(", O_")[0] for line in (root / "trace").read_text().splitlines()
+                                if "EACCES" in line or "EPERM" in line})[-50:])
     with installation(daemon_path) as (root, db):
         boundary(root, probe_path)
     with installation(daemon_path) as (root, db):
