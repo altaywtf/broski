@@ -99,6 +99,10 @@ async def scope_and_history(root, binary, db):
         await deliver(app, "denied")
         with db:
             db.execute("UPDATE grants SET enabled=1 WHERE binding='first'")
+        await deliver(app, "denied")
+        await deliver(app, "denied", id=4, case_id=3)
+        await clean_exit(app)
+    async with writer(root, binary) as app:
         await deliver(app, "duplicate", 1)
         await deliver(app, "duplicate", 2, id=3, expected=1, deadline=1900000001)
         await clean_exit(app)
@@ -188,6 +192,95 @@ async def startup_lock(root, binary, db):
             db.rollback()
         await deliver(app, "duplicate", 1)
         await clean_exit(app)
+    db.execute("BEGIN IMMEDIATE")
+    async with writer(root, binary) as app:
+        try:
+            await deliver(app, "busy")
+            db.execute("UPDATE grants SET enabled=0 WHERE binding='first'")
+            db.execute("UPDATE grants SET enabled=1 WHERE binding='first'")
+            db.commit()
+        finally:
+            db.rollback()
+        await deliver(app, "denied")
+        await clean_exit(app)
+
+
+async def grant_lifetime(root, binary, db):
+    before = records(db)
+    with db:
+        db.execute("INSERT INTO grants VALUES('unused','pipe','unused','owner','private',1)")
+    for binding, account in (("first", "a"), ("unused", "unused")):
+        for mode in ("rename", "replace", "recreate"):
+            name = f"{binding}-{mode}"
+            async with writer(root, binary, name) as destination:
+                await deliver(destination, "denied", account=account)
+                with db:
+                    if mode == "rename":
+                        db.execute("UPDATE grants SET binding=? WHERE binding=?", (name, binding))
+                    else:
+                        if mode == "recreate":
+                            db.execute("DELETE FROM grants WHERE binding=?", (binding,))
+                        insert = "INSERT" if mode == "recreate" else "INSERT OR REPLACE"
+                        db.execute(f"{insert} INTO grants VALUES(?,'pipe',?,'owner','private',1)", (name, account))
+                await deliver(destination, "denied", account=account)
+                await deliver(destination, "denied", id=7, case_id=99, account=account)
+                await clean_exit(destination)
+            async with writer(root, binary, name) as fresh:
+                if binding == "first":
+                    await deliver(fresh, "duplicate", 1)
+                else:
+                    await deliver(fresh, "stale", account=account, expected=1)
+                with db:
+                    db.execute("UPDATE grants SET binding=? WHERE binding=?", (binding, name))
+                await deliver(fresh, "denied", account=account)
+                await clean_exit(fresh)
+    async with writer(root, binary, "unused") as unused:
+        await deliver(unused, "invalid", id=0)
+        with db:
+            db.execute("UPDATE grants SET account='replacement' WHERE binding='unused'")
+        await deliver(unused, "denied", account="replacement")
+        await clean_exit(unused)
+    original = "INSERT INTO grants VALUES('first','pipe','a','owner','private',1)"
+    changes = [
+        ("UPDATE grants SET enabled=0 WHERE binding='first'",
+         "UPDATE grants SET enabled=1 WHERE binding='first'"),
+        ("DELETE FROM grants WHERE binding='first'", original),
+        (original.replace("INSERT", "INSERT OR REPLACE"),),
+        ("UPDATE grants SET principal='new' WHERE binding='first'",
+         "UPDATE grants SET principal='owner' WHERE binding='first'"),
+        ("UPDATE grants SET audience='public' WHERE binding='first'",
+         "UPDATE grants SET audience='private' WHERE binding='first'"),
+        ("UPDATE grants SET account='changed' WHERE binding='first'",
+         "UPDATE grants SET account='a' WHERE binding='first'"),
+        ("UPDATE grants SET source='changed' WHERE binding='first'",
+         "UPDATE grants SET source='pipe' WHERE binding='first'"),
+        ("UPDATE grants SET binding='renamed' WHERE binding='first'",
+         "UPDATE grants SET binding='first' WHERE binding='renamed'"),
+    ]
+    async with writer(root, binary, "second") as other:
+        await deliver(other, "duplicate", 1, account="b")
+        db.execute("UPDATE grants SET enabled=0 WHERE binding='second'")
+        db.rollback()
+        with db:
+            db.execute("UPDATE grants SET enabled=1 WHERE binding='second'")
+        await deliver(other, "duplicate", 1, account="b")
+        for statements in changes:
+            async with writer(root, binary) as app:
+                await deliver(app, "duplicate", 1)
+                for statement in statements:
+                    with db:
+                        db.execute(statement)
+                await deliver(app, "denied")
+                await deliver(app, "denied", id=7, case_id=99)
+                await deliver(other, "duplicate", 1, account="b")
+                await clean_exit(app)
+        await clean_exit(other)
+    if records(db) != before:
+        raise AssertionError("a retired pipe created work")
+    async with writer(root, binary) as fresh:
+        await deliver(fresh, "duplicate", 1)
+        await deliver(fresh, "queued", 1, id=8, case_id=8)
+        await clean_exit(fresh)
 
 
 async def replaced_grant(root, binary, db):
@@ -222,6 +315,7 @@ async def run(binary):
                 await competing_writers(root, installed, db)
                 await malformed(root, installed)
                 await startup_lock(root, installed, db)
+                await grant_lifetime(root, installed, db)
                 await replaced_grant(root, installed, db)
                 with db:
                     db.execute("DELETE FROM receipt")

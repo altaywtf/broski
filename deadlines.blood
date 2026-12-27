@@ -62,10 +62,8 @@ fn initialize_schedules() -> bool needs { Storage } {
         UNIQUE(slot,revision,intended)) STRICT"#) &&
     execute("CREATE INDEX IF NOT EXISTS occurrence_time ON occurrences(slot,intended)") &&
     execute(r#"CREATE TEMP VIEW schedule_owners AS SELECT o.* FROM owners o
-        JOIN grants g USING(binding,source,account,principal,audience)
-        WHERE o.active=1 AND g.enabled=1
-        AND coalesce((SELECT d.principal=o.principal AND d.audience=o.audience FROM deliveries d
-            WHERE d.source=o.source AND d.account=o.account ORDER BY run LIMIT 1),1)"#) &&
+        JOIN authorized_grants g USING(binding,source,account,principal,audience)
+        WHERE o.active=1"#) &&
     execute(r#"CREATE TEMP VIEW visible_timers AS SELECT s.*,o.owner,
         EXISTS(SELECT 1 FROM attempts a WHERE a.run=s.latest AND a.sent IS NOT NULL AND a.resolved IS NULL) AS held
         FROM schedules s JOIN schedule_owners o USING(source,account,principal,audience)"#)
