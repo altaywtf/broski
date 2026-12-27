@@ -38,8 +38,9 @@ fn initialize_grants() -> bool needs { Storage } {
     execute(r#"CREATE TRIGGER IF NOT EXISTS grant_insert_version AFTER INSERT ON grants BEGIN
         INSERT INTO grant_versions VALUES(new.binding,1)
         ON CONFLICT(binding) DO UPDATE SET generation=generation+1; END"#) &&
-    execute(r#"CREATE TRIGGER IF NOT EXISTS grant_update_version AFTER UPDATE ON grants
-        WHEN (old.enabled=1 AND new.enabled=0) OR old.binding<>new.binding
+    execute("DROP TRIGGER IF EXISTS grant_update_version") &&
+    execute(r#"CREATE TRIGGER IF NOT EXISTS grant_change_version AFTER UPDATE ON grants
+        WHEN old.enabled<>new.enabled OR old.binding<>new.binding
           OR old.source<>new.source OR old.account<>new.account
           OR old.principal<>new.principal OR old.audience<>new.audience BEGIN
         INSERT INTO grant_versions VALUES(new.binding,1)

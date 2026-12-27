@@ -99,6 +99,10 @@ async def scope_and_history(root, binary, db):
         await deliver(app, "denied")
         with db:
             db.execute("UPDATE grants SET enabled=1 WHERE binding='first'")
+        await deliver(app, "denied")
+        await deliver(app, "denied", id=4, case_id=3)
+        await clean_exit(app)
+    async with writer(root, binary) as app:
         await deliver(app, "duplicate", 1)
         await deliver(app, "duplicate", 2, id=3, expected=1, deadline=1900000001)
         await clean_exit(app)
@@ -232,6 +236,8 @@ async def grant_lifetime(root, binary, db):
         await deliver(other, "duplicate", 1, account="b")
         db.execute("UPDATE grants SET enabled=0 WHERE binding='second'")
         db.rollback()
+        with db:
+            db.execute("UPDATE grants SET enabled=1 WHERE binding='second'")
         await deliver(other, "duplicate", 1, account="b")
         for statements in changes:
             async with writer(root, binary) as app:
