@@ -10,7 +10,7 @@ Broski still needs a binding or a separate process.
 
 ## Reproduce
 
-Use Python 3.11+ with SQLite and FTS5, Clang 19 and the repo's Blood toolchain.
+Use Python 3.11+ with SQLite and FTS5, Clang 18.1.3 or newer and the repo's Blood toolchain.
 From the repository root, after reviewing and trusting `mise.toml`:
 
 ```sh
@@ -49,11 +49,13 @@ worker uses Python's linked library and prints its version through the harness.
 
 ## Linux observations
 
-Two alternating trials on Debian 12 x86-64. Each sample starts with another
+Both trials ran in the same order on Debian 12 x86-64: SQLite first, then
+Blood. Each sample starts with another
 writer holding the lock. Wait for one busy response (50 ms budget), release
 the lock, retry once and wait for commit. Times include pipe round trips.
 Each trial has 20 samples; percentiles use nearest rank. The forced wait
-dominates the total, so these timings give little reason to prefer an engine.
+dominates the total. The fixed order and different worker runtimes prevent
+a speed comparison between engines.
 
 | Engine | Trial | Total p50 / p95 (ms) | After release p50 / p95 (ms) |
 | --- | ---: | ---: | ---: |
@@ -62,6 +64,14 @@ dominates the total, so these timings give little reason to prefer an engine.
 | SQLite 3.40.1 | 2 | 52.029 / 52.192 | 1.049 / 1.206 |
 | Blood 0.0.25 | 2 | 51.440 / 51.981 | 1.064 / 1.484 |
 
-Both passed the claim, recovery and restore checks. A separate macOS run
-with SQLite 3.55.0 also read back `fullfsync=1`. Blood on macOS remains
-untested.
+Both passed the claim, recovery and restore checks.
+
+## macOS observations
+
+The [lab at dce0bbc](https://github.com/altaywtf/broski/tree/dce0bbcdf997b4ee6716a2cf7ec451667aa379bb/lab/storage)
+also ran twice on macOS arm64 with Apple Clang 21, Python's SQLite
+3.55.0 and Blood 0.0.25.
+Both engines read back WAL, FULL, foreign keys and `fullfsync=1`. They
+reported one successful claim and zero changes on retry, recovered after
+both cuts and restored the data. SQLite rebuilt the index with `rebuild`;
+Blood returned `Error.Usage`. Manual recreation passed on both.

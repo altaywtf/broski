@@ -1,0 +1,41 @@
+name: Storage
+on:
+  pull_request:
+    paths:
+      - lab/storage/**
+      - .github/workflows/storage.yml
+  push:
+    branches: [main]
+    paths:
+      - lab/storage/**
+      - .github/workflows/storage.yml
+permissions:
+  contents: read
+jobs:
+  storage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Verify Blood 0.0.25 compiler and package sources
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL https://github.com/anomalyco/blood/releases/download/v0.0.25/blood-0.0.25-linux-x86_64.tar.gz -o cli.tgz
+          curl -fsSL https://codeload.github.com/anomalyco/blood/tar.gz/427981f4d5a53da52eaa1f70b75170bd23c2de46 -o source.tgz
+          sha256sum -c <<'EOF'
+          0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84  cli.tgz
+          dfb8e56d2ba0c6db691c971b5eaff9f90c2eaffb21c30b80cf037b14817ba0a6  source.tgz
+          EOF
+          mkdir cli src
+          tar xzf cli.tgz -C cli
+          tar xzf source.tgz -C src --strip-components=1
+          /usr/bin/clang-18 --version | grep -F 'clang version 18.1.3'
+      - name: Build the driver and compare both engines
+        run: |
+          mkdir "$RUNNER_TEMP/storage-home"
+          env -i HOME="$RUNNER_TEMP/storage-home" PATH="$RUNNER_TEMP/cli:/usr/bin:/bin" BLOOD_CC=/usr/bin/clang-18 \
+            sh lab/storage/build.sh "$RUNNER_TEMP/src"
+          env -i HOME="$RUNNER_TEMP/storage-home" PATH=/usr/bin:/bin \
+            python3 -I lab/storage/run.py "$RUNNER_TEMP/src/storage-probe"
