@@ -207,21 +207,33 @@ async def startup_lock(root, binary, db):
 
 async def grant_lifetime(root, binary, db):
     before = records(db)
-    async with writer(root, binary, "destination") as destination:
-        await deliver(destination, "denied")
-        with db:
-            db.execute("UPDATE grants SET binding='destination' WHERE binding='first'")
-        await deliver(destination, "denied")
-        await deliver(destination, "denied", id=7, case_id=99)
-        await clean_exit(destination)
-    async with writer(root, binary, "destination") as fresh:
-        await deliver(fresh, "duplicate", 1)
-        with db:
-            db.execute("UPDATE grants SET binding='first' WHERE binding='destination'")
-        await deliver(fresh, "denied")
-        await clean_exit(fresh)
     with db:
         db.execute("INSERT INTO grants VALUES('unused','pipe','unused','owner','private',1)")
+    for binding, account in (("first", "a"), ("unused", "unused")):
+        for mode in ("rename", "replace", "recreate"):
+            name = f"{binding}-{mode}"
+            async with writer(root, binary, name) as destination:
+                await deliver(destination, "denied", account=account)
+                with db:
+                    if mode == "rename":
+                        db.execute("UPDATE grants SET binding=? WHERE binding=?", (name, binding))
+                    else:
+                        if mode == "recreate":
+                            db.execute("DELETE FROM grants WHERE binding=?", (binding,))
+                        insert = "INSERT" if mode == "recreate" else "INSERT OR REPLACE"
+                        db.execute(f"{insert} INTO grants VALUES(?,'pipe',?,'owner','private',1)", (name, account))
+                await deliver(destination, "denied", account=account)
+                await deliver(destination, "denied", id=7, case_id=99, account=account)
+                await clean_exit(destination)
+            async with writer(root, binary, name) as fresh:
+                if binding == "first":
+                    await deliver(fresh, "duplicate", 1)
+                else:
+                    await deliver(fresh, "stale", account=account, expected=1)
+                with db:
+                    db.execute("UPDATE grants SET binding=? WHERE binding=?", (binding, name))
+                await deliver(fresh, "denied", account=account)
+                await clean_exit(fresh)
     async with writer(root, binary, "unused") as unused:
         await deliver(unused, "invalid", id=0)
         with db:
