@@ -89,8 +89,10 @@ is separate.
 
 Read `ready` and use its `owner` for this connection only. Send one JSON
 object per line, at most 4096 bytes before LF. Drain stdout continuously.
-The daemon uses nonblocking writes and exits on backpressure. After a
-disconnect, check `status` before issuing any commands that change work.
+The daemon allows five seconds for startup lock contention. It gives
+control replies one second to drain after a short write. A transport
+write never waits inside the final authority check. After a disconnect,
+check `status` before issuing any commands that change work.
 
 ```json
 {"v":1,"op":"status","owner":123,"id":90,"revision":1,"attempt":0,"destination":"","text":""}
@@ -99,6 +101,8 @@ disconnect, check `status` before issuing any commands that change work.
 All fields are required. Use the intake event ID and returned revision.
 The [controller](lab/recovery.py) shows each exchange.
 
+- `status` includes up to 64 pending entries in revision order. If the page
+  is full, add `after` with the last listed revision to get the next page.
 - `approve` names the exact destination and input text for one investigation.
   Use the returned `attempt` for `claim` and `send`. Repeat the approved
   destination and text on `send`. The `request` frame is the transport.
@@ -112,7 +116,8 @@ The [controller](lab/recovery.py) shows each exchange.
   decoded status text after disconnect. Report `ended` for each original
   event, revision and attempt with distinct evidence of local and remote
   cessation. Pending entries with attempt zero represent local queues.
-  They receive no interrupt. Report `ended` for each in revision order,
+  These include approvals and claims that never reached `send`. They
+  receive no interrupt. Report `ended` for each in revision order,
   after proving all earlier revisions have stopped.
 - `reply` records a current worker response. Only `confirm` or `failed`
   with independent receiver evidence resolves an uncertain transport.

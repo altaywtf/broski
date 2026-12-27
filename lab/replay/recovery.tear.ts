@@ -39,7 +39,7 @@ async function start(cwd: string) {
   const ready = await read()
   if (ready.kind !== "ready") throw new Error(ready.kind)
   return {
-    async send(op: string, attempt: number, revision = 1) {
+    async send(op: string, attempt: number, revision = 1, sent = false) {
       const exact = op === "approve" || op === "send"
       child.stdin.write(JSON.stringify({
         v: 1, op, owner: ready.owner, id: revision, revision, attempt,
@@ -49,10 +49,11 @@ async function start(cwd: string) {
       const result = await read()
       if (result.kind === "admitted") {
         const saved = await read()
-        const interrupt = await read()
-        if (saved.kind !== "saved" || saved.id !== revision || interrupt.kind !== "interrupt" ||
-            interrupt.id !== 1 || interrupt.revision !== 1 || !interrupt.attempt) {
-          throw new Error("missing saved stop or interruption")
+        if (saved.kind !== "saved" || saved.id !== revision) throw new Error("missing saved stop")
+        if (sent) {
+          const interrupt = await read()
+          if (interrupt.kind !== "interrupt" || interrupt.id !== 1 ||
+              interrupt.revision !== 1 || !interrupt.attempt) throw new Error("missing interruption")
         }
       }
       return result
@@ -65,7 +66,7 @@ async function start(cwd: string) {
 }
 
 type Action = { op: "restart" | "stop" | "stop-correction" | "correct" | "send" | "reply" }
-type App = { root: string; db: Database; daemon: Awaited<ReturnType<typeof start>>; attempt: number }
+type App = { root: string; db: Database; daemon: Awaited<ReturnType<typeof start>>; attempt: number; sent: boolean }
 const daemon = host<App, Action, string, boolean>({
   async open() {
     const root = mkdtempSync(join(tmpdir(), "broski-recovery-"))
@@ -77,7 +78,7 @@ const daemon = host<App, Action, string, boolean>({
     const approval = await daemon.send("approve", 0)
     const claim = await daemon.send("claim", approval.attempt)
     if (claim.kind !== "claimed") throw new Error(claim.kind)
-    return { root, db, daemon, attempt: approval.attempt }
+    return { root, db, daemon, attempt: approval.attempt, sent: false }
   },
   async act(app, { op }, ctx) {
     if (op === "restart") {
@@ -89,8 +90,9 @@ const daemon = host<App, Action, string, boolean>({
       intake(app.root, 2)
       return op
     }
-    const reply = op === "stop-correction" ? await app.daemon.send("stop", 0, 2)
-      : await app.daemon.send(op, op === "stop" ? 0 : app.attempt)
+    const reply = op === "stop-correction" ? await app.daemon.send("stop", 0, 2, app.sent)
+      : await app.daemon.send(op, op === "stop" ? 0 : app.attempt, 1, app.sent)
+    if (reply.kind === "request") app.sent = true
     if (reply.kind === "request" && ctx.bug === "erase-uncertain") {
       app.db.run("UPDATE effects SET state='cancelled' WHERE state='uncertain'")
     }

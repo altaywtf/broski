@@ -2,6 +2,7 @@ namespace broski
 
 @derive(std.Json)
 struct Control {
+    after: u64 = 0
     v: u64
     op: str
     owner: u64
@@ -49,8 +50,8 @@ fn start_owner(binding: str) -> i64 needs { Storage } {
         !execute(r#"CREATE VIEW IF NOT EXISTS stop_scope AS
         SELECT d.run AS target,p.run AS member FROM deliveries d JOIN deliveries p
         USING(source,account,principal,audience,case_id) WHERE p.revision<=d.revision"#) ||
-        !execute(r#"CREATE VIEW IF NOT EXISTS pending_cessation AS
-        SELECT x.target,x.member,coalesce((SELECT max(attempt) FROM attempts WHERE run=x.member),0) AS attempt
+        !execute(r#"CREATE TEMP VIEW pending_cessation AS
+        SELECT x.target,x.member,coalesce((SELECT max(attempt) FROM attempts WHERE run=x.member AND sent IS NOT NULL),0) AS attempt
         FROM stop_scope x JOIN stops s ON s.run=x.member
         WHERE s.ended IS NULL"#) ||
         Storage.step(r#"SELECT EXISTS(SELECT 1 FROM attempts a LEFT JOIN effects e USING(run)
@@ -90,9 +91,9 @@ fn scoped_run(c: Control) -> i64 needs { Storage } {
         AND d.event=(?2->>'id') AND d.revision=(?2->>'revision')"#, "${c.owner}", std.json.encode(c))
 }
 
-fn read_record(sql: str, run: i64) -> Option<str> needs { Storage } {
+fn read_record(sql: str, run: i64, after: i64) -> Option<str> needs { Storage } {
     let bytes = std.bytes.Bytes.zeroed(65536)
-    let n = Storage.read(sql, run, mut bytes.slice_mut(0, 65536))
+    let n = Storage.read(sql, run, after, mut bytes.slice_mut(0, 65536))
     if n < 0 { return .None }
     let record = bytes.to_str_range(0, n.to_u64()) catch { std.Malformed { .. } => return .None }
     .Some(record)
@@ -110,13 +111,14 @@ fn status(c: Control, run: i64) -> Answer needs { Storage } {
             WHERE p.source=d.source AND p.account=d.account AND p.case_id=d.case_id
             AND p.revision<d.revision AND x.state='uncertain') THEN 'receiver'
           WHEN e.state IN ('proposed','ready','claimed') THEN 'operator' ELSE 'none' END,
-        'pending',json((SELECT json_group_array(json_object('id',p.event,'revision',p.revision,'attempt',i.attempt)
-          ORDER BY p.revision) FROM pending_cessation i JOIN deliveries p ON p.run=i.member WHERE i.target=d.run)),
+        'pending',json((SELECT json_group_array(json_object('id',event,'revision',revision,'attempt',attempt))
+          FROM (SELECT p.event,p.revision,i.attempt FROM pending_cessation i JOIN deliveries p ON p.run=i.member
+          WHERE i.target=d.run AND p.revision>?2 ORDER BY p.revision LIMIT 64))),
         'reason',s.reason,'saved',s.saved,'ended',s.ended,'proof',s.proof,
         'evidence',a.evidence,'resolved',a.resolved,'reply',a.reply)
         FROM deliveries d JOIN runs r USING(run) JOIN effects e USING(run)
         LEFT JOIN stops s USING(run) LEFT JOIN attempts a ON a.attempt=(
-          SELECT max(attempt) FROM attempts WHERE run=d.run) WHERE d.run=?1"#, run)
+          SELECT max(attempt) FROM attempts WHERE run=d.run) WHERE d.run=?1"#, run, c.after.to_i64())
     else { return c.answer("unavailable") }
     result.text = record
     result
@@ -135,7 +137,7 @@ fn current(run: str) -> i64 needs { Storage } {
 
 fn save_stop(c: Control, key: str) -> Answer needs { Storage } {
     let result = c.answer("saved")
-    let attempt = Storage.step("SELECT coalesce(max(attempt),0) FROM attempts WHERE run=?1", key, "")
+    let attempt = Storage.step("SELECT coalesce(max(attempt),0) FROM attempts WHERE run=?1 AND sent IS NOT NULL", key, "")
     if attempt < 0 { return c.answer("unavailable") }
     result.attempt = attempt.to_u64()
     let stopped = Storage.step("SELECT count(*) FROM runs WHERE run=?1 AND state='stopped'", key, "")
@@ -160,7 +162,8 @@ fn apply_control(c: Control, run: i64) -> Answer needs { Storage } {
     let failed = c.answer("unavailable")
     if c.op == "status" { return status(c, run) }
     if c.op == "stop" { return save_stop(c, key) }
-    let latest = Storage.step("SELECT coalesce(max(attempt),0) FROM attempts WHERE run=?1", key, "")
+    let latest = Storage.step(r#"SELECT coalesce(max(attempt),0) FROM attempts WHERE run=?1
+        AND (?2<>'ended' OR sent IS NOT NULL)"#, key, c.op)
     if latest < 0 { return failed }
     if c.op != "approve" && latest.to_u64() != c.attempt { return stale }
     let token = "${c.attempt}"

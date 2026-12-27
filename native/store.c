@@ -23,11 +23,12 @@ int32_t store_exclusive(void) {
     return writer >= 0 && flock(writer, LOCK_EX | LOCK_NB) == 0;
 }
 
-int32_t store_read(const char *sql, size_t len, int64_t key, unsigned char *out, size_t cap) {
+int32_t store_read(const char *sql, size_t len, int64_t key, int64_t after, unsigned char *out, size_t cap) {
     sqlite3_stmt *s = NULL;
     int n = -1;
     if (sqlite3_prepare_v2(db, sql, (int)len, &s, NULL) == SQLITE_OK && s
-        && sqlite3_bind_int64(s, 1, key) == SQLITE_OK && sqlite3_step(s) == SQLITE_ROW) {
+        && sqlite3_bind_int64(s, 1, key) == SQLITE_OK && sqlite3_bind_int64(s, 2, after) == SQLITE_OK
+        && sqlite3_step(s) == SQLITE_ROW) {
         const unsigned char *text = sqlite3_column_text(s, 0);
         int size = sqlite3_column_bytes(s, 0);
         if (text && (size_t)size <= cap) {

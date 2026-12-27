@@ -26,7 +26,9 @@ fn parse_control(line: std.bytes.Bytes) -> Option<Control> {
     let c = std.json.decode<Control>(text) catch { std.json.Bad { .. } => return .None }
     let fields = std.json.decode<std.json.Value>(text) catch { std.json.Bad { .. } => return .None }
     let max: u64 = 9223372036854775807
-    if fields.len() != 8 || c.v != 1 || c.id == 0 || c.id > max || c.revision == 0 ||
+    let paged = c.op == "status" && c.after > 0 && c.after <= c.revision
+    if (c.after > 0 && !paged) || fields.len() != (if paged { 9 } else { 8 }) ||
+        c.v != 1 || c.id == 0 || c.id > max || c.revision == 0 ||
         c.revision > max || c.attempt > max || c.owner > max { return .None }
     let valid = match c.op {
         "approve" | "send" => valid_field(c.destination) && valid_field(c.text) && (c.op == "approve") == (c.attempt == 0)
@@ -41,10 +43,29 @@ fn parse_control(line: std.bytes.Bytes) -> Option<Control> {
     .None
 }
 
-fn emit(answer: Answer) -> bool needs { std.os.Libc } {
-    let frame = "${std.json.encode(answer)}\n"
-    let n = std.os.Libc.write(1, frame) catch { std.os.Errno { .. } => return false }
-    n == frame.len().to_i64()
+fn write_frame(bytes: [u8], transport: bool) -> bool needs { std.os.Libc, std.sys.Clock } {
+    let offset: u64 = 0
+    let deadline = std.sys.Clock.now() + 1000000000
+    while offset < bytes.len() {
+        let n = std.os.Libc.write(1, bytes[offset..bytes.len()]) catch {
+            std.os.Errno { code } => {
+                if code != std.os.EAGAIN && code != std.os.EINTR { return false }
+                0
+            }
+        }
+        offset += n.to_u64()
+        if offset == bytes.len() { return true }
+        if transport || std.sys.Clock.now() >= deadline { return false }
+        let fds = std.os.poll_batch(1, std.os.POLLOUT)
+        let _ = std.os.Libc.poll(mut fds, std.ffi.CNfds.from_u64(1), 10) catch {
+            std.os.Errno { .. } => return false
+        }
+    }
+    true
+}
+
+fn emit(answer: Answer) -> bool needs { std.os.Libc, std.sys.Clock } {
+    write_frame("${std.json.encode(answer)}\n", answer.kind == "request")
 }
 
 fn transact(c: Control) -> Answer needs { Storage } {
@@ -60,7 +81,7 @@ fn transact(c: Control) -> Answer needs { Storage } {
     c.answer("unavailable")
 }
 
-fn Daemon.transport(d: Daemon, c: Control, request: Answer) -> bool needs { Storage, std.os.Libc } {
+fn Daemon.transport(d: Daemon, c: Control, request: Answer) -> bool needs { Storage, std.os.Libc, std.sys.Clock } {
     if !execute("BEGIN IMMEDIATE") { return emit(c.answer("uncertain")) }
     let run = scoped_run(c)
     let allowed = run > 0 && !d.blocked(request.case_id.to_i64(), c.revision) && current("$run") == 1 &&
@@ -104,7 +125,7 @@ fn Daemon.receive(mut d: Daemon, line: std.bytes.Bytes) -> bool needs { Storage,
     emit(result) && result.kind != "unavailable"
 }
 
-fn Fence.interrupt(f: Fence) -> bool needs { Storage, std.os.Libc } {
+fn Fence.interrupt(f: Fence) -> bool needs { Storage, std.os.Libc, std.sys.Clock } {
     let after: i64 = 0
     while true {
         let attempt = Storage.step(r#"SELECT coalesce(min(attempt),0) FROM pending_cessation
@@ -139,13 +160,13 @@ fn Daemon.flush(mut d: Daemon) -> bool needs { Storage, std.os.Libc, std.sys.Clo
 
 fn daemon(binding: str) needs { Storage, std.os.Libc, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
     defer Storage.close()
-    if Storage.exclusive() != 1 || reopen(0).state is .Unavailable || initialize_intake() != 0 {
+    if Storage.exclusive() != 1 || reopen(5000).state is .Unavailable || initialize_intake() != 0 {
         let _ = emit(Answer { kind: "unavailable" })
         return
     }
     let owner = start_owner(binding)
     let instance = Storage.step("SELECT instance FROM identity WHERE slot=1", "", "")
-    if owner <= 0 || instance <= 0 {
+    if owner <= 0 || instance <= 0 || !execute("PRAGMA busy_timeout=0") {
         let _ = emit(Answer { kind: "unavailable" })
         return
     }

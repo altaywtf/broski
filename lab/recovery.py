@@ -3,6 +3,7 @@
 import asyncio
 from contextlib import asynccontextmanager, closing
 import json
+import socket
 import sqlite3
 import sys
 from time import monotonic_ns
@@ -189,8 +190,8 @@ async def races(root, binary, db):
         corrected = await a.claim(10, 2)
         await a.call("stop", "admitted", 10, revision=2, text="withdraw")
         await a.read("saved", 10)
-        await a.read("interrupt", 4)
-        await a.read("interrupt", 10)
+        await a.call("ended", "stopped", 4, text="first claim withdrawn")
+        await a.call("ended", "stopped", 10, revision=2, text="correction withdrawn")
         await a.call("send", "stale", 10, corrected, revision=2)
         attempt = await a.claim(5)
         with db:
@@ -230,32 +231,37 @@ async def paused_transport(root, binary, db):
         finally:
             db.rollback()
         await a.read("saved", 7)
-        await a.read("interrupt", 7)
         await clean_exit(a.app)
     async with daemon(root, binary) as b:
-        await b.check(7, state="stopping", effect="cancelled", sent=None)
+        await b.check(7, state="stopping", effect="cancelled", sent=None,
+                      pending=[dict(id=7, revision=1, attempt=0)])
         await b.call("send", "stale", 7, attempt)
         await b.call("reply", "stale", 7, attempt, text="obsolete")
         await b.call("ended", "stale", 7, attempt + 1, text="wrong attempt")
         await b.check(7, ended=None, reply=None)
+        await b.call("ended", "stopped", 7, text="claim withdrawn")
+        await b.call("approve", "approved", 8)
+        await b.call("stop", "admitted", 8, text="before claim")
+        await b.read("saved", 8)
+        await b.call("ended", "stopped", 8, text="approval withdrawn")
         await clean_exit(b.app)
 
 
 async def claim_rollback(root, binary, db):
     async with daemon(root, binary) as a:
-        attempt = (await a.call("approve", "approved", 8))["attempt"]
+        attempt = (await a.call("approve", "approved", 9))["attempt"]
         db.executescript("""
             CREATE TRIGGER lose_claim BEFORE UPDATE OF state ON effects
             WHEN new.state='claimed' BEGIN SELECT RAISE(ABORT,'lost claim'); END;
         """)
-        await a.call("claim", "unavailable", 8, attempt)
+        await a.call("claim", "unavailable", 9, attempt)
         await clean_exit(a.app)
         db.execute("DROP TRIGGER lose_claim")
     if db.execute("SELECT claimed,sent FROM attempts WHERE attempt=?", (attempt,)).fetchone() != (None, None):
         raise AssertionError("claim failure consumed the approval")
     async with daemon(root, binary) as b:
-        await b.call("send", "stale", 8, attempt)
-        await b.check(8, effect="proposed")
+        await b.call("send", "stale", 9, attempt)
+        await b.check(9, effect="proposed")
         await clean_exit(b.app)
 
 
@@ -387,6 +393,81 @@ async def unsent_revisions(root, binary, db):
         await clean_exit(d.app)
 
 
+async def startup_contention(root, binary, db):
+    db.execute("BEGIN IMMEDIATE")
+    async with child(root, binary, "--daemon", "first") as app:
+        ready = asyncio.create_task(app.stdout.readline())
+        try:
+            if (await asyncio.wait([ready], timeout=0.1))[0]:
+                raise AssertionError("startup did not wait for intake")
+        finally:
+            db.rollback()
+        if json.loads(await ready)["kind"] != "ready":
+            raise AssertionError("startup failed after release")
+        await clean_exit(app)
+
+
+async def large_status(root, binary, db):
+    async with daemon(root, binary) as a:
+        attempt = await a.claim()
+        await a.call("send", "request", 1, attempt)
+        data = '"' * 1800
+        await a.call("reply", "received", 1, attempt, text=data)
+        await a.call("confirm", "confirmed", 1, attempt, text=data)
+        await a.call("stop", "admitted", text=data)
+        await a.read("saved", 1)
+        await a.read("interrupt", 1)
+        await a.call("ended", "stopped", 1, attempt, text=data)
+        await a.check(reply=data, evidence=data, reason=data, proof=data)
+        await a.check(2, state="pending")
+        await clean_exit(a.app)
+    rx, tx = socket.socketpair()
+    with rx, tx:
+        tx.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+        app = await asyncio.create_subprocess_exec(binary, "--daemon", "first", cwd=root,
+            env={"HOME": str(root)}, stdin=asyncio.subprocess.PIPE, stdout=tx)
+        tx.close()
+        reader, stream = await asyncio.open_connection(sock=rx)
+        try:
+            owner = json.loads(await reader.readline())["owner"]
+            app.stdin.write(frame(v=1, op="status", id=1, owner=owner, revision=1,
+                                  destination="", text="", attempt=0))
+            status = json.loads((json.loads(await reader.readline()))["text"])
+            if status["proof"] != data:
+                raise AssertionError("short status frame")
+            app.stdin.close()
+            if await app.wait():
+                raise AssertionError("unexpected daemon exit")
+        finally:
+            stream.close()
+            if app.returncode is None:
+                app.kill()
+                await app.wait()
+
+
+async def large_case(root, binary, db):
+    with db:
+        db.executemany("""INSERT INTO deliveries(run,source,account,event,case_id,revision,body,principal,audience,received)
+            VALUES(?1,'pipe','a',?1,3,?2,'case','owner','private',unixepoch())""",
+                       ((i + 10, i) for i in range(2, 2001)))
+        db.execute("INSERT INTO runs SELECT run,42,'pending' FROM deliveries WHERE run>10")
+        db.execute("INSERT INTO effects SELECT run,'investigate','proposed' FROM deliveries WHERE run>10")
+    async with daemon(root, binary) as a:
+        await a.call("stop", "admitted", 2010, revision=2000, text="stop all")
+        await a.read("saved", 2010)
+        revisions = []
+        while len(revisions) < 2000:
+            cursor = {"after": revisions[-1]} if revisions else {}
+            page = json.loads((await a.call("status", "status", 2010, revision=2000, **cursor))["text"])
+            if not 1 <= len(page["pending"]) <= 64:
+                raise AssertionError("unbounded or empty pending page")
+            revisions.extend(entry["revision"] for entry in page["pending"])
+        if revisions != list(range(1, 2001)):
+            raise AssertionError("missing or duplicate revisions")
+        await a.check(2, state="pending")
+        await clean_exit(a.app)
+
+
 async def scenario(binary, *checks):
     with install(binary) as (root, installed):
         async with writer(root, installed) as app:
@@ -403,6 +484,7 @@ async def run(binary):
         await scenario(binary, case_stop, busy_status)
         await scenario(binary, unsent_revisions)
         await scenario(binary, inconsistent_attempt)
+        await scenario(binary, startup_contention, large_status, large_case)
     print("PASS recovery: stop cuts, independent receipt, correction, grant revocation, transport fence")
 
 
