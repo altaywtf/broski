@@ -178,6 +178,12 @@ PID namespace and expose only loopback. Use synthetic data and the
   through `ended`. A live helper holds an exclusive lock. If restart returns
   `unavailable`, check the old process before retrying. Restart inspects
   unfinished prompts and cancels them without resubmission.
+- If the helper exits or sends malformed output after `ready`, keep the
+  original control pipe open. Read `status` and `turn` or request `stop`.
+  Wait for `saved` before treating an admitted stop as durable. While the
+  helper is absent, `think` and `nudge` return `unavailable` and `send`
+  returns `stale`. Restart in paired mode to recover. A child exit proves
+  neither remote cessation nor a receiver outcome.
 - A recovered proposal blocks approval until reconciliation. If the daemon
   never marked transport started, verify the receiver independently. Send
   `absent` with the original attempt and proof in `text`. An empty inbox or

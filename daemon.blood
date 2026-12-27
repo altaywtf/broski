@@ -4,6 +4,8 @@ struct Daemon {
     owner: u64
     controlled: bool
     paired: bool
+    helper_pid: u32 = 0
+    helper_lost: bool = false
     line: std.bytes.Bytes = std.bytes.Bytes.new()
     eof: bool = false
     retry_at: u64 = 0
@@ -104,7 +106,7 @@ fn transact(c: Control, paired: bool) -> Answer needs { Storage } {
     c.answer("unavailable")
 }
 
-fn Daemon.transport(d: Daemon, c: Control, request: Answer) -> bool needs { Storage, std.os.Libc, std.sys.Clock } {
+fn Daemon.transport(d: Daemon, c: Control, request: Answer) -> bool needs { Storage, std.os.Libc, std.sys.Clock, std.sys.Fs } {
     if !execute("BEGIN IMMEDIATE") { return emit(c.answer("uncertain")) }
     let run = scoped_run(c)
     let allowed = run > 0 && !d.blocked(request.case_id, c.revision) && current("$run") == 1 &&
@@ -114,9 +116,10 @@ fn Daemon.transport(d: Daemon, c: Control, request: Answer) -> bool needs { Stor
             AND arguments=body AND destination=audience AND attempts.action=effects.action
             AND evidence_version=revision AND revision=(?2->>'revision')"#,
             "$run", std.json.encode(c)) == 1
-    let sent = allowed && emit(request)
+    let dispatch = allowed && d.helper_available()
+    let sent = dispatch && emit(request)
     if !execute("ROLLBACK") { return false }
-    if !allowed { return emit(c.answer("uncertain")) }
+    if !dispatch { return emit(c.answer("uncertain")) }
     sent
 }
 
@@ -149,6 +152,11 @@ fn Daemon.receive(mut d: Daemon, line: std.bytes.Bytes) -> bool needs { Storage,
             let _ = d.fences.insert(c.id, Fence { stop: c, run, case_id, deadline })
             return emit(admitted)
         }
+    }
+    if (c.op == "think" || c.op == "nudge" || c.op == "send") && !d.helper_available() {
+        let run = scoped_run(c)
+        if run == 0 { return emit(c.answer("denied")) }
+        return emit(c.answer(if run > 0 && c.op == "send" { "stale" } else { "unavailable" }))
     }
     let result = transact(c, d.paired)
     if result.kind == "request" { return d.transport(c, result) }
