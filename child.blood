@@ -24,20 +24,10 @@ fn Daemon.supervise(mut d: Daemon, instance: i64) needs { Storage, std.os.Libc, 
                 d.helper_lost = status is .Some
             }
             let fenced = d.fences.len() > 0
-            if fenced && !d.helper_lost && pipe.batch.len() < 1048576 {
-                // Leave space for synchronous interrupt replies without applying other frames under a fence.
-                let _ = child.read_stdout_within(mut pipe.batch, 0) catch {
-                    std.sys.IoError { kind, .. } => {
-                        if !(kind is .TimedOut) { reason = "read"; break }
-                        0u64
-                    }
-                }
-            } else if !fenced {
-                let result = pipe.drain(mut child, d.owner)
-                if !result.is_empty() {
-                    reason = result
-                    break
-                }
+            let result = pipe.drain(mut child, d)
+            if !result.is_empty() {
+                reason = result
+                break
             }
             if !d.helper_lost && !pair_write(mut child, d.owner, fenced) {
                 reason = "write"
@@ -164,7 +154,25 @@ fn pair_close(move child: std.sys.IoChild, grace: u64) -> str needs { std.sys.Pr
     }
 }
 
-fn PairPipe.drain(mut pipe: PairPipe, mut child: std.sys.IoChild, owner: u64) -> str needs { Storage } {
+fn Daemon.accept_reply(d: Daemon, text: str) -> bool needs { Storage } {
+    if d.fences.len() > 0 {
+        let run = Storage.step(r#"SELECT coalesce(max(t.run),0) FROM pair_context t
+            WHERE (('a'||t.attempt)=(?1->>'attempt') OR (?1->>'request') IN
+              ('create'||t.attempt,'prepare'||t.attempt,'recover'||t.attempt))
+            AND NOT EXISTS(SELECT 1 FROM stops s WHERE s.run=t.run)"#, text, "")
+        if run < 0 { return false }
+        if run > 0 {
+            let number = Storage.step("SELECT abs(case_id) FROM deliveries WHERE run=?1", "$run", "")
+            let negative = Storage.step("SELECT event<0 FROM deliveries WHERE run=?1", "$run", "")
+            let revision = Storage.step("SELECT revision FROM deliveries WHERE run=?1", "$run", "")
+            if number <= 0 || negative < 0 || revision <= 0 { return false }
+            if d.blocked(if negative == 1 { -number } else { number }, revision.to_u64()) { return true }
+        }
+    }
+    pair_reply(text, d.owner)
+}
+
+fn PairPipe.drain(mut pipe: PairPipe, mut child: std.sys.IoChild, d: Daemon) -> str needs { Storage } {
     let errors = std.bytes.Bytes.new()
     let count = child.read_stderr_within(mut errors, 0) catch {
         std.sys.IoError { kind, .. } => {
@@ -194,7 +202,7 @@ fn PairPipe.drain(mut pipe: PairPipe, mut child: std.sys.IoChild, owner: u64) ->
             let begin = Storage.step("BEGIN IMMEDIATE", "", "")
             if begin == -2 { return "" }
             if begin != 0 { return "storage" }
-            if !pair_reply(text, owner) || !execute("COMMIT") {
+            if !d.accept_reply(text) || !execute("COMMIT") {
                 let _ = execute("ROLLBACK")
                 return "reply"
             }
@@ -220,7 +228,9 @@ fn pair_write(mut child: std.sys.IoChild, owner: u64, fenced: bool) -> bool need
         if changed != 0 { return changed == -2 }
     }
     let attempt = if fenced {
-        Storage.step("SELECT coalesce(min(attempt),0) FROM pair_context WHERE stage='stop'", "", "")
+        Storage.step(r#"SELECT coalesce((SELECT attempt FROM pair_context t
+            WHERE stage='stop' OR (stage='status' AND EXISTS(SELECT 1 FROM stops s WHERE s.run=t.run))
+            ORDER BY stage='stop' DESC,attempt LIMIT 1),0)"#, "", "")
     } else {
         Storage.step(r#"SELECT coalesce((SELECT attempt FROM pair_context
             WHERE stage IN ('create','prepare','recover','dispatch','reserve','steer','stop','reconcile','status')

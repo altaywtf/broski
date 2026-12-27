@@ -11,6 +11,7 @@ struct Daemon {
     retry_at: u64 = 0
     refreshes: RefreshCursor = RefreshCursor {}
     fences: std.VecDeque<Fence> = std.VecDeque.new()
+    interrupts: std.VecDeque<Fence> = std.VecDeque.new()
 }
 
 struct Fence {
@@ -145,7 +146,7 @@ fn Daemon.receive(mut d: Daemon, line: std.bytes.Bytes) -> bool needs { Storage,
         if d.blocked(case_id, c.revision) { return emit(c.answer("stopping")) }
         if d.paired && c.op == "send" { return emit(c.answer("busy")) }
         if c.op == "stop" {
-            if d.fences.len() >= 256 { return emit(c.answer("busy")) }
+            if d.fences.len() + d.interrupts.len() >= 256 { return emit(c.answer("busy")) }
             let admitted = c.answer("admitted")
             let deadline = std.sys.Clock.now() + 5000000000
             d.fences.push_back(Fence { stop: c, run, case_id, deadline })
@@ -184,22 +185,24 @@ fn Fence.interrupt(mut f: Fence) -> bool needs { Storage, std.os.Libc, std.sys.C
 }
 
 fn Daemon.flush(mut d: Daemon) -> bool needs { Storage, std.os.Libc, std.sys.Clock } {
-    let .Some(fence) = d.fences.pop_front() else { return true }
-    if fence.after == 0 {
+    if d.fences.pop_front() is .Some(fence) {
         let saved = transact(fence.stop, d.paired)
         if saved.kind == "busy" {
-            if std.sys.Clock.now() < fence.deadline {
-                d.fences.push_front(move fence)
-                return true
+            if std.sys.Clock.now() >= fence.deadline {
+                let _ = emit(fence.stop.answer("unavailable"))
+                return false
             }
-            let _ = emit(fence.stop.answer("unavailable"))
-            return false
+            d.fences.push_front(move fence)
+        } else {
+            if !emit(saved) { return false }
+            if saved.kind == "saved" { d.interrupts.push_back(move fence) }
+            else if saved.kind != "stopped" { return false }
         }
-        if !emit(saved) { return false }
-        if saved.kind != "saved" { return saved.kind == "stopped" }
     }
-    if !fence.interrupt() { return false }
-    if fence.after > 0 { d.fences.push_back(move fence) }
+    if d.interrupts.pop_front() is .Some(cursor) {
+        if !cursor.interrupt() { return false }
+        if cursor.after > 0 { d.interrupts.push_back(move cursor) }
+    }
     true
 }
 
@@ -232,8 +235,8 @@ fn daemon(binding: str, mode: str) needs { Storage, std.os.Libc, std.sys.Stdio, 
 }
 
 fn Daemon.tick(mut d: Daemon) -> bool needs { Storage, std.os.Libc, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sim.ClockCtrl } fails { std.sys.IoError } {
-    if !d.flush() || (d.eof && d.fences.len() == 0) { return false }
-    let waiting = d.fences.len() > 0 || std.sys.Clock.now() < d.retry_at
+    if !d.flush() || (d.eof && d.fences.len() == 0 && d.interrupts.len() == 0) { return false }
+    let waiting = d.fences.len() > 0 || d.interrupts.len() > 0 || std.sys.Clock.now() < d.retry_at
     let due = if d.controlled || waiting { 0 } else { d.due(d.seconds()) }
     let refresh = if d.controlled || waiting { 0 } else { d.refreshes.select(d.seconds()) }
     if due < 0 || refresh == -1 || refresh == -2 {

@@ -954,8 +954,11 @@ def stop_priority(root, db, fault):
         deliver(app, 1, "stall")
         deliver(app, 2, "finish")
         deliver(app, 3, "record")
+        if not fault:
+            deliver(app, 4, "concurrent")
+            initial.append(4)
         for event in initial + list(arrivals):
-            if event != 1:
+            if event not in (1, 4):
                 deliver(app, event, "finish")
     with daemon(root, db, fault) as d:
         a = d.think(1, "stall")
@@ -963,6 +966,11 @@ def stop_priority(root, db, fault):
         d.wait(1, a, "running")
         b = d.claim(2, "finish")
         if not fault:
+            Provider.concurrent.clear()
+            Provider.answer.clear()
+            late = d.think(4, "concurrent")
+            assert Provider.concurrent.wait(5)
+            session = d.wait(4, late, "running")["session"]
             c = d.think(3, "record")
             d.wait(3, c, "proposed")
             assert Provider.received.wait(5)
@@ -1000,6 +1008,14 @@ def stop_priority(root, db, fault):
                 if event == 1:
                     record("backlog A admission", start)
             d.call("nudge", "stopping", 1, a, "late")
+            if not fault:
+                Provider.answer.set()
+                deadline = monotonic() + 3
+                with closing(sqlite3.connect(f"file:{root}/state/turns.db?mode=ro", uri=True)) as sdk:
+                    while not sdk.execute("SELECT 1 FROM turns WHERE session=? AND answer='done'", (session,)).fetchone():
+                        assert monotonic() < deadline
+                        select.select([], [], [], 0.01)
+                d.call("turn", "stopping", 4, late)
             d.check(2, effect="claimed")
             assert not db.execute("SELECT 1 FROM stops").fetchone()
             assert not Provider.disconnected.is_set()
@@ -1017,7 +1033,7 @@ def stop_priority(root, db, fault):
             if len(refill) < 16:
                 continue
             stage, interrupted = db.execute("SELECT stage,interrupted FROM turns WHERE attempt=?", (a,)).fetchone()
-            if fault == "lost" and observed or fault == "missing" and interrupted:
+            if (fault == "lost" and observed) or (fault == "missing" and interrupted):
                 break
             if not fault and observed and stage == "idle" and interrupted:
                 record("backlog A verified idle", start)
@@ -1038,6 +1054,7 @@ def stop_priority(root, db, fault):
         assert 1 in saved and saved == (initial + refill)[:len(saved)], saved
         assert db.execute("SELECT stage,session FROM turns WHERE attempt=?", (b,)).fetchone() == ("create", None)
         if not fault:
+            assert db.execute("SELECT answer FROM turns WHERE attempt=?", (late,)).fetchone() == (None,)
             during("send", "busy", 3, c, "record")
         during("stop", "admitted", 2, text="cancel queued work")
         during("send", "stopping", 2, b, "finish")
@@ -1047,6 +1064,9 @@ def stop_priority(root, db, fault):
         d.wait(2, b, "abandoned", session=None, prompt=None)
         d.check(1, state="stopping", ended=None, proof=None)
         d.check(2, state="stopping", sent=None)
+        if not fault:
+            d.wait(4, late, "idle", answer=None)
+            assert db.execute("SELECT answer FROM turns WHERE attempt=?", (late,)).fetchone() == (None,)
         assert not (root / "sink").exists() and Provider.requests == traffic
         if fault == "lost":
             d.wait(1, a, "stop_sent", interrupted=None, answer=None)
