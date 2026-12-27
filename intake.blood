@@ -1,0 +1,99 @@
+namespace broski
+
+@derive(std.Json)
+struct Delivery {
+    source: str
+    account: str
+    id: u64
+    case_id: u64
+    expected: u64
+    deadline: u64
+    text: str
+}
+
+@derive(std.Json)
+struct Receipt {
+    kind: str
+    id: u64 = 0
+    revision: u64 = 0
+}
+
+fn execute(sql: str) -> bool needs { Storage } {
+    Storage.step(sql, "", "") == 0
+}
+
+fn initialize_intake() -> bool needs { Storage } {
+    if !execute("BEGIN IMMEDIATE") { return false }
+    if execute(r#"CREATE TABLE IF NOT EXISTS grants(
+        binding TEXT PRIMARY KEY, source TEXT NOT NULL, account TEXT NOT NULL,
+        principal TEXT NOT NULL, audience TEXT NOT NULL, enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
+        UNIQUE(source,account)) STRICT"#) &&
+        execute(r#"CREATE TABLE IF NOT EXISTS deliveries(
+        run INTEGER PRIMARY KEY, source TEXT NOT NULL, account TEXT NOT NULL, event INTEGER NOT NULL,
+        case_id INTEGER NOT NULL, revision INTEGER NOT NULL, body TEXT NOT NULL,
+        principal TEXT NOT NULL, audience TEXT NOT NULL, received INTEGER NOT NULL,
+        UNIQUE(source,account,event), UNIQUE(source,account,case_id,revision)) STRICT"#) &&
+        execute("CREATE INDEX IF NOT EXISTS account_history ON deliveries(source,account,run)") &&
+        execute(r#"CREATE TABLE IF NOT EXISTS runs(
+        run INTEGER PRIMARY KEY REFERENCES deliveries, due INTEGER NOT NULL, state TEXT NOT NULL) STRICT"#) &&
+        execute(r#"CREATE TABLE IF NOT EXISTS effects(
+        run INTEGER PRIMARY KEY REFERENCES runs, action TEXT NOT NULL, state TEXT NOT NULL) STRICT"#) &&
+        execute("COMMIT") { return true }
+    let _ = execute("ROLLBACK")
+    false
+}
+
+fn valid_field(value: str) -> bool {
+    !value.is_empty() && std.bytes.find_byte(value, 0, value.len(), 0) == value.len()
+}
+
+fn intake(binding: str, text: str) -> Receipt needs { Storage } {
+    let invalid = Receipt { kind: "invalid" }
+    let event = std.json.decode<Delivery>(text) catch { std.json.Bad { .. } => return invalid }
+    let fields = std.json.decode<std.json.Value>(text) catch { std.json.Bad { .. } => return invalid }
+    if fields.len() != 7 { return invalid }
+    let max: u64 = 9223372036854775807
+    if !valid_field(event.source) || !valid_field(event.account) || !valid_field(event.text) ||
+        event.id == 0 || event.id > max || event.case_id == 0 || event.case_id > max ||
+        event.expected >= max || event.deadline == 0 || event.deadline > max { return invalid }
+    let id = event.id
+    let unavailable = Receipt { kind: "unavailable", id }
+    let data = std.json.encode(event)
+    let begin = Storage.step("BEGIN IMMEDIATE", "", "")
+    if begin == -2 { return Receipt { kind: "busy", id } }
+    if begin != 0 { return unavailable }
+    let result = record(binding, data, event)
+    if result.kind == "queued" && execute("COMMIT") { return result }
+    if !execute("ROLLBACK") || result.kind == "queued" { return unavailable }
+    result
+}
+
+fn record(binding: str, data: str, event: Delivery) -> Receipt needs { Storage } {
+    let id = event.id
+    let unavailable = Receipt { kind: "unavailable", id }
+    let allowed = Storage.step(r#"SELECT count(*) FROM grants g WHERE binding=?1 AND enabled=1
+        AND source=(?2->>'source') AND account=(?2->>'account') AND principal<>'' AND audience<>''
+        AND coalesce((SELECT d.principal=g.principal AND d.audience=g.audience FROM deliveries d
+                      WHERE d.source=g.source AND d.account=g.account ORDER BY run LIMIT 1),1)"#, binding, data)
+    if allowed < 0 { return unavailable }
+    if allowed != 1 { return Receipt { kind: "denied", id } }
+    let seen = Storage.step(r#"SELECT coalesce(max(d.revision),0) FROM deliveries d
+        JOIN grants g USING(source,account) WHERE g.binding=?1 AND d.event=(?2->>'id')"#, binding, data)
+    if seen < 0 { return unavailable }
+    if seen > 0 { return Receipt { kind: "duplicate", id, revision: seen.to_u64() } }
+    let current = Storage.step(r#"SELECT coalesce(max(d.revision),0) FROM deliveries d
+        JOIN grants g USING(source,account) WHERE g.binding=?1 AND d.case_id=(?2->>'case_id')"#, binding, data)
+    if current < 0 { return unavailable }
+    if current.to_u64() != event.expected { return Receipt { kind: "stale", id } }
+    let revision = event.expected + 1
+    let run = Storage.step(r#"INSERT INTO deliveries(source,account,event,case_id,revision,body,principal,audience,received)
+        SELECT source,account,?2->>'id',?2->>'case_id',(?2->>'expected')+1,?2->>'text',principal,audience,unixepoch()
+        FROM grants WHERE binding=?1 RETURNING run"#, binding, data)
+    if run <= 0 { return unavailable }
+    let key = "$run"
+    if Storage.step("INSERT INTO runs VALUES(?1,?2->>'deadline','pending') RETURNING run", key, data) != run ||
+        Storage.step("INSERT INTO effects VALUES(?1,'investigate','proposed') RETURNING run", key, "") != run {
+        return unavailable
+    }
+    Receipt { kind: "queued", id, revision }
+}

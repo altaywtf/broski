@@ -13,6 +13,29 @@ typedef struct {
 
 static sqlite3 *db;
 
+int64_t store_step(const char *sql, size_t len, const char *binding, size_t n,
+                   const char *payload, size_t bytes) {
+    sqlite3_stmt *s = NULL;
+    int64_t result = -1;
+    int prepared = sqlite3_prepare_v2(db, sql, (int)len, &s, NULL);
+    if (prepared == SQLITE_BUSY) return -2;
+    if (prepared == SQLITE_OK && s) {
+        int count = sqlite3_bind_parameter_count(s);
+        if ((!count || sqlite3_bind_text64(s, 1, binding, n, SQLITE_STATIC, SQLITE_UTF8) == SQLITE_OK)
+            && (count < 2 || sqlite3_bind_text64(s, 2, payload, bytes, SQLITE_STATIC, SQLITE_UTF8) == SQLITE_OK)) {
+            int rc = sqlite3_step(s);
+            if (rc == SQLITE_DONE && !sqlite3_column_count(s)) result = 0;
+            if (rc == SQLITE_ROW && sqlite3_column_type(s, 0) == SQLITE_INTEGER) {
+                result = sqlite3_column_int64(s, 0);
+                if (sqlite3_step(s) != SQLITE_DONE) result = -1;
+            }
+        }
+    }
+    int rc = sqlite3_finalize(s);
+    if (rc == SQLITE_BUSY) return -2;
+    return rc == SQLITE_OK ? result : -1;
+}
+
 static int exec(const char *sql) {
     return sqlite3_exec(db, sql, NULL, NULL, NULL) == SQLITE_OK;
 }
@@ -37,7 +60,7 @@ static int finish(int ok) {
     return 0;
 }
 
-int32_t lab_open(Snapshot *out, unsigned char *body, size_t cap) {
+int32_t lab_open(Snapshot *out, unsigned char *body, size_t cap, int32_t busy_ms) {
     const char *path = "broski.db";
     struct stat info;
     int create = lstat(path, &info) != 0;
@@ -47,6 +70,7 @@ int32_t lab_open(Snapshot *out, unsigned char *body, size_t cap) {
     if (create) flags |= SQLITE_OPEN_CREATE;
     if (sqlite3_libversion_number() != 3055000 || sqlite3_threadsafe() != 1
         || sqlite3_open_v2(path, &db, flags, NULL) != SQLITE_OK
+        || (busy_ms && sqlite3_busy_timeout(db, busy_ms) != SQLITE_OK)
         || !check("PRAGMA journal_mode=WAL", "wal")
         || !exec("PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;")
         || !check("PRAGMA synchronous", "2") || !check("PRAGMA foreign_keys", "1")

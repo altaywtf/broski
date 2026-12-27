@@ -37,10 +37,49 @@ isolated processes, SQLite recovery, work counts and receipt replay.
 - `mise run integrated` exercises [crash cuts and revocation](lab/integrated.md).
   The installed executable uses stdio and its own `broski.db`. Python
   supplies synthetic input and recording workers. Bun runs Tear separately.
+- `mise run coordination` checks [multi-case intake](lab/coordination.py),
+  including concurrent redelivery, a failed commit and a lost acknowledgment.
+
+## Accept synthetic events
+
+Start `broski --intake BINDING` in a private instance directory. The trusted
+launcher selects the binding and connects one source to the private stdin
+pipe. Possession of the pipe authenticates that source. Keep the launcher,
+arguments and database under operator control. A binding name is public.
+Never share the pipe between accounts or expose it as a network endpoint.
+
+The first launch creates an empty `grants` table. The [offline fixture](lab/coordination.py)
+provisions a synthetic source, account, principal and audience. Use a new
+binding for each identity. Disable a grant with `enabled=0`. The first
+accepted event pins the principal and audience for that source and account.
+Changing either blocks further intake, including receipt lookup. The no-argument lab
+protocol is separate and cannot submit intake events.
+
+Send one JSON object per line. All seven fields are required. `deadline`
+is an absolute Unix time in seconds. Start a case with `expected` set to
+zero. Use the returned revision for the next change to that case.
+
+```json
+{"source":"pipe","account":"a","id":90,"case_id":1,"expected":0,"deadline":1900000000,"text":"check rain"}
+```
+
+`queued` means the receipt, revision, pending run, deadline and proposed
+investigation committed together. Nothing dispatches in this mode.
+SQLite serializes writers. If the write lock stays busy for 500 ms before
+the transaction starts, `busy` means you can retry on the same pipe.
+After `unavailable` or a missing reply, restart and resend the same event.
+`duplicate` returns its original revision. IDs are unique per source and
+account and may arrive out of order. `stale` means the case has a different
+revision. A rejected event creates no work.
 
 ## Replay a receipt
 
 Run `mise run replay` to exercise the packaged binary with [Tear](https://github.com/anomalyco/tear).
+The intake model reopens the writer between deliveries and changes grant
+availability. Its negative control deletes the proposed effect. Keep the
+`intake:` prefix when replaying that model.
+
+The original lab model uses the no-argument protocol.
 Each trial uses one synthetic message and a fresh working directory.
 Use a separate directory per instance. Message IDs must increase from
 1 through 2⁶³−1. Intake commits the latest receipt and work together.

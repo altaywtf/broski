@@ -17,6 +17,10 @@ run = "python3 lab/run.py"
 description = "Check native SQLite recovery and stalled workers"
 run = "python3 lab/integrated.py"
 
+[tasks.coordination]
+description = "Exercise durable multi-case intake and commit failures"
+run = "python3 lab/coordination.py"
+
 [tasks.replay-setup]
 dir = "lab/replay"
 run = "bun install --frozen-lockfile --ignore-scripts"
@@ -42,6 +46,7 @@ blood lint
 blood test
 mise run lab
 mise run integrated
+mise run coordination
 python3 lab/bench/run.py --verify
 mise run replay
 bun run --cwd lab/replay check
