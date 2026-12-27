@@ -293,7 +293,10 @@ def lost_replies(root):
         drop_reply(pipe)
     with sqlite3.connect(root / "state/turns.db") as db:
         stored, = db.execute("SELECT prompt FROM turns WHERE session=?", [a["session"]]).fetchone()
+        # Reopen the original journal schema with a prepared turn still pending.
+        db.execute("ALTER TABLE turns DROP COLUMN answer")
     with helper(root) as pipe:
+        assert pipe.ask(dict(a, prompt=stored), "status", "status")["phase"] == "prepared"
         a["prompt"] = pipe.ask(a, "prepare", "prepared")["prompt"]
         assert a["prompt"] == stored
         pipe.ask(a, "dispatch", "accepted", text="finish")

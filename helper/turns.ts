@@ -50,6 +50,9 @@ export function openJournal(path: string, directory: string) {
       ) STRICT;
       UPDATE turns SET phase='unknown' WHERE phase IN ('running','stopping');
     `)
+    if (!db.query("SELECT 1 FROM pragma_table_info('turns') WHERE name='answer'").get()) {
+      db.exec("ALTER TABLE turns ADD COLUMN answer TEXT")
+    }
     return { db, directory, live: new Map<string, Running>() }
   }), journal => Effect.sync(() => journal.db.close()))
 }
@@ -180,7 +183,7 @@ export function control(host: OpenCode.Interface, journal: Journal, frame: Contr
       `).get(frame.case, session)
       return send(frame, {
         event: "status", phase: turn.phase, call: turn.call, receipt: turn.receipt, pending: active?.pending.size ?? 0,
-        ...(turn.phase === "completed" && !superseded ? { text: turn.answer } : {}),
+        ...(turn.phase === "completed" && turn.answer !== null && !superseded ? { text: turn.answer } : {}),
       })
     }
     if (frame.op === "reconcile") {
