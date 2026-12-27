@@ -138,8 +138,11 @@ function submit(
     journal.db.run("UPDATE turns SET phase='completed',answer=?,answered_input=? WHERE session=?", [text, input.id, sessionID])
     active.transport.abort()
     journal.live.delete(sessionID)
-    if (input.id === frame.prompt) send(frame, { event: "answer", text })
-    else send(frame, { event: "answer", text, input: input.id })
+    if (input.id === frame.prompt) {
+      send(frame, { event: "answer", text })
+    } else {
+      send(frame, { event: "answer", text, input: input.id })
+    }
   })
 }
 
