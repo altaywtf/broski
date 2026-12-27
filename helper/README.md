@@ -9,16 +9,18 @@ bun run build
 python3 controls.py
 sudo unshare -mn python3 -u test.py
 sudo unshare -mn python3 -u turn_test.py
+sudo unshare -mn python3 -u provider_test.py
 sudo unshare -mn python3 -u test.py markers
 sudo unshare -mn python3 -u turn_test.py missing
+sudo unshare -mn python3 -u provider_test.py drift
+sudo unshare -mn python3 -u provider_test.py misroute
 ```
 
 Only `broski-helper` goes in the installation. The test copies it and its system
 libraries into a fresh root, mounts procfs and runs as an unprivileged user.
 Startup includes creating or reopening a session. The memory sample sums RSS
 across the process tree until the first reply, so shared pages can count twice.
-Never install the fault builds in `controls/`. They enable project discovery
-or omit interruption. Run them only in the disposable test root.
+Never install the fault builds in `controls/`. Run them only in the disposable test root.
 
 ## Daemon contract
 
@@ -47,10 +49,22 @@ idempotent. Neither operation dispatches a prompt or grants authority.
 
 ## Synthetic turns
 
-Add `--synthetic` only in the isolated lab. The fixture listens on
-`127.0.0.1:18473` in a namespace with only loopback. It serves the model and
-controls admission of steering inputs. Use synthetic text only. The default
-mode accepts only `create` and `resume`.
+Add `--synthetic` only in a Linux network namespace with only loopback.
+Use synthetic text only. Default mode accepts local `create` and `resume`
+without provider or model fields.
+
+The daemon must supply `"provider":"synthetic","model":"fixture"` or another
+allowed pair on **every** synthetic frame. `synthetic` serves `fixture` and
+`mini` on `127.0.0.1:18473`. `alternate` serves `fixture` on `127.0.0.1:18474`.
+Both serve admission and inference. Set `autoTitle: true` on `create` to
+exercise SDK title generation under the same selection.
+
+Missing or changed selections return `rejected`. Keep the same pair across
+restarts. For older unpinned turns use `synthetic/fixture` only for `status`,
+`stop` and `reconcile`. Create a new session for a different selection.
+An `unknown` event can carry `reason: "quota"` (HTTP 429) or `"unavailable"`
+(other unsuccessful HTTP responses). A failed title request leaves the main
+answer intact. The helper never selects a fallback.
 
 1. Create a session for one case attempt. Send `prepare` with its binding and
    `session`. Save the returned `prompt` in daemon state before `dispatch`.
@@ -91,7 +105,7 @@ device and inode. Unidentified directories stay untouched.
 - Recheck [prompt admission and inbox cancellation](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/core/src/session/session.ts)
   and [interrupt behavior](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/core/src/session/execution.ts).
   The helper uses `experimental.session.wait` alongside `sessions.active`
-  and `sessions.inbox.list`. Run both control builds on each SDK change.
+  and `sessions.inbox.list`. Run all control builds on each SDK change.
 - [Server options](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/server/src/options.ts)
   expose project and Claude discovery switches. The
   [core discovery code](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/core/src/config/discovery.ts)

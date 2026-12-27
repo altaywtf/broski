@@ -138,15 +138,16 @@ class Pipe:
         return self.read(event, self.send(binding, op, **fields))
 
     def prepare(self, name):
-        binding = dict(v=1, instance="i", case=name, revision=1, attempt="t", audience="a", evidence=1)
+        binding = dict(v=1, instance="i", case=name, revision=1, attempt="t", audience="a", evidence=1,
+                       provider="synthetic", model="fixture")
         binding["session"] = self.ask(binding, "create", None)["session"]
         binding["prompt"] = self.ask(binding, "prepare", "prepared")["prompt"]
         return binding
 
 
 @contextmanager
-def helper(root):
-    with launch(root, synthetic=True) as child:
+def helper(root, synthetic=True):
+    with launch(root, synthetic=synthetic) as child:
         try:
             pipe = Pipe(child)
             yield pipe
@@ -336,7 +337,8 @@ def drop_reply(pipe):
 
 
 def lost_replies(root):
-    a = dict(v=1, instance="i", case="drop", attempt="one", revision=1, evidence=1, audience="a")
+    a = dict(v=1, instance="i", case="drop", attempt="one", revision=1, evidence=1, audience="a",
+             provider="synthetic", model="fixture")
     before = len(Provider.requests)
     with helper(root) as pipe:
         a["session"] = pipe.ask(a, "create", None)["session"]
@@ -356,7 +358,8 @@ def lost_replies(root):
         status = pipe.ask(a, "status", "status")
         assert status["phase"] == "completed" and status["text"] == "done"
         pipe.ask(a, "dispatch", "rejected", text="finish")
-        newer = dict(v=1, instance="i", case="drop", attempt="two", revision=2, evidence=2, audience="a")
+        newer = dict(v=1, instance="i", case="drop", attempt="two", revision=2, evidence=2, audience="a",
+                     provider="synthetic", model="fixture")
         newer["session"] = pipe.ask(newer, "create", None)["session"]
         pipe.ask(newer, "prepare", "prepared")
         assert "text" not in pipe.ask(a, "status", "status")
@@ -397,7 +400,8 @@ def recovery(root):
         pipe.ask(binding, "stop", "stopping")
         pipe.read("interrupt")
         pipe.read("idle")
-        retry = dict(v=1, instance="i", case="D", revision=2, attempt="next", audience="a", evidence=2)
+        retry = dict(v=1, instance="i", case="D", revision=2, attempt="next", audience="a", evidence=2,
+                     provider="synthetic", model="fixture")
         retry["session"] = pipe.ask(retry, "create", None)["session"]
         pipe.ask(retry, "prepare", "rejected")
         complete(pipe, "E")

@@ -32,3 +32,16 @@ build("markers", "host.ts", [
 build("missing", "turns.ts", [
     ("host.sessions.interrupt({ sessionID, resume: false })", "Effect.succeed({ interrupted: false })"),
 ])
+build("drift", "host.ts", [
+    ("const selected = current(journal, session)", '''if (kind === "primary") {
+          init = { ...init, body: JSON.stringify({ model: "mini" }) }
+        }
+        const selected = current(journal, session)'''),
+])
+build("misroute", "host.ts", [
+    ('const response = await fetch(url,', '''if (kind === "title") {
+          url = "http://127.0.0.1:18474/v1/chat/completions"
+          headers.set("authorization", "Bearer fixture-alternate")
+        }
+        const response = await fetch(url,'''),
+])

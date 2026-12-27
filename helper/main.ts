@@ -11,6 +11,10 @@ function start() {
   const synthetic = process.argv.length === 5 && process.argv[4] === "--synthetic"
   if ((!synthetic && process.argv.length !== 4) || !/^[A-Za-z0-9_-]{1,64}$/.test(instance)) throw Error()
   if (process.platform !== "linux" || lstatSync("/etc/opencode", { throwIfNoEntry: false })) throw Error()
+  if (synthetic) {
+    const interfaces = readFileSync("/proc/net/dev", "utf8").trimEnd().split("\n").slice(2)
+    if (interfaces.length !== 1 || !interfaces[0].trimStart().startsWith("lo:")) throw Error()
+  }
   if (![0, 1].every(fd => /^pipe:\[\d+\]$/.test(readlinkSync(`/proc/self/fd/${fd}`)))) throw Error()
   const owner = process.getuid?.()
   const privatePath = (path: string, directory: boolean) => {

@@ -180,8 +180,12 @@ def exercise(root):
     reject(root, encode(create), state="/other")
     reject(root, encode(dict(resume, instance="x")), instance="x")
     for patch in [dict(v=2), dict(op="prompt"), dict(config={}), dict(revision=0),
-                  dict(session=session), dict(provider="fallback")]:
+                  dict(session=session)]:
         reject(root, encode(dict(create, **patch)))
+    with launch(root) as child:
+        out, err = child.communicate(encode(dict(create, provider="fallback")), timeout=15)
+        assert not err and child.returncode == 0
+        assert json.loads(out) == dict(v=1, request="r", event="rejected")
     raw = encode(create)
     for bad in [raw[:-1], raw[:-1] + b"\r\n", b"\xff\n", b" " * 4096 + raw, b"{\n" + raw]:
         reject(root, bad)

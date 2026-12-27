@@ -3,20 +3,24 @@ import { Database } from "bun:sqlite"
 import { Deferred, Effect, Schema } from "effect"
 import { writeSync } from "node:fs"
 import type { Frame } from "./host"
-import { model } from "./synthetic"
+import { matches, pin, select } from "./synthetic"
 
 type Control = Exclude<Frame, { op: "create" | "resume" }>
 type Dispatch = Extract<Control, { op: "dispatch" | "steer" }>
 const phase = Schema.Literals(["prepared", "running", "stopping", "idle", "completed", "unknown"])
 const row = Schema.Struct({
   session: Schema.String, binding: Schema.String, prompt: Schema.String, phase,
+  pin: Schema.NullOr(Schema.String),
   call: Schema.NullOr(Schema.String), receipt: Schema.NullOr(Schema.String), answer: Schema.NullOr(Schema.String),
 })
 const decode = Schema.decodeUnknownSync(row)
 type Running = {
   frame: Dispatch
   pending: Set<Deferred.Deferred<void>>
+  transport: AbortController
+  titleSent?: boolean
   failed: boolean
+  failure?: "quota" | "unavailable"
 }
 type Journal = {
   db: Database
@@ -28,6 +32,7 @@ export function send(frame: Frame, data: object) {
   const base = "prompt" in frame ? {
     instance: frame.instance, case: frame.case, attempt: frame.attempt, revision: frame.revision,
     audience: frame.audience, evidence: frame.evidence, session: frame.session, prompt: frame.prompt,
+    provider: frame.provider, model: frame.model,
   } : {}
   const bytes = Buffer.from(JSON.stringify({ v: 1, request: frame.request, ...base, ...data }) + "\n")
   if (bytes.length > 4096 || writeSync(1, bytes) !== bytes.length) throw Error()
@@ -41,7 +46,7 @@ export function openJournal(path: string, directory: string) {
       CREATE TABLE IF NOT EXISTS turns(
         session TEXT PRIMARY KEY, binding TEXT UNIQUE NOT NULL, prompt TEXT UNIQUE NOT NULL,
         case_id TEXT NOT NULL, revision INTEGER NOT NULL, attempt TEXT NOT NULL,
-        phase TEXT NOT NULL, call TEXT, receipt TEXT, answer TEXT, UNIQUE(case_id,revision,attempt)
+        phase TEXT NOT NULL, call TEXT, receipt TEXT, answer TEXT, pin TEXT, UNIQUE(case_id,revision,attempt)
       ) STRICT;
       CREATE UNIQUE INDEX IF NOT EXISTS active_case ON turns(case_id)
         WHERE phase NOT IN ('idle','completed') OR (call IS NOT NULL AND receipt IS NULL);
@@ -53,6 +58,9 @@ export function openJournal(path: string, directory: string) {
     if (!db.query("SELECT 1 FROM pragma_table_info('turns') WHERE name='answer'").get()) {
       db.exec("ALTER TABLE turns ADD COLUMN answer TEXT")
     }
+    if (!db.query("SELECT 1 FROM pragma_table_info('turns') WHERE name='pin'").get()) {
+      db.exec("ALTER TABLE turns ADD COLUMN pin TEXT")
+    }
     return { db, directory, live: new Map<string, Running>() }
   }), journal => Effect.sync(() => journal.db.close()))
 }
@@ -62,8 +70,11 @@ function read(db: Database, session: string) {
   return record ? decode(record) : undefined
 }
 
-export function running(journal: Journal, session: string) {
-  return journal.live.has(session) && read(journal.db, session)?.phase === "running"
+export function current(journal: Journal, session: string) {
+  const active = journal.live.get(session)
+  const turn = read(journal.db, session)
+  if (!active || active.failure || turn?.phase !== "running" || turn.pin !== pin(active.frame)) return
+  return select(active.frame)
 }
 
 function transition(db: Database, session: string, next: typeof phase.Type) {
@@ -73,7 +84,7 @@ function transition(db: Database, session: string, next: typeof phase.Type) {
 export function propose(journal: Journal, session: string, call: string) {
   return Effect.sync(() => {
     const active = journal.live.get(session)
-    if (!active || !/^[A-Za-z0-9_-]{1,128}$/.test(call)) throw Error()
+    if (!active || !current(journal, session) || !/^[A-Za-z0-9_-]{1,128}$/.test(call)) throw Error()
     const changed = journal.db.run(
       "UPDATE turns SET call=? WHERE session=? AND phase='running' AND call IS NULL", [call, session],
     )
@@ -97,7 +108,7 @@ function submit(
         metadata: { steering },
       })
       if (entry.id !== id) throw Error()
-      if (!steering && running(journal, sessionID)) {
+      if (!steering && current(journal, sessionID)) {
         yield* host.sessions.inbox.update({ sessionID, inboxID: id, delivery: "steer" })
       }
     }).pipe(
@@ -113,12 +124,13 @@ function submit(
     const messages = yield* host.message.list({ sessionID, limit: 8 })
     const inbox = yield* host.sessions.inbox.list({ sessionID })
     const last = messages.data.find(message => message.type === "assistant")
-    const current = read(journal.db, sessionID)
-    if (current?.phase !== "running") return
-    if (!last || last.finish !== "stop" || active.pending.size || current.call || inbox.length) throw Error()
+    const turn = read(journal.db, sessionID)
+    if (turn?.phase !== "running") return
+    if (!last || last.finish !== "stop" || active.pending.size || turn.call || inbox.length || active.failure) throw Error()
     const text = last.content.map(part => part.type === "text" ? part.text : "").join("")
     if (!text || Buffer.byteLength(JSON.stringify(text)) > 2048) throw Error()
     journal.db.run("UPDATE turns SET phase='completed',answer=? WHERE session=?", [text, sessionID])
+    active.transport.abort()
     journal.live.delete(sessionID)
     send(frame, { event: "answer", text })
   })
@@ -164,20 +176,23 @@ export function control(host: OpenCode.Interface, journal: Journal, frame: Contr
     if (!session) return reject()
     if (frame.op === "prepare") {
       const existing = read(db, session)
-      if (existing?.phase === "prepared" && existing.binding === binding) {
+      if (existing?.phase === "prepared" && existing.binding === binding && existing.pin === pin(frame)) {
         return send(frame, { event: "prepared", session, prompt: existing.prompt })
       }
       const prompt = SessionMessage.ID.create()
       const result = db.run(`
-        INSERT OR IGNORE INTO turns(session,binding,prompt,case_id,revision,attempt,phase)
-        SELECT ?,?,?,?,?,?,'prepared'
+        INSERT OR IGNORE INTO turns(session,binding,prompt,case_id,revision,attempt,pin,phase)
+        SELECT ?,?,?,?,?,?,?,'prepared'
         WHERE NOT EXISTS(SELECT 1 FROM turns WHERE case_id=? AND revision>?)
-      `, [session, binding, prompt, frame.case, frame.revision, frame.attempt, frame.case, frame.revision])
+      `, [session, binding, prompt, frame.case, frame.revision, frame.attempt, pin(frame), frame.case, frame.revision])
       if (!result.changes) return reject()
       return send(frame, { event: "prepared", session, prompt })
     }
     const turn = read(db, session)
     if (!turn || turn.binding !== binding || turn.prompt !== frame.prompt) return reject()
+    const recovery = turn.pin === null && pin(frame) === "synthetic/fixture" &&
+      (frame.op === "status" || frame.op === "stop" || frame.op === "reconcile")
+    if (!recovery && turn.pin !== pin(frame)) return reject()
     const active = live.get(session)
     if (!active) {
       const stored = yield* host.sessions.get({ sessionID: Session.ID.make(session) }).pipe(
@@ -185,7 +200,8 @@ export function control(host: OpenCode.Interface, journal: Journal, frame: Contr
       )
       if (!stored || stored.location.directory !== journal.directory ||
           stored.metadata?.binding !== binding || stored.metadata.synthetic !== true ||
-          stored.parentID || stored.model?.id !== model.id || stored.model.providerID !== model.providerID) return reject()
+          stored.parentID || !matches(stored.model, frame) ||
+          stored.metadata.pin !== (recovery ? undefined : pin(frame))) return reject()
     }
     if (frame.op === "status") {
       const superseded = db.query(`
@@ -204,11 +220,13 @@ export function control(host: OpenCode.Interface, journal: Journal, frame: Contr
     const unknown = () => Effect.sync(() => {
       if (read(db, session)?.phase !== (frame.op === "stop" ? "stopping" : "running")) return
       transition(db, session, "unknown")
-      send(frame, { event: "unknown" })
+      live.get(session)?.transport.abort()
+      send(frame, { event: "unknown", reason: live.get(session)?.failure })
     })
     if (frame.op === "stop") {
       if (!["prepared", "running", "unknown"].includes(turn.phase)) return reject()
       transition(db, session, "stopping")
+      active?.transport.abort()
       if (active) active.failed = false
       send(frame, { event: "stopping" })
       yield* stop(host, journal, frame, active).pipe(Effect.catchCause(unknown), Effect.forkScoped)
@@ -223,7 +241,7 @@ export function control(host: OpenCode.Interface, journal: Journal, frame: Contr
     })
     if (frame.op === "dispatch") {
       if (turn.phase !== "prepared") return reject()
-      const running: Running = { frame, pending: new Set(), failed: false }
+      const running: Running = { frame, pending: new Set(), failed: false, transport: new AbortController() }
       live.set(session, running)
       transition(db, session, "running")
       return yield* start(frame, running)
