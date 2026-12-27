@@ -15,12 +15,12 @@ TEAR = HERE / "node_modules/.bin/tear"
 WORKER = HERE.parent / "worker.py"
 
 
-def trial(binary, token="", *, drop=False):
+def trial(binary, token="", *, drop=False, model="receipt"):
     args = ["--replay", token, "--twice"] if token else [
         "--seed", "1", "--runs", "1" if drop else "20"
     ]
     result = subprocess.run(
-        ["bun", TEAR, "test", "receipt.tear.ts", "--json",
+        ["bun", TEAR, "test", f"{model}.tear.ts", "--json",
          "--plant-bug" if drop else "--fixed", *args],
         cwd=HERE, env={
             "PATH": os.environ["PATH"], "BROSKI": str(binary),
@@ -39,11 +39,12 @@ def trial(binary, token="", *, drop=False):
     if failure:
         print(failure["kind"].get("message", failure["kind"]), flush=True)
         witness = token or failure["replayToken"]
-        print(f"mise run replay {'drop:' if drop else ''}{witness}", flush=True)
+        prefix = "" if model == "receipt" else f"{model}:"
+        print(f"mise run replay {prefix}{'drop:' if drop else ''}{witness}", flush=True)
     elif result.returncode:
-        sys.exit(f"Receipt coverage failed: {report.get('coverage')}")
+        sys.exit(f"{model} coverage failed: {report.get('coverage')}")
     else:
-        print(f"PASS receipt: {report['totalSteps']} steps", flush=True)
+        print(f"PASS {model}: {report['totalSteps']} steps", flush=True)
     return failure
 
 
@@ -97,12 +98,21 @@ def run(binary, token=""):
         raise RuntimeError("Python interpreter unavailable for lab/worker.py")
     subprocess.run(["blood", "build", "-o", binary], cwd=HERE.parents[1], check=True)
     if token:
+        model = "intake" if token.startswith("intake:") else "receipt"
+        token = token.removeprefix("intake:")
         raw = token.removeprefix("drop:")
         if not raw.startswith("tpbt1_"):
             raise ValueError("expected a Tear model token")
-        return int(bool(trial(binary, raw, drop=raw != token)))
-    if trial(binary):
+        return int(bool(trial(binary, raw, drop=raw != token, model=model)))
+    if trial(binary) or trial(binary, model="intake"):
         return 1
+    fault = trial(binary, model="intake", drop=True)
+    if not fault or fault["kind"].get("name") != "committed-effects":
+        sys.exit("Negative control missed a lost proposed effect")
+    witness = fault["replayToken"]
+    repeat = trial(binary, witness, model="intake", drop=True)
+    if not repeat or repeat["kind"] != fault["kind"] or trial(binary, witness, model="intake"):
+        sys.exit("Lost effect did not reproduce exclusively under fault injection")
     storage_errors(binary)
     failure = trial(binary, drop=True)
     if not lost(failure):

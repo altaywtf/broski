@@ -2,9 +2,9 @@ Package {
     name: "broski"
     version: "0.0.0"
     entry: "broski.main"
-    caps: [.Stdio, .Db]
+    caps: [.Stdio, .Db, .Env]
     ffi: Ffi {
-        symbols: ["lab_open", "lab_save", "lab_find", "lab_close"]
+        symbols: ["lab_open", "lab_save", "lab_find", "lab_close", "store_step"]
         common: Link {
             c_sources: ["native/store.c"]
             lib_dirs: ["native/sqlite"]
