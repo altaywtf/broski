@@ -22,7 +22,7 @@ from time import monotonic, monotonic_ns
 
 HELPER = Path(__file__).resolve().parents[2] / "helper"
 sys.path.insert(0, str(HELPER))
-from test import encode, enter, install, tree
+from test import encode, enter, install
 from turn_test import Provider
 
 BIG = 2**53 + 1
@@ -37,11 +37,64 @@ def child_cpu():
     return usage.ru_utime + usage.ru_stime
 
 
-def sample(pid, done):
+def residents():
+    rss = {}
+    for path in Path("/proc").glob("[0-9]*/statm"):
+        pid = int(path.parent.name)
+        if pid == 1:
+            continue
+        try:
+            rss[pid] = int(path.read_text().split()[1]) * os.sysconf("SC_PAGE_SIZE")
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+    return rss
+
+
+def sample(done):
     global peak
     while not done.is_set():
-        peak = max(peak, tree(pid))
+        peak = max(peak, sum(residents().values()))
         done.wait(0.01)
+
+
+@contextmanager
+def measure():
+    global cpu
+    start = child_cpu()
+    done = threading.Event()
+    monitor = threading.Thread(target=sample, args=(done,))
+    monitor.start()
+    try:
+        yield
+        assert not residents(), "unreaped namespace processes"
+    finally:
+        done.set()
+        monitor.join()
+        cpu += child_cpu() - start
+
+
+@contextmanager
+def recording(root):
+    global receiver
+    with subprocess.Popen([sys.executable, "-I", Path(__file__).parents[1].resolve() / "receiver.py", "--ledger"],
+                          cwd=root, env={}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0) as receiver:
+        try:
+            yield
+        finally:
+            receiver.stdin.close()
+            assert receiver.wait(5) == 0
+
+
+def evidence(frame, kind):
+    receiver.stdin.write(encode(frame))
+    proof = read(receiver, kind)
+    assert proof["identity"] == [frame[k] for k in ("instance", "owner", "attempt", "id", "revision")]
+    return proof["proof"]
+
+
+def seal(client, event, attempt):
+    return evidence(dict(kind="seal", instance=client.instance, owner=client.owner,
+                         attempt=attempt, id=event, revision=1), "absent")
 
 
 def record(name, start):
@@ -56,6 +109,8 @@ def read(app, kind, timeout=8):
     if not raw:
         raise AssertionError((kind, app.poll(), app.stderr.read(512)))
     reply = json.loads(raw)
+    if reply["kind"] == "request":
+        evidence(reply, "recorded")
     assert reply["kind"] == kind, (kind, reply)
     return reply
 
@@ -74,31 +129,25 @@ def exchange(app, frame, kind):
 
 @contextmanager
 def process(root, mode, binding):
-    global cpu
-    start = child_cpu()
     with open(root / "fixture", "wb") as fixture, subprocess.Popen(
         ["/broski", mode, binding], cwd=root, preexec_fn=enter, env={"FIXTURE": "parent-only"},
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         bufsize=0, pass_fds=(fixture.fileno(),),
     ) as app:
-        done = threading.Event()
-        monitor = threading.Thread(target=sample, args=(app.pid, done))
-        if mode == "--pair":
-            monitor.start()
         try:
             yield app
             if app.poll() is None:
                 app.stdin.close()
                 assert app.wait(6) == 0, app.stderr.read(512)
-            assert not app.stdout.read() and not app.stderr.read()
+            extra = app.stdout.readlines()
+            for line in extra:
+                if json.loads(line)["kind"] == "request":
+                    evidence(json.loads(line), "recorded")
+            assert not extra and not app.stderr.read()
         finally:
             if app.poll() is None:
                 app.kill()
                 app.wait(4)
-            if mode == "--pair":
-                done.set()
-                monitor.join()
-                cpu += child_cpu() - start
 
 
 @contextmanager
@@ -117,17 +166,25 @@ def installation(binary):
         os.chown(root / "ambient", 65534, 65534)
         subprocess.run(["mount", "-t", "proc", "proc", root / "proc"], check=True)
         try:
-            with process(root, "--intake", "first") as app:
-                deliver(app, 1, "finish", kind="denied")
-            with closing(sqlite3.connect(root / "ambient/broski.db", isolation_level=None)) as db:
-                for name, account in [("first", "a"), ("second", "b")]:
-                    db.execute("INSERT INTO grants VALUES(?,'pipe',?,'owner','private',1)", (name, account))
-                for path in (root / "ambient").glob("broski.db-*"):
-                    os.chown(path, 65534, 65534)
-                yield root, db
-                assert not list((root / "tmp").glob("marker-*"))
+            with measure(), recording(root):
+                with database(root) as db:
+                    yield root, db
+            assert not list((root / "tmp").glob("marker-*"))
         finally:
             subprocess.run(["umount", root / "proc"], check=True)
+
+
+@contextmanager
+def database(root):
+    with process(root, "--intake", "first") as app:
+        deliver(app, 1, "finish", kind="denied")
+        assert residents().get(app.pid, 0) > 0
+    with closing(sqlite3.connect(root / "ambient/broski.db", isolation_level=None)) as db:
+        for name, account in [("first", "a"), ("second", "b")]:
+            db.execute("INSERT INTO grants VALUES(?,'pipe',?,'owner','private',1)", (name, account))
+        for path in (root / "ambient").glob("broski.db-*"):
+            os.chown(path, 65534, 65534)
+        yield db
 
 
 def deliver(app, event, text, case=None, expected=0, account="a", kind="queued"):
@@ -275,6 +332,8 @@ def check_obsolete(db, attempt):
 
 def lost_interrupt(root, db):
     reset()
+    Provider.submitting.clear()
+    Provider.admit.clear()
     start = len(Provider.requests)
     with process(root, "--intake", "first") as app:
         deliver(app, 4, "stall")
@@ -283,18 +342,26 @@ def lost_interrupt(root, db):
         assert Provider.stalled.wait(8)
         d.wait(4, a, "running")
         d.call("nudge", "queued", 4, a, "retained")
-        d.wait(4, a, "running")
+        assert Provider.submitting.wait(5)
+        steering, session = db.execute("SELECT input,session FROM turns WHERE attempt=?", (a,)).fetchone()
+        assert steering
         d.stop(4)
         assert Provider.disconnected.wait(4)
         d.check(4, state="stopping", ended=None)
         d.wait(4, a, "stop_sent", interrupted=None, answer=None)
+        Provider.admit.set()
+        deadline = monotonic() + 5
+        with closing(sqlite3.connect(f"file:{root}/state/sessions.db?mode=ro", uri=True)) as sdk:
+            while not sdk.execute("SELECT 1 FROM session_inbox WHERE session_id=? AND id=?", (session, steering)).fetchone():
+                assert monotonic() < deadline
+                select.select([], [], [], 0.01)
         d.crash()
     with daemon(root, db) as restarted:
         assert restarted.owner != d.owner and restarted.instance == d.instance
         restarted.call("reply", "stale", 4, a, "obsolete", owner=d.owner)
         restarted.call("reply", "stale", 4, a, "obsolete")
         row = restarted.wait(4, a, "idle", answer=None)
-        assert row["cancelled"]
+        assert row["cancelled"] == steering
         restarted.check(4, state="stopping", proof=None, reply=None)
         restarted.call("ended", "stopped", 4, text="provider socket closed")
     assert Provider.requests[start:] == ["stall"]
@@ -317,10 +384,6 @@ def effect(root, db):
         request = d.call("send", "request", 5, a, "record")
         assert request == dict(v=1, kind="request", id=5, case_id=5, attempt=a, owner=d.owner,
                                instance=d.instance, text="record", destination="private", revision=1)
-        with (root / "sink").open("ab") as sink:
-            sink.write(encode(request))
-            sink.flush()
-            os.fsync(sink.fileno())
         d.crash()
         Provider.release.set()
     with daemon(root, db, binding="second") as other:
@@ -336,7 +399,7 @@ def effect(root, db):
         restarted.call("approve", "stale", 5, text="record")
         restarted.wait(6, restarted.think(6, "finish"), "answered", answer="done")
         assert [json.loads(line) for line in (root / "sink").read_bytes().splitlines()] == [request]
-        receipt = f"sink-{d.instance}-{d.owner}-{a}"
+        receipt = evidence(dict(request, kind="inspect"), "recorded")
         restarted.wait(5, a, "idle")
         restarted.call("absent", "stale", 5, a, "no receipt")
         restarted.call("confirm", "confirmed", 5, a, receipt)
@@ -365,7 +428,7 @@ def superseded_proposal(root, db):
         Provider.release.set()
         d.check(30, state="stopping", effect="cancelled", sent=None)
         assert (root / "sink").read_bytes() == before
-        d.call("absent", "absent", 30, a, f"fenced-before-send-{d.owner}-{a}")
+        d.call("absent", "absent", 30, a, seal(d, 30, a))
         d.wait(30, a, "reconciled")
     print("correction after tool proposal blocked exact approved transport; receiver unchanged")
 
@@ -391,7 +454,7 @@ def undelivered(root, db):
         # The only transport path commits sent before writing the receiver pipe.
         assert db.execute("SELECT owner,sent FROM attempts WHERE attempt=?", (a,)).fetchone() == (d.owner, None)
         assert (root / "sink").read_bytes() == before
-        proof = f"never-dispatched-{d.instance}-{d.owner}-{a}"
+        proof = seal(d, 7, a)
         fresh.call("absent", "absent", 7, a, proof)
         fresh.wait(7, a, "reconciled", evidence=proof, next="none")
         fresh.call("absent", "stale", 7, a, proof)
@@ -415,13 +478,19 @@ def lost_answer(root, db):
                 assert monotonic() < deadline
                 select.select([], [], [], 0.01)
         d.crash()
+    with process(root, "--intake", "second") as app:
+        deliver(app, 34, "finish", account="b")
+    with daemon(root, db, binding="second") as other:
+        assert not other.call("turn", "stale", 34, a)["text"]
+        other.wait(34, other.think(34, "finish"), "answered", answer="done")
+        assert db.execute("SELECT stage,answer FROM turns WHERE attempt=?", (a,)).fetchone() == ("running", None)
     with daemon(root, db) as fresh:
         fresh.wait(34, a, "answered", answer="done")
         with process(root, "--intake", "first") as app:
             deliver(app, 35, "finish", 34, 1)
         fresh.wait(34, a, "answered", answer=None)
-    assert Provider.requests[before:] == ["finish"]
-    print("lost answer recovered via status without replay; correction hid it")
+    assert Provider.requests[before:] == ["finish", "finish"]
+    print("B restarted first with no access to A; A recovered its answer without replay; correction hid it")
 
 
 def stop_timeout(root, db):
@@ -494,6 +563,9 @@ def orphan(root, db):
             assert (state / "active-home").read_text() == marker and home.stat().st_ino == original
             assert journal == {p: p.read_bytes() for p in state.glob("turns.db*")}
             assert not Provider.disconnected.is_set()
+            rss = residents()
+            assert d.pid in rss and rss[d.pid] > 0 and receiver.pid in rss and 1 not in rss
+            assert sum(rss.values()) > sum(size for pid, size in rss.items() if pid != d.pid)
             assert db.execute("SELECT idle FROM turns WHERE attempt=?", (a,)).fetchone() == (None,)
         finally:
             os.kill(d.pid, signal.SIGKILL)
@@ -504,6 +576,46 @@ def orphan(root, db):
         assert not home.exists()
         fresh.check(9, ended=None, proof=None)
     print("orphan: replacement denied while live; home and journal intact; recovered after verified exit")
+
+
+def locked_shutdown(root, db):
+    with daemon(root, db, "split") as d:
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            d.app.stdin.close()
+            deadline = monotonic() + 5
+            while Path(f"/proc/{d.pid}").exists():
+                assert monotonic() < deadline
+                select.select([], [], [], 0.01)
+            assert d.app.poll() is None
+            assert db.execute("SELECT ended,outcome,reason FROM children WHERE owner=?", (d.owner,)).fetchone() == (None, None, None)
+        finally:
+            db.rollback()
+        assert d.app.wait(5) == 0
+    ended, outcome, reason = db.execute("SELECT ended,outcome,reason FROM children WHERE owner=?", (d.owner,)).fetchone()
+    assert ended and (outcome, reason) == ("exit:0", "control")
+    print("split ownership frame accepted; exit persisted atomically after writer contention")
+
+
+def backlog(root, db):
+    with process(root, "--intake", "first") as app:
+        for event in range(40, 73):
+            deliver(app, event, "record")
+        deliver(app, 73, "finish")
+    with daemon(root, db) as d:
+        for event in range(40, 73):
+            reset()
+            a = d.think(event, "record")
+            d.wait(event, a, "proposed")
+            assert Provider.received.wait(5)
+            d.stop(event)
+            d.wait(event, a, "idle", next="receiver")
+            Provider.release.set()
+    with daemon(root, db) as fresh:
+        assert db.execute("""SELECT count(*) FROM turns WHERE stage='idle' AND call IS NOT NULL
+            AND reconciled IS NULL""").fetchone()[0] == 33
+        fresh.wait(73, fresh.think(73, "finish"), "answered", answer="done")
+    print("33 idle proposals still awaiting receiver evidence did not consume active admission slots")
 
 
 def controls(root, db):
@@ -598,6 +710,8 @@ def revoked(root, db):
         assert not d.call("status", "denied", 21)["text"]
         assert Provider.disconnected.wait(4)
         Provider.release.set()
+    with process(root, "--intake", "first") as app:
+        deliver(app, 22, "finish", kind="denied")
     with daemon(root, db, binding="second") as other:
         other.wait(20, other.think(20, "finish"), "answered", answer="done")
         other.call("status", "denied", 21)
@@ -631,6 +745,8 @@ def main(binary):
                 controls(root, db)
                 revoked(root, db)
             with installation(binary) as (root, db):
+                locked_shutdown(root, db)
+                backlog(root, db)
                 backpressure(root, db)
             assert not Provider.errors, Provider.errors
         except BaseException:
@@ -640,8 +756,8 @@ def main(binary):
             Provider.admit.set()
             Provider.release.set()
             server.shutdown()
-            print("Linux: sampled process tree peak MiB", round(peak / 2**20, 2),
-                  "pair windows CPU seconds including concurrent intake", round(cpu, 3))
+            print("Linux namespace excluding PID 1 (daemon, helpers including orphans, intake, receiver):",
+                  "sampled peak RSS MiB", round(peak / 2**20, 2), "CPU seconds", round(cpu, 3))
             print({k: counts[k] for k in ("requests", "replies", "timeouts", "errors")})
             for name, data in samples.items():
                 print(name, "n", len(data), "p95/max ms", round(sorted(data)[(95*len(data)-1)//100], 3),

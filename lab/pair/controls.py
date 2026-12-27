@@ -3,6 +3,14 @@
 import runpy
 
 build = runpy.run_path("controls.py")["build"]
+build("split", "main.ts", [
+    ('''if (state.supervised) writeSync(1, '{"v":1,"event":"owned"}\\n')''',
+     '''if (state.supervised) {
+      writeSync(1, '{"v":1,')
+      await Bun.sleep(50)
+      writeSync(1, '"event":"owned"}\\n')
+    }'''),
+])
 build("answered", "turns.ts", [
     ('send(frame, { event: "answer", text })', 'return'),
 ])

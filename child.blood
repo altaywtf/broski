@@ -31,15 +31,34 @@ fn Daemon.supervise(mut d: Daemon, instance: i64) needs { Storage, std.os.Libc, 
     } else {
         let _ = emit(Answer { kind: "unavailable" })
     }
-    pair_close(move child, d.owner, reason)
+    let outcome = pair_close(move child)
+    let exit = std.json.encode(ChildExit { reason, outcome })
+    if Storage.step("PRAGMA busy_timeout=3000", "", "") != 3000 ||
+        Storage.step(r#"UPDATE children SET reason=?2->>'reason',outcome=?2->>'outcome',
+            ended=CASE WHEN (?2->>'outcome')<>'unknown' THEN unixepoch() END
+            WHERE owner=?1 RETURNING 1"#, "${d.owner}", exit) != 1 {
+        let _ = emit(Answer { kind: "unavailable" })
+    }
 }
 
-fn pair_owned(mut child: std.sys.IoChild) -> bool {
+@derive(std.Json)
+struct ChildExit {
+    reason: str
+    outcome: str
+}
+
+fn pair_owned(mut child: std.sys.IoChild) -> bool needs { std.sys.Clock } {
     let bytes = std.bytes.Bytes.new()
-    let n = child.read_stdout_within(mut bytes, 5000000000) catch { std.sys.IoError { .. } => return false }
-    if n > 64 { return false }
+    let deadline = std.sys.Clock.now() + 5000000000
+    let expected = "{\"v\":1,\"event\":\"owned\"}\n"
+    while bytes.len() < expected.len() {
+        let now = std.sys.Clock.now()
+        if now >= deadline { return false }
+        let n = child.read_stdout_within(mut bytes, deadline - now) catch { std.sys.IoError { .. } => return false }
+        if n == 0 || bytes.len() > expected.len() { return false }
+    }
     let reply = bytes.to_str() catch { std.Malformed { .. } => return false }
-    reply == "{\"v\":1,\"event\":\"owned\"}\n"
+    reply == expected
 }
 
 struct PairPipe {
@@ -71,7 +90,7 @@ fn pair_spawn(instance: i64) -> std.sys.IoChild needs { std.sys.Fs, std.os.Libc,
     std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
 }
 
-fn pair_close(move child: std.sys.IoChild, owner: u64, reason: str) needs { Storage, std.sys.Process, std.sys.Clock } {
+fn pair_close(move child: std.sys.IoChild) -> str needs { std.sys.Process, std.sys.Clock } {
     child.close_stdin()
     let deadline = std.sys.Clock.now() + 2000000000
     let scratch = std.bytes.Bytes.new()
@@ -86,19 +105,16 @@ fn pair_close(move child: std.sys.IoChild, owner: u64, reason: str) needs { Stor
         std.sys.Process.kill(child.pid().to_u64(), 9) catch {
             std.os.Errno { .. } => {
                 child.abort()
-                let _ = Storage.step("UPDATE children SET reason=?2,outcome='unknown' WHERE owner=?1", "$owner", reason)
-                return
+                return "unknown"
             }
         }
     }
     let status = child.close_exit() catch { std.sys.IoError { .. } => std.sys.Exit.Unknown }
-    let outcome = match status {
+    match status {
         .Code { code } => "exit:$code"
         .Signal { number } => "signal:$number"
         .Unknown => "unknown"
     }
-    let _ = Storage.step("UPDATE children SET reason=?2 WHERE owner=?1", "$owner", reason)
-    let _ = Storage.step("UPDATE children SET ended=unixepoch(),outcome=?2 WHERE owner=?1", "$owner", outcome)
 }
 
 fn PairPipe.drain(mut pipe: PairPipe, mut child: std.sys.IoChild, owner: u64) -> str needs { Storage } {
@@ -148,14 +164,15 @@ fn PairPipe.drain(mut pipe: PairPipe, mut child: std.sys.IoChild, owner: u64) ->
 
 fn pair_write(mut child: std.sys.IoChild, owner: u64) -> bool needs { Storage } {
     let revoked = Storage.step(r#"SELECT EXISTS(SELECT 1 FROM owners WHERE owner=?1 AND active=0)
-        AND EXISTS(SELECT 1 FROM turns WHERE stage IN ('running','dispatch_sent','reserve_sent','steer_sent','proposed'))"#, "$owner", "")
+        AND EXISTS(SELECT 1 FROM pair_context WHERE stage IN ('running','dispatch_sent','reserve_sent','steer_sent','proposed'))"#, "$owner", "")
     if revoked < 0 { return false }
     if revoked == 1 {
         let changed = Storage.step(r#"UPDATE turns SET stage='stop',updated=unixepoch()
-            WHERE stage IN ('running','dispatch_sent','reserve_sent','steer_sent','proposed')"#, "", "")
+            WHERE attempt IN (SELECT attempt FROM pair_context
+                WHERE stage IN ('running','dispatch_sent','reserve_sent','steer_sent','proposed'))"#, "", "")
         if changed != 0 { return changed == -2 }
     }
-    let attempt = Storage.step(r#"SELECT coalesce((SELECT attempt FROM turns
+    let attempt = Storage.step(r#"SELECT coalesce((SELECT attempt FROM pair_context
         WHERE stage IN ('create','prepare','recover','dispatch','reserve','steer','stop','reconcile','status')
         ORDER BY stage='stop' DESC,attempt LIMIT 1),0)"#, "", "")
     if attempt <= 0 { return attempt == 0 }
