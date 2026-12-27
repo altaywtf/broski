@@ -2,9 +2,20 @@
 bun = "1.5.0"
 "github:anomalyco/blood" = "0.0.25"
 
+[tasks.setup]
+description = "Build pinned SQLite and install the replay tools once per checkout"
+run = """
+python3 -I lab/setup_sqlite.py
+mise run replay-setup
+"""
+
 [tasks.lab]
 description = "Build and exercise two isolated copies of Broski"
 run = "python3 lab/run.py"
+
+[tasks.integrated]
+description = "Check native SQLite recovery and stalled workers"
+run = "python3 lab/integrated.py"
 
 [tasks.replay-setup]
 dir = "lab/replay"
@@ -30,6 +41,7 @@ blood check
 blood lint
 blood test
 mise run lab
+mise run integrated
 python3 lab/bench/run.py --verify
 mise run replay
 bun run --cwd lab/replay check

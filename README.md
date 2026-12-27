@@ -6,54 +6,55 @@ The assistant is not ready for personal data or live accounts.
 
 ## Run the lab
 
-Use macOS or Linux with [mise](https://mise.jdx.dev/), Python 3.11+ and Clang.
-Review `mise.toml` before trusting the checkout. Initial tool installation requires
-network access. The lab runs offline after setup.
+Use macOS or Linux with [mise](https://mise.jdx.dev/), Clang, `ar` and
+Python 3.11+ with SQLite 3.37+. Review `mise.toml` before trusting it.
+Run this once per checkout with network access:
 
 ```sh
 mise trust
 mise install
-mise run replay-setup
-mise run lab
+mise run setup
 ```
 
-The driver installs the native binary in temporary directories. Two instances
-receive the same request ID on separate pipes. One worker answers while the
-other waits. The driver kills the waiting worker, reports the disconnect and
-submits a late answer. The process must reject it and still answer status.
+[Setup](lab/setup_sqlite.py) checks the SQLite 3.55.0 archive against its
+published SHA3-256 and builds a static library with FTS5 and mutexes.
+It also installs the locked replay tools. Repeat setup after changing
+the compiler, SQLite pin or replay lockfile.
 
-The driver supplies chat input and routes requests to recording workers.
-It also checks malformed and oversized input.
+Run `mise run verify` offline. It checks the Blood package, lint, unit tests,
+isolated processes, SQLite recovery, work counts and receipt replay.
+
+- `mise run lab` installs two copies in temporary directories. One worker
+  answers while the other stalls. The driver checks disconnect, verified
+  termination, late answers, malformed input and the frame limit.
+- `mise run integrated` exercises [crash cuts and revocation](lab/integrated.md).
+  The installed executable uses stdio and its own `broski.db`. Python
+  supplies synthetic input and recording workers. Bun runs Tear separately.
 
 ## Replay a receipt
 
 Run `mise run replay` to exercise the packaged binary with [Tear](https://github.com/anomalyco/tear).
 Each trial uses one synthetic message and a fresh working directory.
-The binary needs stdio and filesystem access. Use a separate directory per
-instance: it replaces `receipt` there with the latest accepted ID before
-emitting `request`. IDs must increase. Repeating the latest ID returns
-`duplicate`, even after restart. A restart abandons pending work. A late
-completion returns `stale`. This lab checks process crashes only. It does
-not recover unfinished work or simulate power loss. A crash between saving
-the ID and emitting `request` can leave the worker with no call. Retrying
-that ID still returns `duplicate`.
+Use a separate directory per instance. Message IDs must increase from
+1 through 2⁶³−1. Intake commits the latest receipt and work together.
+Repeating that ID returns `duplicate`, even after restart. Unsent work
+reopens as `pending` and can resume with `wake`. An uncertain send reopens
+as `hold` and blocks dispatch. Late completions return `stale`. The lab
+checks process termination with OS caches intact. Power loss is untested.
 
 If the receipt is invalid or a write fails, status reports `unavailable`.
 The process refuses requests until you repair the fixture and restart it.
 
 Tear reorders delivery, worker completion and `SIGKILL` followed by restart.
 It checks the client responses, the worker's recorded requests and the ID
-reported by the reopened process. The negative control deletes the receipt
-after the kill. CI requires Tear to shrink the failure to delivery and restart,
+reported by the reopened process. The negative control deletes the SQLite
+receipt row after the kill and checks that the work row survives. CI
+requires Tear to shrink the failure to delivery and restart,
 reproduce it twice and pass the same sequence with the receipt intact.
 
 Use `mise run replay TOKEN` with the token printed for a failure.
-Keep the `drop:` prefix to repeat the deletion. Remove it to test the intact file.
+Keep the `drop:` prefix to repeat the deletion. Remove it to test the intact database.
 Exit codes: `0` passed, `1` failed, `2` unavailable (including invalid tokens).
-Run `mise run replay-setup` again when the Bun lockfile changes.
-
-Run `mise run verify` to check the package, lint, run unit tests and exercise
-the installed binary.
 
 ## Benchmark the installed binary
 

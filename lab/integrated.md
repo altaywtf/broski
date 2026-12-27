@@ -7,8 +7,7 @@ From the repository root:
 ```sh
 mise trust
 mise install
-python3 -I lab/setup_sqlite.py
-mise run replay-setup
+mise run setup
 ```
 
 [Setup](setup_sqlite.py) verifies the SHA3-256 of the
@@ -16,12 +15,8 @@ mise run replay-setup
 before extraction. It builds a static library with FTS5 and serialized
 mutexes. Repeat setup on each host or after changing compilers.
 
-Run offline:
-
-```sh
-mise run verify
-mise exec -- python3 lab/integrated.py
-```
+Run `mise run integrated` offline for these scenarios alone.
+`mise run verify` runs them alongside the work counts and Tear replay.
 
 The [driver](integrated.py) copies the executable into an empty directory.
 The application gets only `HOME` and pipes. Python runs the fixtures and
