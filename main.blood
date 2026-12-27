@@ -79,8 +79,14 @@ fn Session.receive(mut s: Session, input: Input) -> Output {
             if s.state is .Waiting { .. } { s.state = .Hold }
             Output { kind: "revoked", id }
         }
-        "stop" => {
+        "stop" | "disconnected" | "killed" => {
             if id != s.last_id || s.state is .Idle { return Output { kind: "stale", id } }
+            if s.state is .Pending {
+                if input.kind != "stop" { return Output { kind: "stale", id } }
+            } else if input.kind != "killed" {
+                s.state = .Hold
+                return Output { kind: "hold", id }
+            }
             s.state = .Idle
             Output { kind: "stopped", id }
         }
@@ -103,14 +109,11 @@ fn Session.receive(mut s: Session, input: Input) -> Output {
             s.state = .Waiting { id }
             Output { kind: "request", id, text: input.text.clone() }
         }
-        "completed" | "disconnected" => {
+        "completed" => {
             if s.state is .Waiting { id: active } {
                 if id == active {
                     s.state = .Idle
-                    if input.kind == "completed" {
-                        return Output { kind: "reply", id, text: input.text.clone() }
-                    }
-                    return Output { kind: "interrupted", id }
+                    return Output { kind: "reply", id, text: input.text.clone() }
                 }
             }
             Output { kind: "stale", id }
@@ -143,6 +146,7 @@ fn reopen() -> Session needs { Storage } {
 
 fn Session.apply(mut s: Session, input: Input) -> Output needs { Storage } {
     let id = input.id
+    if id > 9223372036854775807 { return Output { kind: "invalid", id } }
     if input.kind == "find" && !(s.state is .Unavailable) {
         if s.revoked { return Output { kind: "denied", id } }
         if input.text.is_empty() || std.bytes.find_byte(input.text, 0, input.text.len(), 0) != input.text.len() {
@@ -212,7 +216,10 @@ fn run() needs { std.sys.Stdio, Storage } fails { std.sys.IoError } {
 test "a disconnected attempt cannot reply to the next message" {
     let session = Session {}
     assert session.receive(Input { kind: "message", id: 1, text: "one" }).kind == "request"
-    assert session.receive(Input { kind: "disconnected", id: 1 }).kind == "interrupted"
+    assert session.receive(Input { kind: "disconnected", id: 1 }).kind == "hold"
+    assert session.receive(Input { kind: "stop", id: 1 }).kind == "hold"
+    assert session.receive(Input { kind: "message", id: 2, text: "two" }).kind == "busy"
+    assert session.receive(Input { kind: "killed", id: 1 }).kind == "stopped"
     assert session.receive(Input { kind: "message", id: 1, text: "one" }).kind == "duplicate"
     assert session.receive(Input { kind: "message", id: 2, text: "two" }).kind == "request"
     assert session.receive(Input { kind: "completed", id: 1, text: "late" }).kind == "stale"

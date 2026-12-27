@@ -1,6 +1,6 @@
 """Run the receipt model and require a reproducible lost-receipt witness."""
 
-from contextlib import closing
+from contextlib import ExitStack, closing
 import json
 import os
 from pathlib import Path
@@ -61,7 +61,7 @@ def storage_errors(binary):
             receipt = Path(tmp) / "broski.db"
             if fault == "read":
                 receipt.write_text("bad")
-            with closing(sqlite3.connect(receipt)) as db, subprocess.Popen(
+            with ExitStack() as stack, subprocess.Popen(
                 [binary], cwd=tmp, env={"HOME": tmp},
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             ) as app:
@@ -73,6 +73,7 @@ def storage_errors(binary):
                             sys.exit("Timeout waiting for initial status")
                         if json.loads(app.stdout.readline()) != {"kind": "status", "id": 2, "text": "idle"}:
                             sys.exit("Expected idle before receipt write")
+                        db = stack.enter_context(closing(sqlite3.connect(receipt)))
                         db.execute("BEGIN IMMEDIATE")
                     output, _ = app.communicate(message + status, timeout=5)
                     if app.returncode or list(map(json.loads, output.splitlines())) != [

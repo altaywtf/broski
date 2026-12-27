@@ -1,6 +1,9 @@
+#define _POSIX_C_SOURCE 200809L
 #include "sqlite/sqlite3.h"
+#include <errno.h>
 #include <stdint.h>
 #include <string.h>
+#include <sys/stat.h>
 
 typedef struct {
     uint64_t id;
@@ -35,8 +38,15 @@ static int finish(int ok) {
 }
 
 int32_t lab_open(Snapshot *out, unsigned char *body, size_t cap) {
+    const char *path = "broski.db";
+    struct stat info;
+    int create = lstat(path, &info) != 0;
+    if (create && errno != ENOENT) return -1;
+    if (!create && (!S_ISREG(info.st_mode) || info.st_size == 0)) return -1;
+    int flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOFOLLOW;
+    if (create) flags |= SQLITE_OPEN_CREATE;
     if (sqlite3_libversion_number() != 3055000 || sqlite3_threadsafe() != 1
-        || sqlite3_open("broski.db", &db) != SQLITE_OK
+        || sqlite3_open_v2(path, &db, flags, NULL) != SQLITE_OK
         || !check("PRAGMA journal_mode=WAL", "wal")
         || !exec("PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;")
         || !check("PRAGMA synchronous", "2") || !check("PRAGMA foreign_keys", "1")
@@ -45,7 +55,7 @@ int32_t lab_open(Snapshot *out, unsigned char *body, size_t cap) {
 #endif
         || !exec("BEGIN IMMEDIATE")) return -1;
 
-    if (check("SELECT count(*) FROM sqlite_schema", "0") &&
+    if (create &&
         !exec("CREATE TABLE receipt(slot INTEGER PRIMARY KEY CHECK(slot=1), id INTEGER NOT NULL) STRICT;"
               "CREATE TABLE work(slot INTEGER PRIMARY KEY CHECK(slot=1), id INTEGER NOT NULL,"
               " phase INTEGER NOT NULL, revoked INTEGER NOT NULL, body TEXT NOT NULL) STRICT;"
@@ -61,7 +71,7 @@ int32_t lab_open(Snapshot *out, unsigned char *body, size_t cap) {
     if (sqlite3_prepare_v2(db,
             "SELECT id,phase,revoked,work.body FROM work JOIN receipt USING(slot,id)"
             " JOIN search ON search.rowid=slot AND search.body=work.body"
-            " WHERE slot=1 AND phase BETWEEN 0 AND 2 AND revoked IN (0,1)",
+            " WHERE slot=1 AND id>=0 AND phase BETWEEN 0 AND 2 AND revoked IN (0,1)",
             -1, &s, NULL) == SQLITE_OK && sqlite3_step(s) == SQLITE_ROW) {
         out->id = (uint64_t)sqlite3_column_int64(s, 0);
         out->phase = sqlite3_column_int(s, 1);

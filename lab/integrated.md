@@ -32,8 +32,12 @@ version, mutex build, WAL, FULL synchronization, foreign keys and macOS
 
 ## Crash cuts
 
-Use one process and one synthetic source per directory. The lab keeps
-only the latest ID and work item. IDs increase. [Blood](../main.blood)
+Use one process and one synthetic source per directory. Only a missing
+`broski.db` starts a new installation. Keep the directory intact: deleting
+the database also removes the record of revocation. Existing empty files
+and databases without the schema fail closed. The lab keeps only the
+latest ID and work item. Message IDs increase from 1 through 2⁶³−1.
+[Blood](../main.blood)
 decides when to accept, dispatch, stop or reject a request.
 
 - Intake commits the receipt, work and index together. `enqueue` stops
@@ -43,18 +47,25 @@ decides when to accept, dispatch, stop or reject a request.
 - Before writing `request`, the process records a possible send. Kill
   after the worker records it and withhold the completion. Restart must
   show `hold`. The other 99 deliveries must return `duplicate`. Check
-  one request and one receipt. The negative control changes the send
-  state to idle in SQLite and requires detection on reopen.
-- Stall the worker. Check status and `stop` while it waits. Repeat
-  without stopping, kill both processes and omit the disconnect.
-  Reject the late answer and repeated wake in both cases. `stop`
-  abandons work locally. It cannot undo a remote effect.
-- Revoke the only source before dispatch. Reopen and record the output
-  for wake, lookup, unauthorized action and intake. Reject any disclosure
-  of the synthetic marker. Revocation does not securely erase disk pages.
+  one request and one receipt. Negative controls overwrite the send
+  state with idle after lost acknowledgement, stop and disconnect.
+  Each must fail on reopen with the specific false idle response.
+- `stop` cancels pending work immediately. After dispatch, `stop` and
+  `disconnected` both return `hold`. Repeat with neither signal, kill
+  both processes and omit the wake. Restart twice, reject late answers
+  and refuse new work until the trusted driver reports `killed` for
+  the matching ID. It must first verify `SIGKILL` and drain the worker
+  pipe with no answer. The stdio driver is the only authority here.
+  Process exit alone cannot establish a remote outcome.
+- Revoke the only source before and after dispatch. Record all responses
+  from revocation onward, including a late completion with the marker
+  before and after restart. Check wake, lookup, unauthorized action and
+  intake. Reject any disclosure of the synthetic marker. Revocation
+  does not securely erase disk pages.
 - Damage the database, hold a writer lock or corrupt the saved state.
   Require `unavailable` and a responsive status pipe. [Replay](replay/drop.py)
   deletes the receipt after `SIGKILL` and checks the separate work row.
+  Also truncate a revoked database and try an empty SQLite schema.
   The same minimized sequence must pass with the receipt intact.
 
 Local platform: macOS 27.3.1 arm64, Apple Clang 21, Blood 0.0.25 and
