@@ -24,14 +24,10 @@ function start() {
   const database = join(root, "sessions.db")
   if (!privatePath(identity, false)) {
     if (privatePath(database, false)) throw Error()
-    const staging = mkdtempSync(join(root, "init-"))
-    try {
-      const pending = join(staging, "instance")
-      writeFileSync(pending, instance, { flag: "wx", flush: true })
-      renameSync(pending, identity)
-    } finally {
-      rmSync(staging, { recursive: true, force: true })
-    }
+    const pending = join(root, "instance.pending")
+    if (privatePath(pending, false)) rmSync(pending)
+    writeFileSync(pending, instance, { flag: "wx", flush: true })
+    renameSync(pending, identity)
   }
   if (readFileSync(identity, "utf8") !== instance) throw Error()
   for (const suffix of ["", "-wal", "-shm", "-journal"]) privatePath(database + suffix, false)

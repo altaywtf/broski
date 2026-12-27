@@ -20,7 +20,8 @@ Start `broski-helper /absolute/private/state instance` with an empty environment
 anonymous pipes for stdin and stdout, and no other inherited descriptors except
 stderr. Keep networking disabled. Supply an owned mode `0700` directory with a
 canonical path and trusted parents. Reserve it for one instance and one process
-at a time. Keep the daemon database elsewhere. Never pass credentials.
+at a time. Reserve `instance.pending` for interrupted initialization. Keep the
+daemon database elsewhere. Never pass credentials.
 
 Send one UTF-8 JSON object per LF, at most 4096 bytes before LF. Wait for a
 reply before the next request. A protocol or startup error closes the pipes

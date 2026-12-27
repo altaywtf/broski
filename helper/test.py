@@ -131,11 +131,36 @@ def reject(root, raw, **options):
 def exercise(root):
     create = dict(v=1, request="r", instance="i", case="c", attempt="t",
                   revision=1, evidence=1, audience="a", op="create")
-    with launch(root, block_writes=True) as child:
-        out, _ = child.communicate(encode(create), timeout=15)
-        assert child.returncode != 0 and not out
-    assert not (root / "state/instance").exists()
+    pending = root / "state/instance.pending"
+    unrelated = root / "state/init-unrelated"
+    unrelated.write_text("keep")
+    pending.symlink_to(unrelated.name)
+    reject(root, encode(create))
+    assert pending.is_symlink()
+    pending.unlink()
+    pending.write_text("keep")
+    pending.chmod(0o600)
+    reject(root, encode(create))
+    os.chown(pending, 65534, 65534)
+    pending.chmod(0o644)
+    reject(root, encode(create))
+    pending.chmod(0o600)
+    link = root / "state/link"
+    link.hardlink_to(pending)
+    reject(root, encode(create))
+    assert pending.read_text() == "keep"
+    link.unlink()
+    original = set(pending.parent.iterdir())
+    for _ in range(2):
+        with launch(root, block_writes=True) as child:
+            out, _ = child.communicate(encode(create), timeout=15)
+            assert child.returncode != 0 and not out
+        assert not (root / "state/instance").exists()
+        assert pending.read_bytes() == b""
+        assert set(pending.parent.iterdir()) == original
     session = exchange(root, create, "fresh")
+    assert not pending.exists()
+    assert unrelated.read_text() == "keep"
     db = root / "state/sessions.db"
     assert db.read_bytes().startswith(b"SQLite format 3")
     assert not db.stat().st_mode & 0o077
@@ -145,6 +170,10 @@ def exercise(root):
                            audience="x", evidence=2, session="ses_unknown").items():
         reject(root, encode(dict(resume, **{key: value})))
     reject(root, encode(resume), state="/other")
+    (root / "other/instance").unlink()
+    reject(root, encode(create), state="/other")
+    assert not (root / "other/instance").exists()
+    (root / "other/sessions.db").unlink()
     (root / "other/workspace").rename(root / "other/old")
     (root / "other/workspace").symlink_to("/ambient")
     reject(root, encode(create), state="/other")
