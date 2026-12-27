@@ -10,7 +10,7 @@ type Dispatch = Extract<Control, { op: "dispatch" | "steer" }>
 const phase = Schema.Literals(["prepared", "running", "stopping", "idle", "completed", "unknown"])
 const row = Schema.Struct({
   session: Schema.String, binding: Schema.String, prompt: Schema.String, phase,
-  call: Schema.NullOr(Schema.String), receipt: Schema.NullOr(Schema.String),
+  call: Schema.NullOr(Schema.String), receipt: Schema.NullOr(Schema.String), answer: Schema.NullOr(Schema.String),
 })
 const decode = Schema.decodeUnknownSync(row)
 type Running = {
@@ -41,7 +41,7 @@ export function openJournal(path: string, directory: string) {
       CREATE TABLE IF NOT EXISTS turns(
         session TEXT PRIMARY KEY, binding TEXT UNIQUE NOT NULL, prompt TEXT UNIQUE NOT NULL,
         case_id TEXT NOT NULL, revision INTEGER NOT NULL, attempt TEXT NOT NULL,
-        phase TEXT NOT NULL, call TEXT, receipt TEXT, UNIQUE(case_id,revision,attempt)
+        phase TEXT NOT NULL, call TEXT, receipt TEXT, answer TEXT, UNIQUE(case_id,revision,attempt)
       ) STRICT;
       CREATE UNIQUE INDEX IF NOT EXISTS active_case ON turns(case_id)
         WHERE phase NOT IN ('idle','completed') OR (call IS NOT NULL AND receipt IS NULL);
@@ -108,7 +108,7 @@ function submit(
     if (!last || last.finish !== "stop" || active.pending.size || current.call || inbox.length) throw Error()
     const text = last.content.map(part => part.type === "text" ? part.text : "").join("")
     if (!text || Buffer.byteLength(JSON.stringify(text)) > 2048) throw Error()
-    transition(journal.db, sessionID, "completed")
+    journal.db.run("UPDATE turns SET phase='completed',answer=? WHERE session=?", [text, sessionID])
     journal.live.delete(sessionID)
     send(frame, { event: "answer", text })
   })
@@ -152,6 +152,10 @@ export function control(host: OpenCode.Interface, journal: Journal, frame: Contr
     const { session } = frame
     const reject = () => send(frame, { event: "rejected" })
     if (frame.op === "prepare") {
+      const existing = read(db, session)
+      if (existing?.phase === "prepared" && existing.binding === binding) {
+        return send(frame, { event: "prepared", session, prompt: existing.prompt })
+      }
       const prompt = SessionMessage.ID.create()
       const result = db.run(`
         INSERT OR IGNORE INTO turns(session,binding,prompt,case_id,revision,attempt,phase)
@@ -170,9 +174,15 @@ export function control(host: OpenCode.Interface, journal: Journal, frame: Contr
           stored.metadata?.binding !== binding || stored.metadata.synthetic !== true ||
           stored.parentID || stored.model?.id !== model.id || stored.model.providerID !== model.providerID) return reject()
     }
-    if (frame.op === "status") return send(frame, {
-      event: "status", phase: turn.phase, call: turn.call, receipt: turn.receipt, pending: active?.pending.size ?? 0,
-    })
+    if (frame.op === "status") {
+      const superseded = db.query(`
+        SELECT 1 FROM turns WHERE case_id=? AND rowid > (SELECT rowid FROM turns WHERE session=?)
+      `).get(frame.case, session)
+      return send(frame, {
+        event: "status", phase: turn.phase, call: turn.call, receipt: turn.receipt, pending: active?.pending.size ?? 0,
+        ...(turn.phase === "completed" && !superseded ? { text: turn.answer } : {}),
+      })
+    }
     if (frame.op === "reconcile") {
       if (turn.phase !== "idle" || turn.call !== frame.call || turn.receipt) return reject()
       db.run("UPDATE turns SET receipt=? WHERE session=?", [frame.receipt, session])
@@ -186,6 +196,7 @@ export function control(host: OpenCode.Interface, journal: Journal, frame: Contr
     if (frame.op === "stop") {
       if (!["prepared", "running", "unknown"].includes(turn.phase)) return reject()
       transition(db, session, "stopping")
+      if (active) active.failed = false
       send(frame, { event: "stopping" })
       yield* stop(host, journal, frame, active).pipe(Effect.catchCause(unknown), Effect.forkScoped)
       return

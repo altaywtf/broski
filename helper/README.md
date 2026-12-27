@@ -54,11 +54,14 @@ mode accepts only `create` and `resume`.
 
 1. Create a session for one case attempt. Send `prepare` with its binding and
    `session`. Save the returned `prompt` in daemon state before `dispatch`.
+   Repeat `prepare` with the same binding to recover a lost reply before dispatch.
    All later requests include the binding, `session`, `prompt` and a fresh
    `request`. Match asynchronous events by request ID.
 2. `dispatch` takes `text`. `accepted` means SDK admission. `answer` carries
-   final text. For a correction, `reserve` returns an `input`. Save it before
-   `steer` with that `input` and `text`. Steering never wakes an idle session.
+   final text. `status` recovers that text until a newer attempt is prepared.
+   After admission, `reserve` returns an `input`. Save it before `steer` with
+   that `input` and `text`. Wait for admission before submitting another
+   correction. Steering never wakes an idle session.
 3. After the daemon saves a stop, send `stop`. `stopping` fences the turn.
    `interrupt` reports the first SDK receipt. `cancelled` identifies each
    removed input. `idle` requires settled admissions, an empty inbox and

@@ -25,6 +25,7 @@ class Provider(BaseHTTPRequestHandler):
     release = threading.Event()
     disconnected = threading.Event()
     submitting = threading.Event()
+    refuse = threading.Event()
     admit = threading.Event()
     received = threading.Event()
     requests = []
@@ -43,7 +44,10 @@ class Provider(BaseHTTPRequestHandler):
     def respond(self):
         data = self.rfile.read(int(self.headers["Content-Length"]))
         if self.path == "/admit":
-            if self.admit.is_set() is False:
+            if self.refuse.is_set():
+                self.send_error(503)
+                return
+            if not self.admit.is_set():
                 self.submitting.set()
                 assert self.admit.wait(25)
             self.send_response(204)
@@ -255,6 +259,57 @@ def lost_stop(root):
     print("restart cancelled retained steering without waking the session")
 
 
+def admission_error(root):
+    Provider.stalled.clear()
+    Provider.disconnected.clear()
+    with helper(root) as pipe:
+        a = pipe.prepare("refused")
+        pipe.ask(a, "dispatch", "accepted", text="stall")
+        assert Provider.stalled.wait(6)
+        steering = pipe.ask(a, "reserve", "reserved")["input"]
+        Provider.refuse.set()
+        pipe.ask(a, "steer", "unknown", text="refused", input=steering)
+        Provider.refuse.clear()
+        pipe.ask(a, "stop", "stopping")
+        pipe.read("interrupt")
+        assert Provider.disconnected.wait(4)
+        pipe.read("idle")
+        assert pipe.ask(a, "status", "status")["phase"] == "idle"
+    print("fresh stop verified idle after admission failed")
+
+
+def drop_reply(pipe):
+    assert pipe.buffer or select.select([pipe.child.stdout], [], [], 10)[0]
+    pipe.child.kill()
+    assert pipe.child.wait(timeout=5) == -9
+
+
+def lost_replies(root):
+    a = dict(v=1, instance="i", case="drop", attempt="one", revision=1, evidence=1, audience="a")
+    before = len(Provider.requests)
+    with helper(root) as pipe:
+        a["session"] = pipe.ask(a, "create", None)["session"]
+        pipe.send(a, "prepare")
+        drop_reply(pipe)
+    with sqlite3.connect(root / "state/turns.db") as db:
+        stored, = db.execute("SELECT prompt FROM turns WHERE session=?", [a["session"]]).fetchone()
+    with helper(root) as pipe:
+        a["prompt"] = pipe.ask(a, "prepare", "prepared")["prompt"]
+        assert a["prompt"] == stored
+        pipe.ask(a, "dispatch", "accepted", text="finish")
+        drop_reply(pipe)
+    with helper(root) as pipe:
+        status = pipe.ask(a, "status", "status")
+        assert status["phase"] == "completed" and status["text"] == "done"
+        pipe.ask(a, "dispatch", "rejected", text="finish")
+        newer = dict(v=1, instance="i", case="drop", attempt="two", revision=2, evidence=2, audience="a")
+        newer["session"] = pipe.ask(newer, "create", None)["session"]
+        pipe.ask(newer, "prepare", "prepared")
+        assert "text" not in pipe.ask(a, "status", "status")
+    assert Provider.requests[before:] == ["finish"]
+    print("lost prepare and answer recovered across two kills without redispatch")
+
+
 def recovery(root):
     sink = root.parent / "sink.jsonl"
     unrelated = root / "state/home-ABCDEF"
@@ -283,6 +338,7 @@ def recovery(root):
         status = pipe.ask(binding, "status", "status")
         assert status["phase"] == "unknown" and status["call"] == call and status["receipt"] is None
         assert not home.exists() and unrelated.is_dir()
+        assert (root / "state/.opencode/plugins/state.js").is_file()
         pipe.ask(binding, "dispatch", "rejected", text="record")
         pipe.ask(binding, "stop", "stopping")
         pipe.read("interrupt")
@@ -323,6 +379,8 @@ if __name__ == "__main__":
             if not missing:
                 withheld(root)
                 lost_stop(root)
+                admission_error(root)
+                lost_replies(root)
                 recovery(root)
             assert not Provider.errors and not list((root / "tmp").glob("marker-*"))
         finally:
