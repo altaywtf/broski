@@ -7,6 +7,7 @@ from http.server import ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import re
 import resource
 import select
 import shutil
@@ -124,7 +125,7 @@ def read(app, kind, timeout=8):
     reply = json.loads(raw)
     if reply["kind"] == "request":
         evidence(reply, "recorded")
-    assert reply["kind"] == kind, (kind, reply)
+    assert reply["kind"] == kind or isinstance(kind, tuple) and reply["kind"] in kind, (kind, reply)
     return reply
 
 
@@ -946,6 +947,247 @@ def revoked(root, db):
     print("revocation interrupted inference, denied late proof, preserved uncertainty and allowed another account")
 
 
+def fence_cost(db, attempt):
+    source = HELPER.parent
+    for name in ("intake", "deadlines", "pair"):
+        for sql in re.findall(r'r#"(.*?)"#', (source / f"{name}.blood").read_text(), re.S):
+            if sql.startswith(("CREATE TEMP TABLE pair_principal ", "CREATE TEMP VIEW ")):
+                db.execute(sql)
+    body = (source / "child.blood").read_text().split("fn Daemon.accept_reply(", 1)[1]
+    lookup = body.split('r#"', 1)[1].split('"#', 1)[0]
+    run, = db.execute("SELECT run FROM attempts WHERE attempt=?", (attempt,)).fetchone()
+
+    def steps():
+        count = 0
+
+        def step():
+            nonlocal count
+            count += 1
+            return 0
+
+        db.set_progress_handler(step, 1)
+        try:
+            for op in ("stop", "status"):
+                data = json.dumps(dict(request=f"{op}{attempt}", attempt=f"a{attempt}"))
+                assert db.execute(lookup, {"1": data}).fetchone() == (run,)
+        finally:
+            db.set_progress_handler(None, 0)
+        return count
+
+    steps()
+    costs = [steps()]
+    for first, last in [(1000, 1999), (2000, 10999)]:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("""WITH RECURSIVE ids(i) AS (VALUES(?) UNION ALL SELECT i+1 FROM ids WHERE i<?)
+            INSERT INTO deliveries SELECT i,'pipe','a',i,i,1,'finish','owner','private',10 FROM ids""",
+                   (first, last))
+        db.execute("INSERT INTO runs SELECT run,10,'completed' FROM deliveries WHERE run>=?", (first,))
+        db.execute("INSERT INTO effects SELECT run,'investigate','confirmed' FROM runs WHERE run>=?", (first,))
+        db.execute("""INSERT INTO attempts(attempt,owner,run,destination,arguments,action,evidence_version,approved,claimed)
+            SELECT run,owner,run,'private','finish','investigate',1,10,11 FROM runs CROSS JOIN owners
+            WHERE active=1 AND run>=?""", (first,))
+        db.execute("""INSERT INTO turns(attempt,scope,stage,session,prompt,updated)
+            SELECT run,run,'answered','s'||run,'p'||run,12 FROM runs WHERE run>=?""", (first,))
+        db.commit()
+        costs.append(steps())
+    print("Fence stop + status VM steps (0, 1000, 10000 answered):", costs)
+    assert max(costs) < 2 * costs[0], costs
+
+
+def fenced_receipts(root, db):
+    reset()
+    backlog = [2, *range(100, 164), 1]
+    with process(root, "--intake", "first") as app:
+        deliver(app, 1, "record")
+        for event in backlog[:-1]:
+            deliver(app, event, "finish")
+    with daemon(root, db) as old:
+        a = old.think(1, "record")
+        old.wait(1, a, "proposed")
+        assert Provider.received.wait(5)
+        old.crash()
+        Provider.release.set()
+    traffic = list(Provider.requests)
+
+    def marker(name):
+        path = root / "state" / name
+        deadline = monotonic() + 5
+        while not path.exists() or not path.stat().st_size:
+            assert monotonic() < deadline, name
+            select.select([], [], [], 0.005)
+        return path.read_text()
+
+    with daemon(root, db, "fenced") as d:
+        d.wait(1, a, "idle", next="receiver")
+        b = d.think(2, "finish")
+        d.wait(2, b, "prepare_sent", prompt=None)
+        prompt = marker("prepared")
+        proof = seal(old, 1, a)
+        d.call("absent", "absent", 1, a, proof)
+        d.wait(1, a, "reconcile_sent", evidence=proof)
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            for event in backlog:
+                d.call("stop", "admitted", event, text="cancel")
+            (root / "state/resume").touch()
+            assert marker("replied") == f"r{a}"
+            d.call("turn", "stopping", 1, a)
+        finally:
+            db.rollback()
+        for event in backlog:
+            assert read(d.app, "saved")["id"] == event
+            if event == 140:
+                assert not db.execute("SELECT 1 FROM stops JOIN deliveries USING(run) WHERE event=1").fetchone()
+                rows = db.execute("""SELECT stage,reconciled IS NOT NULL,prompt,admitted FROM turns
+                                     ORDER BY attempt""").fetchall()
+                print("Under admitted fence: receipt", rows[0][:2], "prepared cancellation", rows[1][0])
+                assert rows[0][:2] == ("reconciled", 1) and rows[1] == ("idle", 0, prompt, None), rows
+        d.wait(1, a, "reconciled", evidence=proof)
+        d.wait(2, b, "idle", prompt=prompt, admitted=None)
+        assert Provider.requests == traffic and not (root / "sink").exists()
+
+
+def stop_priority(root, db, fault):
+    reset()
+    initial = [*range(100, 108), 1, *range(108, 156)]
+    refill = []
+    arrivals = range(156, 284)
+    with process(root, "--intake", "first") as app:
+        deliver(app, 1, "stall")
+        deliver(app, 2, "finish")
+        deliver(app, 3, "record")
+        if not fault:
+            deliver(app, 4, "concurrent")
+            initial.append(4)
+        for event in initial + list(arrivals):
+            if event not in (1, 4):
+                deliver(app, event, "finish")
+    with daemon(root, db, fault) as d:
+        a = d.think(1, "stall")
+        assert Provider.stalled.wait(8)
+        d.wait(1, a, "running")
+        b = d.claim(2, "finish")
+        if not fault:
+            Provider.concurrent.clear()
+            Provider.answer.clear()
+            late = d.think(4, "concurrent")
+            assert Provider.concurrent.wait(5)
+            session = d.wait(4, late, "running")["session"]
+            c = d.think(3, "record")
+            d.wait(3, c, "proposed")
+            assert Provider.received.wait(5)
+            fence_cost(db, a)
+        traffic = list(Provider.requests)
+        saved = []
+
+        def committed(frame):
+            saved.append(frame["id"])
+            if frame["id"] == 1:
+                record("backlog A through commit", start)
+
+        def during(op, kind, event, attempt=0, text=""):
+            frame = dict(v=1, owner=d.owner, op=op, id=event, revision=1, attempt=attempt,
+                         destination="private" if op == "send" else "", text=text)
+            data = encode(frame)
+            began = monotonic_ns()
+            assert d.app.stdin.write(data) == len(data)
+            counts["requests"] += 1
+            while True:
+                reply = read(d.app, (kind, "saved"))
+                if reply["kind"] == "saved":
+                    committed(reply)
+                    continue
+                assert reply["id"] == event
+                counts["replies"] += 1
+                record("backlog " + op, began)
+                return reply
+
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            for event in initial:
+                if event == 1:
+                    start = monotonic_ns()
+                d.call("stop", "admitted", event, text="cancel")
+                if event == 1:
+                    record("backlog A admission", start)
+            d.call("nudge", "stopping", 1, a, "late")
+            if not fault:
+                Provider.answer.set()
+                deadline = monotonic() + 3
+                with closing(sqlite3.connect(f"file:{root}/state/turns.db?mode=ro", uri=True)) as sdk:
+                    while not sdk.execute("SELECT 1 FROM turns WHERE session=? AND answer='done'", (session,)).fetchone():
+                        assert monotonic() < deadline
+                        select.select([], [], [], 0.01)
+                d.call("turn", "stopping", 4, late)
+            d.check(2, effect="claimed")
+            assert not db.execute("SELECT 1 FROM stops").fetchone()
+            assert not Provider.disconnected.is_set()
+        finally:
+            db.rollback()
+        committed(read(d.app, "saved"))
+        during("think", "queued", 2, b)
+        observed = False
+        for event in arrivals:
+            during("stop", "admitted", event, text="refill")
+            refill.append(event)
+            if not observed and Provider.disconnected.is_set():
+                observed = True
+                record("backlog A observed disconnect", start)
+            if len(refill) < 16:
+                continue
+            stage, interrupted = db.execute("SELECT stage,interrupted FROM turns WHERE attempt=?", (a,)).fetchone()
+            if (fault == "lost" and observed) or (fault == "missing" and interrupted):
+                break
+            if not fault and observed and stage == "idle" and interrupted:
+                record("backlog A verified idle", start)
+                break
+        else:
+            raise AssertionError(("cancellation failed to progress under continuous admissions", fault, stage, interrupted))
+        assert json.loads(during("status", "status", 2)["text"])["sent"] is None
+        turn = json.loads(during("turn", "turn", 1, a)["text"])
+        assert turn["answer"] is None
+        if not fault:
+            assert turn["stage"] == "idle" and turn["idle"] and turn["interrupted"]
+        elif fault == "missing":
+            assert turn["interrupted"] and not observed
+        else:
+            assert turn["interrupted"] is None and observed
+        pending = len(initial + refill) - db.execute("SELECT count(*) FROM stops").fetchone()[0]
+        assert pending > 0, "saved cancellation waited for unrelated stops to drain"
+        assert 1 in saved and saved == (initial + refill)[:len(saved)], saved
+        assert db.execute("SELECT stage,session FROM turns WHERE attempt=?", (b,)).fetchone() == ("create", None)
+        if not fault:
+            assert db.execute("SELECT answer FROM turns WHERE attempt=?", (late,)).fetchone() == (None,)
+            during("send", "busy", 3, c, "record")
+        during("stop", "admitted", 2, text="cancel queued work")
+        during("send", "stopping", 2, b, "finish")
+        while len(saved) < len(initial + refill) + 1:
+            committed(read(d.app, "saved"))
+        assert saved == initial + refill + [2], saved
+        d.wait(2, b, "abandoned", session=None, prompt=None)
+        d.check(1, state="stopping", ended=None, proof=None)
+        d.check(2, state="stopping", sent=None)
+        if not fault:
+            d.wait(4, late, "idle", answer=None)
+            assert db.execute("SELECT answer FROM turns WHERE attempt=?", (late,)).fetchone() == (None,)
+        assert not (root / "sink").exists() and Provider.requests == traffic
+        if fault == "lost":
+            d.wait(1, a, "stop_sent", interrupted=None, answer=None)
+            d.crash()
+        else:
+            if fault == "missing":
+                assert not Provider.disconnected.wait(1)
+            Provider.release.set()
+            assert d.wait(1, a, "idle", answer=None)["interrupted"]
+    if fault == "lost":
+        with daemon(root, db) as fresh:
+            fresh.wait(1, a, "idle", answer=None)
+            fresh.check(1, state="stopping", ended=None, proof=None)
+            assert Provider.requests == traffic
+    print("stop priority:", fault or "packaged", "pending at observation", pending,
+          "FIFO saves; queued B never dispatched; provider disconnected", Provider.disconnected.is_set())
+
+
 def main(binary):
     if not __debug__ or os.getpid() != 1 or socket.if_nameindex() != [(1, "lo")]:
         raise SystemExit("requires assertions and unshare -mnpf --mount-proc")
@@ -954,6 +1196,11 @@ def main(binary):
     with ThreadingHTTPServer(("127.0.0.1", 18473), Provider) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
+            for fault in (None, "lost", "missing"):
+                with installation(binary) as (root, db):
+                    stop_priority(root, db, fault)
+            with installation(binary) as (root, db):
+                fenced_receipts(root, db)
             with installation(binary) as (root, db):
                 survival(root, db)
                 queued_after_death(root, db)
