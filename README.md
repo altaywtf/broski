@@ -151,9 +151,15 @@ the database and submit a new revision if a wake entered that state.
   recurring schedule queues only its latest due occurrence.
 - Use `schedule_status` or `schedule_wake` with the `status` frame fields
   and positive schedule ID and revision. Decode the status `text` for
-  `due`, `cursor`, `held` and the last work `event` and `serial`.
-  Use that negative event ID and serial as the work ID and revision.
+  `due`, `cursor`, `held` and the current revision's `event`, if any.
+  `last_event` retains the latest work ID across edits for reconciliation.
+  Use the negative event ID and `serial` as the work ID and revision.
   Scheduled cases use negative IDs to keep intake cases separate.
+- Send `schedule_stop` with the `schedule_status` fields and exact
+  schedule revision, even when `event` is null. `schedule_stopped`
+  disables future wakes and dispatch for that revision. To interrupt
+  a worker and verify cessation, use `stop` on its work ID. Stopping
+  work from an earlier revision cannot cancel a later schedule.
 - A wake commits the occurrence, pending work and cursor together. Only
   the latest work for the current schedule revision can enter dispatch.
   Approval, claim and send still apply. An uncertain send holds that

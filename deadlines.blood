@@ -184,11 +184,26 @@ fn enqueue_occurrence(owner: u64, timer: Timer, item: Occurrence) -> i64 needs {
     run
 }
 
+fn stop_schedule(c: Control) -> Answer needs { Storage } {
+    let changed = Storage.step(r#"UPDATE schedules SET state='stopped'
+        WHERE revision=(?2->>'revision') AND slot IN (
+            SELECT slot FROM visible_timers WHERE owner=?1 AND schedule=(?2->>'id'))
+        RETURNING 1"#, "${c.owner}", std.json.encode(c))
+    if changed == 1 { return c.answer("schedule_stopped") }
+    if changed == -2 { return c.answer("busy") }
+    if changed < 0 { return c.answer("unavailable") }
+    let visible = Storage.step("SELECT count(*) FROM visible_timers WHERE owner=?1 AND schedule=?2",
+        "${c.owner}", "${c.id}")
+    c.answer(if visible == 0 { "denied" } else if visible == 1 { "stale" } else { "unavailable" })
+}
+
 fn wake(owner: u64, id: i64, revision: u64, now: i64, inspect: bool) -> Answer needs { Storage, std.sys.Fs } {
     let result = Answer { kind: "unavailable", owner, id, revision }
     let .Some(data) = read_record(r#"SELECT coalesce((SELECT json_object('slot',slot,'revision',revision,
         'zone',zone,'origin',origin,'local',local,'due',due,'period',period,'serial',serial,'state',state,'held',held,
-        'cursor',cursor,'event',-latest) FROM visible_timers WHERE owner=?1 AND schedule=?2),'null')"#,
+        'cursor',cursor,'last_event',-latest,'event',CASE WHEN EXISTS(
+            SELECT 1 FROM occurrences x WHERE x.run=t.latest AND x.revision=t.revision) THEN -latest END)
+        FROM visible_timers t WHERE owner=?1 AND schedule=?2),'null')"#,
         owner.to_i64(), id) else { return result }
     if data == "null" {
         result.kind = "denied"

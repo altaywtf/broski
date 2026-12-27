@@ -194,39 +194,78 @@ async def authority(root, binary, db):
         raise AssertionError("wake renewed authority")
 
 
-async def confirmed_edit(root, binary, db):
+async def stop_edited(root, binary, db):
     async with daemon(root, binary) as a:
         await a.clock(BASE)
+        await a.schedule(1, BASE, 60)
+        original = await a.wake(1)
+        attempt = await a.claim(original)
+        await a.call("send", "request", original, attempt)
+        await a.call("confirm", "confirmed", original, attempt, text="accepted")
+        await a.schedule(1, BASE, 60, revision=2, text="edited")
+        await a.wake(1, 2, "idle")
+        latest = await a.timer(1, 2)
+        if latest["event"] is not None or latest["last_event"] != original:
+            raise AssertionError("status names an obsolete event as current")
+        await a.call("stop", "admitted", original, text="cancel earlier work")
+        await a.read("saved", original)
+        await a.read("interrupt", original)
+        await a.call("ended", "stopped", original, attempt, text="receiver ended")
+        await a.call("schedule_stop", "stale", 1)
+        if (await a.timer(1, 2))["state"] != "active":
+            raise AssertionError("stale stop cancelled the edit")
+        await a.call("schedule_stop", "schedule_stopped", 1, revision=2)
+        await kill(a.app)
+    async with daemon(root, binary) as b:
+        await b.clock(BASE + 60)
+        await b.wake(1, 2, "idle")
+        if (await b.timer(1, 2))["state"] != "stopped":
+            raise AssertionError("recurrence survived stop")
+        await b.schedule(1, BASE + 60, revision=3)
+        await b.call("schedule_stop", "stale", 1, revision=2)
+        current = await b.wake(1, 3)
+        if (await b.timer(1, 3))["event"] != current:
+            raise AssertionError("status lost the current event")
+        claim = await b.claim(current, revision=2)
+        await b.call("schedule_stop", "schedule_stopped", 1, revision=3)
+        await b.call("send", "stale", current, claim, revision=2)
+        await clean_exit(b.app)
+
+
+async def confirmed_edit(root, binary, db):
+    base = int(time()) - 3600
+    async with daemon(root, binary) as a:
+        await a.clock(base)
         for i, period in enumerate((0, 60, 0), 1):
-            await a.schedule(i, BASE, period)
+            await a.schedule(i, base, period)
             event = await a.wake(i)
             attempt = await a.claim(event)
             if i != 3:
                 await a.call("send", "request", event, attempt)
-            await a.schedule(i, BASE, period, revision=2, text="edited")
+            await a.schedule(i, base, period, revision=2, text="edited")
             if i != 3:
                 await a.wake(i, 2, "hold")
-                await a.clock(BASE - 1)
+                await a.clock(base - 1)
                 await a.call("confirm", "confirmed", event, attempt, text="accepted")
-                await a.clock(BASE)
+                await a.clock(base)
             else:
                 await a.call("send", "stale", event, attempt)
         await kill(a.app)
     async with daemon(root, binary) as b:
-        await b.clock(BASE)
-        for i, due in ((1, 0), (2, BASE + 60)):
+        await b.clock(base)
+        for i, due in ((1, 0), (2, base + 60)):
             await b.wake(i, 2, "idle")
             await b.wake(i, 2, "idle")
             if (await b.timer(i, 2))["due"] != due or len(occurrences(db, i)) != 1:
                 raise AssertionError("confirmed instant still due")
         fresh = await b.wake(3, 2)
         await b.call("approve", "approved", fresh, revision=2, text="edited")
-        await b.clock(BASE + 60)
+        await b.clock(base + 60)
         event = await b.wake(2, 2)
         await b.call("approve", "approved", event, revision=2, text="edited")
         await b.wake(1, 2, "idle")
-        await b.schedule(1, BASE, revision=3)
-        await b.schedule(4, BASE + 1)
+        await b.schedule(1, base, revision=3)
+        await b.schedule(4, base + 1)
         await clean_exit(b.app)
     async with daemon(root, binary, live=True) as c:
         async with asyncio.timeout(4):
@@ -238,12 +277,13 @@ async def confirmed_edit(root, binary, db):
 
 
 async def replaced_pin(root, binary, db):
+    base = int(time()) - 60
     for i, (principal, audience) in enumerate((("other", "private"), ("owner", "other")), 1):
         account = f"unseen{i}"
         with db:
             db.execute("UPDATE grants SET account=?,principal='owner',audience='private'", (account,))
         async with daemon(root, binary) as a:
-            await a.schedule(i, BASE)
+            await a.schedule(i, base)
             await clean_exit(a.app)
         with db:
             db.execute("UPDATE grants SET principal=?,audience=?", (principal, audience))
@@ -253,8 +293,9 @@ async def replaced_pin(root, binary, db):
         with db:
             db.execute("UPDATE grants SET principal='owner',audience='private'")
         async with daemon(root, binary) as b:
-            await b.clock(BASE)
+            await b.clock(base)
             await b.wake(i, kind="denied")
+            await b.call("schedule_stop", "denied", i)
             await clean_exit(b.app)
         async with daemon(root, binary, live=True) as c:
             await c.call("status", "denied", 90)
@@ -265,7 +306,7 @@ async def replaced_pin(root, binary, db):
         with db:
             db.execute("UPDATE grants SET principal=?,audience=?", (principal, audience))
         async with daemon(root, binary, live=True) as eligible:
-            await eligible.schedule(10, BASE + 1)
+            await eligible.schedule(10, base + 1)
             async with asyncio.timeout(4):
                 while not db.execute("SELECT 1 FROM occurrences JOIN schedules USING(slot) WHERE account=? AND schedule=10",
                                      (account,)).fetchone():
@@ -339,7 +380,7 @@ async def live_loop(root, binary, db):
 
 async def run(binary):
     async with asyncio.timeout(25):
-        for check in (zones, sleep_edit, authority, confirmed_edit, replaced_pin, atomic, live_loop):
+        for check in (zones, sleep_edit, authority, stop_edited, confirmed_edit, replaced_pin, atomic, live_loop):
             await scenario(binary, check)
             print(f"PASS deadlines: {check.__name__}", flush=True)
 

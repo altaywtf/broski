@@ -39,7 +39,7 @@ async function start(cwd: string) {
   }
 }
 
-type Action = { op: "wake" | "edit" | "restart" | "jump" | "rollback" | "old"; revision: number; now: number }
+type Action = { op: "wake" | "edit" | "restart" | "jump" | "rollback" | "old" | "stop" | "old-stop"; revision: number; now: number }
 type App = { root: string; db: Database; pipe: Awaited<ReturnType<typeof start>> }
 const daemon = host<App, Action, string, string[]>({
   async open() {
@@ -60,6 +60,9 @@ const daemon = host<App, Action, string, string[]>({
     })
     const clock = await app.pipe.send("clock", { now })
     if (clock !== "clock") throw new Error(clock)
+    if (op === "stop" || op === "old-stop") {
+      return app.pipe.send("schedule_stop", { id: 1, revision, attempt: 0, destination: "", text: "" })
+    }
     if (op !== "wake" && op !== "old") return op
     const reply = await app.pipe.send("schedule_wake", { id: 1, revision, attempt: 0, destination: "", text: "" })
     if (reply === "queued" && ctx.bug === "lost-occurrence") app.db.run("DELETE FROM occurrences")
@@ -84,15 +87,15 @@ const daemon = host<App, Action, string, string[]>({
 type History = { revision: number; now: number; due: number; items: string[]; event: string }
 export default test<Action, History, { daemon: typeof daemon }>({
   id: "deadlines", bug: "lost-occurrence", maxSteps: 12, hosts: { daemon },
-  cover: { queued: 0, stale: 0, idle: 0, restart: 0, rollback: 0, jump: 0 },
+  cover: { queued: 0, stale: 0, idle: 0, restart: 0, rollback: 0, jump: 0, schedule_stopped: 0 },
   state: () => ({ revision: 0, now: base, due: base, items: [], event: "" }),
   choices({ state: { revision, now } }) {
     const actions: Action[] = [{ op: "edit", revision: revision + 1, now }]
     if (revision) actions.push(
-      { op: "wake", revision, now }, { op: "restart", revision, now },
+      { op: "wake", revision, now }, { op: "restart", revision, now }, { op: "stop", revision, now },
       { op: "jump", revision, now: now + 610 }, { op: "rollback", revision, now: base - 1 },
     )
-    if (revision > 1) actions.push({ op: "old", revision: revision - 1, now })
+    if (revision > 1) actions.push({ op: "old", revision: revision - 1, now }, { op: "old-stop", revision: revision - 1, now })
     return actions.map(action => choice(action))
   },
   act(w, action) { w.hosts.daemon.send(action) },
@@ -102,8 +105,11 @@ export default test<Action, History, { daemon: typeof daemon }>({
       state.revision = revision
       state.due = base
       expect(output, "revision").toEqual("scheduled")
-    } else if (op === "old") expect(output, "obsolete").toEqual("stale")
-    else if (op === "wake") {
+    } else if (op === "old" || op === "old-stop") expect(output, "obsolete").toEqual("stale")
+    else if (op === "stop") {
+      expect(output, "stopped").toEqual("schedule_stopped")
+      state.due = Number.MAX_SAFE_INTEGER
+    } else if (op === "wake") {
       expect(output, "wake").toEqual(now >= state.due ? "queued" : "idle")
       if (now >= state.due) {
         while (state.due + 60 <= now) state.due += 60
