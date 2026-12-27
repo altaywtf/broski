@@ -155,10 +155,10 @@ fn pair_close(move child: std.sys.IoChild, grace: u64) -> str needs { std.sys.Pr
 
 fn Daemon.accept_reply(d: Daemon, text: str) -> bool needs { Storage } {
     if d.fences.len() > 0 {
-        let run = Storage.step(r#"SELECT coalesce(max(t.run),0) FROM pair_context t
-            WHERE (('a'||t.attempt)=(?1->>'attempt') OR (?1->>'request') IN
-              ('create'||t.attempt,'prepare'||t.attempt,'recover'||t.attempt))
-            AND NOT EXISTS(SELECT 1 FROM stops s WHERE s.run=t.run)"#, text, "")
+        let run = Storage.step(r#"SELECT coalesce((SELECT t.run FROM active_pair t
+            WHERE t.attempt=CAST(ltrim(?1->>'request','abcdefghijklmnopqrstuvwxyz') AS INTEGER)
+            AND t.idle IS NULL AND t.stage<>'reconcile_sent'
+            AND NOT EXISTS(SELECT 1 FROM stops s WHERE s.run=t.run)),0)"#, text, "")
         if run < 0 { return false }
         if run > 0 {
             let number = Storage.step("SELECT abs(case_id) FROM deliveries WHERE run=?1", "$run", "")
@@ -227,8 +227,8 @@ fn pair_write(mut child: std.sys.IoChild, owner: u64, fenced: bool) -> bool need
         if changed != 0 { return changed == -2 }
     }
     let attempt = if fenced {
-        Storage.step(r#"SELECT coalesce((SELECT attempt FROM pair_context t
-            WHERE stage='stop' OR (stage='status' AND EXISTS(SELECT 1 FROM stops s WHERE s.run=t.run))
+        Storage.step(r#"SELECT coalesce((SELECT attempt FROM active_pair t
+            WHERE stage='stop' OR (stage IN ('recover','status') AND EXISTS(SELECT 1 FROM stops s WHERE s.run=t.run))
             ORDER BY stage='stop' DESC,attempt LIMIT 1),0)"#, "", "")
     } else {
         Storage.step(r#"SELECT coalesce((SELECT attempt FROM pair_context

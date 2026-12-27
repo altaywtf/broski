@@ -4,11 +4,10 @@ import asyncio
 from contextlib import AsyncExitStack, asynccontextmanager, closing
 import json
 import os
-import select
 import socket
 import sqlite3
 import sys
-from time import monotonic, monotonic_ns
+from time import monotonic_ns
 
 from coordination import EVENT, deliver, writer
 from integrated import install
@@ -323,25 +322,50 @@ async def case_stop(root, binary, db):
         raise AssertionError("stop crossed account boundary")
 
 
-def hold_after_commit(app, db):
-    # Keep the event loop from draining stdout until the writer owns SQLite again.
-    with open(f"/proc/{app.pid}/fd/1", "wb", buffering=0) as pipe:
+@asynccontextmanager
+async def gated_daemon(root, binary):
+    rx, tx = os.pipe()
+    with os.fdopen(rx, "rb", buffering=0) as source, os.fdopen(tx, "wb", buffering=0) as pipe:
+        reader = asyncio.StreamReader()
+        transport, _ = await asyncio.get_running_loop().connect_read_pipe(
+            lambda: asyncio.StreamReaderProtocol(reader), source)
+        app = await asyncio.create_subprocess_exec(binary, "--daemon", "first", cwd=root,
+            env={"HOME": str(root)}, stdin=asyncio.subprocess.PIPE, stdout=pipe)
+        app.stdout = reader
+        try:
+            ready = json.loads(await reader.readline())
+            assert ready["kind"] == "ready"
+            yield Client(app, ready["owner"], ready["instance"]), transport, pipe
+        finally:
+            transport.close()
+            if app.returncode is None:
+                app.kill()
+                await app.wait()
+
+
+async def hold_after_commit(db, transport, pipe):
+    # Block the saved frame until the writer owns SQLite again.
+    transport.pause_reading()
+    try:
         os.set_blocking(pipe.fileno(), False)
         size = 0
-        while n := pipe.write(b"x" * 4096):
-            size += n
+        for chunk in (b"x" * 4096, b"x"):
+            while n := pipe.write(chunk):
+                size += n
         assert size
+        pipe.close()
         db.rollback()
-        deadline = monotonic() + 0.8
-        while not db.execute("SELECT 1 FROM stops JOIN deliveries USING(run) WHERE event=25").fetchone():
-            assert monotonic() < deadline, "first stop did not commit"
-            select.select([], [], [], 0.001)
+        async with asyncio.timeout(0.8):
+            while not db.execute("SELECT 1 FROM stops JOIN deliveries USING(run) WHERE event=25").fetchone():
+                await asyncio.sleep(0.001)
         db.execute("BEGIN IMMEDIATE")
         return size
+    finally:
+        transport.resume_reading()
 
 
 async def busy_interrupts(root, binary, db):
-    async with daemon(root, binary) as d, writer(root, binary) as intake, AsyncExitStack() as workers:
+    async with gated_daemon(root, binary) as (d, transport, pipe), writer(root, binary) as intake, AsyncExitStack() as workers:
         sent = []
         for revision in range(1, 6):
             event = 20 + revision
@@ -358,7 +382,7 @@ async def busy_interrupts(root, binary, db):
         try:
             await d.call("stop", "admitted", 25, revision=5, text="whole case")
             await d.call("stop", "admitted", 2, text="other case")
-            size = hold_after_commit(d.app, db)
+            size = await hold_after_commit(db, transport, pipe)
             assert await d.app.stdout.readexactly(size) == b"x" * size
             await d.read("saved", 25)
             for event, revision, attempt, worker in sent:

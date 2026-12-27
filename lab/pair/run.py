@@ -968,11 +968,12 @@ def fence_cost(db, attempt):
         try:
             for op in ("stop", "status"):
                 data = json.dumps(dict(request=f"{op}{attempt}", attempt=f"a{attempt}"))
-                assert db.execute(lookup, (data,)).fetchone() == (run,)
+                assert db.execute(lookup, {"1": data}).fetchone() == (run,)
         finally:
             db.set_progress_handler(None, 0)
         return count
 
+    steps()
     costs = [steps()]
     for first, last in [(1000, 1999), (2000, 10999)]:
         db.execute("BEGIN IMMEDIATE")
@@ -989,7 +990,7 @@ def fence_cost(db, attempt):
         db.commit()
         costs.append(steps())
     print("Fence stop + status VM steps (0, 1000, 10000 answered):", costs)
-    return costs
+    assert max(costs) < 2 * costs[0], costs
 
 
 def fenced_receipts(root, db):
@@ -1074,7 +1075,7 @@ def stop_priority(root, db, fault):
             c = d.think(3, "record")
             d.wait(3, c, "proposed")
             assert Provider.received.wait(5)
-            costs = fence_cost(db, a)
+            fence_cost(db, a)
         traffic = list(Provider.requests)
         saved = []
 
@@ -1184,8 +1185,6 @@ def stop_priority(root, db, fault):
             assert Provider.requests == traffic
     print("stop priority:", fault or "packaged", "pending at observation", pending,
           "FIFO saves; queued B never dispatched; provider disconnected", Provider.disconnected.is_set())
-    if not fault:
-        return costs
 
 
 def main(binary):
@@ -1198,12 +1197,9 @@ def main(binary):
         try:
             for fault in (None, "lost", "missing"):
                 with installation(binary) as (root, db):
-                    measured = stop_priority(root, db, fault)
-                    if not fault:
-                        costs = measured
+                    stop_priority(root, db, fault)
             with installation(binary) as (root, db):
                 fenced_receipts(root, db)
-            assert max(costs) < 2 * costs[0], costs
             with installation(binary) as (root, db):
                 survival(root, db)
                 queued_after_death(root, db)
