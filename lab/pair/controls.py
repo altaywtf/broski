@@ -7,7 +7,8 @@ build("split", "main.ts", [
     ('''if (state.supervised) writeSync(1, '{"v":1,"event":"owned"}\\n')''',
      '''if (state.supervised) {
       writeSync(1, '{"v":1,')
-      await Bun.sleep(50)
+      await Bun.write("/state/partial", "sent")
+      while (!(await Bun.file("/state/resume").exists())) await Bun.sleep(10)
       writeSync(1, '"event":"owned"}\\n')
     }'''),
 ])

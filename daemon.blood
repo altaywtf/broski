@@ -200,7 +200,7 @@ fn daemon(binding: str, mode: str) needs { Storage, std.os.Libc, std.sys.Stdio, 
     }
     let owner = start_owner(binding)
     let instance = Storage.step("SELECT instance FROM identity WHERE slot=1", "", "")
-    if owner <= 0 || instance <= 0 || !execute("PRAGMA busy_timeout=0") {
+    if owner <= 0 || instance <= 0 || (!paired && !execute("PRAGMA busy_timeout=0")) {
         let _ = emit(Answer { kind: "unavailable" })
         return
     }

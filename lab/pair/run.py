@@ -594,7 +594,19 @@ def orphan(root, db):
 
 
 def locked_shutdown(root, db):
-    with daemon(root, db, "split") as d:
+    shutil.copy2(HELPER / "controls/split", root / "broski-helper")
+    with process(root, "--pair", "first") as app:
+        deadline = monotonic() + 5
+        while not (root / "state/partial").exists():
+            assert monotonic() < deadline
+            select.select([], [], [], 0.01)
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            (root / "state/resume").write_text("go")
+            assert not select.select([app.stdout], [], [], 0.25)[0]
+        finally:
+            db.rollback()
+        d = Client(app, db)
         db.execute("BEGIN IMMEDIATE")
         try:
             d.app.stdin.close()
@@ -609,7 +621,7 @@ def locked_shutdown(root, db):
         assert d.app.wait(5) == 0
     ended, outcome, reason = db.execute("SELECT ended,outcome,reason FROM children WHERE owner=?", (d.owner,)).fetchone()
     assert ended and (outcome, reason) == ("exit:0", "control")
-    print("split ownership frame accepted; exit persisted atomically after writer contention")
+    print("split ownership frame accepted; startup recovery and atomic exit waited for writer contention")
 
 
 def backlog(root, db):

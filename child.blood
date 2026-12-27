@@ -14,7 +14,8 @@ fn Daemon.supervise(mut d: Daemon, instance: i64) needs { Storage, std.os.Libc, 
     let pipe = PairPipe {}
     let reason = "startup"
     if Storage.step("INSERT INTO children(owner,pid,started) VALUES(?1,?2,unixepoch())", "${d.owner}", "${child.pid()}") == 0 &&
-        pair_owned(mut child) && recover_turns() && emit(Answer { kind: "ready", owner: d.owner, instance: instance.to_u64() }) {
+        pair_owned(mut child) && recover_turns() && execute("PRAGMA busy_timeout=0") &&
+        emit(Answer { kind: "ready", owner: d.owner, instance: instance.to_u64() }) {
         reason = "control"
         while d.tick() catch { std.sys.IoError { .. } => false } {
             if d.fences.len() > 0 { continue }
