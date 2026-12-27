@@ -54,3 +54,36 @@ Run `mise run replay-setup` again when the Bun lockfile changes.
 
 Run `mise run verify` to check the package, lint, run unit tests and exercise
 the installed binary.
+
+## Benchmark the installed binary
+
+`mise run verify` checks [work budgets](lab/bench/run.py) and exact stdio
+responses in CI. Empty startup reads EOF. Intake accepts one synthetic message,
+completes it and checks idle status. Restart includes intake, then reopens the
+same directory, reads the receipt, repeats the message and checks idle status.
+The repeated message must return `duplicate` without another request.
+Controls corrupt the captured frames and exercise waited and abandoned children.
+
+On a quiet machine, save the JSON report outside the checkout:
+
+```sh
+mise run bench > /tmp/calibration.json
+mise run bench ./baseline ./candidate > /tmp/comparison.json
+```
+
+Calibration installs two copies of one build. It first expects no regression,
+then holds the candidate's stdin open for 50 ms before sending input or EOF
+on each launch. All three cases must detect the delay. A comparison exits 1
+if the candidate loses at least 11 of 12 pairs in any case and its median
+paired wall-time ratio is at least 1.15. Hosted CI skips timing decisions.
+
+Each round checks both executables before alternating AB and BA. Each sample
+uses fresh state. Wall time sums launch through process group exit for each
+start. Installation, fixture preparation and response checks are outside the
+timer. Invalid samples abort the run before it prints timings.
+
+Use executables whose helpers stay in the launch group and whose parents
+wait for them. On macOS and Linux, `RUSAGE_CHILDREN` includes user and system
+CPU for waited descendants. The driver rejects and kills remaining group
+members. It cannot track detached sessions or count individual descendant
+launches with this interface. `starts` counts launches of Broski.

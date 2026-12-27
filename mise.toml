@@ -15,6 +15,14 @@ description = "Run receipt checks or replay a Tear token"
 usage = 'arg "[token]"'
 run = 'python3 lab/replay/run.py "${usage_token:-}"'
 
+[tasks.bench]
+description = "Calibrate locally or compare two Broski executables"
+usage = '''
+arg "[baseline]"
+arg "[candidate]"
+'''
+run = 'python3 lab/bench/run.py ${usage_baseline:+"$usage_baseline"} ${usage_candidate:+"$usage_candidate"}'
+
 [tasks.verify]
 description = "Check the Blood package and run the offline lab"
 run = """
@@ -22,6 +30,7 @@ blood check
 blood lint
 blood test
 mise run lab
+python3 lab/bench/run.py --verify
 mise run replay
 bun run --cwd lab/replay check
 """
