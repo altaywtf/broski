@@ -124,7 +124,7 @@ function submit(
   })
 }
 
-function stop(host: OpenCode.Interface, journal: Journal, frame: Control, active?: Running) {
+function stop(host: OpenCode.Interface, journal: Journal, frame: Extract<Control, { prompt: string }>, active?: Running) {
   const sessionID = Session.ID.make(frame.session)
   const clear = Effect.gen(function* () {
     const inbox = yield* host.sessions.inbox.list({ sessionID })
