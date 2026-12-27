@@ -1,8 +1,8 @@
 import { AbsolutePath, Location, OpenCode, Session } from "@opencode/sdk/effect"
 import { Effect, Schema } from "effect"
 import { join } from "node:path"
-import { endpoint, model, synthetic } from "./synthetic"
-import { control, openJournal, propose, send } from "./turns"
+import { endpoint, model, sessionHeader, synthetic } from "./synthetic"
+import { control, openJournal, propose, running, send } from "./turns"
 
 const id = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]{1,128}$/))
 const version = Schema.Int.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(Number.MAX_SAFE_INTEGER))
@@ -16,7 +16,7 @@ const text = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2048)
 const protocol = Schema.Union([
   Schema.Struct({ ...fields, op: Schema.Literal("create") }),
   Schema.Struct({ ...bound, op: Schema.Literal("resume") }),
-  Schema.Struct({ ...bound, op: Schema.Literal("prepare") }),
+  Schema.Struct({ ...fields, op: Schema.Literal("prepare"), session: Schema.optional(id) }),
   Schema.Struct({ ...turn, op: Schema.Literal("dispatch"), text }),
   Schema.Struct({ ...turn, op: Schema.Literal("steer"), text, input: id }),
   Schema.Struct({ ...turn, op: Schema.Literals(["reserve", "stop", "status"]) }),
@@ -59,7 +59,11 @@ export function run(state: {
       plugins: journal ? [synthetic((session, call) => propose(journal, session, call))] : [],
       fetch: async (url, init) => {
         if (!journal || String(url) !== endpoint + "/v1/chat/completions" || init?.method !== "POST") throw Error()
-        return fetch(url, { ...init, redirect: "error" })
+        const headers = new Headers(init.headers)
+        const session = headers.get(sessionHeader)
+        headers.delete(sessionHeader)
+        if (!session || !running(journal, session)) throw Error()
+        return fetch(url, { ...init, headers, redirect: "error" })
       },
       log: { emit: () => {} },
     })
@@ -73,7 +77,7 @@ export function run(state: {
       if (next.done) return
       const frame = next.value
       if (frame.instance !== state.instance) {
-        if ("prompt" in frame) {
+        if (journal) {
           send(frame, { event: "rejected" })
           continue
         }
@@ -92,12 +96,19 @@ export function run(state: {
           location, metadata: { binding, synthetic: state.synthetic },
           ...(journal ? { model, title: "Synthetic turn" } : {}),
         })
-        : yield* host.sessions.get({ sessionID: Session.ID.make(frame.session) })
-      if (session.metadata?.binding !== binding || session.location.directory !== state.directory ||
+        : !frame.session ? undefined : yield* host.sessions.get({ sessionID: Session.ID.make(frame.session) }).pipe(
+          Effect.catchTag("Session.NotFoundError", () => Effect.succeed(undefined)),
+        )
+      if (!session || session.metadata?.binding !== binding || session.location.directory !== state.directory ||
           (session.metadata.synthetic ?? false) !== state.synthetic ||
-          session.parentID || (frame.op !== "create" && session.id !== frame.session)) throw Error()
+          session.parentID || (frame.op !== "create" && session.id !== frame.session) ||
+          (journal && (session.model?.id !== model.id || session.model.providerID !== model.providerID))) {
+        if (!journal) throw Error()
+        send(frame, { event: "rejected" })
+        continue
+      }
       if (frame.op === "prepare") {
-        if (!journal || session.model?.id !== model.id || session.model.providerID !== model.providerID) throw Error()
+        if (!journal) throw Error()
         yield* control(host, journal, frame, binding)
       } else send(frame, { session: session.id })
     }

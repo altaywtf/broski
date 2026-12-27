@@ -6,17 +6,21 @@ const providerID = Provider.ID.make("synthetic")
 const id = Model.ID.make("fixture")
 export const model = Model.Ref.make({ providerID, id })
 export const endpoint = "http://127.0.0.1:18473"
+export const sessionHeader = "x-broski-synthetic-session"
 
 export function synthetic(record: (session: Session.ID, call: string) => Effect.Effect<string>) {
   return Plugin.define({
     id: "broski.synthetic",
     effect: ctx => Effect.gen(function* () {
       yield* ctx.session.hook("prompt", event => Effect.promise(async () => {
-        if (event.metadata?.steering !== true) return
-        const response = await fetch(endpoint + "/admit", {
+        const path = event.metadata?.steering === true ? "/admit" : "/initial"
+        const response = await fetch(endpoint + path, {
           method: "POST", body: event.messageID, redirect: "error",
         })
         if (!response.ok) throw Error()
+      }))
+      yield* ctx.session.hook("model.request", event => Effect.sync(() => {
+        event.headers[sessionHeader] = event.sessionID
       }))
       yield* ctx.session.hook("context", context => Effect.sync(() => {
         for (const name of Object.keys(context.tools)) if (name !== "record") delete context.tools[name]

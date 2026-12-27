@@ -21,6 +21,11 @@ from test import encode, install, launch
 
 
 class Provider(BaseHTTPRequestHandler):
+    held_prompt = None
+    initial = threading.Event()
+    allow_initial = threading.Event()
+    concurrent = threading.Event()
+    answer = threading.Event()
     stalled = threading.Event()
     release = threading.Event()
     disconnected = threading.Event()
@@ -43,11 +48,15 @@ class Provider(BaseHTTPRequestHandler):
 
     def respond(self):
         data = self.rfile.read(int(self.headers["Content-Length"]))
-        if self.path == "/admit":
-            if self.refuse.is_set():
+        if self.path in ("/initial", "/admit"):
+            if self.path == "/initial":
+                if data.decode() == self.held_prompt:
+                    self.initial.set()
+                    assert self.allow_initial.wait(30)
+            elif self.refuse.is_set():
                 self.send_error(503)
                 return
-            if not self.admit.is_set():
+            elif not self.admit.is_set():
                 self.submitting.set()
                 assert self.admit.wait(25)
             self.send_response(204)
@@ -62,7 +71,10 @@ class Provider(BaseHTTPRequestHandler):
         self.requests.append(text)
         delta = {"role": "assistant", "content": "done"}
         finish = "stop"
-        if text == "stall":
+        if text == "concurrent":
+            self.concurrent.set()
+            assert self.answer.wait(30)
+        elif text == "stall":
             self.stalled.set()
             deadline = monotonic() + 15
             while not self.release.is_set():
@@ -235,6 +247,45 @@ def withheld(root):
         print("held admission kept cessation unknown until a fresh stop verified clearance")
 
 
+def initial_after_timeout(root):
+    before = len(Provider.requests)
+    with helper(root) as pipe:
+        a = pipe.prepare("initial")
+        Provider.held_prompt = a["prompt"]
+        pipe.send(a, "dispatch", text="obsolete")
+        assert Provider.initial.wait(5)
+        stop = pipe.send(a, "stop")
+        pipe.read("stopping", stop)
+        pipe.read("interrupt", stop, timeout=4)
+        b = pipe.prepare("concurrent")
+        other = pipe.send(b, "dispatch", text="concurrent")
+        pipe.read("accepted", other)
+        assert Provider.concurrent.wait(5)
+        stale = {key: value for key, value in a.items() if key != "prompt"}
+        for patch in (dict(audience="foreign"), dict(revision=2), dict(attempt="old"),
+                      dict(session="ses_missing"), dict(instance="other")):
+            pipe.ask(dict(stale, **patch), "prepare", "rejected")
+        del stale["session"]
+        pipe.ask(stale, "prepare", "rejected")
+        pipe.read("unknown", stop, timeout=14)
+        status = pipe.ask(a, "status", "status")
+        assert status["phase"] == "unknown" and status["pending"] == 1
+        Provider.allow_initial.set()
+        deadline = monotonic() + 5
+        while pipe.ask(a, "status", "status")["pending"]:
+            assert monotonic() < deadline
+        Provider.answer.set()
+        assert pipe.read("answer", other)["text"] == "done"
+        complete(pipe, "after-timeout")
+        assert Provider.requests[before:] == ["concurrent", "finish"], Provider.requests
+        pipe.ask(a, "stop", "stopping")
+        pipe.read("interrupt")
+        assert pipe.read("cancelled")["input"] == a["prompt"]
+        pipe.read("idle")
+    assert Provider.requests[before:] == ["concurrent", "finish"], Provider.requests
+    print("late initial admission stayed queued through B completion; stale prepares rejected")
+
+
 def lost_stop(root):
     Provider.stalled.clear()
     Provider.disconnected.clear()
@@ -380,6 +431,7 @@ if __name__ == "__main__":
         try:
             race(root, missing)
             if not missing:
+                initial_after_timeout(root)
                 withheld(root)
                 lost_stop(root)
                 admission_error(root)
@@ -387,6 +439,8 @@ if __name__ == "__main__":
                 recovery(root)
             assert not Provider.errors and not list((root / "tmp").glob("marker-*"))
         finally:
+            Provider.allow_initial.set()
+            Provider.answer.set()
             Provider.release.set()
             Provider.admit.set()
             server.shutdown()

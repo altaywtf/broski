@@ -62,6 +62,10 @@ function read(db: Database, session: string) {
   return record ? decode(record) : undefined
 }
 
+export function running(journal: Journal, session: string) {
+  return journal.live.has(session) && read(journal.db, session)?.phase === "running"
+}
+
 function transition(db: Database, session: string, next: typeof phase.Type) {
   db.run("UPDATE turns SET phase=? WHERE session=?", [next, session])
 }
@@ -89,10 +93,13 @@ function submit(
     const id = SessionMessage.ID.make(steering ? frame.input : frame.prompt)
     yield* Effect.gen(function* () {
       const entry = yield* host.sessions.prompt({
-        sessionID, id, text: frame.text, resume: !steering, delivery: steering ? "steer" : "queue",
+        sessionID, id, text: frame.text, resume: false, delivery: steering ? "steer" : "queue",
         metadata: { steering },
       })
       if (entry.id !== id) throw Error()
+      if (!steering && running(journal, sessionID)) {
+        yield* host.sessions.inbox.update({ sessionID, inboxID: id, delivery: "steer" })
+      }
     }).pipe(
       Effect.onError(() => Effect.sync(() => { active.failed = true })),
       Effect.ensuring(Effect.sync(() => active.pending.delete(done)).pipe(
@@ -154,6 +161,7 @@ export function control(host: OpenCode.Interface, journal: Journal, frame: Contr
     const { db, live } = journal
     const { session } = frame
     const reject = () => send(frame, { event: "rejected" })
+    if (!session) return reject()
     if (frame.op === "prepare") {
       const existing = read(db, session)
       if (existing?.phase === "prepared" && existing.binding === binding) {
@@ -172,8 +180,10 @@ export function control(host: OpenCode.Interface, journal: Journal, frame: Contr
     if (!turn || turn.binding !== binding || turn.prompt !== frame.prompt) return reject()
     const active = live.get(session)
     if (!active) {
-      const stored = yield* host.sessions.get({ sessionID: Session.ID.make(session) })
-      if (stored.location.directory !== journal.directory ||
+      const stored = yield* host.sessions.get({ sessionID: Session.ID.make(session) }).pipe(
+        Effect.catchTag("Session.NotFoundError", () => Effect.succeed(undefined)),
+      )
+      if (!stored || stored.location.directory !== journal.directory ||
           stored.metadata?.binding !== binding || stored.metadata.synthetic !== true ||
           stored.parentID || stored.model?.id !== model.id || stored.model.providerID !== model.providerID) return reject()
     }

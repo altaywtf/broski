@@ -56,12 +56,15 @@ mode accepts only `create` and `resume`.
    `session`. Save the returned `prompt` in daemon state before `dispatch`.
    Repeat `prepare` with the same binding to recover a lost reply before dispatch.
    All later requests include the binding, `session`, `prompt` and a fresh
-   `request`. Match asynchronous events by request ID.
+   `request`. Match asynchronous events by request ID. The synthetic helper
+   rejects a stale or missing session on that request and keeps serving others.
 2. `dispatch` takes `text`. `accepted` means SDK admission. `answer` carries
    final text. `status` recovers that text until a newer attempt is prepared.
    After admission, `reserve` returns an `input`. Save it before `steer` with
    that `input` and `text`. Wait for admission before submitting another
-   correction. Steering never wakes an idle session.
+   correction. Every submission enters the SDK with `resume: false`. Only
+   the first prompt can start a turn, after a fresh phase check. The helper
+   checks the session again before each model request leaves the process.
 3. After the daemon saves a stop, send `stop`. `stopping` fences the turn.
    `interrupt` reports the first SDK receipt. `cancelled` identifies each
    removed input. `idle` requires settled admissions, an empty inbox and
