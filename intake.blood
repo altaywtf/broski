@@ -22,8 +22,9 @@ fn execute(sql: str) -> bool needs { Storage } {
     Storage.step(sql, "", "") == 0
 }
 
-fn initialize_intake() -> bool needs { Storage } {
-    if !execute("BEGIN IMMEDIATE") { return false }
+fn initialize_intake() -> i64 needs { Storage } {
+    let begin = Storage.step("BEGIN IMMEDIATE", "", "")
+    if begin != 0 { return begin }
     if execute(r#"CREATE TABLE IF NOT EXISTS grants(
         binding TEXT PRIMARY KEY, source TEXT NOT NULL, account TEXT NOT NULL,
         principal TEXT NOT NULL, audience TEXT NOT NULL, enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
@@ -38,16 +39,16 @@ fn initialize_intake() -> bool needs { Storage } {
         run INTEGER PRIMARY KEY REFERENCES deliveries, due INTEGER NOT NULL, state TEXT NOT NULL) STRICT"#) &&
         execute(r#"CREATE TABLE IF NOT EXISTS effects(
         run INTEGER PRIMARY KEY REFERENCES runs, action TEXT NOT NULL, state TEXT NOT NULL) STRICT"#) &&
-        execute("COMMIT") { return true }
+        execute("COMMIT") { return 0 }
     let _ = execute("ROLLBACK")
-    false
+    -1
 }
 
 fn valid_field(value: str) -> bool {
     !value.is_empty() && std.bytes.find_byte(value, 0, value.len(), 0) == value.len()
 }
 
-fn intake(binding: str, text: str) -> Receipt needs { Storage } {
+fn intake(mut session: Session, binding: str, text: str) -> Receipt needs { Storage } {
     let invalid = Receipt { kind: "invalid" }
     let event = std.json.decode<Delivery>(text) catch { std.json.Bad { .. } => return invalid }
     let fields = std.json.decode<std.json.Value>(text) catch { std.json.Bad { .. } => return invalid }
@@ -58,6 +59,12 @@ fn intake(binding: str, text: str) -> Receipt needs { Storage } {
         event.expected >= max || event.deadline == 0 || event.deadline > max { return invalid }
     let id = event.id
     let unavailable = Receipt { kind: "unavailable", id }
+    if !session.intake_ready {
+        let init = initialize_intake()
+        if init == -2 { return Receipt { kind: "busy", id } }
+        if init != 0 { return unavailable }
+        session.intake_ready = true
+    }
     let data = std.json.encode(event)
     let begin = Storage.step("BEGIN IMMEDIATE", "", "")
     if begin == -2 { return Receipt { kind: "busy", id } }

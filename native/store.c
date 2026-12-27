@@ -1,9 +1,13 @@
 #define _POSIX_C_SOURCE 200809L
+#define _DARWIN_C_SOURCE
 #include "sqlite/sqlite3.h"
 #include <errno.h>
+#include <fcntl.h>
 #include <stdint.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/file.h>
+#include <unistd.h>
 
 typedef struct {
     uint64_t id;
@@ -12,6 +16,28 @@ typedef struct {
 } Snapshot;
 
 static sqlite3 *db;
+static int writer = -1;
+
+int32_t store_exclusive(void) {
+    writer = open("broski.writer", O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0600);
+    return writer >= 0 && flock(writer, LOCK_EX | LOCK_NB) == 0;
+}
+
+int32_t store_read(const char *sql, size_t len, int64_t key, int64_t after, unsigned char *out, size_t cap) {
+    sqlite3_stmt *s = NULL;
+    int n = -1;
+    if (sqlite3_prepare_v2(db, sql, (int)len, &s, NULL) == SQLITE_OK && s
+        && sqlite3_bind_int64(s, 1, key) == SQLITE_OK && sqlite3_bind_int64(s, 2, after) == SQLITE_OK
+        && sqlite3_step(s) == SQLITE_ROW) {
+        const unsigned char *text = sqlite3_column_text(s, 0);
+        int size = sqlite3_column_bytes(s, 0);
+        if (text && (size_t)size <= cap) {
+            memcpy(out, text, size);
+            if (sqlite3_step(s) == SQLITE_DONE) n = size;
+        }
+    }
+    return sqlite3_finalize(s) == SQLITE_OK ? n : -1;
+}
 
 int64_t store_step(const char *sql, size_t len, const char *binding, size_t n,
                    const char *payload, size_t bytes) {
@@ -24,7 +50,7 @@ int64_t store_step(const char *sql, size_t len, const char *binding, size_t n,
         if ((!count || sqlite3_bind_text64(s, 1, binding, n, SQLITE_STATIC, SQLITE_UTF8) == SQLITE_OK)
             && (count < 2 || sqlite3_bind_text64(s, 2, payload, bytes, SQLITE_STATIC, SQLITE_UTF8) == SQLITE_OK)) {
             int rc = sqlite3_step(s);
-            if (rc == SQLITE_DONE && !sqlite3_column_count(s)) result = 0;
+            if (rc == SQLITE_DONE) result = 0;
             if (rc == SQLITE_ROW && sqlite3_column_type(s, 0) == SQLITE_INTEGER) {
                 result = sqlite3_column_int64(s, 0);
                 if (sqlite3_step(s) != SQLITE_DONE) result = -1;
@@ -52,6 +78,8 @@ static int check(const char *sql, const char *expected) {
 void lab_close(void) {
     sqlite3_close(db);
     db = NULL;
+    if (writer >= 0) close(writer);
+    writer = -1;
 }
 
 static int finish(int ok) {
@@ -77,7 +105,7 @@ int32_t lab_open(Snapshot *out, unsigned char *body, size_t cap, int32_t busy_ms
 #ifdef __APPLE__
         || !exec("PRAGMA fullfsync=ON") || !check("PRAGMA fullfsync", "1")
 #endif
-        || !exec("BEGIN IMMEDIATE")) return -1;
+        || !exec(create ? "BEGIN IMMEDIATE" : "BEGIN")) return -1;
 
     if (create &&
         !exec("CREATE TABLE receipt(slot INTEGER PRIMARY KEY CHECK(slot=1), id INTEGER NOT NULL) STRICT;"

@@ -170,6 +170,26 @@ async def competing_writers(root, binary, db):
         raise AssertionError("concurrent processes did not commit exactly one effect")
 
 
+async def malformed(root, binary):
+    async with writer(root, binary) as app:
+        app.stdin.write(b"\xff\nnot-json\n")
+        for _ in range(2):
+            await expect(app, kind="invalid", id=0, revision=0)
+        await deliver(app, "duplicate", 1)
+        await clean_exit(app)
+
+
+async def startup_lock(root, binary, db):
+    db.execute("BEGIN IMMEDIATE")
+    async with writer(root, binary) as app:
+        try:
+            await deliver(app, "busy")
+        finally:
+            db.rollback()
+        await deliver(app, "duplicate", 1)
+        await clean_exit(app)
+
+
 async def replaced_grant(root, binary, db):
     before = records(db)
     async with writer(root, binary) as app:
@@ -200,7 +220,16 @@ async def run(binary):
                 await scope_and_history(root, installed, db)
                 await commit_cuts(root, installed, db)
                 await competing_writers(root, installed, db)
+                await malformed(root, installed)
+                await startup_lock(root, installed, db)
                 await replaced_grant(root, installed, db)
+                with db:
+                    db.execute("DELETE FROM receipt")
+                async with writer(root, installed) as app:
+                    for _ in range(2):
+                        app.stdin.write(frame(**EVENT))
+                        await expect(app, kind="unavailable", id=0, revision=0)
+                    await clean_exit(app)
     print("PASS intake: 100 deliveries, two writers, busy recovery, replacement grants, revisions, commit cuts")
 
 
