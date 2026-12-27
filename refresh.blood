@@ -1,0 +1,75 @@
+namespace broski
+
+fn initialize_refreshes() -> bool needs { Storage } {
+    execute(r#"CREATE TABLE IF NOT EXISTS refreshes(
+        run INTEGER PRIMARY KEY REFERENCES runs, authorized_by INTEGER NOT NULL REFERENCES owners,
+        generation INTEGER NOT NULL, authorized INTEGER NOT NULL, result TEXT) STRICT"#) &&
+    execute("CREATE INDEX IF NOT EXISTS pending_refreshes ON refreshes(run) WHERE result IS NULL") &&
+    execute("CREATE INDEX IF NOT EXISTS active_binding ON owners(binding) WHERE active=1") &&
+    execute(r#"CREATE TEMP VIEW refresh_scope AS
+        SELECT q.run,o.owner FROM refreshes q JOIN deliveries d USING(run)
+        JOIN owners original ON original.owner=q.authorized_by
+        JOIN schedule_owners o ON o.binding=original.binding
+          AND (o.source,o.account,o.principal,o.audience)=(d.source,d.account,d.principal,d.audience)
+        JOIN grant_versions v ON v.binding=o.binding AND v.generation=q.generation
+        WHERE NOT EXISTS(SELECT 1 FROM deliveries n WHERE n.source=d.source AND n.account=d.account
+          AND n.case_id=d.case_id AND n.revision>d.revision)
+        AND NOT EXISTS(SELECT 1 FROM stops WHERE run=d.run)
+        AND NOT EXISTS(SELECT 1 FROM stop_scope s JOIN effects e ON e.run=s.member
+          WHERE s.target=d.run AND (e.state='uncertain' OR EXISTS(
+            SELECT 1 FROM attempts a WHERE a.run=s.member AND a.sent IS NOT NULL AND a.resolved IS NULL)))"#) &&
+    execute(r#"CREATE TEMP VIEW eligible_refreshes AS
+        SELECT s.run,s.owner,r.due FROM refresh_scope s JOIN runs r USING(run)
+        JOIN effects e USING(run) JOIN refreshes q USING(run)
+        WHERE q.result IS NULL AND r.state='pending' AND e.action='refresh' AND e.state='proposed'"#)
+}
+
+fn authorize_refresh(c: Control, key: str) -> Answer needs { Storage } {
+    let changed = Storage.step(r#"INSERT INTO refreshes(run,authorized_by,generation,authorized)
+        SELECT d.run,o.owner,v.generation,unixepoch() FROM deliveries d JOIN runs r USING(run)
+        JOIN effects e USING(run) JOIN schedule_owners o USING(source,account,principal,audience)
+        JOIN grant_versions v USING(binding)
+        WHERE d.run=?1 AND o.owner=?2 AND d.event>0 AND r.state='pending'
+          AND e.state='proposed' AND e.action='investigate'
+          AND NOT EXISTS(SELECT 1 FROM attempts WHERE run=d.run)
+          AND NOT EXISTS(SELECT 1 FROM stops WHERE run=d.run)
+          AND NOT EXISTS(SELECT 1 FROM deliveries n WHERE n.source=d.source AND n.account=d.account
+            AND n.case_id=d.case_id AND n.revision>d.revision) RETURNING 1"#, key, "${c.owner}")
+    if changed == 0 { return c.answer("stale") }
+    if changed != 1 || Storage.step("UPDATE effects SET action='refresh' WHERE run=?1 RETURNING 1", key, "") != 1 {
+        return c.answer("unavailable")
+    }
+    c.answer("authorized")
+}
+
+fn refresh_page(after: i64, now: i64) -> i64 needs { Storage } {
+    // A full skipped page returns its negated last run, below the storage errors -1 and -2.
+    Storage.step(r#"WITH page AS MATERIALIZED (
+        SELECT run FROM refreshes WHERE result IS NULL AND run>?1 ORDER BY run LIMIT 32)
+        SELECT coalesce(min(run) FILTER(WHERE EXISTS(
+          SELECT 1 FROM eligible_refreshes x WHERE x.run=page.run AND x.due<=?2)),
+          CASE WHEN count(*)=32 THEN -max(run) ELSE 0 END) FROM page"#, "$after", "$now")
+}
+
+fn finish_refresh(run: i64, owner: u64, now: i64) -> i64 needs { Storage } {
+    let begin = Storage.step("BEGIN IMMEDIATE", "", "")
+    if begin != 0 { return begin }
+    let key = "$run"
+    let changed = Storage.step(r#"UPDATE refreshes AS q SET result=json_object(
+        'event',d.event,'revision',d.revision,'commitment',d.body,'due',x.due,
+        'previous_due',prior.due,'overdue_seconds',CAST(?2 AS INTEGER)-x.due,
+        'as_of',CAST(?2 AS INTEGER),'completed_by',x.owner,'next','operator')
+        FROM eligible_refreshes x JOIN deliveries d ON d.run=x.run
+        LEFT JOIN deliveries p ON (p.source,p.account,p.principal,p.audience,p.case_id)=
+          (d.source,d.account,d.principal,d.audience,d.case_id) AND p.revision=d.revision-1
+        LEFT JOIN runs prior ON prior.run=p.run
+        WHERE q.run=?1 AND x.run=q.run AND x.due<=?2 RETURNING 1"#, key, "$now")
+    if changed == 0 && execute("ROLLBACK") { return 0 }
+    if changed == 1 &&
+        Storage.step("UPDATE effects SET state='completed' WHERE run=?1 AND action='refresh' AND state='proposed' RETURNING 1", key, "") == 1 &&
+        Storage.step("UPDATE runs SET state='completed' WHERE run=?1 AND state='pending' RETURNING 1", key, "") == 1 &&
+        Storage.step("SELECT count(*) FROM refresh_scope WHERE run=?1 AND owner=?2", key, "$owner") == 1 &&
+        execute("COMMIT") { return 1 }
+    let _ = execute("ROLLBACK")
+    -1
+}
