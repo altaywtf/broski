@@ -54,7 +54,11 @@ Never share the pipe between accounts or expose it as a network endpoint.
 
 The first launch creates an empty `grants` table. The [offline fixture](lab/coordination.py)
 provisions a synthetic source, account, principal and audience. Use a new
-binding for each identity. Disable a grant with `enabled=0`. The first
+binding for each identity. The launcher may provision an enabled grant on
+an open pipe only when both the binding and the source/account pair are
+new. Disable a grant with `enabled=0`. After changing,
+replacing or re-enabling a grant, open a fresh pipe. A pipe opened while
+disabled stays unauthorized after re-enabling. The first
 accepted event pins the principal and audience for that source and account.
 Changing either blocks further intake, including receipt lookup. The no-argument lab
 protocol is separate and cannot submit intake events.
