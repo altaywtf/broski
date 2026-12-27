@@ -34,7 +34,12 @@ instance: it replaces `receipt` there with the latest accepted ID before
 emitting `request`. IDs must increase. Repeating the latest ID returns
 `duplicate`, even after restart. A restart abandons pending work. A late
 completion returns `stale`. This lab checks process crashes only. It does
-not recover unfinished work or simulate power loss.
+not recover unfinished work or simulate power loss. A crash between saving
+the ID and emitting `request` can leave the worker with no call. Retrying
+that ID still returns `duplicate`.
+
+If the receipt is invalid or a write fails, status reports `unavailable`.
+The process refuses requests until you repair the fixture and restart it.
 
 Tear reorders delivery, worker completion and `SIGKILL` followed by restart.
 It checks the client responses, the worker's recorded requests and the ID

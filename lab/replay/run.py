@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import select
 import subprocess
 import sys
 import tempfile
@@ -50,6 +51,40 @@ def lost(failure):
             and failure["kind"]["observed"] == {"kind": "receipt", "id": 0, "text": ""})
 
 
+def storage_errors(binary):
+    status = b'{"kind":"status","id":2}\n'
+    message = b'{"kind":"message","id":1,"text":"fast"}\n'
+    for fault in ("read", "write"):
+        with tempfile.TemporaryDirectory() as tmp:
+            receipt = Path(tmp) / "receipt"
+            if fault == "read":
+                receipt.write_text("bad")
+            with subprocess.Popen(
+                [binary], cwd=tmp, env={"HOME": tmp},
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            ) as app:
+                try:
+                    if fault == "write":
+                        app.stdin.write(status)
+                        app.stdin.flush()
+                        if not select.select([app.stdout], [], [], 5)[0]:
+                            sys.exit("Timeout waiting for initial status")
+                        if json.loads(app.stdout.readline()) != {"kind": "status", "id": 2, "text": "idle"}:
+                            sys.exit("Expected idle before receipt write")
+                        receipt.mkdir()
+                    output, _ = app.communicate(message + status, timeout=5)
+                    if app.returncode or list(map(json.loads, output.splitlines())) != [
+                        {"kind": "unavailable", "id": 1, "text": ""},
+                        {"kind": "status", "id": 2, "text": "unavailable"},
+                    ]:
+                        sys.exit(f"Unexpected response to receipt {fault} error: {output!r}")
+                except (BrokenPipeError, ValueError, subprocess.TimeoutExpired) as error:
+                    sys.exit(f"Receipt {fault} check failed: {error}")
+                finally:
+                    if app.poll() is None:
+                        app.kill()
+
+
 def run(binary, token=""):
     if not TEAR.exists():
         raise RuntimeError("run mise run replay-setup first")
@@ -65,6 +100,7 @@ def run(binary, token=""):
         return int(bool(trial(binary, raw, drop=raw != token)))
     if trial(binary):
         return 1
+    storage_errors(binary)
     failure = trial(binary, drop=True)
     if not lost(failure):
         sys.exit("Negative control missed the lost receipt")
