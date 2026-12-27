@@ -1,13 +1,18 @@
 """Observe autonomous work through the installed daemon, its database and the receiver."""
 
 import asyncio
+from contextlib import contextmanager
 import json
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
 from time import time
 
 from coordination import EVENT, deliver, writer
 from deadlines import daemon
 from recovery import accept, receiver, scenario
-from run import clean_exit, exercise_installed, kill
+from run import ROOT, clean_exit, exercise_installed, frame, kill
 
 BASE = int(time()) - 3600
 
@@ -73,7 +78,7 @@ async def autonomous(root, binary, db):
         assert refresh["authorized_by"] == a.owner and refresh["generation"] == 1
         assert refresh["authorized"] <= result["as_of"]
         assert refresh["result"] == result == dict(
-            event=13, revision=2, commitment="check flood warning", due=BASE+13, previous_due=BASE+12,
+            event=13, revision=2, due=BASE+13, previous_due=BASE+12,
             overdue_seconds=result["as_of"]-BASE-13, as_of=result["as_of"], completed_by=b.owner, next="operator")
         assert result["overdue_seconds"] > 0
         await c.check(14, saved=None, sent=None, effect="proposed", next="operator")
@@ -83,10 +88,12 @@ async def autonomous(root, binary, db):
         assert db.execute("SELECT count(*) FROM attempts").fetchone() == (2,)
         assert [json.loads(line)["attempt"] for line in (root / "sink").read_bytes().splitlines()] == [attempt]
         await c.call("confirm", "confirmed", 10, attempt, text="receiver ledger")
-        assert (await completed(db, 11))["commitment"] == "review after receipt"
+        assert (await completed(db, 11))["previous_due"] == BASE + 10
         await clean_exit(c.app)
     await queue(root, binary, (16, 12, 3, "recheck flood warning"))
     async with daemon(root, binary) as d:
+        prior = await d.check(13, 2, state="completed", next="operator", superseded=1)
+        assert prior["refresh"] == refresh
         await d.call("authorize_refresh", "authorized", 16, revision=3)
         await d.call("stop", "admitted", 16, revision=3, text="withdraw case")
         await d.read("saved", 16)
@@ -158,11 +165,137 @@ async def atomic_refresh(root, binary, db):
         await clean_exit(c.app)
 
 
+async def large_commitments(root, binary, db):
+    async with writer(root, binary) as app:
+        for event, char in enumerate(("x", '"', "\x01"), 10):
+            item = EVENT | dict(id=event, case_id=event, deadline=BASE, text="")
+            width = len(json.dumps(char))-2
+            count, tail = divmod(65536 - (len(frame(**item))-1), width)
+            item["text"] = char * count + "x" * tail
+            assert len(frame(**item)) == 65537
+            await deliver(app, "queued", 1, **item)
+        await clean_exit(app)
+    async with daemon(root, binary) as a:
+        for event in range(10, 13):
+            await a.call("authorize_refresh", "authorized", event)
+        await clean_exit(a.app)
+    async with daemon(root, binary, live=True) as b:
+        await completed(db, 12)
+        for event in range(10, 13):
+            status = await b.check(event, state="completed", next="operator")
+            result = status["refresh"]["result"]
+            assert (result["event"], result["revision"]) == (event, 1)
+            assert len(json.dumps(status)) < 2048
+        await b.check(1, state="pending")
+        await clean_exit(b.app)
+
+
+@contextmanager
+def instrumented():
+    """Pause after SQLite releases the selection snapshot, before the writer transaction."""
+    with tempfile.TemporaryDirectory() as tmp:
+        stage = Path(tmp)
+        for path in [*ROOT.glob("*.blood"), ROOT / "package.lock"]:
+            shutil.copy(path, stage)
+        shutil.copytree(ROOT / "native", stage / "native")
+        store = stage / "native/store.c"
+        source = store.read_text()
+        anchor = "    int rc = sqlite3_finalize(s);"
+        assert source.count(anchor) == 1
+        source = source.replace(anchor, r'''
+    static int inject;
+    int steps = s ? sqlite3_stmt_status(s, SQLITE_STMTSTATUS_VM_STEP, 0) : 0;
+    int rc = sqlite3_finalize(s);
+    if (len >= 9 && !memcmp(sql, "WITH page", 9) && result > 0) {
+        dprintf(1, "selected %lld %d\n", (long long)result, steps);
+        char gate;
+        if (read(0, &gate, 1) != 1) return -1;
+        inject = gate == 'R';
+    }
+    if (len >= 20 && !memcmp(sql, "UPDATE refreshes AS ", 20)) {
+        dprintf(1, "result %lld %d\n", (long long)result, steps);
+        if (inject) dprintf(1, "{\"v\":1,\"kind\":\"request\"}\n");
+    }
+''')
+        store.write_text(source.replace("#include <errno.h>", "#include <errno.h>\n#include <stdio.h>"))
+        subprocess.run(["blood", "pkg", "fetch"], cwd=stage, check=True)
+        binary = stage / "probe"
+        subprocess.run(["blood", "build", "-o", binary], cwd=stage, check=True)
+        yield binary
+
+
+async def observation(client, label):
+    line = await asyncio.wait_for(client.app.stdout.readline(), 4)
+    kind, value, steps = line.decode().split()
+    assert kind == label, line
+    return int(value), int(steps)
+
+
+async def committed_change(root, binary, db):
+    await queue(root, binary, (10, 10, 1, "private"))
+    async with daemon(root, binary) as a:
+        await a.call("authorize_refresh", "authorized", 10)
+        await clean_exit(a.app)
+    async with daemon(root, binary, live=True) as b:
+        assert (await observation(b, "selected"))[0] == 10
+        with db:
+            db.execute("UPDATE grants SET enabled=0")
+        with db:
+            db.execute("UPDATE grants SET enabled=1")
+        b.app.stdin.write(b"G")
+        assert (await observation(b, "result"))[0] == 0
+        await clean_exit(b.app)
+    async with daemon(root, binary, live=True) as c:
+        status = await c.check(10, state="pending", next="operator")
+        assert status["refresh"]["generation"] == 1 and status["refresh"]["result"] is None
+        assert db.execute("SELECT generation FROM grant_versions WHERE binding='first'").fetchone() == (3,)
+        await clean_exit(c.app)
+
+
+async def measured_refresh(root, binary, db):
+    async def measure(event, revision, gate):
+        async with daemon(root, binary) as a:
+            await a.call("authorize_refresh", "authorized", event, revision=revision)
+            await clean_exit(a.app)
+        async with daemon(root, binary, live=True) as b:
+            run, selection = await observation(b, "selected")
+            assert run == db.execute("SELECT run FROM deliveries WHERE event=?", (event,)).fetchone()[0]
+            b.app.stdin.write(gate)
+            changed, update = await observation(b, "result")
+            assert changed == 1
+            await completed(db, event)
+            try:
+                await kill(b.app)
+            except AssertionError as error:
+                if gate != b"R" or str(error) != "unexpected output before SIGKILL":
+                    raise
+                print("PASS due: caught injected request on restart")
+            else:
+                assert gate != b"R", "missed injected request"
+            return selection, update
+
+    await queue(root, binary, (10, 10, 1, "short"))
+    short = await measure(10, 1, b"R")
+    async with writer(root, binary) as app:
+        for i in range(1, 1002):
+            await deliver(app, "queued", i, id=10000+i, case_id=11, expected=i-1, deadline=BASE)
+            await deliver(app, "queued", 1, id=20000+i, case_id=20000+i, deadline=BASE)
+        await clean_exit(app)
+    long = await measure(11001, 1001, b"G")
+    print("Refresh SQLite VM steps (selection, result), short / 1001 revisions + 1001 unrelated:", short, long)
+    assert all(b < 2*a for a, b in zip(short, long)), (short, long)
+
+
 async def run(binary):
-    async with asyncio.timeout(25):
-        for check in (autonomous, invalidated, atomic_refresh):
+    async with asyncio.timeout(30):
+        for check in (autonomous, invalidated, atomic_refresh, large_commitments):
             await scenario(binary, check)
             print(f"PASS due: {check.__name__}", flush=True)
+    with instrumented() as probe:
+        async with asyncio.timeout(45):
+            for check in (committed_change, measured_refresh):
+                await scenario(probe, check)
+                print(f"PASS due: {check.__name__}", flush=True)
 
 
 if __name__ == "__main__":

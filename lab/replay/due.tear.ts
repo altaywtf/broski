@@ -60,7 +60,7 @@ const daemon = host<App, Action, string, number[]>({
       JOIN effects e USING(run) JOIN runs r USING(run) WHERE d.case_id=1 AND e.action='refresh'
       AND e.state='completed' AND (r.state='completed' OR (r.state='stopping' AND EXISTS(
         SELECT 1 FROM stops WHERE run=r.run))) AND q.result->>'event'=d.event
-      AND q.result->>'revision'=d.revision AND q.result->>'commitment'=d.body
+      AND q.result->>'revision'=d.revision
       AND q.result->>'due'=r.due AND q.result->>'next'='operator' ORDER BY d.event`).all()).map(r => r.event)
   },
   close({ root, db }) {

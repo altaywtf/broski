@@ -89,8 +89,7 @@ excludes other dispatchers. Intake pipes can still deliver corrections.
 Only the trusted launcher may use the control pipe. It supplies approvals
 and independent observations from the synthetic receiver. Never forward
 worker output directly to this pipe. The recording receiver exercises the
-transport boundary. [Packaged helper integration](https://github.com/altaywtf/broski/issues/45)
-is separate.
+transport boundary.
 
 Read `ready` and use its `owner` for this connection only. Send one JSON
 object per line, at most 4096 bytes before LF. Drain stdout continuously.
@@ -143,18 +142,46 @@ as `status` for a current intake event. Use attempt zero and empty
 refresh. Message text and deadlines alone cannot authorize work.
 
 After the deadline, the daemon can finish the refresh across restarts.
-It checks the original grant generation, revision, stops and unresolved
-transports again at commit. A correction or grant loss invalidates the
-authorization. Use a new revision and authorize it explicitly.
+At commit it checks the original grant generation, revision, stops,
+unresolved transports and helper proposals. A correction or grant loss
+invalidates pending authorization. Use a new revision and authorize it
+explicitly. Completed results remain available for review after corrections.
 
 Read `refresh` in the decoded `status` text for the authorizing owner,
 time and grant generation. Its `result` stays null until completion.
-The result records the commitment, current and previous deadlines, seconds
-overdue, event, revision, observation time and completing owner.
+The result references the commitment by event and revision within this
+account. It records current and previous deadlines, seconds overdue,
+observation time and completing owner.
 `next` names the daemon while queued, the receiver for an uncertain
 transport, or the operator to review the completed refresh.
 No model, notification or external write starts on a deadline.
 Run `mise run recovery` for the [restart fixtures](lab/due.py).
+
+## Run the installed pair
+
+Use `broski --pair BINDING` only in the [isolated Linux lab](lab/pair/run.py).
+Install the [packaged helper](helper/README.md) at `/broski-helper`. Reserve
+`/state` for it, owned by the service user with mode `0700`. Keep the daemon
+database in a separate private working directory. Mount procfs in a fresh
+PID namespace and expose only loopback. Use synthetic data and the
+`synthetic/fixture` provider. Keep using paired mode for that database.
+
+- After `claim`, send `think` with the same attempt and empty destination
+  and text. `queued` means the daemon saved the request. Use `turn` with
+  the same fields to inspect the session, prompt, admission and result.
+- While `running`, `nudge` accepts one steering input in `text`. A durable
+  correction still requires a new intake revision. Stop superseded work.
+- `proposed` permits the launcher to request `send` with the original
+  approval. Verify the receiver record before `confirm` or `failed`.
+  The daemon reconciles the helper call against that decision.
+- `idle` records local SDK clearance. Supply independent cessation evidence
+  through `ended`. A live helper holds an exclusive lock. If restart returns
+  `unavailable`, check the old process before retrying. Restart inspects
+  unfinished prompts and cancels them without resubmission.
+- A recovered proposal blocks approval until reconciliation. If the daemon
+  never marked transport started, verify the receiver independently. Send
+  `absent` with the original attempt and proof in `text`. An empty inbox or
+  missing receipt cannot prove nonexecution. Check `turn` for `reconciled`.
 
 ## Recover deadlines
 

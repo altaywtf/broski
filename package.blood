@@ -2,7 +2,7 @@ Package {
     name: "broski"
     version: "0.0.0"
     entry: "broski.main"
-    caps: [.Stdio, .Db, .Env, .Clock, .Fs]
+    caps: [.Stdio, .Db, .Env, .Clock, .Fs, .Process]
     deps: [Dep { name: "time", source: .Blood, caps: [.Fs] }]
     ffi: Ffi {
         symbols: ["lab_open", "lab_save", "lab_find", "lab_close", "store_step", "store_read", "store_exclusive"]
