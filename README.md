@@ -54,3 +54,49 @@ Run `mise run replay-setup` again when the Bun lockfile changes.
 
 Run `mise run verify` to check the package, lint, run unit tests and exercise
 the installed binary.
+
+## Benchmark the installed binary
+
+`mise run verify` checks [work budgets](lab/bench/run.py) and exact stdio
+responses in CI. Empty startup reads EOF. Intake accepts one synthetic message,
+completes it and checks idle status. Restart includes intake, then reopens the
+same directory, reads the receipt, repeats the message and checks idle status.
+The repeated message must return `duplicate` without another request.
+Controls corrupt captured frames, including duplicate JSON keys and non-LF
+separators. They also check SIGTERM cleanup and compare measured CPU with
+the CPU time a waited child reports for itself.
+
+On a quiet machine, save the JSON report outside the checkout:
+
+```sh
+mise run bench > /tmp/calibration.json
+mise run bench ./baseline ./candidate > /tmp/comparison.json
+```
+
+Tool versions describe the local environment. Set `BLOOD_CC` to select a
+Clang executable. Unavailable versions appear as `null` in the report.
+
+Calibration installs two copies of one build. It first expects no regression,
+then holds the candidate's stdin open for 50 ms before sending input or EOF
+on each launch. All three cases must detect the delay. A comparison exits 1
+if the candidate loses at least 11 of 12 pairs in any case and its median
+paired wall-time ratio is at least 1.15. Hosted CI skips timing decisions.
+
+Each round checks both executables before alternating AB and BA. Each sample
+uses fresh state. Wall time sums launch through process group exit for each
+start. Installation, fixture preparation and response checks are outside the
+timer. Invalid samples abort the run before it prints timings.
+
+Use trusted offline builds only. Each launch starts a new session and process
+group. Helpers must stay in that group and their parents must wait for them.
+The driver checks the launch IDs, rejects leftover processes and kills the
+group on interruption. `starts` counts Broski launches. `RUSAGE_CHILDREN`
+reports aggregate user and system CPU, including waited descendants.
+
+- Linux requires `/proc/thread-self/children` and child subreaper support.
+  The driver adopts, kills and rejects abandoned descendants, including ones
+  that changed sessions. It cannot observe every transient group change or
+  count individual helpers already reaped by their parents.
+- macOS supports single-process candidates only. `/usr/bin/sandbox-exec`
+  denies child creation. Both wall and CPU measurements include this launcher.
+  Compare binaries on the same machine with the same launcher.
