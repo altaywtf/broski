@@ -8,7 +8,8 @@ function start() {
   process.umask(0o077)
   for (const key of Object.keys(process.env)) delete process.env[key]
   const [, , root, instance] = process.argv
-  if (process.argv.length !== 4 || !/^[A-Za-z0-9_-]{1,64}$/.test(instance)) throw Error()
+  const synthetic = process.argv.length === 5 && process.argv[4] === "--synthetic"
+  if ((!synthetic && process.argv.length !== 4) || !/^[A-Za-z0-9_-]{1,64}$/.test(instance)) throw Error()
   if (process.platform !== "linux" || lstatSync("/etc/opencode", { throwIfNoEntry: false })) throw Error()
   if (![0, 1].every(fd => /^pipe:\[\d+\]$/.test(readlinkSync(`/proc/self/fd/${fd}`)))) throw Error()
   const owner = process.getuid?.()
@@ -22,25 +23,44 @@ function start() {
   if (!privatePath(root, true) || root !== realpathSync(root)) throw Error()
   const identity = join(root, "instance")
   const database = join(root, "sessions.db")
+  const journal = join(root, "turns.db")
   if (!privatePath(identity, false)) {
-    if (privatePath(database, false)) throw Error()
+    if (privatePath(database, false) || privatePath(journal, false)) throw Error()
     const pending = join(root, "instance.pending")
     if (privatePath(pending, false)) rmSync(pending)
     writeFileSync(pending, instance, { flag: "wx", flush: true })
     renameSync(pending, identity)
   }
   if (readFileSync(identity, "utf8") !== instance) throw Error()
-  for (const suffix of ["", "-wal", "-shm", "-journal"]) privatePath(database + suffix, false)
+  for (const file of [database, journal]) {
+    for (const suffix of ["", "-wal", "-shm", "-journal"]) privatePath(file + suffix, false)
+  }
   const directory = join(root, "workspace")
   if (!privatePath(directory, true)) mkdirSync(directory)
+  const ownerFile = join(root, "active-home")
+  const pendingHome = join(root, "active-home.pending")
+  if (privatePath(ownerFile, false)) {
+    const [name, device, inode] = readFileSync(ownerFile, "utf8").split(":")
+    if (!/^home-[a-zA-Z0-9]{6}$/.test(name)) throw Error()
+    const abandoned = join(root, name)
+    if (privatePath(abandoned, true)) {
+      const stat = lstatSync(abandoned, { bigint: true })
+      if (`${stat.dev}` !== device || `${stat.ino}` !== inode) throw Error()
+      rmSync(abandoned, { recursive: true })
+    }
+  }
+  if (privatePath(pendingHome, false)) rmSync(pendingHome)
   const home = mkdtempSync(join(root, "home-"))
+  const stat = lstatSync(home, { bigint: true })
+  writeFileSync(pendingHome, `${home.slice(root.length + 1)}:${stat.dev}:${stat.ino}`, { flag: "wx", flush: true })
+  renameSync(pendingHome, ownerFile)
   process.chdir(directory)
   Object.assign(process.env, {
     HOME: home, PATH: join(home, "bin"), TMPDIR: home, XDG_CONFIG_HOME: join(home, "config"),
     XDG_DATA_HOME: join(home, "data"), XDG_CACHE_HOME: join(home, "cache"),
     XDG_STATE_HOME: join(home, "state"),
   })
-  return { home, instance, database, directory }
+  return { home, instance, database, directory, synthetic, journal, ownerFile }
 }
 
 async function main() {
@@ -50,6 +70,7 @@ async function main() {
     await run(state)
   } finally {
     rmSync(state.home, { recursive: true, force: true })
+    rmSync(state.ownerFile)
   }
 }
 

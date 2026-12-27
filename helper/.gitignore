@@ -1,2 +1,4 @@
 node_modules/
 broski-helper
+controls/
+__pycache__/
