@@ -735,7 +735,7 @@ def busy_death(root, db):
             db.rollback()
         saved = read(d.app, "saved")
         assert (saved["owner"], saved["id"]) == (d.owner, 4)
-        child_exit(d, "eof", "signal:9")
+        child_exit(d, "exit", "signal:9")
         assert d.check(4, state="stopping", reason="busy", ended=None, proof=None)["saved"]
         d.call("ended", "stale", 4, text="no proof")
     with daemon(root, db) as fresh:

@@ -4,6 +4,7 @@ struct Daemon {
     owner: u64
     controlled: bool
     paired: bool
+    helper_lost: bool = false
     line: std.bytes.Bytes = std.bytes.Bytes.new()
     eof: bool = false
     retry_at: u64 = 0
@@ -148,6 +149,11 @@ fn Daemon.receive(mut d: Daemon, line: std.bytes.Bytes) -> bool needs { Storage,
             let _ = d.fences.insert(c.id, Fence { stop: c, run, case_id, deadline })
             return emit(admitted)
         }
+    }
+    if d.helper_lost && (c.op == "think" || c.op == "nudge" || c.op == "send") {
+        let run = scoped_run(c)
+        if run == 0 { return emit(c.answer("denied")) }
+        return emit(c.answer(if run > 0 && c.op == "send" { "stale" } else { "unavailable" }))
     }
     let result = transact(c, d.paired)
     if result.kind == "request" { return d.transport(c, result) }

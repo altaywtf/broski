@@ -18,7 +18,12 @@ fn Daemon.supervise(mut d: Daemon, instance: i64) needs { Storage, std.os.Libc, 
         emit(Answer { kind: "ready", owner: d.owner, instance: instance.to_u64() }) {
         reason = "control"
         while d.tick() catch { std.sys.IoError { .. } => false } {
-            if d.fences.len() > 0 { continue }
+            if d.fences.len() > 0 {
+                let status = child.try_wait() catch { std.sys.IoError { .. } => .Some(std.sys.Exit.Unknown) }
+                if status is .None { continue }
+                reason = "exit"
+                break
+            }
             let result = pipe.drain(mut child, d.owner)
             if !result.is_empty() {
                 reason = result
@@ -33,13 +38,26 @@ fn Daemon.supervise(mut d: Daemon, instance: i64) needs { Storage, std.os.Libc, 
         let _ = emit(Answer { kind: "unavailable" })
     }
     let outcome = pair_close(move child)
+    d.helper_lost = reason != "control" && reason != "startup"
     let exit = std.json.encode(ChildExit { reason, outcome })
-    if Storage.step("PRAGMA busy_timeout=3000", "", "") != 3000 ||
-        Storage.step(r#"UPDATE children SET reason=?2->>'reason',outcome=?2->>'outcome',
-            ended=CASE WHEN (?2->>'outcome')<>'unknown' THEN unixepoch() END
-            WHERE owner=?1 RETURNING 1"#, "${d.owner}", exit) != 1 {
+    if d.helper_lost {
+        let saved = record_exit(d.owner, exit)
+        while d.tick() catch { std.sys.IoError { .. } => false } {
+            if saved == -2 && d.fences.len() == 0 {
+                saved = record_exit(d.owner, exit)
+            }
+        }
+        if saved == 1 { return }
+    }
+    if Storage.step("PRAGMA busy_timeout=3000", "", "") != 3000 || record_exit(d.owner, exit) != 1 {
         let _ = emit(Answer { kind: "unavailable" })
     }
+}
+
+fn record_exit(owner: u64, exit: str) -> i64 needs { Storage } {
+    Storage.step(r#"UPDATE children SET reason=?2->>'reason',outcome=?2->>'outcome',
+        ended=CASE WHEN (?2->>'outcome')<>'unknown' THEN unixepoch() END
+        WHERE owner=?1 RETURNING 1"#, "$owner", exit)
 }
 
 @derive(std.Json)
