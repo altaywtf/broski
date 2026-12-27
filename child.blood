@@ -23,13 +23,12 @@ fn Daemon.supervise(mut d: Daemon, instance: i64) needs { Storage, std.os.Libc, 
                 let status = child.try_wait() catch { std.sys.IoError { .. } => .Some(std.sys.Exit.Unknown) }
                 d.helper_lost = status is .Some
             }
-            let fenced = d.fences.len() > 0
             let result = pipe.drain(mut child, d)
             if !result.is_empty() {
                 reason = result
                 break
             }
-            if !d.helper_lost && !pair_write(mut child, d.owner, fenced) {
+            if !d.helper_lost && !pair_write(mut child, d.owner, d.stops_pending()) {
                 reason = "write"
                 break
             }

@@ -22,6 +22,10 @@ struct Fence {
     after: i64 = 0
 }
 
+fn Daemon.stops_pending(d: Daemon) -> bool {
+    d.fences.len() > 0 || d.interrupts.len() > 0
+}
+
 fn Daemon.blocked(d: Daemon, case_id: i64, revision: u64) -> bool {
     for i in 0..d.fences.len() {
         if d.fences.get(i) is .Some(fence) {
@@ -129,12 +133,12 @@ fn Daemon.receive(mut d: Daemon, line: std.bytes.Bytes) -> bool needs { Storage,
     let .Some(c) = parse_control(line) else { return emit(d.configure(line)) }
     if c.owner != d.owner { return emit(c.answer("stale")) }
     if c.op == "schedule_wake" || c.op == "schedule_status" || c.op == "schedule_stop" {
-        if d.fences.len() > 0 { return emit(c.answer("busy")) }
+        if d.stops_pending() { return emit(c.answer("busy")) }
         let result = if c.op == "schedule_stop" { stop_schedule(c) }
             else { wake(d.owner, c.id, c.revision, d.seconds(), c.op == "schedule_status") }
         return emit(result) && result.kind != "unavailable"
     }
-    if c.op == "stop" || d.fences.len() > 0 {
+    if c.op == "stop" || d.stops_pending() {
         let run = scoped_run(c)
         if run == 0 { return emit(c.answer("denied")) }
         let number = Storage.step("SELECT abs(case_id) FROM deliveries WHERE run=?1", "$run", "")
@@ -235,8 +239,8 @@ fn daemon(binding: str, mode: str) needs { Storage, std.os.Libc, std.sys.Stdio, 
 }
 
 fn Daemon.tick(mut d: Daemon) -> bool needs { Storage, std.os.Libc, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sim.ClockCtrl } fails { std.sys.IoError } {
-    if !d.flush() || (d.eof && d.fences.len() == 0 && d.interrupts.len() == 0) { return false }
-    let waiting = d.fences.len() > 0 || d.interrupts.len() > 0 || std.sys.Clock.now() < d.retry_at
+    if !d.flush() || (d.eof && !d.stops_pending()) { return false }
+    let waiting = d.stops_pending() || std.sys.Clock.now() < d.retry_at
     let due = if d.controlled || waiting { 0 } else { d.due(d.seconds()) }
     let refresh = if d.controlled || waiting { 0 } else { d.refreshes.select(d.seconds()) }
     if due < 0 || refresh == -1 || refresh == -2 {
@@ -264,14 +268,14 @@ fn Daemon.tick(mut d: Daemon) -> bool needs { Storage, std.os.Libc, std.sys.Stdi
             d.line.push_byte(byte)
         }
     }
-    if due > 0 && d.fences.len() == 0 {
+    if due > 0 && !d.stops_pending() {
         let result = wake(d.owner, due, 0, d.seconds(), false)
         if result.kind == "busy" { d.retry_at = std.sys.Clock.now() + 10000000 }
         if result.kind == "unavailable" || result.kind == "zone_error" {
             if !emit(result) || result.kind == "unavailable" { return false }
         }
     }
-    if refresh > 0 && d.fences.len() == 0 {
+    if refresh > 0 && !d.stops_pending() {
         let saved = finish_refresh(refresh, d.owner, d.seconds())
         if saved == -2 { d.retry_at = std.sys.Clock.now() + 10000000 }
         else if saved < 0 {
