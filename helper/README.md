@@ -14,6 +14,8 @@ sudo unshare -mn python3 -u test.py markers
 sudo unshare -mn python3 -u turn_test.py missing
 sudo unshare -mn python3 -u provider_test.py drift
 sudo unshare -mn python3 -u provider_test.py misroute
+sudo unshare -mn python3 -u turn_test.py journal
+sudo unshare -mn python3 -u provider_test.py auxiliary
 ```
 
 Only `broski-helper` goes in the installation. The test copies it and its system
