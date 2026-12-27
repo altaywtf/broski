@@ -39,11 +39,12 @@ fn initialize_grants() -> bool needs { Storage } {
         INSERT INTO grant_versions VALUES(new.binding,1)
         ON CONFLICT(binding) DO UPDATE SET generation=generation+1; END"#) &&
     execute("DROP TRIGGER IF EXISTS grant_update_version") &&
-    execute(r#"CREATE TRIGGER IF NOT EXISTS grant_change_version AFTER UPDATE ON grants
+    execute("DROP TRIGGER IF EXISTS grant_change_version") &&
+    execute(r#"CREATE TRIGGER IF NOT EXISTS advance_grant_version AFTER UPDATE ON grants
         WHEN old.enabled<>new.enabled OR old.binding<>new.binding
           OR old.source<>new.source OR old.account<>new.account
           OR old.principal<>new.principal OR old.audience<>new.audience BEGIN
-        INSERT INTO grant_versions VALUES(new.binding,1)
+        INSERT INTO grant_versions VALUES(new.binding,2)
         ON CONFLICT(binding) DO UPDATE SET generation=generation+1; END"#) &&
     execute(r#"CREATE TEMP VIEW authorized_grants AS SELECT g.* FROM grants g
         WHERE g.enabled=1 AND g.principal<>'' AND g.audience<>''

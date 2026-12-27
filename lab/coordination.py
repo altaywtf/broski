@@ -207,6 +207,19 @@ async def startup_lock(root, binary, db):
 
 async def grant_lifetime(root, binary, db):
     before = records(db)
+    async with writer(root, binary, "destination") as destination:
+        await deliver(destination, "denied")
+        with db:
+            db.execute("UPDATE grants SET binding='destination' WHERE binding='first'")
+        await deliver(destination, "denied")
+        await deliver(destination, "denied", id=7, case_id=99)
+        await clean_exit(destination)
+    async with writer(root, binary, "destination") as fresh:
+        await deliver(fresh, "duplicate", 1)
+        with db:
+            db.execute("UPDATE grants SET binding='first' WHERE binding='destination'")
+        await deliver(fresh, "denied")
+        await clean_exit(fresh)
     with db:
         db.execute("INSERT INTO grants VALUES('unused','pipe','unused','owner','private',1)")
     async with writer(root, binary, "unused") as unused:
