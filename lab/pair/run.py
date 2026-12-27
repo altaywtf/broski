@@ -169,6 +169,7 @@ def installation(binary):
         root = Path(tmp)
         root.chmod(0o755)
         install(root, HELPER / "broski-helper")
+        shutil.copy2(HELPER / "broski-launcher", root / "broski-launcher")
         (root / "etc/passwd").write_text("lab:x:65534:65534::/nonexistent:/bin/false\n")
         shutil.copy2(binary, root / "broski")
         for word in subprocess.check_output(["ldd", binary], text=True).split():

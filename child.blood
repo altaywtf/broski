@@ -119,7 +119,7 @@ fn pair_spawn(instance: i64) -> std.sys.IoChild needs { std.sys.Fs, std.os.Libc,
             }
         }
     }
-    let cmd = std.sys.command("/broski-helper")
+    let cmd = std.sys.command("/broski-launcher")
     cmd.env = .Some([])
     std.sys.arg(mut cmd, "/state")
     std.sys.arg(mut cmd, "i$instance")

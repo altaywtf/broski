@@ -6,6 +6,7 @@ Build on Linux with Bun 1.5.0 from this directory:
 bun install --frozen-lockfile --ignore-scripts
 bun run check
 bun run build
+bun run launcher
 python3 controls.py
 sudo unshare -mn python3 -u test.py
 sudo unshare -mn python3 -u turn_test.py
@@ -18,11 +19,38 @@ sudo unshare -mn python3 -u turn_test.py journal
 sudo unshare -mn python3 -u provider_test.py auxiliary
 ```
 
-Only `broski-helper` goes in the installation. The test copies it and its system
+The standalone test copies `broski-helper` and its system
 libraries into a fresh root, mounts procfs and runs as an unprivileged user.
 Startup includes creating or reopening a session. The memory sample sums RSS
 across the process tree until the first reply, so shared pages can count twice.
 Never install the fault builds in `controls/`. Run them only in the disposable test root.
+
+## Supervised storage
+
+Build `broski-launcher` with a Linux x86-64 C compiler, static libc and
+Ubuntu 24.04 kernel headers. Use the [installed-pair layout](../lab/pair/run.py)
+in a fresh root with trusted, service-read-only binaries and libraries.
+The daemon starts `/broski-launcher /state INSTANCE --supervised` as an
+unprivileged user. It requires three pipes. The launcher closes other
+descriptors, sets `no_new_privs`, installs [Landlock](https://docs.kernel.org/userspace-api/landlock.html)
+and seccomp, then replaces itself with `/broski-helper` with an empty
+environment. Never fall back to direct execution after a startup failure.
+
+- Landlock ABI 3 covers truncation. The helper can create, rename and
+  remove regular files and directories under `/state`. Use a dedicated
+  tree without preexisting links or mounts to authority files.
+- The executable and ELF loader have read and execute access. Only
+  packaged libraries belong in `/lib/x86_64-linux-gnu`. That directory's
+  files, the synthetic `/etc/passwd` and `/proc/net/dev` are readable.
+- Landlock leaves metadata such as known paths, file sizes, timestamps
+  and link targets visible. Seccomp blocks path-based mode, ownership,
+  timestamp and extended attribute changes, hard links and io_uring.
+  Keep sensitive data out of names and metadata. This boundary does not
+  isolate CPU, memory, signals or networking. Keep the private PID,
+  mount and loopback-only network namespaces.
+
+The [storage fixture](../lab/pair/storage.py) checks enforcement and
+startup failure. Direct SDK tests below exercise the protocol alone.
 
 ## Daemon contract
 
