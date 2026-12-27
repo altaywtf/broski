@@ -30,6 +30,16 @@ build("live", "main.ts", [
 build("prepared", "turns.ts", [
     ('return send(frame, { event: "prepared", session, prompt })', 'return'),
 ])
+build("fenced", "turns.ts", [
+    ('return send(frame, { event: "prepared", session, prompt })',
+     '''yield* Effect.promise(() => Bun.write("/state/prepared", prompt))
+      return'''),
+    ('return send(frame, { event: "reconciled", call: frame.call, receipt: frame.receipt })',
+     '''while (!(yield* Effect.promise(() => Bun.file("/state/resume").exists()))) yield* Effect.sleep(5)
+      send(frame, { event: "reconciled", call: frame.call, receipt: frame.receipt })
+      yield* Effect.promise(() => Bun.write("/state/replied", frame.receipt))
+      return'''),
+])
 build("undelivered", "turns.ts", [
     ('send(active.frame, { event: "proposal", tool: "record", call })',
      ''),

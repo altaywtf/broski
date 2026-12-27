@@ -1,8 +1,9 @@
 """Drive the packaged daemon and a separate synthetic recording receiver."""
 
 import asyncio
-from contextlib import asynccontextmanager, closing
+from contextlib import AsyncExitStack, asynccontextmanager, closing
 import json
+import os
 import socket
 import sqlite3
 import sys
@@ -321,6 +322,84 @@ async def case_stop(root, binary, db):
         raise AssertionError("stop crossed account boundary")
 
 
+@asynccontextmanager
+async def gated_daemon(root, binary):
+    rx, tx = os.pipe()
+    with os.fdopen(rx, "rb", buffering=0) as source, os.fdopen(tx, "wb", buffering=0) as pipe:
+        reader = asyncio.StreamReader()
+        transport, _ = await asyncio.get_running_loop().connect_read_pipe(
+            lambda: asyncio.StreamReaderProtocol(reader), source)
+        app = await asyncio.create_subprocess_exec(binary, "--daemon", "first", cwd=root,
+            env={"HOME": str(root)}, stdin=asyncio.subprocess.PIPE, stdout=pipe)
+        app.stdout = reader
+        try:
+            ready = json.loads(await reader.readline())
+            assert ready["kind"] == "ready"
+            yield Client(app, ready["owner"], ready["instance"]), transport, pipe
+        finally:
+            transport.close()
+            if app.returncode is None:
+                app.kill()
+                await app.wait()
+
+
+async def hold_after_commit(db, transport, pipe):
+    # Block the saved frame until the writer owns SQLite again.
+    transport.pause_reading()
+    try:
+        os.set_blocking(pipe.fileno(), False)
+        size = 0
+        for chunk in (b"x" * 4096, b"x"):
+            while n := pipe.write(chunk):
+                size += n
+        assert size
+        pipe.close()
+        db.rollback()
+        async with asyncio.timeout(0.8):
+            while not db.execute("SELECT 1 FROM stops JOIN deliveries USING(run) WHERE event=25").fetchone():
+                await asyncio.sleep(0.001)
+        db.execute("BEGIN IMMEDIATE")
+        return size
+    finally:
+        transport.resume_reading()
+
+
+async def busy_interrupts(root, binary, db):
+    async with gated_daemon(root, binary) as (d, transport, pipe), writer(root, binary) as intake, AsyncExitStack() as workers:
+        sent = []
+        for revision in range(1, 6):
+            event = 20 + revision
+            await deliver(intake, "queued", revision, id=event, case_id=21, expected=revision-1)
+            attempt = await d.claim(event, revision)
+            worker = await workers.enter_async_context(receiver(root))
+            request = await d.call("send", "request", event, attempt, revision=revision)
+            worker.stdin.write(frame(**request))
+            await expect(worker, kind="accepted", attempt=attempt)
+            await d.call("confirm", "confirmed", event, attempt, revision=revision, text=f"accepted {event}")
+            sent.append((event, revision, attempt, worker))
+        await clean_exit(intake)
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            await d.call("stop", "admitted", 25, revision=5, text="whole case")
+            await d.call("stop", "admitted", 2, text="other case")
+            size = await hold_after_commit(db, transport, pipe)
+            assert await d.app.stdout.readexactly(size) == b"x" * size
+            await d.read("saved", 25)
+            for event, revision, attempt, worker in sent:
+                async with asyncio.timeout(2):
+                    interrupt = await d.read("interrupt", event)
+                assert (interrupt["revision"], interrupt["attempt"]) == (revision, attempt)
+                worker.stdin.write(frame(**interrupt))
+            assert not db.execute("SELECT 1 FROM stops JOIN deliveries USING(run) WHERE event=2").fetchone()
+        finally:
+            db.rollback()
+        await d.read("saved", 2)
+        for _, _, _, worker in sent:
+            await clean_exit(worker)
+        await clean_exit(d.app)
+    print("PASS committed fifth interrupt while a writer blocked an unrelated stop")
+
+
 async def busy_status(root, binary, db):
     async with daemon(root, binary) as a:
         db.execute("BEGIN IMMEDIATE")
@@ -483,6 +562,7 @@ async def run(binary):
     async with asyncio.timeout(20):
         await scenario(binary, interrupted, lost_stop, races, paused_transport, claim_rollback)
         await scenario(binary, case_stop, busy_status)
+        await scenario(binary, busy_interrupts)
         await scenario(binary, unsent_revisions)
         await scenario(binary, inconsistent_attempt)
         await scenario(binary, startup_contention, large_status, large_case)
