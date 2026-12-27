@@ -1,0 +1,15 @@
+[tools]
+"github:anomalyco/blood" = "0.0.25"
+
+[tasks.lab]
+description = "Build and exercise two isolated copies of Broski"
+run = "python3 lab/run.py"
+
+[tasks.verify]
+description = "Check the Blood package and run the offline lab"
+run = """
+blood check
+blood lint
+blood test
+mise run lab
+"""
