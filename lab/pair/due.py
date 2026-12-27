@@ -1,11 +1,14 @@
 """Keep a dependent refresh held while the packaged SDK and an independent case progress."""
 
+from contextlib import closing
 import fcntl
 from http.server import ThreadingHTTPServer
 import os
 from pathlib import Path
+import re
 import select
 import socket
+import sqlite3
 import struct
 import sys
 import threading
@@ -20,6 +23,51 @@ def completed(db, event):
                             WHERE d.event=? AND q.result IS NOT NULL""", (event,)).fetchone():
         assert monotonic() < deadline, (event, Provider.errors, Provider.requests)
         select.select([], [], [], 0.01)
+
+
+def history_cost(db, candidate):
+    root = Path(__file__).resolve().parents[2]
+    statements = [sql for name in ("intake", "deadlines", "refresh")
+                  for sql in re.findall(r'r#"(.*?)"#', (root / f"{name}.blood").read_text(), re.S)]
+    for sql in statements:
+        if sql.startswith("CREATE TEMP VIEW "):
+            db.execute(sql)
+    page, = [sql for sql in statements if sql.startswith("WITH page AS MATERIALIZED")]
+
+    def steps():
+        count = 0
+
+        def count_step():
+            nonlocal count
+            count += 1
+            return 0
+
+        args = ("0", "7258118400")
+        assert db.execute(page, args).fetchone() == (candidate,)
+        db.set_progress_handler(count_step, 1)
+        try:
+            assert db.execute(page, args).fetchone() == (candidate,)
+        finally:
+            db.set_progress_handler(None, 0)
+        return count
+
+    costs = [steps()]
+    for first, last in [(100, 1099), (1100, 10099)]:
+        db.execute("""WITH RECURSIVE ids(i) AS (VALUES(?) UNION ALL SELECT i+1 FROM ids WHERE i<?)
+            INSERT INTO deliveries SELECT i,'pipe','a',i,i,1,'finish','owner','private',10 FROM ids""",
+                   (first, last))
+        db.execute("INSERT INTO runs SELECT run,10,'completed' FROM deliveries WHERE run>=?", (first,))
+        db.execute("INSERT INTO effects SELECT run,'investigate','confirmed' FROM runs WHERE run>=?", (first,))
+        db.execute("""INSERT INTO attempts(attempt,owner,run,destination,arguments,action,evidence_version,approved,claimed)
+            SELECT run,owner,run,'private','finish','investigate',1,10,11 FROM runs CROSS JOIN owners
+            WHERE active=1 AND run>=?""", (first,))
+        db.execute("""INSERT INTO turns(attempt,scope,stage,session,prompt,updated)
+            SELECT run,run,'answered','s'||run,'p'||run,12 FROM runs WHERE run>=?""", (first,))
+        costs.append(steps())
+    db.execute("DROP INDEX pending_turns")
+    unindexed = steps()
+    print("Paired selection VM steps (0, 1000, 10000 answered; unindexed):", costs, unindexed)
+    assert max(costs) < 2 * costs[0] < unindexed, (costs, unindexed)
 
 
 def exercise(root, db):
@@ -37,7 +85,10 @@ def exercise(root, db):
             for event, case, revision in [(3, 1, 2), (4, 4, 1)]:
                 exchange(app, dict(source="pipe", account="a", id=event, case_id=case,
                                    expected=revision-1, deadline=int(time())-60, text="review"), "queued")
+            exchange(app, dict(source="pipe", account="a", id=5, case_id=5,
+                               expected=0, deadline=7258118400, text="later"), "queued")
         d.call("authorize_refresh", "authorized", 3, revision=2)
+        d.call("authorize_refresh", "authorized", 5)
         d.call("authorize_refresh", "authorized", 4)
         completed(db, 4)
         assert d.check(4, state="completed", next="operator")["refresh"]["result"]["event"] == 4
@@ -45,6 +96,10 @@ def exercise(root, db):
         d.stop(1)
         d.wait(1, proposal, "idle")
         assert d.check(3, 2, next="receiver")["refresh"]["result"] is None
+        candidate = d.check(5, state="pending", next="daemon")["run"]
+        with closing(sqlite3.connect(":memory:")) as snapshot:
+            db.backup(snapshot)
+            history_cost(snapshot, candidate)
         d.call("absent", "absent", 1, proposal, seal(d, 1, proposal))
         d.wait(1, proposal, "reconciled")
         completed(db, 3)
