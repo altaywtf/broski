@@ -66,8 +66,10 @@ async def redelivery(binary, *, lose_hold=False):
         async with child(directory, installed) as app:
             await require_hold(app)
             await send(app, "receipt", "receipt")
-            await send(app, "find", "hit", "FAST")
-            await send(app, "find", "miss", "other")
+            await send(app, "find", "hit", "FAST", id=7)
+            await send(app, "find", "miss", "other", id=8)
+            app.stdin.write(frame(kind="receipt", id=9))
+            await expect(app, kind="receipt", id=1, text="")
             for _ in range(99):
                 await send(app, "message", "duplicate", "fast")
             await send(app, "message", "busy", "next", id=2)

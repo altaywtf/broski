@@ -152,7 +152,7 @@ fn Session.apply(mut s: Session, input: Input) -> Output needs { Storage } {
         }
         let hits = Storage.find(input.text)
         if hits == 0 { return Output { kind: "miss", id } }
-        if hits == 1 { return Output { kind: "hit", id: s.last_id } }
+        if hits == 1 { return Output { kind: "hit", id } }
         s.state = .Unavailable
         return Output { kind: "unavailable", id }
     }

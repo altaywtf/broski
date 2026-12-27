@@ -23,7 +23,9 @@ The application gets only `HOME` and pipes. Python runs the fixtures and
 injects faults separately. Bun runs Tear during replay. The executable
 opens `broski.db` itself. [Storage](../native/store.c) checks the SQLite
 version, mutex build, WAL, FULL synchronization, foreign keys and macOS
-`fullfsync` at open. The driver checks FTS hits and misses after restart.
+`fullfsync` at open. After restart, `find` echoes the query ID for both
+`hit` and `miss`. `receipt` returns the latest accepted message ID, or
+zero before the first message.
 
 ## Crash cuts
 
