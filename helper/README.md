@@ -32,16 +32,17 @@ Ubuntu 24.04 kernel headers. Use the [installed-pair layout](../lab/pair/run.py)
 in a fresh root with trusted, service-read-only binaries and libraries.
 The daemon starts `/broski-launcher /state INSTANCE --supervised` as an
 unprivileged user. It requires three pipes. The launcher closes other
-descriptors, sets `no_new_privs`, installs [Landlock](https://docs.kernel.org/userspace-api/landlock.html)
+inherited descriptors, sets `no_new_privs`, installs [Landlock](https://docs.kernel.org/userspace-api/landlock.html)
 and seccomp, then replaces itself with `/broski-helper` with an empty
 environment. Never fall back to direct execution after a startup failure.
 
 - Landlock ABI 3 covers truncation. The helper can create, rename and
   remove regular files and directories under `/state`. Use a dedicated
   tree without preexisting links or mounts to authority files.
-- The executable and ELF loader have read and execute access. Only
-  packaged libraries belong in `/lib/x86_64-linux-gnu`. That directory's
-  files, the synthetic `/etc/passwd` and `/proc/net/dev` are readable.
+- The helper executable and ELF loader have read and execute access.
+  The launcher grants read access to the four packaged libraries and
+  synthetic `/etc/passwd`. It opens `/proc/net/dev` read-only on fd 3.
+  The helper reads and closes it before opening state.
 - Landlock leaves metadata such as known paths, file sizes, timestamps
   and link targets visible. Seccomp blocks path-based mode, ownership,
   timestamp and extended attribute changes, hard links and io_uring.

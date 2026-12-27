@@ -17,6 +17,14 @@
 #error "The installed pair requires Linux x86-64"
 #endif
 
+// Linux 6.13 x86-64 syscall numbers, absent from Ubuntu 24.04 build headers.
+#ifndef SYS_setxattrat
+#define SYS_setxattrat 463
+#define SYS_getxattrat 464
+#define SYS_listxattrat 465
+#define SYS_removexattrat 466
+#endif
+
 static int allow(int rules, const char *path, uint64_t access, int flags) {
     int fd = open(path, O_PATH | O_CLOEXEC | O_NOFOLLOW | flags);
     if (fd < 0) return -1;
@@ -43,9 +51,11 @@ static int confine(void) {
         allow(rules, "/state", state, O_DIRECTORY) ||
         allow(rules, "/broski-helper", run, 0) ||
         allow(rules, "/lib64/ld-linux-x86-64.so.2", run, 0) ||
-        allow(rules, "/lib/x86_64-linux-gnu", read, O_DIRECTORY) ||
+        allow(rules, "/lib/x86_64-linux-gnu/libc.so.6", read, 0) ||
+        allow(rules, "/lib/x86_64-linux-gnu/libm.so.6", read, 0) ||
+        allow(rules, "/lib/x86_64-linux-gnu/libpthread.so.0", read, 0) ||
+        allow(rules, "/lib/x86_64-linux-gnu/libdl.so.2", read, 0) ||
         allow(rules, "/etc/passwd", read, 0) ||
-        allow(rules, "/proc/net/dev", read, 0) ||
         syscall(SYS_landlock_restrict_self, rules, 0)) return -1;
     return close(rules);
 }
@@ -66,6 +76,7 @@ static int protect_metadata(void) {
         DENY(utime), DENY(utimes), DENY(futimesat), DENY(utimensat),
         DENY(getxattr), DENY(lgetxattr), DENY(setxattr), DENY(lsetxattr),
         DENY(listxattr), DENY(llistxattr), DENY(removexattr), DENY(lremovexattr),
+        DENY(setxattrat), DENY(getxattrat), DENY(listxattrat), DENY(removexattrat),
         DENY(link), DENY(linkat), DENY(io_uring_setup),
         BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW)
     };
@@ -80,7 +91,9 @@ int main(int argc, char **argv) {
         struct stat st;
         if (fstat(fd, &st) || !S_ISFIFO(st.st_mode)) return 125;
     }
-    if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) || confine() || protect_metadata() || chdir("/state")) return 125;
+    // procfs may recreate the interface file with a different inode across exec.
+    if (open("/proc/net/dev", O_RDONLY | O_NOFOLLOW) != 3 ||
+        prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) || confine() || protect_metadata() || chdir("/state")) return 125;
     argv[0] = "/broski-helper";
     execve(argv[0], argv, (char *[]){ NULL });
     return 126;
