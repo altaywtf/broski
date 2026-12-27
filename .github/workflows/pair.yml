@@ -24,3 +24,4 @@ jobs:
         working-directory: helper
       - run: sudo unshare -mnpf --mount-proc python3 -u lab/pair/run.py /tmp/broski
       - run: sudo unshare -mnpf --mount-proc python3 -u lab/pair/due.py /tmp/broski
+      - run: sudo unshare -mnpf --mount-proc python3 -u lab/pair/answers.py /tmp/broski
