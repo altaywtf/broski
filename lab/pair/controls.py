@@ -15,6 +15,18 @@ build("split", "main.ts", [
 build("answered", "turns.ts", [
     ('send(frame, { event: "answer", text })', 'return'),
 ])
+build("buffered", "turns.ts", [
+    ('import { writeSync }', 'import { writeFileSync, writeSync }'),
+    ('send(frame, { event: "answer", text })', '''for (let i = 0; i < 5; i++)
+      send({ ...frame, audience: "foreign" }, { event: "answer", text: "obsolete" })
+    send(frame, { event: "answer", text })
+    writeFileSync("/state/answered", frame.prompt)'''),
+])
+build("live", "main.ts", [
+    ('await run(state)', r'''writeSync(1, "{}\r\n")
+    await Bun.write("/state/malformed", "sent")
+    await Bun.sleep(60000)'''),
+])
 build("prepared", "turns.ts", [
     ('return send(frame, { event: "prepared", session, prompt })', 'return'),
 ])
@@ -34,7 +46,7 @@ build("foreign", "turns.ts", [
         send({ ...frame, audience: "foreign" }, { event: "answer", text: "obsolete" })
         send(frame, { event: "confirmed", receipt: "forged" })'''),
 ])
-for name, line in [("crlf", "{}\\r\\n"), ("truncated", "{"), ("oversized", "x" * 4096)]:
+for name, line in [("eof", ""), ("crlf", "{}\\r\\n"), ("truncated", "{"), ("oversized", "x" * 4096)]:
     build(name, "main.ts", [
         ('await run(state)', f'writeSync(1, "{line}"); process.exit(0)'),
     ])
