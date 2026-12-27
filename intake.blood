@@ -33,6 +33,7 @@ fn initialize_intake() -> bool needs { Storage } {
         case_id INTEGER NOT NULL, revision INTEGER NOT NULL, body TEXT NOT NULL,
         principal TEXT NOT NULL, audience TEXT NOT NULL, received INTEGER NOT NULL,
         UNIQUE(source,account,event), UNIQUE(source,account,case_id,revision)) STRICT"#) &&
+        execute("CREATE INDEX IF NOT EXISTS account_history ON deliveries(source,account,run)") &&
         execute(r#"CREATE TABLE IF NOT EXISTS runs(
         run INTEGER PRIMARY KEY REFERENCES deliveries, due INTEGER NOT NULL, state TEXT NOT NULL) STRICT"#) &&
         execute(r#"CREATE TABLE IF NOT EXISTS effects(
@@ -58,7 +59,9 @@ fn intake(binding: str, text: str) -> Receipt needs { Storage } {
     let id = event.id
     let unavailable = Receipt { kind: "unavailable", id }
     let data = std.json.encode(event)
-    if !execute("BEGIN IMMEDIATE") { return unavailable }
+    let begin = Storage.step("BEGIN IMMEDIATE", "", "")
+    if begin == -2 { return Receipt { kind: "busy", id } }
+    if begin != 0 { return unavailable }
     let result = record(binding, data, event)
     if result.kind == "queued" && execute("COMMIT") { return result }
     if !execute("ROLLBACK") || result.kind == "queued" { return unavailable }
@@ -68,8 +71,10 @@ fn intake(binding: str, text: str) -> Receipt needs { Storage } {
 fn record(binding: str, data: str, event: Delivery) -> Receipt needs { Storage } {
     let id = event.id
     let unavailable = Receipt { kind: "unavailable", id }
-    let allowed = Storage.step(r#"SELECT count(*) FROM grants WHERE binding=?1 AND enabled=1
-        AND source=(?2->>'source') AND account=(?2->>'account') AND principal<>'' AND audience<>''"#, binding, data)
+    let allowed = Storage.step(r#"SELECT count(*) FROM grants g WHERE binding=?1 AND enabled=1
+        AND source=(?2->>'source') AND account=(?2->>'account') AND principal<>'' AND audience<>''
+        AND coalesce((SELECT d.principal=g.principal AND d.audience=g.audience FROM deliveries d
+                      WHERE d.source=g.source AND d.account=g.account ORDER BY run LIMIT 1),1)"#, binding, data)
     if allowed < 0 { return unavailable }
     if allowed != 1 { return Receipt { kind: "denied", id } }
     let seen = Storage.step(r#"SELECT coalesce(max(d.revision),0) FROM deliveries d

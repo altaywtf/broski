@@ -3,6 +3,7 @@
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+import json
 import os
 import sqlite3
 import threading
@@ -118,6 +119,8 @@ async def commit_cuts(root, binary, db):
     """)
     async with writer(root, binary) as app:
         await deliver(app, "unavailable", id=4, case_id=3)
+        app.stdin.write(frame(**EVENT))
+        await expect(app, kind="unavailable", id=0, revision=0)
         if records(db) != before:
             raise AssertionError("failed commit left partial work")
         await clean_exit(app)
@@ -136,6 +139,58 @@ async def commit_cuts(root, binary, db):
         raise AssertionError("ambiguous commit created a second run")
 
 
+async def competing_writers(root, binary, db):
+    before = records(db)
+    line = frame(**(EVENT | dict(id=6, case_id=5)))
+    async with writer(root, binary) as left, writer(root, binary) as right:
+        for app in (left, right):
+            await deliver(app, "duplicate", 1)
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            await deliver(left, "busy", id=6, case_id=5)
+            if records(db) != before:
+                raise AssertionError("busy intake changed work")
+            for app in (left, right):
+                app.stdin.write(line)
+            replies = [asyncio.create_task(app.stdout.readline()) for app in (left, right)]
+            done, _ = await asyncio.wait(replies, timeout=0.05, return_when=asyncio.FIRST_COMPLETED)
+            if done:
+                raise AssertionError("intake did not wait for the writer lock")
+        finally:
+            db.rollback()
+        results = list(map(json.loads, await asyncio.gather(*replies)))
+        if sorted(results, key=lambda r: r["kind"]) != [
+            dict(kind="duplicate", id=6, revision=1), dict(kind="queued", id=6, revision=1),
+        ]:
+            raise AssertionError(results)
+        for app in (left, right):
+            await deliver(app, "duplicate", 1, id=6, case_id=5)
+            await clean_exit(app)
+    if records(db) != before + [expected(6, 5)]:
+        raise AssertionError("concurrent processes did not commit exactly one effect")
+
+
+async def replaced_grant(root, binary, db):
+    before = records(db)
+    async with writer(root, binary) as app:
+        await deliver(app, "duplicate", 1)
+        for principal, audience in (("new", "private"), ("owner", "public")):
+            with db:
+                db.execute("UPDATE grants SET principal=?, audience=? WHERE binding='first'",
+                           (principal, audience))
+            await deliver(app, "denied")
+            await deliver(app, "denied", id=3, expected=1)
+            await deliver(app, "denied", id=7, expected=2)
+            await deliver(app, "denied", id=7, expected=0)
+            await deliver(app, "denied", id=7, case_id=99)
+        await clean_exit(app)
+    async with writer(root, binary) as app:
+        await deliver(app, "denied")
+        await clean_exit(app)
+    if records(db) != before:
+        raise AssertionError("replacement grant changed existing work")
+
+
 async def run(binary):
     async with asyncio.timeout(20):
         with install(binary) as (root, installed):
@@ -144,7 +199,9 @@ async def run(binary):
             with closing(sqlite3.connect(root / "broski.db")) as db:
                 await scope_and_history(root, installed, db)
                 await commit_cuts(root, installed, db)
-    print("PASS intake: 100 concurrent deliveries, grants, revisions, restart, failed commit and lost ack")
+                await competing_writers(root, installed, db)
+                await replaced_grant(root, installed, db)
+    print("PASS intake: 100 deliveries, two writers, busy recovery, replacement grants, revisions, commit cuts")
 
 
 if __name__ == "__main__":

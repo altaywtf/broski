@@ -50,8 +50,9 @@ Never share the pipe between accounts or expose it as a network endpoint.
 
 The first launch creates an empty `grants` table. The [offline fixture](lab/coordination.py)
 provisions a synthetic source, account, principal and audience. Use a new
-binding for each identity. Disable a grant with `enabled=0`. Each delivery
-checks the current grant before reading receipts. The no-argument lab
+binding for each identity. Disable a grant with `enabled=0`. The first
+accepted event pins the principal and audience for that source and account.
+Changing either blocks further intake, including receipt lookup. The no-argument lab
 protocol is separate and cannot submit intake events.
 
 Send one JSON object per line. All seven fields are required. `deadline`
@@ -64,6 +65,8 @@ zero. Use the returned revision for the next change to that case.
 
 `queued` means the receipt, revision, pending run, deadline and proposed
 investigation committed together. Nothing dispatches in this mode.
+SQLite serializes writers. If the write lock stays busy for 500 ms before
+the transaction starts, `busy` means you can retry on the same pipe.
 After `unavailable` or a missing reply, restart and resend the same event.
 `duplicate` returns its original revision. IDs are unique per source and
 account and may arrive out of order. `stale` means the case has a different
