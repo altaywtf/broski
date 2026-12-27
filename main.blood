@@ -40,6 +40,7 @@ enum State {
 }
 
 struct Session {
+    intake_ready: bool = false
     state: State = .Idle
     last_id: u64 = 0
     revoked: bool = false
@@ -177,10 +178,15 @@ fn Session.apply(mut s: Session, input: Input) -> Output needs { Storage } {
 }
 
 fn handle(mut session: Session, binding: str, line: std.bytes.Bytes) -> str needs { Storage } {
-    let text = line.to_str() catch { std.Malformed { .. } => return "{\"kind\":\"invalid\"}" }
+    let text = line.to_str() catch {
+        std.Malformed { .. } => {
+            if !binding.is_empty() { return std.json.encode(Receipt { kind: "invalid" }) }
+            return "{\"kind\":\"invalid\"}"
+        }
+    }
     if !binding.is_empty() {
         if session.state is .Unavailable { return std.json.encode(Receipt { kind: "unavailable" }) }
-        let result = intake(binding, text)
+        let result = intake(mut session, binding, text)
         if result.kind == "unavailable" { session.state = .Unavailable }
         return std.json.encode(result)
     }
@@ -202,8 +208,10 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
 fn run(binding: str) needs { std.sys.Stdio, Storage } fails { std.sys.IoError } {
     let session = reopen(if binding.is_empty() { 0 } else { 500 })
     defer Storage.close()
-    if !binding.is_empty() && !(session.state is .Unavailable) && !initialize_intake() {
-        session.state = .Unavailable
+    if !binding.is_empty() && !(session.state is .Unavailable) {
+        let init = initialize_intake()
+        session.intake_ready = init == 0
+        if init != 0 && init != -2 { session.state = .Unavailable }
     }
     let chunk = std.bytes.Bytes.new()
     let line = std.bytes.Bytes.new()

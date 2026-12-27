@@ -77,7 +77,7 @@ int32_t lab_open(Snapshot *out, unsigned char *body, size_t cap, int32_t busy_ms
 #ifdef __APPLE__
         || !exec("PRAGMA fullfsync=ON") || !check("PRAGMA fullfsync", "1")
 #endif
-        || !exec("BEGIN IMMEDIATE")) return -1;
+        || !exec(create ? "BEGIN IMMEDIATE" : "BEGIN")) return -1;
 
     if (create &&
         !exec("CREATE TABLE receipt(slot INTEGER PRIMARY KEY CHECK(slot=1), id INTEGER NOT NULL) STRICT;"
