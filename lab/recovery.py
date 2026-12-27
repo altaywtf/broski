@@ -1,7 +1,7 @@
 """Drive the packaged daemon and a separate synthetic recording receiver."""
 
 import asyncio
-from contextlib import asynccontextmanager, closing
+from contextlib import AsyncExitStack, asynccontextmanager, closing
 import json
 import socket
 import sqlite3
@@ -321,6 +321,47 @@ async def case_stop(root, binary, db):
         raise AssertionError("stop crossed account boundary")
 
 
+async def busy_interrupts(root, binary, db):
+    async with daemon(root, binary) as d, writer(root, binary) as intake, AsyncExitStack() as workers:
+        sent = []
+        for revision in range(1, 6):
+            event = 20 + revision
+            await deliver(intake, "queued", revision, id=event, case_id=21, expected=revision-1)
+            attempt = await d.claim(event, revision)
+            worker = await workers.enter_async_context(receiver(root))
+            request = await d.call("send", "request", event, attempt, revision=revision)
+            worker.stdin.write(frame(**request))
+            await expect(worker, kind="accepted", attempt=attempt)
+            await d.call("confirm", "confirmed", event, attempt, revision=revision, text=f"accepted {event}")
+            sent.append((event, revision, attempt, worker))
+        await clean_exit(intake)
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            await d.call("stop", "admitted", 25, revision=5, text="whole case")
+            await d.call("stop", "admitted", 2, text="other case")
+        finally:
+            db.rollback()
+        await d.read("saved", 25)
+        for event, revision, attempt, worker in sent:
+            if revision == 5:
+                db.execute("BEGIN IMMEDIATE")
+            try:
+                async with asyncio.timeout(2):
+                    interrupt = await d.read("interrupt", event)
+                assert (interrupt["revision"], interrupt["attempt"]) == (revision, attempt)
+                worker.stdin.write(frame(**interrupt))
+                if revision == 5:
+                    assert not db.execute("SELECT 1 FROM stops JOIN deliveries USING(run) WHERE event=2").fetchone()
+            finally:
+                if revision == 5:
+                    db.rollback()
+        await d.read("saved", 2)
+        for _, _, _, worker in sent:
+            await clean_exit(worker)
+        await clean_exit(d.app)
+    print("PASS committed fifth interrupt while a writer blocked an unrelated stop")
+
+
 async def busy_status(root, binary, db):
     async with daemon(root, binary) as a:
         db.execute("BEGIN IMMEDIATE")
@@ -483,6 +524,7 @@ async def run(binary):
     async with asyncio.timeout(20):
         await scenario(binary, interrupted, lost_stop, races, paused_transport, claim_rollback)
         await scenario(binary, case_stop, busy_status)
+        await scenario(binary, busy_interrupts)
         await scenario(binary, unsent_revisions)
         await scenario(binary, inconsistent_attempt)
         await scenario(binary, startup_contention, large_status, large_case)

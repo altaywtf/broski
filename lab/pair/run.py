@@ -948,12 +948,13 @@ def revoked(root, db):
 def stop_priority(root, db, fault):
     reset()
     initial = [*range(100, 108), 1, *range(108, 156)]
-    refill = list(range(156, 172))
+    refill = []
+    arrivals = range(156, 284)
     with process(root, "--intake", "first") as app:
         deliver(app, 1, "stall")
         deliver(app, 2, "finish")
         deliver(app, 3, "record")
-        for event in initial + refill:
+        for event in initial + list(arrivals):
             if event != 1:
                 deliver(app, event, "finish")
     with daemon(root, db, fault) as d:
@@ -1006,19 +1007,32 @@ def stop_priority(root, db, fault):
             db.rollback()
         committed(read(d.app, "saved"))
         during("think", "queued", 2, b)
-        for event in refill:
+        observed = False
+        for event in arrivals:
             during("stop", "admitted", event, text="refill")
-        assert json.loads(during("status", "status", 2)["text"])["sent"] is None
-        while len(saved) < len(initial + refill):
-            if fault == "missing":
-                if db.execute("SELECT stage FROM turns WHERE attempt=?", (a,)).fetchone() == ("stop_sent",):
-                    break
-            elif Provider.disconnected.is_set():
+            refill.append(event)
+            if not observed and Provider.disconnected.is_set():
+                observed = True
+                record("backlog A observed disconnect", start)
+            if len(refill) < 16:
+                continue
+            stage, interrupted = db.execute("SELECT stage,interrupted FROM turns WHERE attempt=?", (a,)).fetchone()
+            if fault == "lost" and observed or fault == "missing" and interrupted:
                 break
-            committed(read(d.app, "saved"))
-        if fault != "missing":
-            assert Provider.disconnected.wait(3)
-            record("backlog A observed disconnect", start)
+            if not fault and observed and stage == "idle" and interrupted:
+                record("backlog A verified idle", start)
+                break
+        else:
+            raise AssertionError(("cancellation failed to progress under continuous admissions", fault, stage, interrupted))
+        assert json.loads(during("status", "status", 2)["text"])["sent"] is None
+        turn = json.loads(during("turn", "turn", 1, a)["text"])
+        assert turn["answer"] is None
+        if not fault:
+            assert turn["stage"] == "idle" and turn["idle"] and turn["interrupted"]
+        elif fault == "missing":
+            assert turn["interrupted"] and not observed
+        else:
+            assert turn["interrupted"] is None and observed
         pending = len(initial + refill) - db.execute("SELECT count(*) FROM stops").fetchone()[0]
         assert pending > 0, "saved cancellation waited for unrelated stops to drain"
         assert 1 in saved and saved == (initial + refill)[:len(saved)], saved
