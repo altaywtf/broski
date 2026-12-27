@@ -189,6 +189,7 @@ async def races(root, binary, db):
         corrected = await a.claim(10, 2)
         await a.call("stop", "admitted", 10, revision=2, text="withdraw")
         await a.read("saved", 10)
+        await a.read("interrupt", 4)
         await a.read("interrupt", 10)
         await a.call("send", "stale", 10, corrected, revision=2)
         attempt = await a.claim(5)
@@ -258,18 +259,106 @@ async def claim_rollback(root, binary, db):
         await clean_exit(b.app)
 
 
+async def case_stop(root, binary, db):
+    with db:
+        db.execute("INSERT INTO grants VALUES('other','pipe','b','owner','private',1)")
+    async with writer(root, binary, "other") as other:
+        await deliver(other, "queued", 1, id=9, case_id=9, account="b")
+        await clean_exit(other)
+    async with (daemon(root, binary) as a, writer(root, binary) as intake,
+                receiver(root) as worker_one, receiver(root) as worker_two):
+        first = await a.claim(9)
+        await accept(a, worker_one, 9, first)
+        await a.call("confirm", "confirmed", 9, first, text="accepted, still running")
+        await deliver(intake, "queued", 2, id=12, case_id=9, expected=1)
+        second = await a.claim(12, 2)
+        request = await a.call("send", "request", 12, second, revision=2)
+        worker_two.stdin.write(frame(**request))
+        await expect(worker_two, kind="accepted", attempt=second)
+        await deliver(intake, "queued", 3, id=13, case_id=9, expected=2)
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            await a.call("stop", "admitted", 13, revision=3, text="whole case")
+            await a.call("send", "stopping", 9, first)
+            await a.call("reply", "stopping", 12, second, revision=2, text="late")
+        finally:
+            db.rollback()
+        await a.read("saved", 13)
+        for event, revision, attempt, worker in ((9, 1, first, worker_one), (12, 2, second, worker_two)):
+            interrupt = await a.read("interrupt", event)
+            if (interrupt["attempt"], interrupt["revision"]) != (attempt, revision):
+                raise AssertionError(interrupt)
+            worker.stdin.write(frame(**interrupt))
+            await clean_exit(worker)
+        await a.call("ended", "stale", 13, revision=3, text="no attempt")
+        await a.check(9, effect="confirmed", state="stopping")
+        await a.check(12, 2, effect="uncertain", state="stopping")
+        await a.call("ended", "stopped", 9, first, text="first worker exited")
+        await a.check(13, 3, state="stopping", pending=[dict(id=12, revision=2, attempt=second)])
+        await clean_exit(intake)
+        await kill(a.app)
+    async with daemon(root, binary) as b:
+        await b.call("ended", "stale", 13, revision=3, text="still waiting")
+        await b.call("ended", "stale", 12, first, revision=2, text="wrong worker")
+        await b.call("ended", "stale", 12, second, revision=2, text="first worker exited")
+        await b.call("ended", "stopped", 12, second, revision=2, text="second worker exited")
+        await b.call("ended", "stopped", 13, revision=3, text="local queue drained")
+        await b.check(9, effect="confirmed", state="stopped", proof="first worker exited")
+        await b.check(12, 2, effect="uncertain", state="stopped", proof="second worker exited")
+        await b.check(13, 3, effect="cancelled", state="stopped")
+        await clean_exit(b.app)
+    if db.execute("""SELECT runs.state,effects.state FROM deliveries JOIN runs USING(run)
+                     JOIN effects USING(run) WHERE account='b'""").fetchall() != [("pending", "proposed")]:
+        raise AssertionError("stop crossed account boundary")
+
+
+async def busy_status(root, binary, db):
+    async with daemon(root, binary) as a:
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            await a.call("stop", "admitted", 8, text="busy")
+            start = monotonic_ns()
+            for _ in range(1000):
+                await a.check(2)
+        finally:
+            db.rollback()
+        await a.read("saved", 8)
+        print("Stop saved after 1000 status round trips, ms:", round((monotonic_ns() - start) / 1e6, 3))
+        await a.check(8, state="stopping")
+        await clean_exit(a.app)
+
+
+async def inconsistent_attempt(root, binary, db):
+    async with daemon(root, binary) as a:
+        attempt = await a.claim(6)
+        await a.call("send", "request", 6, attempt)
+        await kill(a.app)
+    with db:
+        db.execute("UPDATE effects SET state='cancelled' WHERE state='uncertain'")
+    async with writer(root, binary) as intake:
+        await deliver(intake, "queued", 2, id=10, case_id=6, expected=1)
+        await clean_exit(intake)
+    async with child(root, binary, "--daemon", "first") as app:
+        if json.loads(await app.stdout.readline())["kind"] != "unavailable":
+            raise AssertionError("accepted inconsistent transport history after restart")
+        await clean_exit(app)
+
+
+async def scenario(binary, *checks):
+    with install(binary) as (root, installed):
+        async with writer(root, installed) as app:
+            await clean_exit(app)
+        with closing(sqlite3.connect(root / "broski.db")) as db:
+            await seed(root, installed, db)
+            for check in checks:
+                await check(root, installed, db)
+
+
 async def run(binary):
     async with asyncio.timeout(20):
-        with install(binary) as (root, installed):
-            async with writer(root, installed) as app:
-                await clean_exit(app)
-            with closing(sqlite3.connect(root / "broski.db")) as db:
-                await seed(root, installed, db)
-                await interrupted(root, installed, db)
-                await lost_stop(root, installed, db)
-                await races(root, installed, db)
-                await paused_transport(root, installed, db)
-                await claim_rollback(root, installed, db)
+        await scenario(binary, interrupted, lost_stop, races, paused_transport, claim_rollback)
+        await scenario(binary, case_stop, busy_status)
+        await scenario(binary, inconsistent_attempt)
     print("PASS recovery: stop cuts, independent receipt, correction, grant revocation, transport fence")
 
 

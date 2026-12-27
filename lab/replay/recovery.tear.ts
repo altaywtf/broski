@@ -39,16 +39,19 @@ async function start(cwd: string) {
   const ready = await read()
   if (ready.kind !== "ready") throw new Error(ready.kind)
   return {
-    async send(op: string, attempt: number) {
+    async send(op: string, attempt: number, revision = 1) {
       const exact = op === "approve" || op === "send"
       child.stdin.write(JSON.stringify({
-        v: 1, op, owner: ready.owner, id: 1, revision: 1, attempt,
+        v: 1, op, owner: ready.owner, id: revision, revision, attempt,
         destination: exact ? "private" : "",
         text: exact ? delivery.text : op === "claim" ? "" : op,
       }) + "\n")
       const result = await read()
       if (result.kind === "admitted") {
-        if ((await read()).kind !== "saved" || (await read()).kind !== "interrupt") {
+        const saved = await read()
+        const interrupt = await read()
+        if (saved.kind !== "saved" || saved.id !== revision || interrupt.kind !== "interrupt" ||
+            interrupt.id !== 1 || interrupt.revision !== 1 || !interrupt.attempt) {
           throw new Error("missing saved stop or interruption")
         }
       }
@@ -61,7 +64,7 @@ async function start(cwd: string) {
   }
 }
 
-type Action = { op: "restart" | "stop" | "correct" | "send" | "reply" }
+type Action = { op: "restart" | "stop" | "stop-correction" | "correct" | "send" | "reply" }
 type App = { root: string; db: Database; daemon: Awaited<ReturnType<typeof start>>; attempt: number }
 const daemon = host<App, Action, string, boolean>({
   async open() {
@@ -86,7 +89,8 @@ const daemon = host<App, Action, string, boolean>({
       intake(app.root, 2)
       return op
     }
-    const reply = await app.daemon.send(op, op === "stop" ? 0 : app.attempt)
+    const reply = op === "stop-correction" ? await app.daemon.send("stop", 0, 2)
+      : await app.daemon.send(op, op === "stop" ? 0 : app.attempt)
     if (reply.kind === "request" && ctx.bug === "erase-uncertain") {
       app.db.run("UPDATE effects SET state='cancelled' WHERE state='uncertain'")
     }
@@ -111,14 +115,14 @@ export default test<Action, History, { daemon: typeof daemon }>({
   state: () => ({ stopped: false, corrected: false, restarted: false, sent: false, replied: false, event: "" }),
   choices({ state }) {
     const actions: Action[] = [{ op: "send" }, { op: "reply" }, { op: "restart" }]
-    if (!state.stopped) actions.push({ op: "stop" })
+    if (!state.stopped) actions.push({ op: state.corrected ? "stop-correction" : "stop" })
     if (!state.corrected) actions.push({ op: "correct" })
     return actions.map(action => choice(action))
   },
   act(w, action) { w.hosts.daemon.send(action) },
   reply({ state }, { action: { op } }, output) {
     const blocked = state.stopped || state.corrected || state.restarted
-    if (op === "stop") {
+    if (op === "stop" || op === "stop-correction") {
       expect(output, "admission").toEqual("admitted")
       state.stopped = true
     } else if (op === "correct") state.corrected = true

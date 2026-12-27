@@ -105,14 +105,19 @@ The [controller](lab/recovery.py) shows each exchange.
   Its instance, owner, case, revision, event and attempt identify the work.
   The synthetic receiver uses one session per attempt and the revision
   as the evidence version.
-- `stop` takes a reason and attempt zero. `admitted` blocks that event
-  in memory. `saved` commits cancellation. Forward `interrupt` to the
-  receiver. Report `ended` with the attempt and evidence only after both
-  local and remote work have ceased. Until then, status stays `stopping`.
+- `stop` takes a reason and attempt zero. `admitted` blocks the scoped case
+  through the requested revision in memory. `saved` commits cancellation.
+  The daemon waits up to five seconds for the write lock. Forward each
+  `interrupt` to its original receiver. Check `status.pending` in the
+  decoded status text after disconnect. Report `ended` for each original
+  event, revision and attempt with distinct evidence of local and remote
+  cessation. For a revision without an attempt, report `ended` with zero
+  after earlier workers have stopped.
 - `reply` records a current worker response. Only `confirm` or `failed`
   with independent receiver evidence resolves an uncertain transport.
   Inspect `status` for the original attempt, next owner and evidence.
   Stopping work leaves its transport outcome intact.
+  Startup rejects contradictory attempt and effect records.
 - A correction advances the case revision. An unresolved earlier transport
   blocks further dispatch for that case. Other cases can proceed.
   Restart discards unused approvals and claims. Require fresh intent

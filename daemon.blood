@@ -2,8 +2,23 @@ namespace broski
 
 struct Daemon {
     owner: u64
-    fences: Map<u64, Control> = Map.new()
-    waits: u64 = 0
+    fences: Map<u64, Fence> = Map.new()
+}
+
+struct Fence {
+    stop: Control
+    run: i64
+    case_id: i64
+    deadline: u64
+}
+
+fn Daemon.blocked(d: Daemon, case_id: i64, revision: u64) -> bool {
+    for id in d.fences.keys_view() {
+        if d.fences.get_view(id) is .Some(fence) {
+            if fence.case_id == case_id && revision <= fence.stop.revision { return true }
+        }
+    }
+    false
 }
 
 fn parse_control(line: std.bytes.Bytes) -> Option<Control> {
@@ -48,7 +63,7 @@ fn transact(c: Control) -> Answer needs { Storage } {
 fn Daemon.transport(d: Daemon, c: Control, request: Answer) -> bool needs { Storage, std.os.Libc } {
     if !execute("BEGIN IMMEDIATE") { return emit(c.answer("uncertain")) }
     let run = scoped_run(c)
-    let allowed = run > 0 && !d.fences.contains(c.id) && current("$run") == 1 &&
+    let allowed = run > 0 && !d.blocked(request.case_id.to_i64(), c.revision) && current("$run") == 1 &&
         Storage.step(r#"SELECT count(*) FROM attempts JOIN effects USING(run) JOIN deliveries USING(run)
             WHERE run=?1 AND attempt=(?2->>'attempt') AND owner=(?2->>'owner') AND state='uncertain'
             AND audience=(?2->>'destination') AND body=(?2->>'text') AND effects.action='investigate'
@@ -61,49 +76,68 @@ fn Daemon.transport(d: Daemon, c: Control, request: Answer) -> bool needs { Stor
     sent
 }
 
-fn Daemon.receive(mut d: Daemon, line: std.bytes.Bytes) -> bool needs { Storage, std.os.Libc } {
+fn Daemon.receive(mut d: Daemon, line: std.bytes.Bytes) -> bool needs { Storage, std.os.Libc, std.sys.Clock } {
     let .Some(c) = parse_control(line) else { return emit(Answer { kind: "invalid" }) }
     if c.owner != d.owner { return emit(c.answer("stale")) }
-    if d.fences.contains(c.id) { return emit(c.answer("stopping")) }
-    if c.op == "stop" {
+    if c.op == "stop" || d.fences.len() > 0 {
         let run = scoped_run(c)
-        if run < 0 || d.fences.len() >= 256 {
+        if run == 0 { return emit(c.answer("denied")) }
+        let case_id = Storage.step("SELECT case_id FROM deliveries WHERE run=?1", "$run", "")
+        if run < 0 || case_id <= 0 {
             let _ = emit(c.answer("unavailable"))
             return false
         }
-        if run == 0 { return emit(c.answer("denied")) }
-        let admitted = c.answer("admitted")
-        let _ = d.fences.insert(c.id, c)
-        return emit(admitted)
+        if d.blocked(case_id, c.revision) { return emit(c.answer("stopping")) }
+        if c.op == "stop" {
+            if d.fences.len() >= 256 {
+                let _ = emit(c.answer("unavailable"))
+                return false
+            }
+            let admitted = c.answer("admitted")
+            let deadline = std.sys.Clock.now() + 5000000000
+            let _ = d.fences.insert(c.id, Fence { stop: c, run, case_id, deadline })
+            return emit(admitted)
+        }
     }
     let result = transact(c)
     if result.kind == "request" { return d.transport(c, result) }
     emit(result) && result.kind != "unavailable"
 }
 
-fn Daemon.flush(mut d: Daemon) -> bool needs { Storage, std.os.Libc } {
+fn Fence.interrupt(f: Fence) -> bool needs { Storage, std.os.Libc } {
+    let after: i64 = 0
+    while true {
+        let attempt = Storage.step(r#"SELECT coalesce(min(attempt),0) FROM pending_interrupts
+            WHERE target=?1 AND attempt>?2"#, "${f.run}", "$after")
+        if attempt < 0 { return false }
+        if attempt == 0 { return true }
+        let id = Storage.step("SELECT event FROM attempts JOIN deliveries USING(run) WHERE attempt=?1", "$attempt", "")
+        let revision = Storage.step("SELECT revision FROM attempts JOIN deliveries USING(run) WHERE attempt=?1", "$attempt", "")
+        if id <= 0 || revision <= 0 { return false }
+        if !emit(Answer { kind: "interrupt", id: id.to_u64(), revision: revision.to_u64(),
+            attempt: attempt.to_u64(), owner: f.stop.owner, case_id: f.case_id.to_u64() }) { return false }
+        after = attempt
+    }
+    false
+}
+
+fn Daemon.flush(mut d: Daemon) -> bool needs { Storage, std.os.Libc, std.sys.Clock } {
     if d.fences.len() == 0 { return true }
     let id = d.fences.keys_view()[0]
-    let .Some(c) = d.fences.lookup(id) else { return false }
-    let saved = transact(c)
+    let .Some(fence) = d.fences.lookup(id) else { return false }
+    let saved = transact(fence.stop)
     if saved.kind == "busy" {
-        d.waits += 1
-        if d.waits < 500 { return true }
-        let _ = emit(c.answer("unavailable"))
+        if std.sys.Clock.now() < fence.deadline { return true }
+        let _ = emit(fence.stop.answer("unavailable"))
         return false
     }
     if !emit(saved) || (saved.kind != "saved" && saved.kind != "stopped") { return false }
-    if saved.kind == "saved" && saved.attempt != 0 {
-        let interrupt = c.answer("interrupt")
-        interrupt.attempt = saved.attempt
-        if !emit(interrupt) { return false }
-    }
-    d.waits = 0
+    if saved.kind == "saved" && !fence.interrupt() { return false }
     let _ = d.fences.remove(id)
     true
 }
 
-fn daemon(binding: str) needs { Storage, std.os.Libc, std.sys.Stdio } fails { std.sys.IoError } {
+fn daemon(binding: str) needs { Storage, std.os.Libc, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
     defer Storage.close()
     if Storage.exclusive() != 1 || reopen(0).state is .Unavailable || initialize_intake() != 0 {
         let _ = emit(Answer { kind: "unavailable" })

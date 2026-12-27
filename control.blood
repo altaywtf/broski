@@ -46,6 +46,20 @@ fn start_owner(binding: str) -> i64 needs { Storage } {
         !execute(r#"CREATE TABLE IF NOT EXISTS stops(
         run INTEGER PRIMARY KEY REFERENCES runs, saved INTEGER NOT NULL, reason TEXT NOT NULL,
         ended INTEGER, proof TEXT) STRICT"#) ||
+        !execute(r#"CREATE VIEW IF NOT EXISTS stop_scope AS
+        SELECT d.run AS target,p.run AS member FROM deliveries d JOIN deliveries p
+        USING(source,account,principal,audience,case_id) WHERE p.revision<=d.revision"#) ||
+        !execute(r#"CREATE VIEW IF NOT EXISTS pending_interrupts AS
+        SELECT x.target,x.member,a.attempt FROM stop_scope x JOIN stops s ON s.run=x.member
+        JOIN attempts a ON a.attempt=(SELECT max(attempt) FROM attempts WHERE run=x.member)
+        WHERE s.ended IS NULL"#) ||
+        Storage.step(r#"SELECT EXISTS(SELECT 1 FROM attempts a LEFT JOIN effects e USING(run)
+          WHERE a.sent IS NOT NULL AND (e.run IS NULL OR
+            (a.resolved IS NULL AND e.state<>'uncertain') OR
+            (a.resolved IS NOT NULL AND (a.evidence IS NULL OR e.state NOT IN ('confirmed','failed')))))
+          OR EXISTS(SELECT 1 FROM effects e WHERE e.state='uncertain' AND NOT EXISTS(
+            SELECT 1 FROM attempts a WHERE a.run=e.run AND a.sent IS NOT NULL AND a.resolved IS NULL))"#,
+            "", "") != 0 ||
         !execute(r#"CREATE TRIGGER IF NOT EXISTS grant_change AFTER UPDATE ON grants BEGIN
         UPDATE owners SET active=0 WHERE binding=old.binding AND active=1; END"#) ||
         !execute(r#"CREATE TRIGGER IF NOT EXISTS grant_delete AFTER DELETE ON grants BEGIN
@@ -94,6 +108,8 @@ fn status(c: Control, run: i64) -> Answer needs { Storage } {
             WHERE p.source=d.source AND p.account=d.account AND p.case_id=d.case_id
             AND p.revision<d.revision AND x.state='uncertain') THEN 'receiver'
           WHEN e.state IN ('proposed','ready','claimed') THEN 'operator' ELSE 'none' END,
+        'pending',json((SELECT json_group_array(json_object('id',p.event,'revision',p.revision,'attempt',i.attempt))
+          FROM pending_interrupts i JOIN deliveries p ON p.run=i.member WHERE i.target=d.run)),
         'reason',s.reason,'saved',s.saved,'ended',s.ended,'proof',s.proof,
         'evidence',a.evidence,'resolved',a.resolved,'reply',a.reply)
         FROM deliveries d JOIN runs r USING(run) JOIN effects e USING(run)
@@ -109,9 +125,10 @@ fn current(run: str) -> i64 needs { Storage } {
         WHERE d.run=?1 AND r.state IN ('pending','waiting') AND NOT EXISTS(
         SELECT 1 FROM deliveries n WHERE n.source=d.source AND n.account=d.account
         AND n.case_id=d.case_id AND n.revision>d.revision)
-        AND NOT EXISTS(SELECT 1 FROM deliveries p JOIN effects x USING(run)
-        WHERE p.source=d.source AND p.account=d.account AND p.case_id=d.case_id
-        AND p.revision<d.revision AND x.state='uncertain')"#, run, "")
+        AND NOT EXISTS(SELECT 1 FROM stop_scope s JOIN effects e ON e.run=s.member
+        WHERE s.target=d.run AND ((s.member<>d.run AND e.state='uncertain') OR
+          (e.state<>'uncertain' AND EXISTS(SELECT 1 FROM attempts a WHERE a.run=s.member
+            AND a.sent IS NOT NULL AND a.resolved IS NULL))))"#, run, "")
 }
 
 fn save_stop(c: Control, key: str) -> Answer needs { Storage } {
@@ -119,12 +136,17 @@ fn save_stop(c: Control, key: str) -> Answer needs { Storage } {
     let attempt = Storage.step("SELECT coalesce(max(attempt),0) FROM attempts WHERE run=?1", key, "")
     if attempt < 0 { return c.answer("unavailable") }
     result.attempt = attempt.to_u64()
-    let stopped = Storage.step("SELECT count(*) FROM stops WHERE run=?1 AND ended IS NOT NULL", key, "")
+    let stopped = Storage.step("SELECT count(*) FROM runs WHERE run=?1 AND state='stopped'", key, "")
     if stopped < 0 { return c.answer("unavailable") }
     if stopped == 1 { return c.answer("stopped") }
-    if Storage.step("INSERT INTO stops(run,saved,reason) VALUES(?1,unixepoch(),?2) ON CONFLICT DO NOTHING", key, c.text) != 0 ||
-        Storage.step("UPDATE runs SET state='stopping' WHERE run=?1 AND EXISTS(SELECT 1 FROM stops WHERE run=?1) RETURNING 1", key, "") != 1 ||
-        Storage.step("UPDATE effects SET state='cancelled' WHERE run=?1 AND state IN ('proposed','ready','claimed')", key, "") != 0 {
+    if Storage.step(r#"INSERT INTO stops(run,saved,reason)
+        SELECT member,unixepoch(),?2 FROM stop_scope WHERE target=?1 ON CONFLICT DO NOTHING"#, key, c.text) != 0 ||
+        Storage.step(r#"UPDATE runs SET state='stopping' WHERE state<>'stopped'
+        AND run IN (SELECT member FROM stop_scope WHERE target=?1)"#, key, "") != 0 ||
+        Storage.step(r#"UPDATE effects SET state='cancelled' WHERE state IN ('proposed','ready','claimed')
+        AND run IN (SELECT member FROM stop_scope WHERE target=?1)"#, key, "") != 0 ||
+        Storage.step(r#"SELECT count(*) FROM stop_scope x LEFT JOIN stops s ON s.run=x.member
+        WHERE x.target=?1 AND s.run IS NULL"#, key, "") != 0 {
         return c.answer("unavailable")
     }
     result
@@ -141,12 +163,24 @@ fn apply_control(c: Control, run: i64) -> Answer needs { Storage } {
     if c.op != "approve" && latest.to_u64() != c.attempt { return stale }
     let token = "${c.attempt}"
     if c.op == "ended" {
+        if c.attempt == 0 {
+            let pending = Storage.step("SELECT count(*) FROM pending_interrupts WHERE target=?1", key, "")
+            if pending < 0 { return failed }
+            if pending != 0 { return stale }
+        }
         let changed = Storage.step(r#"UPDATE stops SET ended=unixepoch(),proof=?2
-            WHERE run=?1 AND ended IS NULL RETURNING 1"#, key, c.text)
+            WHERE run=?1 AND ended IS NULL AND NOT EXISTS(
+            SELECT 1 FROM deliveries d JOIN deliveries p USING(source,account,principal,audience,case_id)
+            JOIN stops s ON s.run=p.run WHERE d.run=?1 AND s.proof=?2) RETURNING 1"#, key, c.text)
         if changed < 0 { return failed }
         if changed == 0 { return stale }
-        if Storage.step("UPDATE runs SET state='stopped' WHERE run=?1 RETURNING 1", key, "") != 1 { return failed }
-        return c.answer("stopped")
+        if Storage.step(r#"UPDATE runs SET state='stopped' WHERE state='stopping'
+            AND run IN (SELECT target FROM stop_scope WHERE member=?1)
+            AND EXISTS(SELECT 1 FROM stops WHERE run=runs.run AND ended IS NOT NULL)
+            AND NOT EXISTS(SELECT 1 FROM pending_interrupts WHERE target=runs.run)"#, key, "") != 0 { return failed }
+        let done = Storage.step("SELECT count(*) FROM runs WHERE run=?1 AND state='stopped'", key, "")
+        if done < 0 { return failed }
+        return c.answer(if done == 1 { "stopped" } else { "stopping" })
     }
     if c.op == "confirm" || c.op == "failed" {
         let outcome = if c.op == "confirm" { "confirmed" } else { "failed" }

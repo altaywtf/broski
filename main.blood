@@ -199,7 +199,7 @@ fn handle(mut session: Session, binding: str, line: std.bytes.Bytes) -> str need
 pub fn main() needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
     let args = std.os.args()
     if args.len() == 2 && args[0] == "--daemon" && !args[1].is_empty() {
-        provide { Storage, std.os.Libc } {
+        provide { Storage, std.os.Libc, std.sys.Clock.Live } {
             daemon(args[1])?
         }
         return
