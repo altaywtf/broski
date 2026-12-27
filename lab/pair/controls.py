@@ -1,0 +1,40 @@
+"""Compile disposable helper faults from the same SDK and locked dependencies."""
+
+import runpy
+
+build = runpy.run_path("controls.py")["build"]
+build("split", "main.ts", [
+    ('''if (state.supervised) writeSync(1, '{"v":1,"event":"owned"}\\n')''',
+     '''if (state.supervised) {
+      writeSync(1, '{"v":1,')
+      await Bun.write("/state/partial", "sent")
+      while (!(await Bun.file("/state/resume").exists())) await Bun.sleep(10)
+      writeSync(1, '"event":"owned"}\\n')
+    }'''),
+])
+build("answered", "turns.ts", [
+    ('send(frame, { event: "answer", text })', 'return'),
+])
+build("prepared", "turns.ts", [
+    ('return send(frame, { event: "prepared", session, prompt })', 'return'),
+])
+build("undelivered", "turns.ts", [
+    ('send(active.frame, { event: "proposal", tool: "record", call })',
+     ''),
+])
+build("lost", "turns.ts", [
+    ('send(frame, { event: "interrupt", interrupted: first.interrupted })',
+     '''send({ ...frame, request: "dispatch" + frame.attempt.slice(1) },
+             { event: "answer", text: "obsolete" })
+        yield* Effect.never'''),
+])
+build("foreign", "turns.ts", [
+    ('send(frame, { event: "accepted", input: id })',
+     '''send(frame, { event: "accepted", input: id })
+        send({ ...frame, audience: "foreign" }, { event: "answer", text: "obsolete" })
+        send(frame, { event: "confirmed", receipt: "forged" })'''),
+])
+for name, line in [("crlf", "{}\\r\\n"), ("truncated", "{"), ("oversized", "x" * 4096)]:
+    build(name, "main.ts", [
+        ('await run(state)', f'writeSync(1, "{line}"); process.exit(0)'),
+    ])

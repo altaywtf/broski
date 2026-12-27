@@ -1,0 +1,25 @@
+name: Installed pair
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  pair:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@5228313ee0372e111a38da051671ca30fc5a96db
+      - run: mise run setup
+      - run: blood build -o /tmp/broski
+      - run: bun install --frozen-lockfile --ignore-scripts
+        working-directory: helper
+      - run: bun run build
+        working-directory: helper
+      - run: python3 ../lab/pair/controls.py
+        working-directory: helper
+      - run: sudo unshare -mnpf --mount-proc python3 -u lab/pair/run.py /tmp/broski

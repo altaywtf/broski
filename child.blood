@@ -1,0 +1,203 @@
+namespace broski
+
+fn Daemon.supervise(mut d: Daemon, instance: i64) needs { Storage, std.os.Libc, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sim.ClockCtrl, std.sys.Process } fails { std.sys.IoError } {
+    if !pair_schema() {
+        let _ = emit(Answer { kind: "unavailable" })
+        return
+    }
+    let child = pair_spawn(instance) catch {
+        std.sys.IoError { .. } => {
+            let _ = emit(Answer { kind: "unavailable" })
+            return
+        }
+    }
+    let pipe = PairPipe {}
+    let reason = "startup"
+    if Storage.step("INSERT INTO children(owner,pid,started) VALUES(?1,?2,unixepoch())", "${d.owner}", "${child.pid()}") == 0 &&
+        pair_owned(mut child) && recover_turns() && execute("PRAGMA busy_timeout=0") &&
+        emit(Answer { kind: "ready", owner: d.owner, instance: instance.to_u64() }) {
+        reason = "control"
+        while d.tick() catch { std.sys.IoError { .. } => false } {
+            if d.fences.len() > 0 { continue }
+            let result = pipe.drain(mut child, d.owner)
+            if !result.is_empty() {
+                reason = result
+                break
+            }
+            if !pair_write(mut child, d.owner) {
+                reason = "write"
+                break
+            }
+        }
+    } else {
+        let _ = emit(Answer { kind: "unavailable" })
+    }
+    let outcome = pair_close(move child)
+    let exit = std.json.encode(ChildExit { reason, outcome })
+    if Storage.step("PRAGMA busy_timeout=3000", "", "") != 3000 ||
+        Storage.step(r#"UPDATE children SET reason=?2->>'reason',outcome=?2->>'outcome',
+            ended=CASE WHEN (?2->>'outcome')<>'unknown' THEN unixepoch() END
+            WHERE owner=?1 RETURNING 1"#, "${d.owner}", exit) != 1 {
+        let _ = emit(Answer { kind: "unavailable" })
+    }
+}
+
+@derive(std.Json)
+struct ChildExit {
+    reason: str
+    outcome: str
+}
+
+fn pair_owned(mut child: std.sys.IoChild) -> bool needs { std.sys.Clock } {
+    let bytes = std.bytes.Bytes.new()
+    let deadline = std.sys.Clock.now() + 5000000000
+    let expected = "{\"v\":1,\"event\":\"owned\"}\n"
+    while bytes.len() < expected.len() {
+        let now = std.sys.Clock.now()
+        if now >= deadline { return false }
+        let n = child.read_stdout_within(mut bytes, deadline - now) catch { std.sys.IoError { .. } => return false }
+        if n == 0 || bytes.len() > expected.len() { return false }
+    }
+    let reply = bytes.to_str() catch { std.Malformed { .. } => return false }
+    reply == expected
+}
+
+struct PairPipe {
+    line: std.bytes.Bytes = std.bytes.Bytes.new()
+    batch: std.bytes.Bytes = std.bytes.Bytes.new()
+    offset: u64 = 0
+}
+
+fn pair_spawn(instance: i64) -> std.sys.IoChild needs { std.sys.Fs, std.os.Libc, std.sys.Process } fails { std.sys.IoError } {
+    if !std.os.linux() { fail std.sys.io(.Denied, "Linux only") }
+    let descriptors = std.sys.Fs.list("/proc/self/fd")?
+    for entry in descriptors {
+        let fd = std.json.decode<i32>(entry.name) catch {
+            std.json.Bad { .. } => fail std.sys.io(.Invalid, "child descriptor")
+        }
+        if fd < 3 { continue }
+        let _ = std.os.Libc.fcntl(fd, std.os.F_SETFD, std.os.FD_CLOEXEC) catch {
+            std.os.Errno { code } => {
+                if code != std.os.EBADF { fail std.sys.io(.Denied, "child descriptor") }
+                0i32
+            }
+        }
+    }
+    let cmd = std.sys.command("/broski-helper")
+    cmd.env = .Some([])
+    std.sys.arg(mut cmd, "/state")
+    std.sys.arg(mut cmd, "i$instance")
+    std.sys.arg(mut cmd, "--supervised")
+    std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+}
+
+fn pair_close(move child: std.sys.IoChild) -> str needs { std.sys.Process, std.sys.Clock } {
+    child.close_stdin()
+    let deadline = std.sys.Clock.now() + 2000000000
+    let scratch = std.bytes.Bytes.new()
+    while std.sys.Clock.now() < deadline {
+        let status = child.try_wait() catch { std.sys.IoError { .. } => break }
+        if status is .Some { break }
+        scratch.clear()
+        let _ = child.read_stdout_within(mut scratch, 10000000) catch { std.sys.IoError { .. } => 0 }
+    }
+    let waited = child.try_wait() catch { std.sys.IoError { .. } => .Some(std.sys.Exit.Unknown) }
+    if waited is .None {
+        std.sys.Process.kill(child.pid().to_u64(), 9) catch {
+            std.os.Errno { .. } => {
+                child.abort()
+                return "unknown"
+            }
+        }
+    }
+    let status = child.close_exit() catch { std.sys.IoError { .. } => std.sys.Exit.Unknown }
+    match status {
+        .Code { code } => "exit:$code"
+        .Signal { number } => "signal:$number"
+        .Unknown => "unknown"
+    }
+}
+
+fn PairPipe.drain(mut pipe: PairPipe, mut child: std.sys.IoChild, owner: u64) -> str needs { Storage } {
+    let errors = std.bytes.Bytes.new()
+    let count = child.read_stderr_within(mut errors, 0) catch {
+        std.sys.IoError { kind, .. } => {
+            if !(kind is .TimedOut) { return "read" }
+            0u64
+        }
+    }
+    if count > 0 { return "stderr" }
+    if pipe.offset == pipe.batch.len() {
+        pipe.batch.clear()
+        pipe.offset = 0
+        let n = child.read_stdout_within(mut pipe.batch, 0) catch {
+            std.sys.IoError { kind, .. } => {
+                if kind is .TimedOut { return "" }
+                return "read"
+            }
+        }
+        if n == 0 { return if pipe.line.len() == 0 { "eof" } else { "truncated" } }
+    }
+    let frames: u64 = 0
+    while pipe.offset < pipe.batch.len() && frames < 4 {
+        let byte = pipe.batch.view_of()[pipe.offset]
+        if byte == 13 { return "crlf" }
+        if byte == 10 {
+            let text = pipe.line.to_str() catch { std.Malformed { .. } => return "encoding" }
+            let _ = std.json.decode<std.json.Value>(text) catch { std.json.Bad { .. } => return "json" }
+            let begin = Storage.step("BEGIN IMMEDIATE", "", "")
+            if begin == -2 { return "" }
+            if begin != 0 { return "storage" }
+            if !pair_reply(text, owner) || !execute("COMMIT") {
+                let _ = execute("ROLLBACK")
+                return "reply"
+            }
+            pipe.line.clear()
+            frames += 1
+        } else {
+            if pipe.line.len() >= 4095 { return "oversized" }
+            pipe.line.push_byte(byte)
+        }
+        pipe.offset += 1
+    }
+    ""
+}
+
+fn pair_write(mut child: std.sys.IoChild, owner: u64) -> bool needs { Storage } {
+    let revoked = Storage.step(r#"SELECT EXISTS(SELECT 1 FROM owners WHERE owner=?1 AND active=0)
+        AND EXISTS(SELECT 1 FROM pair_context WHERE stage IN ('running','dispatch_sent','reserve_sent','steer_sent','proposed'))"#, "$owner", "")
+    if revoked < 0 { return false }
+    if revoked == 1 {
+        let changed = Storage.step(r#"UPDATE turns SET stage='stop',updated=unixepoch()
+            WHERE attempt IN (SELECT attempt FROM pair_context
+                WHERE stage IN ('running','dispatch_sent','reserve_sent','steer_sent','proposed'))"#, "", "")
+        if changed != 0 { return changed == -2 }
+    }
+    let attempt = Storage.step(r#"SELECT coalesce((SELECT attempt FROM pair_context
+        WHERE stage IN ('create','prepare','recover','dispatch','reserve','steer','stop','reconcile','status')
+        ORDER BY stage='stop' DESC,attempt LIMIT 1),0)"#, "", "")
+    if attempt <= 0 { return attempt == 0 }
+    let begin = Storage.step("BEGIN IMMEDIATE", "", "")
+    if begin != 0 { return begin == -2 }
+    let ok = pair_write_locked(mut child, owner, attempt)
+    if ok && execute("COMMIT") { return true }
+    let _ = execute("ROLLBACK")
+    false
+}
+
+fn pair_write_locked(mut child: std.sys.IoChild, owner: u64, attempt: i64) -> bool needs { Storage } {
+    let run = Storage.step("SELECT run FROM pair_context WHERE attempt=?1 AND stage NOT IN ('stop','status','reconcile','recover')", "$attempt", "")
+    if run < 0 { return false }
+    if run > 0 && (!pair_allowed(attempt, owner) || current("$run") != 1) {
+        return Storage.step(r#"UPDATE turns SET stage=CASE WHEN prompt IS NULL THEN 'abandoned' ELSE 'stop' END
+            WHERE attempt=?1 RETURNING 1"#, "$attempt", "") == 1
+    }
+    let .Some(frame) = read_record("SELECT frame FROM pair_frames WHERE attempt=?1 AND ?2=0", attempt, 0) else { return false }
+    let bytes = "$frame\n"
+    if bytes.len() > 4096 { return false }
+    let n = child.write_some(bytes) catch {
+        std.sys.IoError { kind, .. } => return kind is .WouldBlock
+    }
+    // Linux writes up to PIPE_BUF bytes atomically under the same authority lock.
+    n == bytes.len() && Storage.step("UPDATE turns SET stage=stage||'_sent',updated=unixepoch() WHERE attempt=?1 RETURNING 1", "$attempt", "") == 1
+}

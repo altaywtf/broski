@@ -3,6 +3,10 @@ namespace broski
 struct Daemon {
     owner: u64
     controlled: bool
+    paired: bool
+    line: std.bytes.Bytes = std.bytes.Bytes.new()
+    eof: bool = false
+    retry_at: u64 = 0
     fences: Map<i64, Fence> = Map.new()
 }
 
@@ -35,7 +39,8 @@ fn parse_control(line: std.bytes.Bytes) -> Option<Control> {
         "approve" | "send" => valid_field(c.destination) && valid_field(c.text) && (c.op == "approve") == (c.attempt == 0)
         "status" | "schedule_wake" | "schedule_status" | "schedule_stop" => c.attempt == 0 && c.destination.is_empty() && c.text.is_empty()
         "stop" => c.attempt == 0 && c.destination.is_empty() && valid_field(c.text)
-        "claim" => c.attempt > 0 && c.destination.is_empty() && c.text.is_empty()
+        "claim" | "think" | "turn" => c.attempt > 0 && c.destination.is_empty() && c.text.is_empty()
+        "nudge" | "absent" => c.attempt > 0 && c.destination.is_empty() && valid_field(c.text)
         "reply" | "confirm" | "failed" => c.attempt > 0 && c.destination.is_empty() && valid_field(c.text)
         "ended" => c.destination.is_empty() && valid_field(c.text)
         _ => false
@@ -69,13 +74,29 @@ fn emit(answer: Answer) -> bool needs { std.os.Libc, std.sys.Clock } {
     write_frame("${std.json.encode(answer)}\n", answer.kind == "request")
 }
 
-fn transact(c: Control) -> Answer needs { Storage } {
-    let begin = Storage.step(if c.op == "status" { "BEGIN" } else { "BEGIN IMMEDIATE" }, "", "")
+fn transact(c: Control, paired: bool) -> Answer needs { Storage } {
+    let begin = Storage.step(if c.op == "status" || c.op == "turn" { "BEGIN" } else { "BEGIN IMMEDIATE" }, "", "")
     if begin == -2 { return c.answer("busy") }
     if begin != 0 { return c.answer("unavailable") }
     let run = scoped_run(c)
     let result = if run < 0 { c.answer("unavailable") }
         else if run == 0 { c.answer("denied") }
+        else if paired && c.op == "stop" && Storage.step(r#"UPDATE turns SET stage='status',rechecks=0
+            WHERE stage='unknown' AND prompt IS NOT NULL AND attempt IN (
+            SELECT t.attempt FROM stop_scope s JOIN pair_context t ON t.run=s.member WHERE s.target=?1)"#,
+            "$run", "") != 0 { c.answer("unavailable") }
+        else if c.op == "think" || c.op == "turn" || c.op == "nudge" || c.op == "absent" {
+            if paired { pair_control(c, run) } else { c.answer("invalid") }
+        }
+        else if paired && c.op == "approve" && Storage.step(r#"SELECT count(*) FROM stop_scope s
+            JOIN pair_context t ON t.run=s.member WHERE s.target=?1 AND t.stage NOT IN ('answered','abandoned','reconciled')
+            AND (t.idle IS NULL OR t.call IS NOT NULL)"#, "$run", "") != 0 { c.answer("stale") }
+        else if paired && c.op == "send" && Storage.step(
+            "SELECT count(*) FROM pair_context WHERE attempt=?1 AND run=?2 AND stage='proposed' AND call IS NOT NULL",
+            "${c.attempt}", "$run") != 1 { c.answer("stale") }
+        else if paired && c.op == "ended" && Storage.step(
+            "SELECT count(*) FROM pair_context WHERE run=?1 AND idle IS NULL AND stage NOT IN ('abandoned','answered')",
+            "$run", "") != 0 { c.answer("stale") }
         else { apply_control(c, run) }
     if result.kind != "unavailable" && execute("COMMIT") { return result }
     let _ = execute("ROLLBACK")
@@ -128,7 +149,7 @@ fn Daemon.receive(mut d: Daemon, line: std.bytes.Bytes) -> bool needs { Storage,
             return emit(admitted)
         }
     }
-    let result = transact(c)
+    let result = transact(c, d.paired)
     if result.kind == "request" { return d.transport(c, result) }
     emit(result) && result.kind != "unavailable"
 }
@@ -154,7 +175,7 @@ fn Daemon.flush(mut d: Daemon) -> bool needs { Storage, std.os.Libc, std.sys.Clo
     if d.fences.len() == 0 { return true }
     let id = d.fences.keys_view()[0]
     let .Some(fence) = d.fences.lookup(id) else { return false }
-    let saved = transact(fence.stop)
+    let saved = transact(fence.stop, d.paired)
     if saved.kind == "busy" {
         if std.sys.Clock.now() < fence.deadline { return true }
         let _ = emit(fence.stop.answer("unavailable"))
@@ -166,61 +187,68 @@ fn Daemon.flush(mut d: Daemon) -> bool needs { Storage, std.os.Libc, std.sys.Clo
     true
 }
 
-fn daemon(binding: str, controlled: bool) needs { Storage, std.os.Libc, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sim.ClockCtrl } fails { std.sys.IoError } {
+fn daemon(binding: str, mode: str) needs { Storage, std.os.Libc, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sim.ClockCtrl, std.sys.Process } fails { std.sys.IoError } {
+    let paired = mode == "--pair"
     defer Storage.close()
     if Storage.exclusive() != 1 || reopen(5000).state is .Unavailable || initialize_intake() != 0 {
         let _ = emit(Answer { kind: "unavailable" })
         return
     }
+    if !paired && Storage.step("SELECT count(*) FROM sqlite_schema WHERE name='turns'", "", "") != 0 {
+        let _ = emit(Answer { kind: "unavailable" })
+        return
+    }
     let owner = start_owner(binding)
     let instance = Storage.step("SELECT instance FROM identity WHERE slot=1", "", "")
-    if owner <= 0 || instance <= 0 || !execute("PRAGMA busy_timeout=0") {
+    if owner <= 0 || instance <= 0 || (!paired && !execute("PRAGMA busy_timeout=0")) {
         let _ = emit(Answer { kind: "unavailable" })
         return
     }
     let flags = std.os.Libc.fcntl(1, std.os.F_GETFL, 0) catch { std.os.Errno { .. } => return }
     let _ = std.os.Libc.fcntl(1, std.os.F_SETFL, flags | std.os.O_NONBLOCK) catch { std.os.Errno { .. } => return }
-    let writer = Daemon { owner: owner.to_u64(), controlled }
+    let writer = Daemon { owner: owner.to_u64(), controlled: mode == "--daemon-test", paired }
+    if paired {
+        writer.supervise(instance)?
+        return
+    }
     if !emit(Answer { kind: "ready", owner: writer.owner, instance: instance.to_u64() }) { return }
+    while writer.tick()? {}
+}
+
+fn Daemon.tick(mut d: Daemon) -> bool needs { Storage, std.os.Libc, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sim.ClockCtrl } fails { std.sys.IoError } {
+    if !d.flush() || (d.eof && d.fences.len() == 0) { return false }
+    let waiting = d.fences.len() > 0 || std.sys.Clock.now() < d.retry_at
+    let due = if d.controlled || waiting { 0 } else { d.due(d.seconds()) }
+    if due < 0 {
+        let _ = emit(Answer { kind: "unavailable" })
+        return false
+    }
+    let wait: i32 = if due > 0 { 0 } else if d.paired || waiting { 10 } else if d.controlled { -1 } else { 1000 }
+    let fds = std.os.poll_batch(if d.eof { -1 } else { 0 }, std.os.POLLIN)
+    let ready = std.os.Libc.poll(mut fds, std.ffi.CNfds.from_u64(1), wait) catch {
+        std.os.Errno { .. } => return false
+    }
+    if ready == 0 && due == 0 { return true }
     let chunk = std.bytes.Bytes.new()
-    let line = std.bytes.Bytes.new()
-    let eof = false
-    let retry_at: u64 = 0
-    while true {
-        if !writer.flush() { return }
-        if eof && writer.fences.len() == 0 { return }
-        let waiting = writer.fences.len() > 0 || std.sys.Clock.now() < retry_at
-        let due = if controlled || waiting { 0 } else { writer.due(writer.seconds()) }
-        if due < 0 {
-            let _ = emit(Answer { kind: "unavailable" })
-            return
-        }
-        let wait: i32 = if waiting { 10 } else if due > 0 { 0 } else if controlled { -1 } else { 1000 }
-        let fds = std.os.poll_batch(if eof { -1 } else { 0 }, std.os.POLLIN)
-        let ready = std.os.Libc.poll(mut fds, std.ffi.CNfds.from_u64(1), wait) catch {
-            std.os.Errno { .. } => return
-        }
-        if ready == 0 && due == 0 { continue }
-        chunk.clear()
-        if ready > 0 && std.sys.Stdio.read_in_max(mut chunk, 4096)? == 0 {
-            eof = true
-            continue
-        }
-        for byte in chunk.view_of() {
-            if byte == 10 {
-                if !writer.receive(line) { return }
-                line.clear()
-            } else {
-                if line.len() >= 4096 { return }
-                line.push_byte(byte)
-            }
-        }
-        if due > 0 && writer.fences.len() == 0 {
-            let result = wake(writer.owner, due, 0, writer.seconds(), false)
-            if result.kind == "busy" { retry_at = std.sys.Clock.now() + 10000000 }
-            if result.kind == "unavailable" || result.kind == "zone_error" {
-                if !emit(result) || result.kind == "unavailable" { return }
-            }
+    if ready > 0 && std.sys.Stdio.read_in_max(mut chunk, 4096)? == 0 {
+        d.eof = true
+        return true
+    }
+    for byte in chunk.view_of() {
+        if byte == 10 {
+            let line = std.mem.take(mut d.line)
+            if !d.receive(line) { return false }
+        } else {
+            if byte == 13 || d.line.len() >= 4096 { return false }
+            d.line.push_byte(byte)
         }
     }
+    if due > 0 && d.fences.len() == 0 {
+        let result = wake(d.owner, due, 0, d.seconds(), false)
+        if result.kind == "busy" { d.retry_at = std.sys.Clock.now() + 10000000 }
+        if result.kind == "unavailable" || result.kind == "zone_error" {
+            if !emit(result) || result.kind == "unavailable" { return false }
+        }
+    }
+    true
 }
