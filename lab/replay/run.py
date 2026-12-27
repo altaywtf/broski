@@ -17,7 +17,7 @@ WORKER = HERE.parent / "worker.py"
 
 def trial(binary, token="", *, drop=False, model="receipt"):
     args = ["--replay", token, "--twice"] if token else [
-        "--seed", "1", "--runs", "1" if drop else "20"
+        "--seed", "1", "--runs", "1" if drop and model != "recovery" else "20"
     ]
     result = subprocess.run(
         ["bun", TEAR, "test", f"{model}.tear.ts", "--json",
@@ -98,21 +98,24 @@ def run(binary, token=""):
         raise RuntimeError("Python interpreter unavailable for lab/worker.py")
     subprocess.run(["blood", "build", "-o", binary], cwd=HERE.parents[1], check=True)
     if token:
-        model = "intake" if token.startswith("intake:") else "receipt"
-        token = token.removeprefix("intake:")
+        model = token.split(":")[0] if token.startswith(("intake:", "recovery:")) else "receipt"
+        token = token.removeprefix(model + ":")
         raw = token.removeprefix("drop:")
         if not raw.startswith("tpbt1_"):
             raise ValueError("expected a Tear model token")
         return int(bool(trial(binary, raw, drop=raw != token, model=model)))
-    if trial(binary) or trial(binary, model="intake"):
+    if trial(binary):
         return 1
-    fault = trial(binary, model="intake", drop=True)
-    if not fault or fault["kind"].get("name") != "committed-effects":
-        sys.exit("Negative control missed a lost proposed effect")
-    witness = fault["replayToken"]
-    repeat = trial(binary, witness, model="intake", drop=True)
-    if not repeat or repeat["kind"] != fault["kind"] or trial(binary, witness, model="intake"):
-        sys.exit("Lost effect did not reproduce exclusively under fault injection")
+    for model, assertion in (("intake", "committed-effects"), ("recovery", "unresolved-transport")):
+        if trial(binary, model=model):
+            return 1
+        fault = trial(binary, model=model, drop=True)
+        if not fault or fault["kind"].get("name") != assertion:
+            sys.exit(f"Negative control missed {assertion}")
+        witness = fault["replayToken"]
+        repeat = trial(binary, witness, model=model, drop=True)
+        if not repeat or repeat["kind"] != fault["kind"] or trial(binary, witness, model=model):
+            sys.exit(f"{assertion} did not reproduce exclusively under fault injection")
     storage_errors(binary)
     failure = trial(binary, drop=True)
     if not lost(failure):

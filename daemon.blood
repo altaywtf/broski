@@ -1,0 +1,150 @@
+namespace broski
+
+struct Daemon {
+    owner: u64
+    fences: Map<u64, Control> = Map.new()
+    waits: u64 = 0
+}
+
+fn parse_control(line: std.bytes.Bytes) -> Option<Control> {
+    let text = line.to_str() catch { std.Malformed { .. } => return .None }
+    let c = std.json.decode<Control>(text) catch { std.json.Bad { .. } => return .None }
+    let fields = std.json.decode<std.json.Value>(text) catch { std.json.Bad { .. } => return .None }
+    let max: u64 = 9223372036854775807
+    if fields.len() != 8 || c.v != 1 || c.id == 0 || c.id > max || c.revision == 0 ||
+        c.revision > max || c.attempt > max || c.owner > max { return .None }
+    let valid = match c.op {
+        "approve" | "send" => valid_field(c.destination) && valid_field(c.text) && (c.op == "approve") == (c.attempt == 0)
+        "status" => c.attempt == 0 && c.destination.is_empty() && c.text.is_empty()
+        "stop" => c.attempt == 0 && c.destination.is_empty() && valid_field(c.text)
+        "claim" => c.attempt > 0 && c.destination.is_empty() && c.text.is_empty()
+        "reply" | "confirm" | "failed" => c.attempt > 0 && c.destination.is_empty() && valid_field(c.text)
+        "ended" => c.destination.is_empty() && valid_field(c.text)
+        _ => false
+    }
+    if valid { return .Some(c) }
+    .None
+}
+
+fn emit(answer: Answer) -> bool needs { std.os.Libc } {
+    let frame = "${std.json.encode(answer)}\n"
+    let n = std.os.Libc.write(1, frame) catch { std.os.Errno { .. } => return false }
+    n == frame.len().to_i64()
+}
+
+fn transact(c: Control) -> Answer needs { Storage } {
+    let begin = Storage.step(if c.op == "status" { "BEGIN" } else { "BEGIN IMMEDIATE" }, "", "")
+    if begin == -2 { return c.answer("busy") }
+    if begin != 0 { return c.answer("unavailable") }
+    let run = scoped_run(c)
+    let result = if run < 0 { c.answer("unavailable") }
+        else if run == 0 { c.answer("denied") }
+        else { apply_control(c, run) }
+    if result.kind != "unavailable" && execute("COMMIT") { return result }
+    let _ = execute("ROLLBACK")
+    c.answer("unavailable")
+}
+
+fn Daemon.transport(d: Daemon, c: Control, request: Answer) -> bool needs { Storage, std.os.Libc } {
+    if !execute("BEGIN IMMEDIATE") { return emit(c.answer("uncertain")) }
+    let run = scoped_run(c)
+    let allowed = run > 0 && !d.fences.contains(c.id) && current("$run") == 1 &&
+        Storage.step(r#"SELECT count(*) FROM attempts JOIN effects USING(run) JOIN deliveries USING(run)
+            WHERE run=?1 AND attempt=(?2->>'attempt') AND owner=(?2->>'owner') AND state='uncertain'
+            AND audience=(?2->>'destination') AND body=(?2->>'text') AND effects.action='investigate'
+            AND arguments=body AND destination=audience AND attempts.action=effects.action
+            AND evidence_version=revision AND revision=(?2->>'revision')"#,
+            "$run", std.json.encode(c)) == 1
+    let sent = allowed && emit(request)
+    if !execute("ROLLBACK") { return false }
+    if !allowed { return emit(c.answer("uncertain")) }
+    sent
+}
+
+fn Daemon.receive(mut d: Daemon, line: std.bytes.Bytes) -> bool needs { Storage, std.os.Libc } {
+    let .Some(c) = parse_control(line) else { return emit(Answer { kind: "invalid" }) }
+    if c.owner != d.owner { return emit(c.answer("stale")) }
+    if d.fences.contains(c.id) { return emit(c.answer("stopping")) }
+    if c.op == "stop" {
+        let run = scoped_run(c)
+        if run < 0 || d.fences.len() >= 256 {
+            let _ = emit(c.answer("unavailable"))
+            return false
+        }
+        if run == 0 { return emit(c.answer("denied")) }
+        let admitted = c.answer("admitted")
+        let _ = d.fences.insert(c.id, c)
+        return emit(admitted)
+    }
+    let result = transact(c)
+    if result.kind == "request" { return d.transport(c, result) }
+    emit(result) && result.kind != "unavailable"
+}
+
+fn Daemon.flush(mut d: Daemon) -> bool needs { Storage, std.os.Libc } {
+    if d.fences.len() == 0 { return true }
+    let id = d.fences.keys_view()[0]
+    let .Some(c) = d.fences.lookup(id) else { return false }
+    let saved = transact(c)
+    if saved.kind == "busy" {
+        d.waits += 1
+        if d.waits < 500 { return true }
+        let _ = emit(c.answer("unavailable"))
+        return false
+    }
+    if !emit(saved) || (saved.kind != "saved" && saved.kind != "stopped") { return false }
+    if saved.kind == "saved" && saved.attempt != 0 {
+        let interrupt = c.answer("interrupt")
+        interrupt.attempt = saved.attempt
+        if !emit(interrupt) { return false }
+    }
+    d.waits = 0
+    let _ = d.fences.remove(id)
+    true
+}
+
+fn daemon(binding: str) needs { Storage, std.os.Libc, std.sys.Stdio } fails { std.sys.IoError } {
+    defer Storage.close()
+    if Storage.exclusive() != 1 || reopen(0).state is .Unavailable || initialize_intake() != 0 {
+        let _ = emit(Answer { kind: "unavailable" })
+        return
+    }
+    let owner = start_owner(binding)
+    let instance = Storage.step("SELECT instance FROM identity WHERE slot=1", "", "")
+    if owner <= 0 || instance <= 0 {
+        let _ = emit(Answer { kind: "unavailable" })
+        return
+    }
+    let flags = std.os.Libc.fcntl(1, std.os.F_GETFL, 0) catch { std.os.Errno { .. } => return }
+    let _ = std.os.Libc.fcntl(1, std.os.F_SETFL, flags | std.os.O_NONBLOCK) catch { std.os.Errno { .. } => return }
+    let writer = Daemon { owner: owner.to_u64() }
+    if !emit(Answer { kind: "ready", owner: writer.owner, instance: instance.to_u64() }) { return }
+    let chunk = std.bytes.Bytes.new()
+    let line = std.bytes.Bytes.new()
+    let eof = false
+    while true {
+        if !writer.flush() { return }
+        if eof && writer.fences.len() == 0 { return }
+        if writer.fences.len() > 0 {
+            let fds = std.os.poll_batch(if eof { -1 } else { 0 }, std.os.POLLIN)
+            let ready = std.os.Libc.poll(mut fds, std.ffi.CNfds.from_u64(1), 10) catch {
+                std.os.Errno { .. } => return
+            }
+            if ready == 0 { continue }
+        }
+        chunk.clear()
+        if std.sys.Stdio.read_in_max(mut chunk, 4096)? == 0 {
+            eof = true
+            continue
+        }
+        for byte in chunk.view_of() {
+            if byte == 10 {
+                if !writer.receive(line) { return }
+                line.clear()
+            } else {
+                if line.len() >= 4096 { return }
+                line.push_byte(byte)
+            }
+        }
+    }
+}

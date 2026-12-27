@@ -39,6 +39,9 @@ isolated processes, SQLite recovery, work counts and receipt replay.
   supplies synthetic input and recording workers. Bun runs Tear separately.
 - `mise run coordination` checks [multi-case intake](lab/coordination.py),
   including concurrent redelivery, a failed commit and a lost acknowledgment.
+- `mise run recovery` runs the [daemon crash tests](lab/recovery.py) with
+  a separate recording receiver. It times admission, persistence and
+  confirmed cessation from the same stop command.
 
 ## Accept synthetic events
 
@@ -72,12 +75,57 @@ After `unavailable` or a missing reply, restart and resend the same event.
 account and may arrive out of order. `stale` means the case has a different
 revision. A rejected event creates no work.
 
+## Control synthetic work
+
+Start one `broski --daemon BINDING` in the instance directory after
+provisioning the grant. Keep `broski.writer` in place. A process lock
+excludes other dispatchers. Intake pipes can still deliver corrections.
+
+Only the trusted launcher may use the control pipe. It supplies approvals
+and independent observations from the synthetic receiver. Never forward
+worker output directly to this pipe. The recording receiver exercises the
+transport boundary. [Packaged helper integration](https://github.com/altaywtf/broski/issues/45)
+is separate.
+
+Read `ready` and use its `owner` for this connection only. Send one JSON
+object per line, at most 4096 bytes before LF. Drain stdout continuously.
+The daemon uses nonblocking writes and exits on backpressure. After a
+disconnect, check `status` before issuing any commands that change work.
+
+```json
+{"v":1,"op":"status","owner":123,"id":90,"revision":1,"attempt":0,"destination":"","text":""}
+```
+
+All fields are required. Use the intake event ID and returned revision.
+The [controller](lab/recovery.py) shows each exchange.
+
+- `approve` names the exact destination and input text for one investigation.
+  Use the returned `attempt` for `claim` and `send`. Repeat the approved
+  destination and text on `send`. The `request` frame is the transport.
+  Its instance, owner, case, revision, event and attempt identify the work.
+  The synthetic receiver uses one session per attempt and the revision
+  as the evidence version.
+- `stop` takes a reason and attempt zero. `admitted` blocks that event
+  in memory. `saved` commits cancellation. Forward `interrupt` to the
+  receiver. Report `ended` with the attempt and evidence only after both
+  local and remote work have ceased. Until then, status stays `stopping`.
+- `reply` records a current worker response. Only `confirm` or `failed`
+  with independent receiver evidence resolves an uncertain transport.
+  Inspect `status` for the original attempt, next owner and evidence.
+  Stopping work leaves its transport outcome intact.
+- A correction advances the case revision. An unresolved earlier transport
+  blocks further dispatch for that case. Other cases can proceed.
+  Restart discards unused approvals and claims. Require fresh intent
+  before approving again. Never replay queued commands after a crash.
+
 ## Replay a receipt
 
 Run `mise run replay` to exercise the packaged binary with [Tear](https://github.com/anomalyco/tear).
 The intake model reopens the writer between deliveries and changes grant
 availability. Its negative control deletes the proposed effect. Keep the
 `intake:` prefix when replaying that model.
+The `recovery:` model reorders sends, replies, stops, corrections and
+restarts. Its negative control erases the unresolved transport.
 
 The original lab model uses the no-argument protocol.
 Each trial uses one synthetic message and a fresh working directory.

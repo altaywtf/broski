@@ -4,7 +4,7 @@ Package {
     entry: "broski.main"
     caps: [.Stdio, .Db, .Env]
     ffi: Ffi {
-        symbols: ["lab_open", "lab_save", "lab_find", "lab_close", "store_step"]
+        symbols: ["lab_open", "lab_save", "lab_find", "lab_close", "store_step", "store_read", "store_exclusive"]
         common: Link {
             c_sources: ["native/store.c"]
             lib_dirs: ["native/sqlite"]

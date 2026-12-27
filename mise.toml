@@ -21,6 +21,10 @@ run = "python3 lab/integrated.py"
 description = "Exercise durable multi-case intake and commit failures"
 run = "python3 lab/coordination.py"
 
+[tasks.recovery]
+description = "Interrupt and reconcile the installed daemon with a recording receiver"
+run = "python3 lab/recovery.py"
+
 [tasks.replay-setup]
 dir = "lab/replay"
 run = "bun install --frozen-lockfile --ignore-scripts"
@@ -47,6 +51,7 @@ blood test
 mise run lab
 mise run integrated
 mise run coordination
+mise run recovery
 python3 lab/bench/run.py --verify
 mise run replay
 bun run --cwd lab/replay check

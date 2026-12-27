@@ -1,0 +1,277 @@
+"""Drive the packaged daemon and a separate synthetic recording receiver."""
+
+import asyncio
+from contextlib import asynccontextmanager, closing
+import json
+import sqlite3
+import sys
+from time import monotonic_ns
+
+from coordination import EVENT, deliver, writer
+from integrated import install
+from run import ROOT, child, clean_exit, exercise_installed, expect, frame, kill
+
+
+def receiver(root):
+    return child(root, sys.executable, "-I", ROOT / "lab/receiver.py")
+
+
+class Client:
+    def __init__(self, process, owner, instance):
+        self.app = process
+        self.owner = owner
+        self.instance = instance
+
+    async def read(self, kind, event):
+        line = await self.app.stdout.readline()
+        if not line:
+            raise AssertionError(f"EOF waiting for {kind}")
+        response = json.loads(line)
+        if response["kind"] != kind or response["id"] != event or response["v"] != 1:
+            raise AssertionError(f"expected {kind} for {event}, got {response}")
+        return response
+
+    async def call(self, op, kind, event=1, attempt=0, **extra):
+        exact = op in ("approve", "send")
+        cmd = dict(v=1, op=op, owner=self.owner, id=event, revision=1, attempt=attempt,
+                   destination="private" if exact else "", text=EVENT["text"] if exact else "")
+        self.app.stdin.write(frame(**(cmd | extra)))
+        return await self.read(kind, 0 if kind == "invalid" else event)
+
+    async def claim(self, event=1, revision=1):
+        attempt = (await self.call("approve", "approved", event, revision=revision))["attempt"]
+        await self.call("claim", "claimed", event, attempt, revision=revision)
+        return attempt
+
+    async def check(self, event=1, revision=1, **expected):
+        status = json.loads((await self.call("status", "status", event, revision=revision))["text"])
+        if any(status[k] != v for k, v in expected.items()):
+            raise AssertionError(f"expected {expected}, got {status}")
+        return status
+
+
+@asynccontextmanager
+async def daemon(root, binary):
+    async with child(root, binary, "--daemon", "first") as app:
+        ready = json.loads(await app.stdout.readline())
+        if ready["kind"] != "ready" or not ready["owner"]:
+            raise AssertionError(ready)
+        yield Client(app, ready["owner"], ready["instance"])
+
+
+async def seed(root, binary, db):
+    async with writer(root, binary) as app:
+        await deliver(app, "denied")
+        with db:
+            db.execute("INSERT INTO grants VALUES('first','pipe','a','owner','private',1)")
+        for event in range(1, 10):
+            await deliver(app, "queued", 1, id=event, case_id=event)
+        await clean_exit(app)
+
+
+async def accept(client, worker, event, attempt):
+    request = await client.call("send", "request", event, attempt)
+    if (request["case_id"], request["revision"], request["owner"], request["text"], request["instance"]) != (
+        event, 1, client.owner, EVENT["text"], client.instance
+    ):
+        raise AssertionError(request)
+    worker.stdin.write(frame(**request))
+    await expect(worker, kind="accepted", attempt=attempt)
+
+
+async def interrupted(root, binary, db):
+    async with receiver(root) as stalled:
+        async with daemon(root, binary) as a:
+            async with child(root, binary, "--daemon", "first") as second:
+                if json.loads(await second.stdout.readline())["kind"] != "unavailable":
+                    raise AssertionError("second dispatch owner admitted")
+                await clean_exit(second)
+            await a.call("approve", "denied", destination="other")
+            await a.call("approve", "denied", text="different")
+            attempt = await a.claim()
+            await a.call("claim", "stale", attempt=attempt)
+            await a.call("send", "denied", attempt=attempt, text="different")
+            await a.call("send", "stale", attempt=attempt + 1)
+            await accept(a, stalled, 1, attempt)
+            await a.call("send", "stale", attempt=attempt)
+            await kill(a.app)
+        async with daemon(root, binary) as b:
+            if b.instance != a.instance or b.owner == a.owner:
+                raise AssertionError("restart lost instance or reused owner")
+            await b.check(effect="uncertain", next="receiver", attempt=attempt, owner=a.owner)
+            await b.call("reply", "stale", attempt=attempt, text="late")
+            await b.call("approve", "stale")
+            await b.call("send", "stale", attempt=attempt)
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                start = monotonic_ns()
+                async with asyncio.timeout(0.4):
+                    await b.call("stop", "admitted", text="cancel")
+                    admitted = monotonic_ns()
+                    await b.call("send", "stopping", attempt=attempt)
+                    await b.check(2, effect="proposed")
+            finally:
+                db.rollback()
+            await b.read("saved", 1)
+            saved = monotonic_ns()
+            interrupt = await b.read("interrupt", 1)
+            await b.check(state="stopping", effect="uncertain", ended=None, reason="cancel")
+            await kill(b.app)
+        async with daemon(root, binary) as c:
+            await c.check(state="stopping", effect="uncertain", proof=None)
+            await c.call("reply", "stale", attempt=attempt, text="late")
+            async with receiver(root) as fast:
+                other = await c.claim(2)
+                await accept(c, fast, 2, other)
+                await clean_exit(fast)
+                await c.call("reply", "received", 2, other, text="done")
+                await c.check(2, effect="uncertain", reply="done")
+                await c.call("confirm", "confirmed", 2, other, text="receipt B")
+                await c.check(2, effect="confirmed", state="completed")
+            if stalled.returncode is not None:
+                raise AssertionError("worker ended before interruption")
+            stalled.stdin.write(frame(**interrupt))
+            await clean_exit(stalled)
+            await c.call("ended", "stopped", attempt=attempt, text="receiver exited")
+            ended = monotonic_ns()
+            await c.check(state="stopped", proof="receiver exited", effect="uncertain", next="receiver")
+            await c.call("stop", "admitted", text="duplicate")
+            await c.read("stopped", 1)
+            async with writer(root, binary) as intake:
+                await deliver(intake, "queued", 2, id=11, case_id=1, expected=1)
+                await clean_exit(intake)
+            await c.call("approve", "stale", 11, revision=2)
+            await c.check(11, revision=2, next="receiver")
+            await c.call("confirm", "confirmed", attempt=attempt, text="receipt A")
+            await c.call("approve", "approved", 11, revision=2)
+            await c.call("failed", "stale", attempt=attempt, text="contradiction")
+            await c.check(state="stopped", effect="confirmed", evidence="receipt A")
+            await clean_exit(c.app)
+        print("Stop elapsed ms (includes restart and B):", {
+            name: round((point - start) / 1e6, 3)
+            for name, point in (("admitted", admitted), ("saved", saved), ("confirmed cessation", ended))
+        })
+    observed = [json.loads(line)["attempt"] for line in (root / "sink").read_bytes().splitlines()]
+    if observed != [attempt, other]:
+        raise AssertionError(observed)
+
+
+async def lost_stop(root, binary, db):
+    async with daemon(root, binary) as a:
+        attempt = (await a.call("approve", "approved", 3))["attempt"]
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            await a.call("stop", "admitted", 3, text="withdraw")
+            await a.call("claim", "stopping", 3, attempt)
+            await kill(a.app)
+        finally:
+            db.rollback()
+    async with daemon(root, binary) as b:
+        await b.check(3, effect="proposed", saved=None)
+        await b.call("approve", "stale", 3, owner=a.owner)
+        await b.call("claim", "stale", 3, attempt)
+        await b.call("send", "stale", 3, attempt)
+        await b.call("wake", "invalid", 3)
+        await b.call("claim", "invalid", 3, attempt, scope="grant")
+        await b.call("claim", "invalid", 3, attempt, v=2)
+        await b.claim(3)
+        await clean_exit(b.app)
+
+
+async def races(root, binary, db):
+    async with daemon(root, binary) as a:
+        attempt = await a.claim(4)
+        async with writer(root, binary) as intake:
+            await deliver(intake, "queued", 2, id=10, case_id=4, expected=1)
+            await clean_exit(intake)
+        await a.call("send", "stale", 4, attempt)
+        await a.check(4, superseded=1)
+        corrected = await a.claim(10, 2)
+        await a.call("stop", "admitted", 10, revision=2, text="withdraw")
+        await a.read("saved", 10)
+        await a.read("interrupt", 10)
+        await a.call("send", "stale", 10, corrected, revision=2)
+        attempt = await a.claim(5)
+        with db:
+            db.execute("UPDATE grants SET enabled=0")
+        await a.call("send", "denied", 5, attempt)
+        with db:
+            db.execute("UPDATE grants SET enabled=1")
+        await a.call("send", "denied", 5, attempt)
+        await clean_exit(a.app)
+    async with daemon(root, binary) as b:
+        attempt = await b.claim(6)
+        db.executescript("""
+            CREATE TRIGGER revoke_before_transport AFTER UPDATE OF state ON effects
+            WHEN new.state='uncertain' BEGIN UPDATE grants SET enabled=0; END;
+        """)
+        await b.call("send", "uncertain", 6, attempt)
+        await clean_exit(b.app)
+        db.execute("DROP TRIGGER revoke_before_transport")
+        with db:
+            db.execute("UPDATE grants SET enabled=1")
+    async with daemon(root, binary) as c:
+        await c.check(6, effect="uncertain")
+        await c.call("failed", "failed", 6, attempt, text="receiver proved no request")
+        await c.check(6, effect="failed")
+        await clean_exit(c.app)
+
+
+async def paused_transport(root, binary, db):
+    async with daemon(root, binary) as a:
+        attempt = await a.claim(7)
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            await a.call("send", "busy", 7, attempt)
+            await a.call("stop", "admitted", 7, text="cancel paused request")
+            await a.call("send", "stopping", 7, attempt)
+            a.app.stdin.close()
+        finally:
+            db.rollback()
+        await a.read("saved", 7)
+        await a.read("interrupt", 7)
+        await clean_exit(a.app)
+    async with daemon(root, binary) as b:
+        await b.check(7, state="stopping", effect="cancelled", sent=None)
+        await b.call("send", "stale", 7, attempt)
+        await b.call("reply", "stale", 7, attempt, text="obsolete")
+        await b.call("ended", "stale", 7, attempt + 1, text="wrong attempt")
+        await b.check(7, ended=None, reply=None)
+        await clean_exit(b.app)
+
+
+async def claim_rollback(root, binary, db):
+    async with daemon(root, binary) as a:
+        attempt = (await a.call("approve", "approved", 8))["attempt"]
+        db.executescript("""
+            CREATE TRIGGER lose_claim BEFORE UPDATE OF state ON effects
+            WHEN new.state='claimed' BEGIN SELECT RAISE(ABORT,'lost claim'); END;
+        """)
+        await a.call("claim", "unavailable", 8, attempt)
+        await clean_exit(a.app)
+        db.execute("DROP TRIGGER lose_claim")
+    if db.execute("SELECT claimed,sent FROM attempts WHERE attempt=?", (attempt,)).fetchone() != (None, None):
+        raise AssertionError("claim failure consumed the approval")
+    async with daemon(root, binary) as b:
+        await b.call("send", "stale", 8, attempt)
+        await b.check(8, effect="proposed")
+        await clean_exit(b.app)
+
+
+async def run(binary):
+    async with asyncio.timeout(20):
+        with install(binary) as (root, installed):
+            async with writer(root, installed) as app:
+                await clean_exit(app)
+            with closing(sqlite3.connect(root / "broski.db")) as db:
+                await seed(root, installed, db)
+                await interrupted(root, installed, db)
+                await lost_stop(root, installed, db)
+                await races(root, installed, db)
+                await paused_transport(root, installed, db)
+                await claim_rollback(root, installed, db)
+    print("PASS recovery: stop cuts, independent receipt, correction, grant revocation, transport fence")
+
+
+if __name__ == "__main__":
+    exercise_installed(run)
