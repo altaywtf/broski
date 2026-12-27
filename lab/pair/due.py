@@ -88,7 +88,7 @@ def history_cost(db, candidate):
     def measure():
         return (steps(page, ("0", "7258118400"), ((candidate,),)),
                 steps(recover), steps(admit, ("99", "99"), ((1,),)),
-                steps(reply, ('{"v":1,"request":"dispatch99999","event":"proposal"}',), ((0,),)))
+                steps(reply, ('{"v":1,"request":"dispatch1","event":"proposal"}',), ((0,),)))
 
     costs = []
     for first, last in [(68, 99), (100, 1099), (1100, 10099)]:

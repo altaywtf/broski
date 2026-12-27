@@ -29,11 +29,11 @@ type Journal = {
   directory: string
 }
 
-export function send(frame: Frame & { answeredInput?: string }, data: object) {
+export function send(frame: Frame, data: object) {
   const base = "prompt" in frame ? {
     instance: frame.instance, case: frame.case, attempt: frame.attempt, revision: frame.revision,
     audience: frame.audience, evidence: frame.evidence, session: frame.session, prompt: frame.prompt,
-    provider: frame.provider, model: frame.model, input: frame.answeredInput,
+    provider: frame.provider, model: frame.model,
   } : {}
   const bytes = Buffer.from(JSON.stringify({ v: 1, request: frame.request, ...base, ...data }) + "\n")
   if (bytes.length > 4096 || writeSync(1, bytes) !== bytes.length) throw Error()
@@ -98,10 +98,6 @@ export function propose(journal: Journal, session: string, call: string) {
   })
 }
 
-function answer(frame: Dispatch & { answeredInput: string }, text: string) {
-  send(frame, { event: "answer", text })
-}
-
 function submit(
   host: OpenCode.Interface, journal: Journal, frame: Dispatch,
   active: Running, done: Deferred.Deferred<void>,
@@ -142,7 +138,7 @@ function submit(
     journal.db.run("UPDATE turns SET phase='completed',answer=?,answered_input=? WHERE session=?", [text, input.id, sessionID])
     active.transport.abort()
     journal.live.delete(sessionID)
-    answer({ ...frame, answeredInput: input.id }, text)
+    send(frame, { event: "answer", text, input: input.id })
   })
 }
 
