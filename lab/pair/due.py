@@ -3,6 +3,7 @@
 from contextlib import closing
 import fcntl
 from http.server import ThreadingHTTPServer
+import json
 import os
 from pathlib import Path
 import re
@@ -25,16 +26,46 @@ def completed(db, event):
         select.select([], [], [], 0.01)
 
 
+def steering_replies(db, lookup, update):
+    attempt, base, session, prompt = db.execute("SELECT attempt,base,session,prompt FROM active_pair").fetchone()
+    frame = dict(json.loads(base), request=f"dispatch{attempt}", session=session, prompt=prompt,
+                 event="proposal", tool="record", call="held")
+    for stage in ("reserve", "reserve_sent", "steer", "steer_sent", "running"):
+        db.execute("SAVEPOINT steering")
+        db.execute("UPDATE turns SET stage=?,correction='finish' WHERE attempt=?", (stage, attempt))
+        for patch in (dict(audience="other"), dict(request=f"steer{attempt}"), {}):
+            found, = db.execute(lookup, (json.dumps(frame | patch),)).fetchone()
+            assert found == (0 if patch else attempt), (stage, patch, found)
+        assert db.execute(update, (str(attempt), json.dumps(frame))).fetchone() == (1,)
+        assert db.execute("SELECT stage FROM turns WHERE attempt=?", (attempt,)).fetchone() == ("stop",)
+        db.execute("ROLLBACK TO steering")
+        db.execute("RELEASE steering")
+    print("PASS steering: dispatch proposals require matching scope and stop at every steering stage")
+    for stage, event in (("running", "answer"), ("status_sent", "status")):
+        db.execute("SAVEPOINT unproven")
+        db.execute("UPDATE turns SET stage=? WHERE attempt=?", (stage, attempt))
+        missing = dict(event=event, phase="completed", pending=0, text="obsolete")
+        assert db.execute(update, (str(attempt), json.dumps(missing))).fetchone() == (1,)
+        assert db.execute("SELECT answer FROM turns WHERE attempt=?", (attempt,)).fetchone() == (None,)
+        db.execute("ROLLBACK TO unproven")
+        db.execute("RELEASE unproven")
+
+
 def history_cost(db, candidate):
     root = Path(__file__).resolve().parents[2]
-    statements = [sql for name in ("intake", "deadlines", "refresh")
+    statements = [sql for name in ("intake", "deadlines", "refresh", "pair")
                   for sql in re.findall(r'r#"(.*?)"#', (root / f"{name}.blood").read_text(), re.S)]
     for sql in statements:
-        if sql.startswith("CREATE TEMP VIEW "):
+        if sql.startswith(("CREATE TEMP VIEW ", "CREATE TEMP TABLE pair_principal ")):
             db.execute(sql)
     page, = [sql for sql in statements if sql.startswith("WITH page AS MATERIALIZED")]
+    recover, = [sql for sql in statements if sql.startswith("UPDATE turns SET updated=unixepoch(),rechecks=0")]
+    admit, = [sql for sql in statements if sql.startswith("INSERT OR IGNORE INTO turns")]
+    reply, = [sql for sql in statements if sql.startswith("SELECT coalesce((SELECT attempt FROM active_pair")]
+    update, = [sql for sql in statements if sql.startswith("WITH event AS (SELECT ?2->>'event'")]
+    steering_replies(db, reply, update)
 
-    def steps():
+    def steps(sql, args=(), expected=()):
         count = 0
 
         def count_step():
@@ -42,32 +73,59 @@ def history_cost(db, candidate):
             count += 1
             return 0
 
-        args = ("0", "7258118400")
-        assert db.execute(page, args).fetchone() == (candidate,)
-        db.set_progress_handler(count_step, 1)
-        try:
-            assert db.execute(page, args).fetchone() == (candidate,)
-        finally:
-            db.set_progress_handler(None, 0)
+        for warmup in (True, False):
+            db.execute("SAVEPOINT measure")
+            if not warmup:
+                db.set_progress_handler(count_step, 1)
+            try:
+                assert tuple(db.execute(sql, args)) == expected
+            finally:
+                db.set_progress_handler(None, 0)
+                db.execute("ROLLBACK TO measure")
+                db.execute("RELEASE measure")
         return count
 
-    costs = [steps()]
-    for first, last in [(100, 1099), (1100, 10099)]:
+    def measure():
+        return (steps(page, ("0", "7258118400"), ((candidate,),)),
+                steps(recover), steps(admit, ("99", "99"), ((1,),)),
+                steps(reply, ('{"v":1,"request":"dispatch1","event":"proposal"}',), ((0,),)))
+
+    costs = []
+    for first, last in [(68, 99), (100, 1099), (1100, 10099)]:
         db.execute("""WITH RECURSIVE ids(i) AS (VALUES(?) UNION ALL SELECT i+1 FROM ids WHERE i<?)
             INSERT INTO deliveries SELECT i,'pipe','a',i,i,1,'finish','owner','private',10 FROM ids""",
                    (first, last))
-        db.execute("INSERT INTO runs SELECT run,10,'completed' FROM deliveries WHERE run>=?", (first,))
-        db.execute("INSERT INTO effects SELECT run,'investigate','confirmed' FROM runs WHERE run>=?", (first,))
+        db.execute("INSERT INTO runs SELECT run,10,? FROM deliveries WHERE run>=?",
+                   ("pending" if first == 68 else "completed", first))
+        db.execute("INSERT INTO effects SELECT run,'investigate',? FROM runs WHERE run>=?",
+                   ("claimed" if first == 68 else "confirmed", first))
         db.execute("""INSERT INTO attempts(attempt,owner,run,destination,arguments,action,evidence_version,approved,claimed)
             SELECT run,owner,run,'private','finish','investigate',1,10,11 FROM runs CROSS JOIN owners
             WHERE active=1 AND run>=?""", (first,))
-        db.execute("""INSERT INTO turns(attempt,scope,stage,session,prompt,updated)
-            SELECT run,run,'answered','s'||run,'p'||run,12 FROM runs WHERE run>=?""", (first,))
-        costs.append(steps())
+        if first >= 100:
+            db.execute("""INSERT INTO turns(attempt,scope,stage,session,prompt,updated)
+                SELECT run,run,'answered','s'||run,'p'||run,12 FROM runs WHERE run>=?""", (first,))
+        costs.append(measure())
+    db.execute("SAVEPOINT unindexed")
     db.execute("DROP INDEX pending_turns")
-    unindexed = steps()
-    print("Paired selection VM steps (0, 1000, 10000 answered; unindexed):", costs, unindexed)
-    assert max(costs) < 2 * costs[0] < unindexed, (costs, unindexed)
+    db.execute("DROP INDEX active_turns")
+    unindexed = measure()
+    db.execute("ROLLBACK TO unindexed")
+    db.execute("RELEASE unindexed")
+    for name, indexed, slow in zip(("selection", "recovery", "admission", "unmatched reply"), zip(*costs), unindexed):
+        print(f"Paired {name} VM steps (0, 1000, 10000 answered; unindexed):", indexed, slow)
+        assert max(indexed) < 2 * indexed[0] < slow, (name, indexed, slow)
+
+    assert db.execute("SELECT count(*) FROM active_pair").fetchone() == (1,)
+    for attempt in range(68, 99):
+        assert db.execute(admit, (str(attempt), str(attempt))).fetchall() == [(1,)]
+    assert db.execute("SELECT count(*) FROM active_pair").fetchone() == (32,)
+    assert not db.execute(admit, ("99", "99")).fetchall()
+    db.execute(recover)
+    assert db.execute("SELECT count(*) FROM turns WHERE stage='idle' AND call IS NOT NULL").fetchone() == (1,)
+    assert db.execute("SELECT count(*) FROM turns WHERE stage='status'").fetchone() == (1,)
+    assert db.execute(admit, ("99", "99")).fetchall() == [(1,)]
+    print("PASS admission: 32 active, 33rd held until recovery, idle proposal retained")
 
 
 def exercise(root, db):
