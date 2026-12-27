@@ -22,7 +22,37 @@ fn execute(sql: str) -> bool needs { Storage } {
     Storage.step(sql, "", "") == 0
 }
 
+fn snapshot_grants() -> i64 needs { Storage } {
+    let installed = Storage.step("SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='grant_versions'", "", "")
+    if installed < 0 { return installed }
+    if installed == 0 {
+        return Storage.step("CREATE TEMP TABLE IF NOT EXISTS pipe_versions(binding TEXT PRIMARY KEY, generation INTEGER)", "", "")
+    }
+    Storage.step("CREATE TEMP TABLE IF NOT EXISTS pipe_versions AS SELECT binding,generation FROM grant_versions", "", "")
+}
+
+fn initialize_grants() -> bool needs { Storage } {
+    execute(r#"CREATE TABLE IF NOT EXISTS grant_versions(
+        binding TEXT PRIMARY KEY, generation INTEGER NOT NULL) STRICT"#) &&
+    execute("INSERT OR IGNORE INTO grant_versions SELECT binding,1 FROM grants") &&
+    execute(r#"CREATE TRIGGER IF NOT EXISTS grant_insert_version AFTER INSERT ON grants BEGIN
+        INSERT INTO grant_versions VALUES(new.binding,1)
+        ON CONFLICT(binding) DO UPDATE SET generation=generation+1; END"#) &&
+    execute(r#"CREATE TRIGGER IF NOT EXISTS grant_update_version AFTER UPDATE ON grants
+        WHEN (old.enabled=1 AND new.enabled=0) OR old.binding<>new.binding
+          OR old.source<>new.source OR old.account<>new.account
+          OR old.principal<>new.principal OR old.audience<>new.audience BEGIN
+        INSERT INTO grant_versions VALUES(new.binding,1)
+        ON CONFLICT(binding) DO UPDATE SET generation=generation+1; END"#) &&
+    execute(r#"CREATE TEMP VIEW authorized_grants AS SELECT g.* FROM grants g
+        WHERE g.enabled=1 AND g.principal<>'' AND g.audience<>''
+        AND coalesce((SELECT d.principal=g.principal AND d.audience=g.audience FROM deliveries d
+            WHERE d.source=g.source AND d.account=g.account ORDER BY run LIMIT 1),1)"#)
+}
+
 fn initialize_intake() -> i64 needs { Storage } {
+    let snapshot = snapshot_grants()
+    if snapshot != 0 { return snapshot }
     let begin = Storage.step("BEGIN IMMEDIATE", "", "")
     if begin != 0 { return begin }
     if execute(r#"CREATE TABLE IF NOT EXISTS grants(
@@ -35,6 +65,7 @@ fn initialize_intake() -> i64 needs { Storage } {
         principal TEXT NOT NULL, audience TEXT NOT NULL, received INTEGER NOT NULL,
         UNIQUE(source,account,event), UNIQUE(source,account,case_id,revision)) STRICT"#) &&
         execute("CREATE INDEX IF NOT EXISTS account_history ON deliveries(source,account,run)") &&
+        initialize_grants() &&
         execute(r#"CREATE TABLE IF NOT EXISTS runs(
         run INTEGER PRIMARY KEY REFERENCES deliveries, due INTEGER NOT NULL, state TEXT NOT NULL) STRICT"#) &&
         execute(r#"CREATE TABLE IF NOT EXISTS effects(
@@ -78,10 +109,10 @@ fn intake(mut session: Session, binding: str, text: str) -> Receipt needs { Stor
 fn record(binding: str, data: str, event: Delivery) -> Receipt needs { Storage } {
     let id = event.id
     let unavailable = Receipt { kind: "unavailable", id }
-    let allowed = Storage.step(r#"SELECT count(*) FROM grants g WHERE binding=?1 AND enabled=1
-        AND source=(?2->>'source') AND account=(?2->>'account') AND principal<>'' AND audience<>''
-        AND coalesce((SELECT d.principal=g.principal AND d.audience=g.audience FROM deliveries d
-                      WHERE d.source=g.source AND d.account=g.account ORDER BY run LIMIT 1),1)"#, binding, data)
+    let allowed = Storage.step(r#"SELECT count(*) FROM authorized_grants g
+        JOIN grant_versions v USING(binding) LEFT JOIN pipe_versions p USING(binding)
+        WHERE g.binding=?1 AND v.generation=coalesce(p.generation,1)
+        AND source=(?2->>'source') AND account=(?2->>'account')"#, binding, data)
     if allowed < 0 { return unavailable }
     if allowed != 1 { return Receipt { kind: "denied", id } }
     let seen = Storage.step(r#"SELECT coalesce(max(d.revision),0) FROM deliveries d
