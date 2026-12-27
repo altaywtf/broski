@@ -24,7 +24,10 @@ run = "python3 lab/coordination.py"
 
 [tasks.recovery]
 description = "Interrupt and reconcile the installed daemon with a recording receiver"
-run = "python3 lab/recovery.py"
+run = """
+python3 lab/recovery.py
+python3 lab/due.py
+"""
 
 [tasks.deadlines]
 description = "Verify zoned deadlines and the daemon wake loop"
