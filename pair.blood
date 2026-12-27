@@ -8,7 +8,8 @@ fn pair_schema() -> bool needs { Storage } {
         attempt INTEGER PRIMARY KEY REFERENCES attempts, scope INTEGER NOT NULL, stage TEXT NOT NULL,
         session TEXT UNIQUE, prompt TEXT UNIQUE, input TEXT, correction TEXT,
         admitted INTEGER, proposed INTEGER, call TEXT, answer TEXT, interrupted INTEGER,
-        idle INTEGER, cancelled TEXT, reconciled INTEGER, updated INTEGER NOT NULL) STRICT"#) &&
+        idle INTEGER, cancelled TEXT, reconciled INTEGER, updated INTEGER NOT NULL,
+        rechecks INTEGER NOT NULL DEFAULT 0) STRICT"#) &&
     execute("CREATE INDEX IF NOT EXISTS turn_stage ON turns(stage,attempt)") &&
     execute(r#"CREATE TEMP VIEW pair_context AS
         SELECT t.*,a.owner,a.run,a.arguments,a.evidence,a.destination,d.event,d.case_id,d.revision,
@@ -17,7 +18,7 @@ fn pair_schema() -> bool needs { Storage } {
             'provider','synthetic','model','fixture') AS base
         FROM turns t JOIN attempts a USING(attempt) JOIN deliveries d USING(run) CROSS JOIN identity i"#) &&
     execute(r#"CREATE TEMP VIEW pair_frames AS
-        SELECT *,json_patch(json_set(base,'$.op',stage,'$.request',stage||attempt),
+        SELECT *,json_patch(json_set(base,'$.op',CASE WHEN stage='recover' THEN 'prepare' ELSE stage END,'$.request',stage||attempt),
           json_object('session',session,'prompt',prompt,
             'input',CASE WHEN stage='steer' THEN input END,
             'text',CASE stage WHEN 'dispatch' THEN arguments WHEN 'steer' THEN correction END,
@@ -25,7 +26,8 @@ fn pair_schema() -> bool needs { Storage } {
             'receipt',CASE WHEN stage='reconcile' THEN 'r'||attempt END)) AS frame
         FROM pair_context"#) &&
     execute(r#"CREATE TEMP TRIGGER stop_turn AFTER INSERT ON stops BEGIN
-        UPDATE turns SET stage=CASE WHEN prompt IS NULL THEN 'abandoned' ELSE 'stop' END,updated=unixepoch()
+        UPDATE turns SET stage=CASE WHEN stage IN ('prepare_sent','recover','recover_sent') THEN 'recover'
+            WHEN prompt IS NULL THEN 'abandoned' ELSE 'stop' END,updated=unixepoch()
         WHERE attempt IN (SELECT attempt FROM attempts WHERE run=new.run) AND idle IS NULL;
         END"#) &&
     execute(r#"CREATE TEMP TRIGGER receipt_turn AFTER UPDATE OF resolved ON attempts WHEN new.resolved IS NOT NULL BEGIN
@@ -35,8 +37,9 @@ fn pair_schema() -> bool needs { Storage } {
 }
 
 fn recover_turns() -> bool needs { Storage } {
-    execute(r#"UPDATE turns SET updated=unixepoch(),stage=CASE
+    execute(r#"UPDATE turns SET updated=unixepoch(),rechecks=0,stage=CASE
         WHEN idle IS NOT NULL AND (call IS NULL OR reconciled IS NOT NULL) THEN 'idle'
+        WHEN stage IN ('prepare','prepare_sent','recover','recover_sent') THEN 'recover'
         WHEN prompt IS NULL THEN 'abandoned' ELSE 'status' END WHERE stage NOT IN ('answered','reconciled')"#)
 }
 
@@ -114,29 +117,31 @@ fn pair_reply(text: str, owner: u64) -> bool needs { Storage } {
         WHERE ?1->>'v'=1 AND json_type(?1,'$.request')='text'
         AND NOT EXISTS(SELECT 1 FROM json_each(?1) GROUP BY key HAVING count(*)>1)
         AND (CASE stage
-          WHEN 'create_sent' THEN 'create' WHEN 'prepare_sent' THEN 'prepare'
+          WHEN 'create_sent' THEN 'create' WHEN 'prepare_sent' THEN 'prepare' WHEN 'recover_sent' THEN 'recover'
           WHEN 'dispatch_sent' THEN 'dispatch' WHEN 'running' THEN 'dispatch'
           WHEN 'reserve_sent' THEN 'reserve' WHEN 'steer_sent' THEN 'steer'
           WHEN 'stop_sent' THEN 'stop' WHEN 'status_sent' THEN 'status'
           WHEN 'reconcile_sent' THEN 'reconcile' END)||attempt=(?1->>'request')
-        AND (stage IN ('create_sent','prepare_sent') OR (
+        AND (stage IN ('create_sent','prepare_sent','recover_sent') OR (
           session=(?1->>'session') AND prompt=(?1->>'prompt') AND NOT EXISTS(
             SELECT 1 FROM json_each(base) b WHERE json_extract(?1,'$.'||b.key) IS NOT b.value)))"#, text, "")
     if attempt < 0 { return false }
     if attempt == 0 { return true }
     let key = "$attempt"
-    let run = Storage.step("SELECT run FROM pair_context WHERE attempt=?1 AND stage NOT IN ('stop_sent','status_sent','reconcile_sent')", key, "")
+    let run = Storage.step("SELECT run FROM pair_context WHERE attempt=?1 AND stage NOT IN ('stop_sent','status_sent','reconcile_sent','recover_sent')", key, "")
     if run < 0 { return false }
     if run > 0 && (!pair_allowed(attempt, owner) || current("$run") != 1) {
-        return Storage.step("UPDATE turns SET stage=CASE WHEN prompt IS NULL THEN 'abandoned' ELSE 'stop' END WHERE attempt=?1", key, "") == 0
+        return Storage.step(r#"UPDATE turns SET stage=CASE WHEN stage='prepare_sent' THEN 'recover'
+            WHEN prompt IS NULL THEN 'abandoned' ELSE 'stop' END WHERE attempt=?1"#, key, "") == 0
     }
     let change = Storage.step(r#"WITH event AS (SELECT ?2->>'event' AS kind,?2->>'session' AS sid,
         ?2->>'prompt' AS mid,?2->>'input' AS item,?2->>'call' AS tool,?2->>'text' AS reply),
         next AS MATERIALIZED (SELECT *,CASE
           WHEN stage='create_sent' AND kind IS NULL AND session IS NULL AND typeof(sid)='text'
             AND length(sid) BETWEEN 1 AND 128 AND sid NOT GLOB '*[^A-Za-z0-9_-]*' THEN 'prepare'
-          WHEN stage='prepare_sent' AND kind='prepared' AND session=sid AND typeof(mid)='text'
-            AND length(mid) BETWEEN 1 AND 128 AND mid NOT GLOB '*[^A-Za-z0-9_-]*' THEN 'dispatch'
+          WHEN stage IN ('prepare_sent','recover_sent') AND kind='prepared' AND session=sid AND typeof(mid)='text'
+            AND length(mid) BETWEEN 1 AND 128 AND mid NOT GLOB '*[^A-Za-z0-9_-]*'
+            THEN CASE WHEN stage='recover_sent' THEN 'stop' ELSE 'dispatch' END
           WHEN stage='dispatch_sent' AND kind='accepted' AND item=prompt THEN 'running'
           WHEN stage='running' AND kind='answer' AND typeof(reply)='text' AND length(reply)>0 THEN 'answered'
           WHEN stage='running' AND kind='proposal' AND (?2->>'tool')='record' AND typeof(tool)='text'
@@ -146,7 +151,15 @@ fn pair_reply(text: str, owner: u64) -> bool needs { Storage } {
           WHEN stage='steer_sent' AND kind='accepted' AND item=input THEN 'running'
           WHEN stage='stop_sent' AND kind IN ('stopping','interrupt','cancelled') THEN stage
           WHEN stage='stop_sent' AND kind='idle' AND (?2->>'inbox')=0 AND (?2->>'remote')='unknown' THEN 'status'
-          WHEN stage='stop_sent' AND kind='rejected' THEN 'status'
+          WHEN stage='stop_sent' AND kind IN ('rejected','unknown') AND rechecks=0 THEN 'status'
+          WHEN stage='status_sent' AND kind='status' AND (?2->>'phase')='completed'
+            AND (?2->>'pending')=0 AND typeof(reply)='text' AND length(reply)>0
+            AND NOT EXISTS(SELECT 1 FROM stops WHERE run=pair_context.run)
+            AND EXISTS(SELECT 1 FROM deliveries d JOIN grants g USING(source,account,principal,audience)
+              JOIN owners o USING(binding,source,account,principal,audience)
+              WHERE d.run=pair_context.run AND g.enabled AND o.active
+              AND NOT EXISTS(SELECT 1 FROM deliveries later WHERE later.source=d.source AND later.account=d.account
+                AND later.case_id=d.case_id AND later.revision>d.revision)) THEN 'answered'
           WHEN stage='status_sent' AND kind='status' AND (?2->>'phase')='idle'
             AND (?2->>'receipt')='r'||attempt AND evidence IS NOT NULL AND call=tool THEN 'reconciled'
           WHEN stage='status_sent' AND kind='status' AND (?2->>'phase') IN ('completed','idle')
@@ -156,9 +169,10 @@ fn pair_reply(text: str, owner: u64) -> bool needs { Storage } {
           WHEN kind IN ('rejected','unknown') THEN 'unknown'
         END AS target FROM pair_context,event WHERE attempt=?1)
         UPDATE turns SET updated=unixepoch(),
+          rechecks=n.rechecks+(n.stage='stop_sent' AND n.kind IN ('rejected','unknown')),
           stage=CASE WHEN n.target='idle' AND n.evidence IS NOT NULL AND n.call IS NOT NULL THEN 'reconcile' ELSE n.target END,
           session=CASE WHEN n.target='prepare' THEN n.sid ELSE n.session END,
-          prompt=CASE WHEN n.target='dispatch' THEN n.mid ELSE n.prompt END,
+          prompt=CASE WHEN n.kind='prepared' THEN n.mid ELSE n.prompt END,
           admitted=CASE WHEN n.stage='dispatch_sent' AND n.target='running' THEN unixepoch() ELSE n.admitted END,
           answer=CASE WHEN n.target='answered' THEN n.reply ELSE n.answer END,
           input=CASE WHEN n.target='steer' THEN n.item ELSE n.input END,

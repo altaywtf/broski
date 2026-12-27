@@ -5,7 +5,12 @@ fn Daemon.supervise(mut d: Daemon, instance: i64) needs { Storage, std.os.Libc, 
         let _ = emit(Answer { kind: "unavailable" })
         return
     }
-    let child = pair_spawn(instance)?
+    let child = pair_spawn(instance) catch {
+        std.sys.IoError { .. } => {
+            let _ = emit(Answer { kind: "unavailable" })
+            return
+        }
+    }
     let pipe = PairPipe {}
     let reason = "startup"
     if Storage.step("INSERT INTO children(owner,pid,started) VALUES(?1,?2,unixepoch())", "${d.owner}", "${child.pid()}") == 0 &&
@@ -151,7 +156,7 @@ fn pair_write(mut child: std.sys.IoChild, owner: u64) -> bool needs { Storage } 
         if changed != 0 { return changed == -2 }
     }
     let attempt = Storage.step(r#"SELECT coalesce((SELECT attempt FROM turns
-        WHERE stage IN ('create','prepare','dispatch','reserve','steer','stop','reconcile','status')
+        WHERE stage IN ('create','prepare','recover','dispatch','reserve','steer','stop','reconcile','status')
         ORDER BY stage='stop' DESC,attempt LIMIT 1),0)"#, "", "")
     if attempt <= 0 { return attempt == 0 }
     let begin = Storage.step("BEGIN IMMEDIATE", "", "")
@@ -163,7 +168,7 @@ fn pair_write(mut child: std.sys.IoChild, owner: u64) -> bool needs { Storage } 
 }
 
 fn pair_write_locked(mut child: std.sys.IoChild, owner: u64, attempt: i64) -> bool needs { Storage } {
-    let run = Storage.step("SELECT run FROM pair_context WHERE attempt=?1 AND stage NOT IN ('stop','status','reconcile')", "$attempt", "")
+    let run = Storage.step("SELECT run FROM pair_context WHERE attempt=?1 AND stage NOT IN ('stop','status','reconcile','recover')", "$attempt", "")
     if run < 0 { return false }
     if run > 0 && (!pair_allowed(attempt, owner) || current("$run") != 1) {
         return Storage.step(r#"UPDATE turns SET stage=CASE WHEN prompt IS NULL THEN 'abandoned' ELSE 'stop' END

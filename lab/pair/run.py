@@ -402,6 +402,75 @@ def undelivered(root, db):
     print("proposal lost before delivery: durable unsent attempt plus independent sink check; reconciled and resumed")
 
 
+def lost_answer(root, db):
+    before = len(Provider.requests)
+    with process(root, "--intake", "first") as app:
+        deliver(app, 34, "finish")
+    with daemon(root, db, "answered") as d:
+        a = d.think(34, "finish")
+        turn = d.wait(34, a, "running", answer=None)
+        deadline = monotonic() + 5
+        with closing(sqlite3.connect(f"file:{root}/state/turns.db?mode=ro", uri=True)) as sdk:
+            while not sdk.execute("SELECT 1 FROM turns WHERE session=? AND answer='done'", (turn["session"],)).fetchone():
+                assert monotonic() < deadline
+                select.select([], [], [], 0.01)
+        d.crash()
+    with daemon(root, db) as fresh:
+        fresh.wait(34, a, "answered", answer="done")
+        with process(root, "--intake", "first") as app:
+            deliver(app, 35, "finish", 34, 1)
+        fresh.wait(34, a, "answered", answer=None)
+    assert Provider.requests[before:] == ["finish"]
+    print("lost answer recovered via status without replay; correction hid it")
+
+
+def stop_timeout(root, db):
+    reset()
+    Provider.submitting.clear()
+    Provider.admit.clear()
+    with process(root, "--intake", "first") as app:
+        deliver(app, 36, "stall")
+    with daemon(root, db) as d:
+        a = d.think(36, "stall")
+        assert Provider.stalled.wait(8)
+        d.wait(36, a, "running")
+        d.call("nudge", "queued", 36, a, "held")
+        assert Provider.submitting.wait(5)
+        d.stop(36)
+        assert Provider.disconnected.wait(4)
+        deadline = monotonic() + 15
+        while not db.execute("SELECT rechecks FROM turns WHERE attempt=?", (a,)).fetchone()[0]:
+            assert monotonic() < deadline
+            select.select([], [], [], 0.02)
+        d.call("ended", "stale", 36, text="premature")
+        Provider.admit.set()
+        assert d.wait(36, a, "idle")["cancelled"]
+        d.call("ended", "stopped", 36, text="closed after timeout")
+    print("stop timeout: fresh check cancelled delayed steering and verified idle without restart")
+
+
+def lost_prepare(root, db):
+    before = len(Provider.requests)
+    with process(root, "--intake", "first") as app:
+        deliver(app, 32, "stall")
+    with daemon(root, db, "prepared") as d:
+        a = d.think(32, "stall")
+        turn = d.wait(32, a, "prepare_sent", prompt=None)
+        deadline = monotonic() + 5
+        with closing(sqlite3.connect(f"file:{root}/state/turns.db?mode=ro", uri=True)) as sdk:
+            while not (row := sdk.execute("SELECT prompt FROM turns WHERE session=?", (turn["session"],)).fetchone()):
+                assert monotonic() < deadline
+                select.select([], [], [], 0.01)
+        d.crash()
+    with daemon(root, db) as fresh:
+        fresh.wait(32, a, "idle", prompt=row[0], admitted=None)
+        with process(root, "--intake", "first") as app:
+            deliver(app, 33, "finish", 32, 1)
+        fresh.wait(33, fresh.think(33, "finish", 2), "answered", 2, answer="done")
+    assert Provider.requests[before:] == ["finish"]
+    print("lost prepared reply recovered and cancelled without dispatch; next revision completed")
+
+
 def orphan(root, db):
     reset()
     with process(root, "--intake", "first") as app:
@@ -546,11 +615,18 @@ def main(binary):
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
             with installation(binary) as (root, db):
+                (root / "broski-helper").unlink()
+                with process(root, "--pair", "first") as missing:
+                    read(missing, "unavailable")
+                print("missing helper reported unavailable")
                 conversations(root, db)
                 lost_interrupt(root, db)
                 effect(root, db)
                 superseded_proposal(root, db)
                 undelivered(root, db)
+                lost_prepare(root, db)
+                lost_answer(root, db)
+                stop_timeout(root, db)
                 orphan(root, db)
                 controls(root, db)
                 revoked(root, db)
@@ -561,6 +637,7 @@ def main(binary):
             counts["errors"] += 1
             raise
         finally:
+            Provider.admit.set()
             Provider.release.set()
             server.shutdown()
             print("Linux: sampled process tree peak MiB", round(peak / 2**20, 2),

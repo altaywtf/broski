@@ -81,6 +81,10 @@ fn transact(c: Control, paired: bool) -> Answer needs { Storage } {
     let run = scoped_run(c)
     let result = if run < 0 { c.answer("unavailable") }
         else if run == 0 { c.answer("denied") }
+        else if paired && c.op == "stop" && Storage.step(r#"UPDATE turns SET stage='status',rechecks=0
+            WHERE stage='unknown' AND prompt IS NOT NULL AND attempt IN (
+            SELECT t.attempt FROM stop_scope s JOIN pair_context t ON t.run=s.member WHERE s.target=?1)"#,
+            "$run", "") != 0 { c.answer("unavailable") }
         else if c.op == "think" || c.op == "turn" || c.op == "nudge" || c.op == "absent" {
             if paired { pair_control(c, run) } else { c.answer("invalid") }
         }

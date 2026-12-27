@@ -3,6 +3,12 @@
 import runpy
 
 build = runpy.run_path("controls.py")["build"]
+build("answered", "turns.ts", [
+    ('send(frame, { event: "answer", text })', 'return'),
+])
+build("prepared", "turns.ts", [
+    ('return send(frame, { event: "prepared", session, prompt })', 'return'),
+])
 build("undelivered", "turns.ts", [
     ('send(active.frame, { event: "proposal", tool: "record", call })',
      ''),
