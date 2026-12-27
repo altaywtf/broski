@@ -60,11 +60,15 @@ fn initialize_schedules() -> bool needs { Storage } {
         run INTEGER PRIMARY KEY REFERENCES runs, slot INTEGER NOT NULL REFERENCES schedules,
         revision INTEGER NOT NULL, intended INTEGER NOT NULL, civil INTEGER NOT NULL, zone TEXT NOT NULL,
         UNIQUE(slot,revision,intended)) STRICT"#) &&
+    execute("CREATE INDEX IF NOT EXISTS occurrence_time ON occurrences(slot,intended)") &&
+    execute(r#"CREATE TEMP VIEW schedule_owners AS SELECT o.* FROM owners o
+        JOIN grants g USING(binding,source,account,principal,audience)
+        WHERE o.active=1 AND g.enabled=1
+        AND coalesce((SELECT d.principal=o.principal AND d.audience=o.audience FROM deliveries d
+            WHERE d.source=o.source AND d.account=o.account ORDER BY run LIMIT 1),1)"#) &&
     execute(r#"CREATE TEMP VIEW visible_timers AS SELECT s.*,o.owner,
         EXISTS(SELECT 1 FROM attempts a WHERE a.run=s.latest AND a.sent IS NOT NULL AND a.resolved IS NULL) AS held
-        FROM schedules s JOIN owners o USING(source,account,principal,audience)
-        JOIN grants g USING(binding,source,account,principal,audience)
-        WHERE o.active=1 AND g.enabled=1"#)
+        FROM schedules s JOIN schedule_owners o USING(source,account,principal,audience)"#)
 }
 
 fn resolve(zone: time.TimeZone, local: i64) -> i64 {
@@ -92,9 +96,7 @@ fn schedule(s: Schedule) -> Answer needs { Storage, std.sys.Fs } {
         result.kind = "zone_error"
         return result
     }
-    let granted = Storage.step(r#"SELECT count(*) FROM owners o WHERE owner=?1 AND active=1
-        AND coalesce((SELECT d.principal=o.principal AND d.audience=o.audience FROM deliveries d
-            WHERE d.source=o.source AND d.account=o.account ORDER BY run LIMIT 1),1)"#, "${s.owner}", "")
+    let granted = Storage.step("SELECT count(*) FROM schedule_owners WHERE owner=?1", "${s.owner}", "")
     if granted != 1 {
         result.kind = if granted == 0 { "denied" } else { "unavailable" }
         return result
@@ -105,8 +107,7 @@ fn schedule(s: Schedule) -> Answer needs { Storage, std.sys.Fs } {
         zone,origin,period,body,local,due,state)
         SELECT o.source,o.account,o.principal,o.audience,?2->>'id',?2->>'revision',?2->>'zone',
           ?2->>'local',?2->>'period',?2->>'text',?2->>'local',?1,'active'
-        FROM owners o JOIN grants g USING(binding,source,account,principal,audience)
-        WHERE o.owner=(?2->>'owner') AND o.active=1 AND g.enabled=1 AND
+        FROM schedule_owners o WHERE o.owner=(?2->>'owner') AND
           (?2->>'revision')=1+coalesce((SELECT revision FROM visible_timers
              WHERE owner=o.owner AND schedule=(?2->>'id')),0)
         ON CONFLICT(source,account,schedule) DO UPDATE SET revision=excluded.revision,
@@ -155,19 +156,28 @@ fn plan(timer: Timer, now: i64, zone: time.TimeZone) -> Occurrence {
 
 fn enqueue_occurrence(owner: u64, timer: Timer, item: Occurrence) -> i64 needs { Storage } {
     let data = std.json.encode(item)
-    let run = Storage.step(r#"INSERT INTO deliveries(run,source,account,event,case_id,revision,body,principal,audience,received)
-        SELECT n,source,account,-n,-schedule,serial+1,body,principal,audience,?2->>'now'
-        FROM visible_timers CROSS JOIN (SELECT coalesce(max(run),0)+1 AS n FROM deliveries)
+    let eligible = Storage.step(r#"SELECT count(*) FROM visible_timers
         WHERE owner=?1 AND slot=(?2->>'slot') AND state='active' AND held=0 AND revision=(?2->>'revision')
-          AND due=(?2->>'previous') AND due<=(?2->>'now') AND (cursor IS NULL OR cursor<(?2->>'intended'))
-        RETURNING run"#, "$owner", data)
-    if run <= 0 { return run }
-    if !queue_work(run, item.intended) ||
-        Storage.step(r#"INSERT INTO occurrences(run,slot,revision,intended,civil,zone)
-            SELECT ?1,slot,revision,?2->>'intended',?2->>'civil',zone FROM schedules
-            WHERE slot=(?2->>'slot') RETURNING run"#, "$run", data) != run ||
-        Storage.step(r#"UPDATE schedules SET latest=?1,serial=serial+1,cursor=?2->>'intended',
-            local=?2->>'next_local',due=?2->>'next_due',state=CASE WHEN period=0 THEN 'complete' ELSE 'active' END
+          AND due=(?2->>'previous') AND due<=(?2->>'now') AND (cursor IS NULL OR cursor<(?2->>'intended'))"#,
+        "$owner", data)
+    if eligible != 1 { return eligible }
+    let delivered = Storage.step(r#"SELECT EXISTS(SELECT 1 FROM occurrences JOIN effects USING(run)
+        WHERE slot=?1 AND intended=?2 AND state='confirmed')"#, "${timer.slot}", "${item.intended}")
+    if delivered < 0 { return -1 }
+    let run: i64 = 0
+    if delivered == 0 {
+        run = Storage.step(r#"INSERT INTO deliveries(run,source,account,event,case_id,revision,body,principal,audience,received)
+            SELECT n,source,account,-n,-schedule,serial+1,body,principal,audience,?2->>'now'
+            FROM schedules CROSS JOIN (SELECT coalesce(max(run),0)+1 AS n FROM deliveries)
+            WHERE slot=?1 RETURNING run"#, "${timer.slot}", data)
+        if run <= 0 || !queue_work(run, item.intended) ||
+            Storage.step(r#"INSERT INTO occurrences(run,slot,revision,intended,civil,zone)
+                SELECT ?1,slot,revision,?2->>'intended',?2->>'civil',zone FROM schedules
+                WHERE slot=(?2->>'slot') RETURNING run"#, "$run", data) != run { return -1 }
+    }
+    if Storage.step(r#"UPDATE schedules SET latest=coalesce(nullif(?1,'0'),latest),
+            serial=serial+(?1<>'0'),cursor=?2->>'intended',local=?2->>'next_local',due=?2->>'next_due',
+            state=CASE WHEN period=0 THEN 'complete' ELSE 'active' END
             WHERE slot=(?2->>'slot') AND revision=(?2->>'revision') RETURNING slot"#, "$run", data) != timer.slot {
         return -1
     }
@@ -215,10 +225,14 @@ fn wake(owner: u64, id: i64, revision: u64, now: i64, inspect: bool) -> Answer n
     }
     if begin != 0 { return result }
     let run = enqueue_occurrence(owner, timer, item)
-    if run > 0 && execute("COMMIT") {
+    if run >= 0 && execute("COMMIT") {
+        if run == 0 {
+            result.kind = "idle"
+            return result
+        }
         return Answer { kind: "queued", owner, id: -run, case_id: -id, revision: timer.serial + 1 }
     }
-    if execute("ROLLBACK") && run == 0 { result.kind = "stale" }
+    let _ = execute("ROLLBACK")
     result
 }
 

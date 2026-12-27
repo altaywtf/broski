@@ -157,7 +157,10 @@ the database and submit a new revision if a wake entered that state.
 - A wake commits the occurrence, pending work and cursor together. Only
   the latest work for the current schedule revision can enter dispatch.
   Approval, claim and send still apply. An uncertain send holds that
-  schedule across edits until the receiver supplies evidence. Stopping
+  schedule across edits until the receiver supplies evidence. A confirmed
+  instant advances the cursor without queuing another run, even after
+  edits. Unsent work can still be rescheduled. Each wake checks the
+  principal and audience pinned by the account's first delivery. Stopping
   its latest work also stops recurrence for that revision.
 - The daemon checks the control pipe before each automatic wake and
   defers wakes while saving stops. It rechecks persisted deadlines at
