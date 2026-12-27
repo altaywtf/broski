@@ -133,6 +133,30 @@ The [controller](lab/recovery.py) shows each exchange.
   Restart discards unused approvals and claims. Require fresh intent
   before approving again. Never replay queued commands after a crash.
 
+## Refresh a due commitment
+
+On the trusted control pipe, send `authorize_refresh` with the same fields
+as `status` for a current intake event. Use attempt zero and empty
+`destination` and `text`. The event must have no previous attempt.
+`authorized` replaces the proposed investigation with a private local
+refresh. Message text and deadlines alone cannot authorize work.
+
+After the deadline, the daemon can finish the refresh across restarts.
+At commit it checks the original grant generation, revision, stops,
+unresolved transports and helper proposals. A correction or grant loss
+invalidates pending authorization. Use a new revision and authorize it
+explicitly. Completed results remain available for review after corrections.
+
+Read `refresh` in the decoded `status` text for the authorizing owner,
+time and grant generation. Its `result` stays null until completion.
+The result references the commitment by event and revision within this
+account. It records current and previous deadlines, seconds overdue,
+observation time and completing owner.
+`next` names the daemon while queued, the receiver for an uncertain
+transport, or the operator to review the completed refresh.
+No model, notification or external write starts on a deadline.
+Run `mise run recovery` for the [restart fixtures](lab/due.py).
+
 ## Run the installed pair
 
 Use `broski --pair BINDING` only in the [isolated Linux lab](lab/pair/run.py).
@@ -219,6 +243,8 @@ The `recovery:` model reorders sends, replies, stops, corrections and
 restarts. Its negative control erases the unresolved transport.
 The `deadlines:` model mixes jumps, rollbacks, edits, wakes and restarts.
 Its negative control deletes a committed occurrence.
+The `due:` model reorders authorizations, corrections, stops, grant
+restoration and restarts. Its negative control erases a completed result.
 
 The original lab model uses the no-argument protocol.
 Each trial uses one synthetic message and a fresh working directory.

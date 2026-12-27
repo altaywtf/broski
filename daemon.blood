@@ -9,6 +9,7 @@ struct Daemon {
     line: std.bytes.Bytes = std.bytes.Bytes.new()
     eof: bool = false
     retry_at: u64 = 0
+    refreshes: RefreshCursor = RefreshCursor {}
     fences: Map<i64, Fence> = Map.new()
 }
 
@@ -39,7 +40,7 @@ fn parse_control(line: std.bytes.Bytes) -> Option<Control> {
         c.revision > max || c.attempt > max || c.owner > max { return .None }
     let valid = match c.op {
         "approve" | "send" => valid_field(c.destination) && valid_field(c.text) && (c.op == "approve") == (c.attempt == 0)
-        "status" | "schedule_wake" | "schedule_status" | "schedule_stop" => c.attempt == 0 && c.destination.is_empty() && c.text.is_empty()
+        "status" | "authorize_refresh" | "schedule_wake" | "schedule_status" | "schedule_stop" => c.attempt == 0 && c.destination.is_empty() && c.text.is_empty()
         "stop" => c.attempt == 0 && c.destination.is_empty() && valid_field(c.text)
         "claim" | "think" | "turn" => c.attempt > 0 && c.destination.is_empty() && c.text.is_empty()
         "nudge" | "absent" => c.attempt > 0 && c.destination.is_empty() && valid_field(c.text)
@@ -206,7 +207,7 @@ fn daemon(binding: str, mode: str) needs { Storage, std.os.Libc, std.sys.Stdio, 
         let _ = emit(Answer { kind: "unavailable" })
         return
     }
-    let owner = start_owner(binding)
+    let owner = start_owner(binding, paired)
     let instance = Storage.step("SELECT instance FROM identity WHERE slot=1", "", "")
     if owner <= 0 || instance <= 0 || (!paired && !execute("PRAGMA busy_timeout=0")) {
         let _ = emit(Answer { kind: "unavailable" })
@@ -227,16 +228,18 @@ fn Daemon.tick(mut d: Daemon) -> bool needs { Storage, std.os.Libc, std.sys.Stdi
     if !d.flush() || (d.eof && d.fences.len() == 0) { return false }
     let waiting = d.fences.len() > 0 || std.sys.Clock.now() < d.retry_at
     let due = if d.controlled || waiting { 0 } else { d.due(d.seconds()) }
-    if due < 0 {
+    let refresh = if d.controlled || waiting { 0 } else { d.refreshes.select(d.seconds()) }
+    if due < 0 || refresh == -1 || refresh == -2 {
         let _ = emit(Answer { kind: "unavailable" })
         return false
     }
-    let wait: i32 = if due > 0 { 0 } else if d.paired || waiting { 10 } else if d.controlled { -1 } else { 1000 }
+    let wait: i32 = if due > 0 || refresh > 0 { 0 } else if d.paired || waiting || refresh < 0 { 10 }
+        else if d.controlled { -1 } else { 1000 }
     let fds = std.os.poll_batch(if d.eof { -1 } else { 0 }, std.os.POLLIN)
     let ready = std.os.Libc.poll(mut fds, std.ffi.CNfds.from_u64(1), wait) catch {
         std.os.Errno { .. } => return false
     }
-    if ready == 0 && due == 0 { return true }
+    if ready == 0 && due == 0 && refresh <= 0 { return true }
     let chunk = std.bytes.Bytes.new()
     if ready > 0 && std.sys.Stdio.read_in_max(mut chunk, 4096)? == 0 {
         d.eof = true
@@ -257,6 +260,14 @@ fn Daemon.tick(mut d: Daemon) -> bool needs { Storage, std.os.Libc, std.sys.Stdi
         if result.kind == "unavailable" || result.kind == "zone_error" {
             if !emit(result) || result.kind == "unavailable" { return false }
         }
+    }
+    if refresh > 0 && d.fences.len() == 0 {
+        let saved = finish_refresh(refresh, d.owner, d.seconds())
+        if saved == -2 { d.retry_at = std.sys.Clock.now() + 10000000 }
+        else if saved < 0 {
+            let _ = emit(Answer { kind: "unavailable" })
+            return false
+        } else { d.refreshes.after = refresh }
     }
     true
 }

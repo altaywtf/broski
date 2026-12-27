@@ -31,7 +31,7 @@ fn Control.answer(c: Control, kind: str) -> Answer {
     Answer { kind: kind.clone(), id: c.id, revision: c.revision, attempt: c.attempt, owner: c.owner }
 }
 
-fn start_owner(binding: str) -> i64 needs { Storage } {
+fn start_owner(binding: str, paired: bool) -> i64 needs { Storage } {
     if !execute("BEGIN IMMEDIATE") { return -1 }
     if !execute("CREATE TABLE IF NOT EXISTS identity(slot INTEGER PRIMARY KEY CHECK(slot=1), instance INTEGER NOT NULL) STRICT") ||
         !execute("INSERT INTO identity SELECT 1,(random() & 4503599627370495)+1 WHERE NOT EXISTS(SELECT 1 FROM identity)") ||
@@ -69,6 +69,7 @@ fn start_owner(binding: str) -> i64 needs { Storage } {
         UPDATE owners SET active=0 WHERE (binding=new.binding OR (source=new.source AND account=new.account))
         AND active=1; END"#) ||
         !initialize_schedules() ||
+        !initialize_refreshes(paired) ||
         !execute("UPDATE owners SET active=0 WHERE active=1") ||
         !execute(r#"UPDATE runs SET state='stopping' WHERE state='stopped'
             AND EXISTS(SELECT 1 FROM pending_cessation WHERE target=runs.run)"#) ||
@@ -108,17 +109,26 @@ fn status(c: Control, run: i64) -> Answer needs { Storage } {
         'superseded',EXISTS(SELECT 1 FROM deliveries n WHERE n.source=d.source AND n.account=d.account
           AND n.case_id=d.case_id AND n.revision>d.revision),
         'next',CASE WHEN e.state='uncertain' THEN 'receiver' WHEN r.state='stopping' THEN 'worker'
-          WHEN EXISTS(SELECT 1 FROM deliveries p JOIN effects x USING(run)
-            WHERE p.source=d.source AND p.account=d.account AND p.case_id=d.case_id
-            AND p.revision<d.revision AND x.state='uncertain') THEN 'receiver'
+          WHEN r.state='completed' AND q.result IS NOT NULL THEN 'operator'
+          WHEN EXISTS(SELECT 1 FROM open_transports x WHERE x.source=d.source AND x.account=d.account
+            AND x.case_id=d.case_id AND x.revision<d.revision) THEN 'receiver'
+          WHEN q.run IS NOT NULL AND EXISTS(SELECT 1 FROM refresh_turns t WHERE t.source=d.source
+            AND t.account=d.account AND t.case_id=d.case_id AND t.revision<=d.revision) THEN
+            (SELECT t.next FROM refresh_turns t WHERE t.source=d.source AND t.account=d.account
+              AND t.case_id=d.case_id AND t.revision<=d.revision ORDER BY t.revision LIMIT 1)
+          WHEN e.action='refresh' AND EXISTS(SELECT 1 FROM eligible_refreshes WHERE run=d.run) THEN 'daemon'
+          WHEN e.action='refresh' AND EXISTS(SELECT 1 FROM deliveries n WHERE n.source=d.source
+            AND n.account=d.account AND n.case_id=d.case_id AND n.revision>d.revision) THEN 'none'
           WHEN e.state IN ('proposed','ready','claimed') THEN 'operator' ELSE 'none' END,
+        'refresh',CASE WHEN q.run IS NOT NULL THEN json_object('authorized_by',q.authorized_by,
+          'authorized',q.authorized,'generation',q.generation,'result',json(q.result)) END,
         'pending',json((SELECT json_group_array(json_object('id',event,'revision',revision,'attempt',attempt))
           FROM (SELECT p.event,p.revision,i.attempt FROM pending_cessation i JOIN deliveries p ON p.run=i.member
           WHERE i.target=d.run AND p.revision>?2 ORDER BY p.revision LIMIT 64))),
         'reason',s.reason,'saved',s.saved,'ended',s.ended,'proof',s.proof,
         'evidence',a.evidence,'resolved',a.resolved,'reply',a.reply)
         FROM deliveries d JOIN runs r USING(run) JOIN effects e USING(run)
-        LEFT JOIN stops s USING(run) LEFT JOIN attempts a ON a.attempt=(
+        LEFT JOIN refreshes q USING(run) LEFT JOIN stops s USING(run) LEFT JOIN attempts a ON a.attempt=(
           SELECT max(attempt) FROM attempts WHERE run=d.run) WHERE d.run=?1"#, run, c.after.to_i64())
     else { return c.answer("unavailable") }
     result.text = record
@@ -168,6 +178,7 @@ fn apply_control(c: Control, run: i64) -> Answer needs { Storage } {
     let failed = c.answer("unavailable")
     if c.op == "status" { return status(c, run) }
     if c.op == "stop" { return save_stop(c, key) }
+    if c.op == "authorize_refresh" { return authorize_refresh(c, key) }
     let latest = Storage.step(r#"SELECT coalesce(max(attempt),0) FROM attempts WHERE run=?1
         AND (?2<>'ended' OR sent IS NOT NULL)"#, key, c.op)
     if latest < 0 { return failed }
