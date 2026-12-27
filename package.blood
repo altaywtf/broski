@@ -2,5 +2,14 @@ Package {
     name: "broski"
     version: "0.0.0"
     entry: "broski.main"
-    caps: [.Stdio, .Fs]
+    caps: [.Stdio, .Db]
+    ffi: Ffi {
+        symbols: ["lab_open", "lab_save", "lab_find", "lab_close"]
+        common: Link {
+            c_sources: ["native/store.c"]
+            lib_dirs: ["native/sqlite"]
+            libs: ["broski_sqlite"]
+        }
+        linux: Link { libs: ["m"], ld_flags: ["-pthread"] }
+    }
 }

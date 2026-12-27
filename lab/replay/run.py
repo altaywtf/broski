@@ -1,9 +1,11 @@
 """Run the receipt model and require a reproducible lost-receipt witness."""
 
+from contextlib import ExitStack, closing
 import json
 import os
 from pathlib import Path
 import select
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -48,7 +50,7 @@ def trial(binary, token="", *, drop=False):
 def lost(failure):
     return (failure and failure["kind"]["kind"] == "assert"
             and failure["kind"]["name"] == "reopened-receipt"
-            and failure["kind"]["observed"] == {"kind": "receipt", "id": 0, "text": ""})
+            and failure["kind"]["observed"] == {"kind": "unavailable", "id": 0, "text": ""})
 
 
 def storage_errors(binary):
@@ -56,10 +58,10 @@ def storage_errors(binary):
     message = b'{"kind":"message","id":1,"text":"fast"}\n'
     for fault in ("read", "write"):
         with tempfile.TemporaryDirectory() as tmp:
-            receipt = Path(tmp) / "receipt"
+            receipt = Path(tmp) / "broski.db"
             if fault == "read":
                 receipt.write_text("bad")
-            with subprocess.Popen(
+            with ExitStack() as stack, subprocess.Popen(
                 [binary], cwd=tmp, env={"HOME": tmp},
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             ) as app:
@@ -71,7 +73,8 @@ def storage_errors(binary):
                             sys.exit("Timeout waiting for initial status")
                         if json.loads(app.stdout.readline()) != {"kind": "status", "id": 2, "text": "idle"}:
                             sys.exit("Expected idle before receipt write")
-                        receipt.mkdir()
+                        db = stack.enter_context(closing(sqlite3.connect(receipt)))
+                        db.execute("BEGIN IMMEDIATE")
                     output, _ = app.communicate(message + status, timeout=5)
                     if app.returncode or list(map(json.loads, output.splitlines())) != [
                         {"kind": "unavailable", "id": 1, "text": ""},
