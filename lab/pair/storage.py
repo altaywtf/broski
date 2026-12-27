@@ -54,6 +54,22 @@ def installed(root, db, binary):
     assert not (state / "ownership.db").exists()
     print("PASS Landlock unavailable: startup refused before helper state opened")
     saved.replace(launcher)
+    instance = "i" + str(db.execute("SELECT instance FROM identity").fetchone()[0])
+    print("runtime files", [p.name for p in (root / "lib/x86_64-linux-gnu").iterdir()])
+    if shutil.which("strace"):
+        command = ["strace", "-f", "-e", "trace=%file", "-e", "status=failed",
+                   sys.executable, "-I", "-c",
+                   "import os; os.chroot('.'); os.chdir('/ambient'); os.setgroups([]); os.setgid(65534); os.setuid(65534); "
+                   f"os.execve('/broski-launcher',['/broski-launcher','/state','{instance}','--supervised'],{{}})"]
+        result = subprocess.run(command, cwd=root, input=b"", capture_output=True, timeout=15)
+        print("diagnostic", result.returncode, result.stdout[:80],
+              [line for line in result.stderr.splitlines() if b"EACCES" in line or b"EPERM" in line][-30:])
+        print("diagnostic end", result.stderr[-800:])
+    else:
+        result = subprocess.run(["/broski-launcher", "/state", instance, "--supervised"], cwd=root,
+                                preexec_fn=enter, env={}, input=b"", capture_output=True, timeout=15)
+        print("diagnostic", result.returncode, result.stdout[:80], result.stderr[:500])
+    print("state", [p.name for p in state.iterdir()])
     files = ("ownership.db", "turns.db", "sessions.db")
     for cycle in range(2):
         with daemon(root, db) as d:
