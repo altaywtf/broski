@@ -38,8 +38,10 @@ function start(cwd: string) {
 
 function callWorker(root: string, input: Frame) {
   const cwd = mkdtempSync(join(root, "worker-"))
-  const worker = spawnSync("python3", ["-I", join(import.meta.dir, "../worker.py"), "fast"], {
-    cwd, env: { HOME: cwd, PATH: process.env.PATH }, input: JSON.stringify(input) + "\n",
+  const python = Schema.decodeUnknownSync(Schema.String)(process.env.PYTHON)
+  const script = Schema.decodeUnknownSync(Schema.String)(process.env.WORKER)
+  const worker = spawnSync(python, ["-I", script, "fast"], {
+    cwd, env: { HOME: cwd }, input: JSON.stringify(input) + "\n",
     encoding: "utf8", timeout: 3000,
   })
   if (worker.status !== 0) throw worker.error ?? new Error(worker.stderr)

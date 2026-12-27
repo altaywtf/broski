@@ -9,6 +9,7 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 TEAR = HERE / "node_modules/.bin/tear"
+WORKER = HERE.parent / "worker.py"
 
 
 def trial(binary, token="", *, drop=False):
@@ -18,7 +19,10 @@ def trial(binary, token="", *, drop=False):
     result = subprocess.run(
         ["bun", TEAR, "test", "receipt.tear.ts", "--json",
          "--plant-bug" if drop else "--fixed", *args],
-        cwd=HERE, env={"PATH": os.environ["PATH"], "BROSKI": str(binary)},
+        cwd=HERE, env={
+            "PATH": os.environ["PATH"], "BROSKI": str(binary),
+            "WORKER": str(WORKER), "PYTHON": sys.executable,
+        },
         stdout=subprocess.PIPE, timeout=90,
     )
     if result.returncode not in (0, 1):
@@ -49,6 +53,10 @@ def lost(failure):
 def run(binary, token=""):
     if not TEAR.exists():
         raise RuntimeError("run mise run replay-setup first")
+    if not WORKER.is_file() or not os.access(WORKER, os.R_OK):
+        raise RuntimeError("missing or unreadable lab/worker.py")
+    if not sys.executable or not Path(sys.executable).is_file() or not os.access(sys.executable, os.X_OK):
+        raise RuntimeError("Python interpreter unavailable for lab/worker.py")
     subprocess.run(["blood", "build", "-o", binary], cwd=HERE.parents[1], check=True)
     if token:
         raw = token.removeprefix("drop:")
