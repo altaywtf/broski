@@ -63,7 +63,8 @@ Missing or changed selections return `rejected`. Keep the same pair across
 restarts. For older unpinned turns use `synthetic/fixture` only for `status`,
 `stop` and `reconcile`. Create a new session for a different selection.
 An `unknown` event can carry `reason: "quota"` (HTTP 429) or `"unavailable"`
-(other unsuccessful HTTP responses). The helper never selects a fallback.
+(other unsuccessful HTTP responses). A failed title request leaves the main
+answer intact. The helper never selects a fallback.
 
 1. Create a session for one case attempt. Send `prepare` with its binding and
    `session`. Save the returned `prompt` in daemon state before `dispatch`.

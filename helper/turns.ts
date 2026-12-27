@@ -18,6 +18,7 @@ type Running = {
   frame: Dispatch
   pending: Set<Deferred.Deferred<void>>
   transport: AbortController
+  titleSent?: boolean
   failed: boolean
   failure?: "quota" | "unavailable"
 }

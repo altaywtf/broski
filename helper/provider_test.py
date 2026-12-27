@@ -21,6 +21,7 @@ class Sink(BaseHTTPRequestHandler):
     traffic = []
     errors = []
     title = threading.Event()
+    deny_title = threading.Event()
 
     def log_message(self, *args):
         pass
@@ -47,6 +48,14 @@ class Sink(BaseHTTPRequestHandler):
         assert not self.headers.get("x-broski-synthetic-session")
         assert self.headers.get("Authorization") == f"Bearer fixture-{provider}"
         if kind == "title":
+            if self.deny_title.is_set():
+                self.send_response(429)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"error":{"message":"quota"}}')
+                self.close_connection = True
+                self.title.set()
+                return
             self.title.set()
         else:
             assert kind == "primary"
@@ -162,6 +171,14 @@ def exercise(root):
             chosen = prepare(pipe, provider + model, provider, model, title=True)
             answer(pipe, chosen, "title please")
             check(start, chosen, ["initial", "primary", "title"])
+        start = len(Sink.traffic)
+        Sink.title.clear()
+        Sink.deny_title.set()
+        titled = prepare(pipe, "title-quota", title=True)
+        answer(pipe, titled, "title please")
+        assert pipe.ask(titled, "status", "status")["text"] == "ready"
+        check(start, titled, ["initial", "primary", "title"])
+        print("title 429 preserved the primary answer without retry or fallback")
         for reason in ["quota", "unavailable"]:
             start = len(Sink.traffic)
             frame = prepare(pipe, reason)
@@ -175,7 +192,7 @@ def exercise(root):
             pipe.read("idle")
             check(start, frame, ["initial", "primary"])
             print(f"{reason}: one selected request, zero retries or fallback")
-    assert len(Sink.traffic) == 13 and not Sink.errors, (Sink.traffic, Sink.errors)
+    assert len(Sink.traffic) == 16 and not Sink.errors, (Sink.traffic, Sink.errors)
 
 
 if __name__ == "__main__":

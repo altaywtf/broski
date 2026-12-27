@@ -69,11 +69,12 @@ export function run(state: {
         if (!selected || String(url) !== selected.endpoint + "/v1/chat/completions") throw Error()
         if (headers.get("authorization") !== selected.authorization || wireModel(init.body) !== selected.ref.id) throw Error()
         const active = journal.live.get(session)
-        if (!active) throw Error()
+        if (!active || (kind === "title" && active.titleSent)) throw Error()
+        if (kind === "title") active.titleSent = true
         const signal = kind === "primary" ? init.signal :
           init.signal ? AbortSignal.any([init.signal, active.transport.signal]) : active.transport.signal
         const response = await fetch(url, { ...init, headers, signal, redirect: "error" })
-        if (!response.ok) {
+        if (!response.ok && kind !== "title") {
           active.failure = response.status === 429 ? "quota" : "unavailable"
         }
         return response
