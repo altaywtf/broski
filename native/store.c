@@ -1,0 +1,112 @@
+#include "sqlite/sqlite3.h"
+#include <stdint.h>
+#include <string.h>
+
+typedef struct {
+    uint64_t id;
+    int32_t phase;
+    int32_t revoked;
+} Snapshot;
+
+static sqlite3 *db;
+
+static int exec(const char *sql) {
+    return sqlite3_exec(db, sql, NULL, NULL, NULL) == SQLITE_OK;
+}
+
+static int check(const char *sql, const char *expected) {
+    sqlite3_stmt *s = NULL;
+    int ok = sqlite3_prepare_v2(db, sql, -1, &s, NULL) == SQLITE_OK
+        && sqlite3_step(s) == SQLITE_ROW && sqlite3_column_text(s, 0)
+        && !strcmp((const char *)sqlite3_column_text(s, 0), expected)
+        && sqlite3_step(s) == SQLITE_DONE;
+    return sqlite3_finalize(s) == SQLITE_OK && ok;
+}
+
+void lab_close(void) {
+    sqlite3_close(db);
+    db = NULL;
+}
+
+static int finish(int ok) {
+    if (ok && exec("COMMIT")) return 1;
+    if (!sqlite3_get_autocommit(db)) exec("ROLLBACK");
+    return 0;
+}
+
+int32_t lab_open(Snapshot *out, unsigned char *body, size_t cap) {
+    if (sqlite3_libversion_number() != 3055000 || sqlite3_threadsafe() != 1
+        || sqlite3_open("broski.db", &db) != SQLITE_OK
+        || !check("PRAGMA journal_mode=WAL", "wal")
+        || !exec("PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;")
+        || !check("PRAGMA synchronous", "2") || !check("PRAGMA foreign_keys", "1")
+#ifdef __APPLE__
+        || !exec("PRAGMA fullfsync=ON") || !check("PRAGMA fullfsync", "1")
+#endif
+        || !exec("BEGIN IMMEDIATE")) return -1;
+
+    if (check("SELECT count(*) FROM sqlite_schema", "0") &&
+        !exec("CREATE TABLE receipt(slot INTEGER PRIMARY KEY CHECK(slot=1), id INTEGER NOT NULL) STRICT;"
+              "CREATE TABLE work(slot INTEGER PRIMARY KEY CHECK(slot=1), id INTEGER NOT NULL,"
+              " phase INTEGER NOT NULL, revoked INTEGER NOT NULL, body TEXT NOT NULL) STRICT;"
+              "INSERT INTO receipt VALUES(1,0); INSERT INTO work VALUES(1,0,0,0,'');"
+              "CREATE VIRTUAL TABLE search USING fts5(body);"
+              "INSERT INTO search(rowid,body) VALUES(1,'');")) {
+        finish(0);
+        return -1;
+    }
+
+    sqlite3_stmt *s = NULL;
+    int n = -1;
+    if (sqlite3_prepare_v2(db,
+            "SELECT id,phase,revoked,work.body FROM work JOIN receipt USING(slot,id)"
+            " JOIN search ON search.rowid=slot AND search.body=work.body"
+            " WHERE slot=1 AND phase BETWEEN 0 AND 2 AND revoked IN (0,1)",
+            -1, &s, NULL) == SQLITE_OK && sqlite3_step(s) == SQLITE_ROW) {
+        out->id = (uint64_t)sqlite3_column_int64(s, 0);
+        out->phase = sqlite3_column_int(s, 1);
+        out->revoked = sqlite3_column_int(s, 2);
+        const unsigned char *text = sqlite3_column_text(s, 3);
+        int len = sqlite3_column_bytes(s, 3);
+        if (text && (size_t)len <= cap) {
+            memcpy(body, text, len);
+            if (sqlite3_step(s) == SQLITE_DONE) n = len;
+        }
+    }
+    return finish(sqlite3_finalize(s) == SQLITE_OK && n >= 0) ? n : -1;
+}
+
+int32_t lab_save(const Snapshot *old, const Snapshot *next, const unsigned char *body, size_t len) {
+    sqlite3_stmt *s = NULL;
+    int ok = exec("BEGIN IMMEDIATE")
+        && sqlite3_prepare_v2(db,
+            "UPDATE work SET id=?,phase=?,revoked=?,body=? WHERE slot=1"
+            " AND id=? AND phase=? AND revoked=? AND id=(SELECT id FROM receipt WHERE slot=1)",
+            -1, &s, NULL) == SQLITE_OK
+        && sqlite3_bind_int64(s, 1, (sqlite3_int64)next->id) == SQLITE_OK
+        && sqlite3_bind_int(s, 2, next->phase) == SQLITE_OK
+        && sqlite3_bind_int(s, 3, next->revoked) == SQLITE_OK
+        && sqlite3_bind_text64(s, 4, body ? (const char *)body : "", len, SQLITE_STATIC, SQLITE_UTF8) == SQLITE_OK
+        && sqlite3_bind_int64(s, 5, (sqlite3_int64)old->id) == SQLITE_OK
+        && sqlite3_bind_int(s, 6, old->phase) == SQLITE_OK
+        && sqlite3_bind_int(s, 7, old->revoked) == SQLITE_OK
+        && sqlite3_step(s) == SQLITE_DONE && sqlite3_changes(db) == 1;
+    ok = sqlite3_finalize(s) == SQLITE_OK && ok;
+    if (ok && old->id != next->id)
+        ok = exec("UPDATE receipt SET id=(SELECT id FROM work WHERE slot=1) WHERE slot=1;")
+            && sqlite3_changes(db) == 1;
+    if (ok && (old->id != next->id || old->revoked != next->revoked))
+        ok = exec("UPDATE search SET body=(SELECT body FROM work WHERE slot=1) WHERE rowid=1;")
+            && sqlite3_changes(db) == 1;
+    return finish(ok);
+}
+
+int32_t lab_find(const unsigned char *term, size_t len) {
+    sqlite3_stmt *s = NULL;
+    int hits = -1;
+    if (sqlite3_prepare_v2(db, "SELECT count(*) FROM search WHERE search MATCH '\"'||replace(?,'\"','\"\"')||'\"'",
+                           -1, &s, NULL) == SQLITE_OK
+        && sqlite3_bind_text64(s, 1, (const char *)term, len, SQLITE_STATIC, SQLITE_UTF8) == SQLITE_OK
+        && sqlite3_step(s) == SQLITE_ROW) hits = sqlite3_column_int(s, 0);
+    return sqlite3_finalize(s) == SQLITE_OK ? hits : -1;
+}

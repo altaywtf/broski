@@ -34,12 +34,29 @@ async def child(directory, *command):
         await process.wait()
 
 
-async def expect(process, **fields):
-    line = await process.stdout.readline()
+def check_frame(line, **fields):
     received = json.loads(line) if line else None
     if received != fields or any(type(received[k]) is not type(v) for k, v in fields.items()):
         raise AssertionError(f"expected {fields!r}, received {line!r}")
     return line
+
+
+async def expect(process, **fields):
+    return check_frame(await process.stdout.readline(), **fields)
+
+
+async def clean_exit(process):
+    process.stdin.close()
+    if await process.wait() or await process.stdout.read():
+        raise AssertionError("unexpected output or exit at EOF")
+
+
+async def kill(process):
+    process.kill()
+    if await process.wait() != -signal.SIGKILL:
+        raise AssertionError("process exited before the lab killed it")
+    if await process.stdout.read():
+        raise AssertionError("unexpected output before SIGKILL")
 
 
 async def exercise(binary, name, fast_finished, both_started):
@@ -63,11 +80,7 @@ async def exercise(binary, name, fast_finished, both_started):
                 await fast_finished.wait()
                 app.stdin.write(frame(kind="status", id=3))
                 await expect(app, kind="status", id=3, text="waiting")
-                worker.kill()
-                if await worker.wait() != -signal.SIGKILL:
-                    raise AssertionError("worker exited before the lab killed it")
-                if await worker.stdout.read():
-                    raise AssertionError("stalled worker sent a reply")
+                await kill(worker)
                 app.stdin.write(frame(kind="disconnected", id=1))
                 await expect(app, kind="interrupted", id=1, text="")
                 app.stdin.write(frame(kind="completed", id=1, text="late"))
@@ -87,9 +100,7 @@ async def exercise(binary, name, fast_finished, both_started):
             await expect(app, kind="invalid")
             await expect(app, kind="invalid")
             await expect(app, kind="status", id=4, text="idle")
-            app.stdin.close()
-            if await app.wait() or await app.stdout.read():
-                raise AssertionError("unexpected output or exit at EOF")
+            await clean_exit(app)
 
 
 async def frame_limit(binary):
@@ -112,9 +123,13 @@ async def run(binary):
         group.create_task(frame_limit(binary))
 
 
-if __name__ == "__main__":
+def exercise_installed(scenario):
     with tempfile.TemporaryDirectory(prefix="broski-build-") as tmp:
         binary = Path(tmp) / "broski"
         subprocess.run(["blood", "build", "-o", binary], cwd=ROOT, check=True)
-        asyncio.run(run(binary))
-        print("Two isolated processes: fast reply, stalled worker, interruption, late reply rejected.")
+        asyncio.run(scenario(binary))
+
+
+if __name__ == "__main__":
+    exercise_installed(run)
+    print("Two isolated processes: fast reply, stalled worker, interruption, late reply rejected.")

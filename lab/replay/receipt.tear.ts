@@ -1,6 +1,6 @@
 import { choice, expect, host, test } from "@anomaly/tear/mbt"
 import { Effect, Schema } from "effect"
-import { mkdtempSync, readFileSync, readdirSync, rmSync, unlinkSync } from "node:fs"
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createInterface } from "node:readline"
@@ -57,7 +57,13 @@ const broski = host<App, Action, Frame, Frame[]>({
   async act(app, action, ctx) {
     if (action.op === "restart") {
       await app.process.kill()
-      if (ctx.bug === "drop-receipt") unlinkSync(join(app.root, "receipt"))
+      if (ctx.bug === "drop-receipt") {
+        const python = Schema.decodeUnknownSync(Schema.String)(process.env.PYTHON)
+        const fault = spawnSync(python, ["-I", join(import.meta.dir, "drop.py")], {
+          cwd: app.root, env: { HOME: app.root }, encoding: "utf8", timeout: 3000,
+        })
+        if (fault.status !== 0) throw fault.error ?? new Error(fault.stderr)
+      }
       app.process = start(app.root)
       return app.process.send({ kind: "receipt", id: 0 })
     }

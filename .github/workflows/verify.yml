@@ -11,5 +11,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: jdx/mise-action@5228313ee0372e111a38da051671ca30fc5a96db
+      - run: python3 -I lab/setup_sqlite.py
       - run: mise run replay-setup
       - run: mise run verify
+      - run: mise exec -- python3 lab/integrated.py
