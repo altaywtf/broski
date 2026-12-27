@@ -1,0 +1,9 @@
+Package {
+    name: "storage"
+    entry: "storage.main"
+    caps: [.Clock, .Fs, .Stdio]
+    deps: [
+        Dep { name: "sql", caps: [.Clock] }
+        Dep { name: "sql.sqlite", caps: [.Clock, .Fs, .Stdio] }
+    ]
+}
