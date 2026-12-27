@@ -10,6 +10,8 @@ fn pair_schema() -> bool needs { Storage } {
         admitted INTEGER, proposed INTEGER, call TEXT, answer TEXT, interrupted INTEGER,
         idle INTEGER, cancelled TEXT, reconciled INTEGER, updated INTEGER NOT NULL,
         rechecks INTEGER NOT NULL DEFAULT 0) STRICT"#) &&
+    (Storage.step("SELECT count(*) FROM pragma_table_info('turns') WHERE name='rechecks'", "", "") == 1 ||
+        execute("ALTER TABLE turns ADD COLUMN rechecks INTEGER NOT NULL DEFAULT 0")) &&
     execute("CREATE INDEX IF NOT EXISTS turn_stage ON turns(stage,attempt)") &&
     execute("CREATE TEMP TABLE pair_principal AS SELECT source,account,principal,audience FROM owners WHERE active=1") &&
     execute(r#"CREATE TEMP VIEW pair_context AS

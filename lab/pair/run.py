@@ -37,6 +37,11 @@ def child_cpu():
     return usage.ru_utime + usage.ru_stime
 
 
+def child_ticks():
+    times = os.times()
+    return times.children_user + times.children_system
+
+
 def residents():
     rss = {}
     for path in Path("/proc").glob("[0-9]*/statm"):
@@ -61,6 +66,8 @@ def sample(done):
 def measure():
     global cpu
     start = child_cpu()
+    baseline = cpu
+    ticks = child_ticks()
     done = threading.Event()
     monitor = threading.Thread(target=sample, args=(done,))
     monitor.start()
@@ -71,6 +78,12 @@ def measure():
         done.set()
         monitor.join()
         cpu += child_cpu() - start
+    expected = child_ticks() - ticks
+    tolerance = 3 / os.sysconf("SC_CLK_TCK")
+    assert abs(cpu - baseline - expected) <= tolerance
+    if "contender_cpu" in counts:
+        assert abs(cpu - baseline + counts.pop("contender_cpu") - expected) > tolerance
+        print("negative control: counting contender CPU twice exceeded namespace CPU ticks")
 
 
 @contextmanager
@@ -557,9 +570,11 @@ def orphan(root, db):
         original = home.stat().st_ino
         journal = {p: p.read_bytes() for p in state.glob("turns.db*")}
         try:
+            start = child_cpu()
             with process(root, "--pair", "first") as contender:
                 read(contender, "unavailable")
                 assert contender.wait(6) == 0
+            counts["contender_cpu"] = child_cpu() - start
             assert (state / "active-home").read_text() == marker and home.stat().st_ino == original
             assert journal == {p: p.read_bytes() for p in state.glob("turns.db*")}
             assert not Provider.disconnected.is_set()
@@ -611,11 +626,15 @@ def backlog(root, db):
             d.stop(event)
             d.wait(event, a, "idle", next="receiver")
             Provider.release.set()
+    pending = "SELECT attempt,call FROM turns WHERE stage='idle' AND call IS NOT NULL AND reconciled IS NULL ORDER BY attempt"
+    saved = db.execute(pending).fetchall()
+    assert len(saved) == 33
+    db.execute("ALTER TABLE turns DROP COLUMN rechecks")
     with daemon(root, db) as fresh:
-        assert db.execute("""SELECT count(*) FROM turns WHERE stage='idle' AND call IS NOT NULL
-            AND reconciled IS NULL""").fetchone()[0] == 33
+        assert db.execute(pending).fetchall() == saved
+        assert db.execute("SELECT count(*) FROM turns WHERE rechecks=0").fetchone()[0] == 33
         fresh.wait(73, fresh.think(73, "finish"), "answered", answer="done")
-    print("33 idle proposals still awaiting receiver evidence did not consume active admission slots")
+    print("upgrade preserved 33 idle proposals awaiting receiver evidence and admitted unrelated work")
 
 
 def controls(root, db):
