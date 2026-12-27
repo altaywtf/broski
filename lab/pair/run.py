@@ -649,6 +649,101 @@ def backlog(root, db):
     print("upgrade preserved 33 idle proposals awaiting receiver evidence and admitted unrelated work")
 
 
+def child_exit(d, reason, outcome):
+    deadline = monotonic() + 5
+    while True:
+        row = d.db.execute("SELECT reason,outcome,ended FROM children WHERE owner=? AND pid=?",
+                           (d.owner, d.pid)).fetchone()
+        if row[2]:
+            break
+        assert monotonic() < deadline, row
+        select.select([], [], [], 0.01)
+    assert row[:2] == (reason, outcome), row
+    assert not Path(f"/proc/{d.pid}").exists()
+    assert d.app.poll() is None, "helper exit closed the original daemon"
+
+
+def survival(root, db):
+    reset()
+    with process(root, "--intake", "first") as app:
+        deliver(app, 1, "stall")
+        deliver(app, 2, "record")
+    with daemon(root, db) as d:
+        a = d.think(1, "stall")
+        assert Provider.stalled.wait(8)
+        running = d.wait(1, a, "running")
+        b = d.think(2, "record")
+        d.wait(2, b, "proposed")
+        assert Provider.received.wait(5)
+        request = d.call("send", "request", 2, b, "record")
+        before = list(Provider.requests)
+        os.kill(d.pid, signal.SIGKILL)
+        assert Provider.disconnected.wait(4)
+        Provider.release.set()
+        child_exit(d, "eof", "signal:9")
+        d.check(1, owner=d.owner, effect="claimed", saved=None, ended=None)
+        d.check(2, effect="uncertain", evidence=None, next="receiver", resolved=None)
+        d.call("nudge", "unavailable", 1, a, "late")
+        d.stop(1)
+        assert d.check(1, state="stopping", effect="cancelled", ended=None, proof=None)["saved"]
+        d.call("ended", "stale", 1, text="child reaped")
+        d.wait(1, a, "stop", idle=None, interrupted=None)
+        with process(root, "--intake", "first") as app:
+            deliver(app, 3, "finish")
+        c = d.claim(3, "finish")
+        d.call("think", "unavailable", 3, c)
+        d.call("send", "stale", 3, c, "finish")
+        d.check(3, effect="claimed", sent=None)
+        d.stop(3)
+        assert d.check(3, state="stopping", effect="cancelled")["saved"]
+        assert not db.execute("SELECT 1 FROM turns WHERE attempt=?", (c,)).fetchone()
+    with daemon(root, db) as fresh:
+        assert fresh.instance == d.instance and fresh.owner != d.owner
+        fresh.wait(1, a, "idle", prompt=running["prompt"], answer=None)
+        assert fresh.check(1, state="stopping", ended=None, proof=None)["saved"]
+        fresh.check(2, effect="uncertain", owner=d.owner, evidence=None, resolved=None)
+        fresh.wait(2, b, "idle", next="receiver")
+        assert Provider.requests == before
+        assert [json.loads(line) for line in (root / "sink").read_bytes().splitlines()] == [request]
+        fresh.call("confirm", "confirmed", 2, b, evidence(dict(request, kind="inspect"), "recorded"))
+        fresh.wait(2, b, "reconciled")
+    print("SIGKILL: original pipe served status and saved stops; no inference or send fallback; recovered without replay")
+
+
+def busy_death(root, db):
+    reset()
+    with process(root, "--intake", "first") as app:
+        deliver(app, 4, "stall")
+        deliver(app, 5, "finish")
+    with daemon(root, db) as d:
+        a = d.think(4, "stall")
+        assert Provider.stalled.wait(8)
+        d.wait(4, a, "running")
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            d.call("stop", "admitted", 4, text="busy")
+            os.kill(d.pid, signal.SIGKILL)
+            assert Provider.disconnected.wait(3)
+            deadline = monotonic() + 2
+            while Path(f"/proc/{d.pid}").exists():
+                assert monotonic() < deadline, "helper not reaped under contention"
+                select.select([], [], [], 0.01)
+            d.call("status", "stopping", 4)
+            d.check(5, saved=None)
+            assert not db.execute("SELECT 1 FROM stops JOIN deliveries USING(run) WHERE event=4").fetchone()
+        finally:
+            db.rollback()
+        saved = read(d.app, "saved")
+        assert (saved["owner"], saved["id"]) == (d.owner, 4)
+        child_exit(d, "eof", "signal:9")
+        assert d.check(4, state="stopping", reason="busy", ended=None, proof=None)["saved"]
+        d.call("ended", "stale", 4, text="no proof")
+    with daemon(root, db) as fresh:
+        fresh.wait(4, a, "idle", answer=None)
+        assert fresh.check(4, state="stopping", reason="busy", ended=None)["saved"]
+    print("busy stop: admitted, helper killed and reaped, unrelated status served, stop committed after writer release")
+
+
 def controls(root, db):
     for i, fault in enumerate(("foreign", "missing"), 10):
         reset()
@@ -676,11 +771,15 @@ def controls(root, db):
                     assert sdk.execute("""SELECT 1 FROM session_part WHERE session_id=?
                         AND type='text' AND data LIKE '%obsolete%'""", (stopped["session"],)).fetchone()
                 d.check(i, state="stopping", ended=None, proof=None)
-    for fault in ("crlf", "truncated", "oversized"):
+    for event, fault in enumerate(("eof", "crlf", "truncated", "oversized"), 12):
+        with process(root, "--intake", "first") as app:
+            deliver(app, event, "finish")
         with daemon(root, db, fault) as d:
-            assert d.app.wait(6) == 0
-        assert db.execute("SELECT reason FROM children WHERE owner=?", (d.owner,)).fetchone() == (fault,)
-    print("foreign reply and forged proof ignored; CRLF, truncated EOF and oversized child output rejected")
+            child_exit(d, fault, "exit:0")
+            d.check(event, saved=None)
+            d.stop(event)
+            assert d.check(event, state="stopping", ended=None, proof=None)["saved"]
+    print("foreign reply and forged proof ignored; control survived EOF, CRLF, truncated EOF and oversized output")
 
 
 def backpressure(root, db):
@@ -759,6 +858,9 @@ def main(binary):
     with ThreadingHTTPServer(("127.0.0.1", 18473), Provider) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
+            with installation(binary) as (root, db):
+                survival(root, db)
+                busy_death(root, db)
             with installation(binary) as (root, db):
                 (root / "broski-helper").unlink()
                 with process(root, "--pair", "first") as missing:

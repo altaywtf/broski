@@ -34,7 +34,7 @@ build("foreign", "turns.ts", [
         send({ ...frame, audience: "foreign" }, { event: "answer", text: "obsolete" })
         send(frame, { event: "confirmed", receipt: "forged" })'''),
 ])
-for name, line in [("crlf", "{}\\r\\n"), ("truncated", "{"), ("oversized", "x" * 4096)]:
+for name, line in [("eof", ""), ("crlf", "{}\\r\\n"), ("truncated", "{"), ("oversized", "x" * 4096)]:
     build(name, "main.ts", [
         ('await run(state)', f'writeSync(1, "{line}"); process.exit(0)'),
     ])
