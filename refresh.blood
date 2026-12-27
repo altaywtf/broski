@@ -42,13 +42,30 @@ fn authorize_refresh(c: Control, key: str) -> Answer needs { Storage } {
     c.answer("authorized")
 }
 
-fn refresh_page(after: i64, now: i64) -> i64 needs { Storage } {
+@derive(Copy)
+struct RefreshCursor {
+    after: i64 = 0
+    through: i64 = 0
+}
+
+fn RefreshCursor.select(mut scan: RefreshCursor, now: i64) -> i64 needs { Storage } {
+    if scan.after == 0 {
+        scan.through = Storage.step("SELECT coalesce(max(run),0) FROM refreshes WHERE result IS NULL", "", "")
+        if scan.through <= 0 { return scan.through }
+    }
     // A full skipped page returns its negated last run, below the storage errors -1 and -2.
-    Storage.step(r#"WITH page AS MATERIALIZED (
+    let page = Storage.step(r#"WITH page AS MATERIALIZED (
         SELECT run FROM refreshes WHERE result IS NULL AND run>?1 ORDER BY run LIMIT 32)
         SELECT coalesce(min(run) FILTER(WHERE EXISTS(
           SELECT 1 FROM eligible_refreshes x WHERE x.run=page.run AND x.due<=?2)),
-          CASE WHEN count(*)=32 THEN -max(run) ELSE 0 END) FROM page"#, "$after", "$now")
+          CASE WHEN count(*)=32 THEN -max(run) ELSE 0 END) FROM page"#, "${scan.after}", "$now")
+    if page == -1 || page == -2 { return page }
+    if page < -2 { scan.after = -page }
+    if page == 0 || page > scan.through || scan.after >= scan.through {
+        scan.after = 0
+        return 0
+    }
+    page
 }
 
 fn finish_refresh(run: i64, owner: u64, now: i64) -> i64 needs { Storage } {

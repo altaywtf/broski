@@ -2,11 +2,14 @@
 
 import asyncio
 import json
+from time import time
 
 from coordination import EVENT, deliver, writer
-from deadlines import BASE, daemon
+from deadlines import daemon
 from recovery import accept, receiver, scenario
 from run import clean_exit, exercise_installed, kill
+
+BASE = int(time()) - 3600
 
 
 async def queue(root, binary, *items):
@@ -106,6 +109,9 @@ async def invalidated(root, binary, db):
         for i in range(1, 9):
             await b.schedule(i, BASE)
         await kill(b.app)
+    db.executescript("""CREATE TABLE progress(timers INTEGER);
+        CREATE TRIGGER observe_refresh AFTER UPDATE OF result ON refreshes
+        BEGIN INSERT INTO progress SELECT count(*) FROM occurrences; END;""")
     async with daemon(root, binary, live=True) as c:
         await completed(db, 47)
         await c.check(43, effect="cancelled", next="worker")
@@ -118,6 +124,8 @@ async def invalidated(root, binary, db):
                 await c.check(45, next="operator")
         assert db.execute("""SELECT event FROM refreshes JOIN deliveries USING(run)
                              WHERE result IS NOT NULL ORDER BY event""").fetchall() == [(45,), (46,), (47,)]
+        counts = [row[0] for row in db.execute("SELECT timers FROM progress ORDER BY rowid")]
+        assert 0 < counts[0] < counts[1] < counts[2] < 8, counts
         assert not db.execute("SELECT 1 FROM attempts").fetchone()
         await clean_exit(c.app)
 

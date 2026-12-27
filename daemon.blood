@@ -33,7 +33,7 @@ fn parse_control(line: std.bytes.Bytes) -> Option<Control> {
         c.revision > max || c.attempt > max || c.owner > max { return .None }
     let valid = match c.op {
         "approve" | "send" => valid_field(c.destination) && valid_field(c.text) && (c.op == "approve") == (c.attempt == 0)
-        "status" | "schedule_wake" | "schedule_status" | "schedule_stop" => c.attempt == 0 && c.destination.is_empty() && c.text.is_empty()
+        "status" | "authorize_refresh" | "schedule_wake" | "schedule_status" | "schedule_stop" => c.attempt == 0 && c.destination.is_empty() && c.text.is_empty()
         "stop" => c.attempt == 0 && c.destination.is_empty() && valid_field(c.text)
         "claim" => c.attempt > 0 && c.destination.is_empty() && c.text.is_empty()
         "reply" | "confirm" | "failed" => c.attempt > 0 && c.destination.is_empty() && valid_field(c.text)
@@ -186,21 +186,24 @@ fn daemon(binding: str, controlled: bool) needs { Storage, std.os.Libc, std.sys.
     let line = std.bytes.Bytes.new()
     let eof = false
     let retry_at: u64 = 0
+    let refreshes = RefreshCursor {}
     while true {
         if !writer.flush() { return }
         if eof && writer.fences.len() == 0 { return }
         let waiting = writer.fences.len() > 0 || std.sys.Clock.now() < retry_at
         let due = if controlled || waiting { 0 } else { writer.due(writer.seconds()) }
-        if due < 0 {
+        let refresh = if controlled || waiting { 0 } else { refreshes.select(writer.seconds()) }
+        if due < 0 || refresh == -1 || refresh == -2 {
             let _ = emit(Answer { kind: "unavailable" })
             return
         }
-        let wait: i32 = if waiting { 10 } else if due > 0 { 0 } else if controlled { -1 } else { 1000 }
+        let wait: i32 = if due > 0 || refresh > 0 { 0 } else if waiting || refresh < 0 { 10 }
+            else if controlled { -1 } else { 1000 }
         let fds = std.os.poll_batch(if eof { -1 } else { 0 }, std.os.POLLIN)
         let ready = std.os.Libc.poll(mut fds, std.ffi.CNfds.from_u64(1), wait) catch {
             std.os.Errno { .. } => return
         }
-        if ready == 0 && due == 0 { continue }
+        if ready == 0 && due == 0 && refresh <= 0 { continue }
         chunk.clear()
         if ready > 0 && std.sys.Stdio.read_in_max(mut chunk, 4096)? == 0 {
             eof = true
@@ -221,6 +224,14 @@ fn daemon(binding: str, controlled: bool) needs { Storage, std.os.Libc, std.sys.
             if result.kind == "unavailable" || result.kind == "zone_error" {
                 if !emit(result) || result.kind == "unavailable" { return }
             }
+        }
+        if refresh > 0 && writer.fences.len() == 0 {
+            let saved = finish_refresh(refresh, writer.owner, writer.seconds())
+            if saved == -2 { retry_at = std.sys.Clock.now() + 10000000 }
+            else if saved < 0 {
+                let _ = emit(Answer { kind: "unavailable" })
+                return
+            } else { refreshes.after = refresh }
         }
     }
 }
