@@ -1,6 +1,7 @@
 """Check offline work budgets and compare installed binaries in matched pairs."""
 
 import argparse
+import ctypes
 import hashlib
 import json
 import os
@@ -12,12 +13,18 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextlib import suppress
 from pathlib import Path
 from statistics import median
 
 ROOT = Path(__file__).resolve().parents[2]
 PAIRS = 12
 DELAY = 0.050
+LINUX = sys.platform == "linux"
+CHILDREN = Path("/proc/thread-self/children")
+LAUNCHER = [] if LINUX else [
+    "/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)(deny process-fork)"
+]
 
 
 def frame(kind, id, text=""):
@@ -26,6 +33,22 @@ def frame(kind, id, text=""):
 
 def encode(*frames):
     return b"".join(json.dumps(f).encode() + b"\n" for f in frames)
+
+
+def unique_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise AssertionError("duplicate JSON field")
+    return fields
+
+
+def decode(stdout):
+    if not stdout:
+        return []
+    if not stdout.endswith(b"\n") or b"\r" in stdout:
+        raise AssertionError("expected LF framing")
+    return [json.loads(line.decode("utf-8"), object_pairs_hook=unique_fields)
+            for line in stdout[:-1].split(b"\n")]
 
 
 MESSAGE = frame("message", 1, "hello")
@@ -74,6 +97,31 @@ def deadline(signum, frame):
     raise TimeoutError("Broski exceeded 10 seconds")
 
 
+def prepare_accounting():
+    if LINUX:
+        pr_set_child_subreaper = 36
+        if ctypes.CDLL(None, use_errno=True).prctl(pr_set_child_subreaper, 1, 0, 0, 0):
+            raise OSError(ctypes.get_errno(), "cannot become a child subreaper")
+        if CHILDREN.read_text().strip():
+            raise RuntimeError("accounting requires an isolated driver")
+    elif sys.platform != "darwin":
+        raise RuntimeError("unsupported process accounting platform")
+
+
+def reap_adopted():
+    if not LINUX:
+        return []
+    abandoned = []
+    while children := CHILDREN.read_text().split():
+        for child in children:
+            pid = int(child)
+            abandoned.append(pid)
+            with suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
+            os.waitpid(pid, 0)
+    return abandoned
+
+
 def launch(command, directory, data, delay=0):
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         previous = signal.signal(signal.SIGALRM, deadline)
@@ -85,21 +133,33 @@ def launch(command, directory, data, delay=0):
         if stderr := err.read():
             raise AssertionError(f"unexpected stderr {stderr!r}")
         out.seek(0)
-        stdout = out.read()
-        if stdout and not stdout.endswith(b"\n"):
-            raise AssertionError("unterminated output frame")
-        return stdout, elapsed, cpu
+        return out.read(), elapsed, cpu
 
 
 def measure(command, directory, data, delay, out, err):
-    cpu = child_cpu()
-    start = time.perf_counter_ns()
-    process = subprocess.Popen(
-        command, cwd=directory, env={"HOME": str(directory)}, start_new_session=True,
-        stdin=subprocess.PIPE, stdout=out, stderr=err,
-    )
+    process = None
+    terminating = False
+    finished = False
+
+    def terminate(signum, frame):
+        nonlocal terminating
+        terminating = True
+        if process is not None:
+            raise SystemExit(128 + signum)
+
+    previous = signal.signal(signal.SIGTERM, terminate)
     try:
+        cpu = child_cpu()
+        start = time.perf_counter_ns()
+        process = subprocess.Popen(
+            command, cwd=directory, env={"HOME": str(directory)}, start_new_session=True,
+            stdin=subprocess.PIPE, stdout=out, stderr=err,
+        )
+        if terminating:
+            raise SystemExit(128 + signal.SIGTERM)
         signal.alarm(10)
+        if os.getsid(process.pid) != process.pid or os.getpgid(process.pid) != process.pid:
+            raise AssertionError("invalid launch session or process group")
         if delay:
             time.sleep(delay)
         process.communicate(data)
@@ -107,17 +167,22 @@ def measure(command, directory, data, delay, out, err):
             os.killpg(process.pid, 0)
         except ProcessLookupError:
             elapsed = time.perf_counter_ns() - start
+            finished = True
         else:
             raise AssertionError("leftover process in Broski group")
-    except BaseException:
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        process.wait()
-        raise
     finally:
         signal.alarm(0)
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        try:
+            if process is not None and not finished:
+                with suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
+                process.wait()
+            abandoned = reap_adopted()
+        finally:
+            signal.signal(signal.SIGTERM, previous)
+    if abandoned:
+        raise AssertionError(f"leftover process adopted by driver: {abandoned}")
     if process.returncode:
         raise AssertionError(f"exit {process.returncode}")
     return elapsed, round((child_cpu() - cpu) * 1e9)
@@ -128,10 +193,10 @@ def sample(binary, name, *, delay=0):
     wall = cpu = 0
     with tempfile.TemporaryDirectory(prefix="broski-state-") as tmp:
         for data, _ in CASES[name]:
-            stdout, elapsed, used = launch([binary], tmp, data, delay)
+            stdout, elapsed, used = launch([*LAUNCHER, binary], tmp, data, delay)
             wall += elapsed
             cpu += used
-            runs.append((data, [json.loads(line) for line in stdout.splitlines()]))
+            runs.append((data, decode(stdout)))
     check(name, runs)
     return runs, {"wall_ns": wall, "tree_cpu_ns": cpu}
 
@@ -145,6 +210,11 @@ def reject(label, reason, action):
         print(f"PASS rejected {label}")
         return
     raise AssertionError(f"missed negative control: {label}")
+
+
+def check_cpu(measured, reported):
+    if reported <= 0 or measured < reported:
+        raise AssertionError(f"missing descendant CPU: {measured} ns for {reported} ns reported")
 
 
 def verify(binary):
@@ -162,14 +232,39 @@ def verify(binary):
     fault("boolean ID", "output", dict(request, id=True), reply, status)
     fault("missing status", "counts", request, reply)
     fault("extra frame", "output", request, reply, status, frame("unexpected", 3))
+    duplicate = encode(*frames).replace(b'"id": 1', b'"id": 0, "id": 1', 1)
+    reject("duplicate key", "duplicate JSON", lambda: decode(duplicate))
+    cr = encode(*frames).replace(b"\n", b"\r", 1)
+    reject("CR separator", "expected LF", lambda: decode(cr))
 
     with tempfile.TemporaryDirectory() as tmp:
         fixture = [sys.executable, "-I", ROOT / "lab/bench/descendant.py"]
-        _, _, cpu = launch([*fixture, "wait"], tmp, b"")
-        if cpu < 100_000_000:
-            raise AssertionError("missing descendant CPU")
-        print(f"PASS waited descendant: {cpu} ns total CPU")
+        output, _, cpu = launch([*fixture, "wait"], tmp, b"")
+        reported, parent = map(int, output.splitlines())
+        check_cpu(cpu - parent, reported)
+        print(f"PASS waited descendant: {reported} ns of {cpu} ns total CPU")
+        reject("omitted child CPU", "missing descendant CPU",
+               lambda: check_cpu(cpu - parent - reported, reported))
         reject("abandoned child", "leftover process", lambda: launch([*fixture, "leak"], tmp, b""))
+        if LINUX:
+            reject("escaped child", "leftover process adopted",
+                   lambda: launch([*fixture, "escape"], tmp, b""))
+        else:
+            launch([*LAUNCHER, *fixture, "deny"], tmp, b"")
+            print("PASS candidate fork denied")
+        try:
+            launch([*fixture, "terminate"], tmp, b"")
+        except SystemExit as error:
+            if error.code != 128 + signal.SIGTERM:
+                raise
+        else:
+            raise AssertionError("missed SIGTERM")
+        try:
+            os.killpg(int((Path(tmp) / "group").read_text()), 0)
+        except ProcessLookupError:
+            print("PASS SIGTERM cleanup")
+        else:
+            raise AssertionError("SIGTERM left a running group")
 
 
 def spread(values):
@@ -210,6 +305,7 @@ def bench(binaries, calibrate):
         "clang": version("clang", "--version"), "mise": version("mise", "--version"),
         "sha256": {k: hashlib.sha256(path.read_bytes()).hexdigest() for k, path in binaries.items()},
         "accounting": "wall through group exit; CPU includes waited descendants (RUSAGE_CHILDREN)",
+        "scope": "Linux child subreaper" if LINUX else "macOS single process including sandbox-exec",
         "budgets": BUDGETS,
     }
     failed = False
@@ -232,6 +328,7 @@ def main():
     args = parser.parse_args()
     if args.paths and (args.verify or len(args.paths) != 2):
         parser.error("provide both baseline and candidate, or neither for calibration")
+    prepare_accounting()
     with tempfile.TemporaryDirectory(prefix="broski-bench-") as tmp:
         binaries = {key: Path(tmp) / key for key in "AB"}
         if args.paths:

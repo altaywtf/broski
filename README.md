@@ -62,7 +62,9 @@ responses in CI. Empty startup reads EOF. Intake accepts one synthetic message,
 completes it and checks idle status. Restart includes intake, then reopens the
 same directory, reads the receipt, repeats the message and checks idle status.
 The repeated message must return `duplicate` without another request.
-Controls corrupt the captured frames and exercise waited and abandoned children.
+Controls corrupt captured frames, including duplicate JSON keys and non-LF
+separators. They also check SIGTERM cleanup and compare measured CPU with
+the CPU time a waited child reports for itself.
 
 On a quiet machine, save the JSON report outside the checkout:
 
@@ -82,8 +84,16 @@ uses fresh state. Wall time sums launch through process group exit for each
 start. Installation, fixture preparation and response checks are outside the
 timer. Invalid samples abort the run before it prints timings.
 
-Use executables whose helpers stay in the launch group and whose parents
-wait for them. On macOS and Linux, `RUSAGE_CHILDREN` includes user and system
-CPU for waited descendants. The driver rejects and kills remaining group
-members. It cannot track detached sessions or count individual descendant
-launches with this interface. `starts` counts launches of Broski.
+Use trusted offline builds only. Each launch starts a new session and process
+group. Helpers must stay in that group and their parents must wait for them.
+The driver checks the launch IDs, rejects leftover processes and kills the
+group on interruption. `starts` counts Broski launches. `RUSAGE_CHILDREN`
+reports aggregate user and system CPU, including waited descendants.
+
+- Linux requires `/proc/thread-self/children` and child subreaper support.
+  The driver adopts, kills and rejects abandoned descendants, including ones
+  that changed sessions. It cannot observe every transient group change or
+  count individual helpers already reaped by their parents.
+- macOS supports single-process candidates only. `/usr/bin/sandbox-exec`
+  denies child creation. Both wall and CPU measurements include this launcher.
+  Compare binaries on the same machine with the same launcher.
