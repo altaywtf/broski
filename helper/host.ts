@@ -1,7 +1,8 @@
 import { AbsolutePath, Location, OpenCode, Session } from "@opencode/sdk/effect"
 import { Effect, Schema } from "effect"
-import { writeSync } from "node:fs"
 import { join } from "node:path"
+import { endpoint, model, synthetic } from "./synthetic"
+import { control, openJournal, propose, send } from "./turns"
 
 const id = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]{1,128}$/))
 const version = Schema.Int.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(Number.MAX_SAFE_INTEGER))
@@ -9,10 +10,20 @@ const fields = {
   v: Schema.Literal(1), request: id, instance: id, case: id,
   revision: version, attempt: id, audience: id, evidence: version,
 }
-const decode = Schema.decodeUnknownSync(Schema.Union([
+const bound = { ...fields, session: id }
+const turn = { ...bound, prompt: id }
+const text = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2048))
+const protocol = Schema.Union([
   Schema.Struct({ ...fields, op: Schema.Literal("create") }),
-  Schema.Struct({ ...fields, op: Schema.Literal("resume"), session: id }),
-]), { onExcessProperty: "error" })
+  Schema.Struct({ ...bound, op: Schema.Literal("resume") }),
+  Schema.Struct({ ...bound, op: Schema.Literal("prepare") }),
+  Schema.Struct({ ...turn, op: Schema.Literal("dispatch"), text }),
+  Schema.Struct({ ...turn, op: Schema.Literal("steer"), text, input: id }),
+  Schema.Struct({ ...turn, op: Schema.Literals(["reserve", "stop", "status"]) }),
+  Schema.Struct({ ...turn, op: Schema.Literal("reconcile"), call: id, receipt: id }),
+])
+export type Frame = typeof protocol.Type
+const decode = Schema.decodeUnknownSync(protocol, { onExcessProperty: "error" })
 
 async function* frames() {
   const buffer = Buffer.alloc(4096)
@@ -33,38 +44,62 @@ async function* frames() {
   if (size) throw Error()
 }
 
-export function run(state: { home: string; instance: string; database: string; directory: string }) {
+export function run(state: {
+  home: string; instance: string; database: string; directory: string; synthetic: boolean; journal: string
+}) {
   return Effect.runPromise(Effect.scoped(Effect.gen(function* () {
     const directory = join(state.home, "private")
+    const journal = state.synthetic ? yield* openJournal(state.journal, state.directory) : undefined
     const host = yield* OpenCode.create({
       database: { path: state.database },
       config: { directory, project: false, claude: false },
       instructions: { claude: false },
       fs: { filewatcher: false, fff: false },
       models: { fetch: false, snapshot: false },
-      fetch: async () => { throw Error() },
+      plugins: journal ? [synthetic((session, call) => propose(journal, session, call))] : [],
+      fetch: async (url, init) => {
+        if (!journal || String(url) !== endpoint + "/v1/chat/completions" || init?.method !== "POST") throw Error()
+        return fetch(url, { ...init, redirect: "error" })
+      },
       log: { emit: () => {} },
     })
     const location = Location.Ref.make({ directory: AbsolutePath.make(state.directory) })
     const entries = yield* host.config.get({ location })
     if (entries.length !== 1 || entries[0].type !== "directory" || entries[0].path !== directory) throw Error()
-    if ((yield* host.plugin.list({ location })).data.length) throw Error()
+    if ((yield* host.plugin.list({ location })).data.some(p => !journal || p.id !== "broski.synthetic")) throw Error()
     const input = frames()
     while (true) {
       const next = yield* Effect.promise(() => input.next())
       if (next.done) return
       const frame = next.value
-      if (frame.instance !== state.instance) throw Error()
+      if (frame.instance !== state.instance) {
+        if ("prompt" in frame) {
+          send(frame, { event: "rejected" })
+          continue
+        }
+        throw Error()
+      }
       const binding = JSON.stringify([
         frame.instance, frame.case, frame.revision, frame.attempt, frame.audience, frame.evidence,
       ])
+      if ("prompt" in frame) {
+        if (!journal) throw Error()
+        yield* control(host, journal, frame, binding)
+        continue
+      }
       const session = frame.op === "create"
-        ? yield* host.sessions.create({ location, metadata: { binding } })
+        ? yield* host.sessions.create({
+          location, metadata: { binding, synthetic: state.synthetic },
+          ...(journal ? { model, title: "Synthetic turn" } : {}),
+        })
         : yield* host.sessions.get({ sessionID: Session.ID.make(frame.session) })
       if (session.metadata?.binding !== binding || session.location.directory !== state.directory ||
-          session.parentID || (frame.op === "resume" && session.id !== frame.session)) throw Error()
-      const reply = Buffer.from(JSON.stringify({ v: 1, request: frame.request, session: session.id }) + "\n")
-      if (reply.length > 4096 || writeSync(1, reply) !== reply.length) throw Error()
+          (session.metadata.synthetic ?? false) !== state.synthetic ||
+          session.parentID || (frame.op !== "create" && session.id !== frame.session)) throw Error()
+      if (frame.op === "prepare") {
+        if (!journal || session.model?.id !== model.id || session.model.providerID !== model.providerID) throw Error()
+        yield* control(host, journal, frame, binding)
+      } else send(frame, { session: session.id })
     }
   })))
 }

@@ -1,0 +1,332 @@
+"""Synthetic daemon and provider. Run in a fresh Linux mount/network namespace."""
+
+from contextlib import contextmanager
+import fcntl
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import itertools
+import json
+import os
+from pathlib import Path
+import select
+import socket
+import sqlite3
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+from time import monotonic
+
+from test import encode, install, launch
+
+
+class Provider(BaseHTTPRequestHandler):
+    stalled = threading.Event()
+    release = threading.Event()
+    disconnected = threading.Event()
+    submitting = threading.Event()
+    admit = threading.Event()
+    received = threading.Event()
+    requests = []
+    errors = []
+
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        try:
+            self.respond()
+        except Exception as exc:
+            self.errors.append(repr(exc))
+            raise
+
+    def respond(self):
+        data = self.rfile.read(int(self.headers["Content-Length"]))
+        if self.path == "/admit":
+            if self.admit.is_set() is False:
+                self.submitting.set()
+                assert self.admit.wait(25)
+            self.send_response(204)
+            self.end_headers()
+            return
+        assert self.path == "/v1/chat/completions"
+        request = json.loads(data)
+        assert request["model"] == "fixture"
+        assert [tool["function"]["name"] for tool in request["tools"]] == ["record"]
+        last = request["messages"][-1]
+        text = last["content"]
+        self.requests.append(text)
+        delta = {"role": "assistant", "content": "done"}
+        finish = "stop"
+        if text == "stall":
+            self.stalled.set()
+            deadline = monotonic() + 15
+            while not self.release.is_set():
+                if select.select([self.connection], [], [], 0.05)[0]:
+                    if not self.connection.recv(1):
+                        self.disconnected.set()
+                        return
+                assert monotonic() < deadline
+            delta["content"] = "obsolete"
+        elif text == "record":
+            finish = "tool_calls"
+            delta = {"role": "assistant", "tool_calls": [{
+                "index": 0, "type": "function", "id": "call_record",
+                "function": {"name": "record", "arguments": "{}"},
+            }]}
+        elif last["role"] == "tool":
+            assert "Proposal received" in str(text)
+            self.received.set()
+            assert self.release.wait(15)
+            return
+        else:
+            assert text == "finish", last
+        chunk = dict(id="response", object="chat.completion.chunk", model="fixture", created=10,
+                     choices=[dict(index=0, delta=delta, finish_reason=finish)])
+        body = f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n".encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+class Pipe:
+    def __init__(self, child):
+        self.child = child
+        self.serial = itertools.count()
+        self.buffer = b""
+
+    def send(self, binding, op, **fields):
+        frame = dict(binding, op=op, request=f"r{next(self.serial)}", **fields)
+        self.child.stdin.write(encode(frame))
+        self.child.stdin.flush()
+        return frame["request"]
+
+    def read(self, event, request=None, timeout=10):
+        deadline = monotonic() + timeout
+        while b"\n" not in self.buffer:
+            remaining = deadline - monotonic()
+            assert remaining > 0 and select.select([self.child.stdout], [], [], remaining)[0], (
+                "timeout", event, Provider.requests, Provider.errors)
+            data = os.read(self.child.stdout.fileno(), 4096)
+            assert data, ("EOF", self.child.stderr.read(), Provider.errors)
+            self.buffer += data
+        line, self.buffer = self.buffer.split(b"\n", 1)
+        reply = json.loads(line)
+        assert reply.get("event") == event and reply["v"] == 1, (event, reply)
+        assert request is None or reply["request"] == request
+        return reply
+
+    def ask(self, binding, op, event, **fields):
+        return self.read(event, self.send(binding, op, **fields))
+
+    def prepare(self, name):
+        binding = dict(v=1, instance="i", case=name, revision=1, attempt="t", audience="a", evidence=1)
+        binding["session"] = self.ask(binding, "create", None)["session"]
+        binding["prompt"] = self.ask(binding, "prepare", "prepared")["prompt"]
+        return binding
+
+
+@contextmanager
+def helper(root):
+    with launch(root, synthetic=True) as child:
+        try:
+            pipe = Pipe(child)
+            yield pipe
+            if child.poll() is None:
+                out, err = child.communicate(timeout=10)
+                assert not pipe.buffer and not out and not err and child.returncode == 0, (pipe.buffer, out, err)
+        finally:
+            if child.poll() is None:
+                child.kill()
+
+
+def complete(pipe, name):
+    binding = pipe.prepare(name)
+    request = pipe.send(binding, "dispatch", text="finish")
+    pipe.read("accepted", request)
+    assert pipe.read("answer", request)["text"] == "done"
+
+
+def race(root, missing):
+    with helper(root) as pipe:
+        a = pipe.prepare("A")
+        with sqlite3.connect(root / "state/turns.db") as db:
+            assert db.execute("SELECT session,prompt,phase FROM turns").fetchone() == (
+                a["session"], a["prompt"], "prepared")
+        pipe.ask(a, "dispatch", "accepted", text="stall")
+        assert Provider.stalled.wait(6), (Provider.requests, Provider.errors)
+        complete(pipe, "B")
+        assert not Provider.disconnected.is_set()
+        for bad in (dict(revision=2), dict(attempt="other"), dict(prompt="foreign")):
+            pipe.ask(dict(a, **bad), "stop", "rejected")
+        if missing:
+            pipe.ask(a, "stop", "stopping")
+            pipe.read("interrupt")
+            Provider.release.set()
+            pipe.read("idle")
+            assert not Provider.disconnected.is_set()
+            with sqlite3.connect(root / "state/sessions.db") as db:
+                assert db.execute(
+                    "SELECT 1 FROM session_part WHERE session_id=? AND type='text' AND data LIKE '%obsolete%'",
+                    [a["session"]]).fetchone(), "missing late answer"
+            assert pipe.ask(a, "status", "status")["phase"] == "idle"
+            print("missing interrupt detected: provider sent obsolete answer; no answer escaped")
+            return
+        Provider.admit.set()
+        first = pipe.ask(a, "reserve", "reserved")["input"]
+        pipe.ask(a, "steer", "accepted", text="first", input=first)
+        Provider.admit.clear()
+        second = pipe.ask(a, "reserve", "reserved")["input"]
+        pipe.send(a, "steer", text="second", input=second)
+        assert Provider.submitting.wait(5)
+        started = monotonic()
+        stop = pipe.send(a, "stop")
+        pipe.read("stopping", stop)
+        assert pipe.read("interrupt", stop, timeout=4)["interrupted"]
+        assert Provider.disconnected.wait(4), "missing interrupt"
+        print(f"provider disconnected in {(monotonic()-started)*1000:.0f} ms during held submission")
+        assert pipe.read("cancelled", stop)["input"] == first
+        pipe.ask(a, "reserve", "rejected")
+        pipe.ask(a, "steer", "rejected", text="obsolete", input=second)
+        status = pipe.ask(a, "status", "status")
+        assert status["phase"] == "stopping" and status["pending"] == 1
+        Provider.admit.set()
+        assert pipe.read("cancelled", stop)["input"] == second
+        idle = pipe.read("idle", stop)
+        assert idle["inbox"] == 0 and idle["remote"] == "unknown"
+        pipe.ask(a, "dispatch", "rejected", text="obsolete")
+    with helper(root) as pipe:
+        assert pipe.ask(a, "status", "status")["phase"] == "idle"
+        pipe.ask(a, "dispatch", "rejected", text="obsolete")
+        complete(pipe, "C")
+    assert Provider.requests == ["stall", "finish", "finish"], Provider.requests
+
+
+def withheld(root):
+    Provider.admit.clear()
+    Provider.submitting.clear()
+    Provider.stalled.clear()
+    Provider.disconnected.clear()
+    with helper(root) as pipe:
+        a = pipe.prepare("held")
+        pipe.ask(a, "dispatch", "accepted", text="stall")
+        assert Provider.stalled.wait(6)
+        steering = pipe.ask(a, "reserve", "reserved")["input"]
+        pipe.send(a, "steer", text="held", input=steering)
+        assert Provider.submitting.wait(5)
+        stop = pipe.send(a, "stop")
+        pipe.read("stopping", stop)
+        pipe.read("interrupt", stop)
+        assert Provider.disconnected.wait(4)
+        pipe.read("unknown", stop, timeout=14)
+        status = pipe.ask(a, "status", "status")
+        assert status["phase"] == "unknown" and status["pending"] == 1
+        Provider.admit.set()
+        pipe.ask(a, "stop", "stopping")
+        pipe.read("interrupt")
+        assert pipe.read("cancelled")["input"] == steering
+        pipe.read("idle")
+        print("held admission kept cessation unknown until a fresh stop verified clearance")
+
+
+def lost_stop(root):
+    Provider.stalled.clear()
+    Provider.disconnected.clear()
+    with helper(root) as pipe:
+        a = pipe.prepare("lost")
+        pipe.ask(a, "dispatch", "accepted", text="stall")
+        assert Provider.stalled.wait(6)
+        steering = pipe.ask(a, "reserve", "reserved")["input"]
+        pipe.ask(a, "steer", "accepted", text="abandoned", input=steering)
+        pipe.child.kill()
+        assert pipe.child.wait(timeout=5) == -9
+    assert Provider.disconnected.wait(4)
+    before = list(Provider.requests)
+    with helper(root) as pipe:
+        assert pipe.ask(a, "status", "status")["phase"] == "unknown"
+        pipe.ask(a, "dispatch", "rejected", text="abandoned")
+        pipe.ask(a, "stop", "stopping")
+        pipe.read("interrupt")
+        assert pipe.read("cancelled")["input"] == steering
+        pipe.read("idle")
+    assert Provider.requests == before
+    print("restart cancelled retained steering without waking the session")
+
+
+def recovery(root):
+    sink = root.parent / "sink.jsonl"
+    unrelated = root / "state/home-ABCDEF"
+    unrelated.mkdir()
+    with helper(root) as pipe:
+        binding = pipe.prepare("D")
+        request = pipe.send(binding, "dispatch", text="record")
+        pipe.read("accepted", request)
+        proposal = pipe.read("proposal", request)
+        assert proposal["tool"] == "record" and proposal["prompt"] == binding["prompt"]
+        assert Provider.received.wait(6), (Provider.requests, Provider.errors)
+        call = proposal["call"]
+        with sink.open("xb") as log:
+            log.write(encode(dict(prompt=binding["prompt"], call=call, receipt="recorded")))
+            log.flush()
+            os.fsync(log.fileno())
+        home = root / "state" / (root / "state/active-home").read_text().split(":")[0]
+        pipe.child.kill()
+        assert pipe.child.wait(timeout=5) == -9
+    Provider.release.set()
+    assert home.is_dir()
+    (home / "private").mkdir(exist_ok=True)
+    (home / "private/opencode.json").write_text('{"model":"stale/foreign"}')
+    (home / "private/plugins").symlink_to("/state/.opencode/plugins")
+    with helper(root) as pipe:
+        status = pipe.ask(binding, "status", "status")
+        assert status["phase"] == "unknown" and status["call"] == call and status["receipt"] is None
+        assert not home.exists() and unrelated.is_dir()
+        pipe.ask(binding, "dispatch", "rejected", text="record")
+        pipe.ask(binding, "stop", "stopping")
+        pipe.read("interrupt")
+        pipe.read("idle")
+        retry = dict(v=1, instance="i", case="D", revision=2, attempt="next", audience="a", evidence=2)
+        retry["session"] = pipe.ask(retry, "create", None)["session"]
+        pipe.ask(retry, "prepare", "rejected")
+        complete(pipe, "E")
+        evidence = json.loads(sink.read_bytes())
+        assert evidence["prompt"] == binding["prompt"] and evidence["call"] == call
+        pipe.ask(binding, "reconcile", "rejected", call="wrong", receipt="x")
+        pipe.ask(binding, "reconcile", "reconciled", call=call, receipt=evidence["receipt"])
+        retry["prompt"] = pipe.ask(retry, "prepare", "prepared")["prompt"]
+        request = pipe.send(retry, "dispatch", text="finish")
+        pipe.read("accepted", request)
+        assert pipe.read("answer", request)["text"] == "done"
+    with helper(root) as pipe:
+        assert pipe.ask(binding, "status", "status")["receipt"] == "recorded"
+        pipe.ask(binding, "reconcile", "rejected", call=call, receipt="recorded")
+    assert Provider.requests.count("record") == 1 and len(sink.read_text().splitlines()) == 1
+    print("reconciled one external receipt after SIGKILL; no replay")
+
+
+if __name__ == "__main__":
+    if not __debug__ or socket.if_nameindex() != [(1, "lo")]:
+        raise SystemExit("requires assertions and unshare -mn")
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        fcntl.ioctl(sock, 0x8914, struct.pack("16sH22x", b"lo", 1))
+    with tempfile.TemporaryDirectory() as temp, ThreadingHTTPServer(("127.0.0.1", 18473), Provider) as server:
+        root = Path(temp) / "root"
+        root.mkdir()
+        missing = sys.argv[1:] == ["missing"]
+        install(root, Path("controls/missing" if missing else "broski-helper"))
+        subprocess.run(["mount", "-t", "proc", "proc", root / "proc"], check=True)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            race(root, missing)
+            if not missing:
+                withheld(root)
+                lost_stop(root)
+                recovery(root)
+            assert not Provider.errors and not list((root / "tmp").glob("marker-*"))
+        finally:
+            Provider.release.set()
+            Provider.admit.set()
+            server.shutdown()
+            subprocess.run(["umount", root / "proc"], check=True)

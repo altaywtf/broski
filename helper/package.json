@@ -8,6 +8,7 @@
     "check": "tsc --types bun --noEmit --strict --skipLibCheck --module preserve --target esnext main.ts build.ts"
   },
   "dependencies": {
+    "@opencode/plugin": "2.6.7",
     "@opencode/sdk": "2.6.7",
     "effect": "4.1.0"
   },

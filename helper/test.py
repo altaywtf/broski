@@ -8,13 +8,13 @@ import select
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 
 
-def install(root):
-    binary = Path("broski-helper")
-    shutil.copy(binary, root / binary)
+def install(root, binary=Path("broski-helper")):
+    shutil.copy(binary, root / "broski-helper")
     for word in subprocess.check_output(["ldd", binary.resolve()], text=True).split():
         if word.startswith("/"):
             dest = root / word[1:]
@@ -46,14 +46,15 @@ def enter():
     os.setuid(65534)
 
 
-def launch(root, state="/state", instance="i", block_writes=False):
+def launch(root, state="/state", instance="i", block_writes=False, synthetic=False):
     def prepare():
         enter()
         if block_writes:
             resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
 
     return subprocess.Popen(
-        ["/broski-helper", state, instance], cwd=root, preexec_fn=prepare,
+        ["/broski-helper", state, instance] + (["--synthetic"] if synthetic else []),
+        cwd=root, preexec_fn=prepare,
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         env={
             "HOME": "/ambient", "XDG_CONFIG_HOME": "/ambient",
@@ -193,15 +194,36 @@ def exercise(root):
     assert not list((root / "tmp").iterdir()), "ambient plugin or DB override"
 
 
+def marker_control(root):
+    with launch(root) as child:
+        try:
+            frame = dict(v=1, request="r", instance="i", case="c", attempt="t",
+                         revision=1, evidence=1, audience="a", op="create")
+            child.stdin.write(encode(frame))
+            child.stdin.flush()
+            assert select.select([child.stdout], [], [], 10)[0] and child.stdout.readline()
+            deadline = time.monotonic() + 8
+            while True:
+                markers = {path.name for path in (root / "tmp").glob("marker-*")}
+                if markers == {"marker-state", "marker-workspace"}:
+                    print("discovery control loaded both marker plugins")
+                    return
+                assert time.monotonic() < deadline, markers
+                assert not select.select([child.stdout], [], [], 0.05)[0]
+        finally:
+            child.kill()
+
+
 if __name__ == "__main__":
     if not __debug__ or socket.if_nameindex() != [(1, "lo")]:
         raise SystemExit("requires assertions and unshare -mn")
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp)
         root.chmod(0o755)
-        install(root)
+        control = sys.argv[1:] == ["markers"]
+        install(root, Path("controls/markers" if control else "broski-helper"))
         subprocess.run(["mount", "-t", "proc", "proc", root / "proc"], check=True)
         try:
-            exercise(root)
+            (marker_control if control else exercise)(root)
         finally:
             subprocess.run(["umount", root / "proc"], check=True)

@@ -6,13 +6,19 @@ Build on Linux with Bun 1.5.0 from this directory:
 bun install --frozen-lockfile --ignore-scripts
 bun run check
 bun run build
+python3 controls.py
 sudo unshare -mn python3 -u test.py
+sudo unshare -mn python3 -u turn_test.py
+sudo unshare -mn python3 -u test.py markers
+sudo unshare -mn python3 -u turn_test.py missing
 ```
 
 Only `broski-helper` goes in the installation. The test copies it and its system
 libraries into a fresh root, mounts procfs and runs as an unprivileged user.
 Startup includes creating or reopening a session. The memory sample sums RSS
 across the process tree until the first reply, so shared pages can count twice.
+Never install the fault builds in `controls/`. They enable project discovery
+or omit interruption. Run them only in the disposable test root.
 
 ## Daemon contract
 
@@ -23,8 +29,8 @@ canonical path and trusted parents. Reserve it for one instance and one process
 at a time. Reserve `instance.pending` for interrupted initialization. Keep the
 daemon database elsewhere. Never pass credentials.
 
-Send one UTF-8 JSON object per LF, at most 4096 bytes before LF. Wait for a
-reply before the next request. A protocol or startup error closes the pipes
+Send one UTF-8 JSON object per LF, at most 4096 bytes before LF. Drain replies
+while writing. A protocol or startup error closes the pipes
 and exits 1. EOF between frames closes the SDK scope and exits 0.
 
 ```json
@@ -39,12 +45,47 @@ The helper compares the binding to SDK session metadata in `sessions.db`.
 The daemon owns current revision and revocation checks. `create` is not
 idempotent. Neither operation dispatches a prompt or grants authority.
 
+## Synthetic turns
+
+Add `--synthetic` only in the isolated lab. The fixture listens on
+`127.0.0.1:18473` in a namespace with only loopback. It serves the model and
+controls admission of steering inputs. Use synthetic text only. The default
+mode accepts only `create` and `resume`.
+
+1. Create a session for one case attempt. Send `prepare` with its binding and
+   `session`. Save the returned `prompt` in daemon state before `dispatch`.
+   All later requests include the binding, `session`, `prompt` and a fresh
+   `request`. Match asynchronous events by request ID.
+2. `dispatch` takes `text`. `accepted` means SDK admission. `answer` carries
+   final text. For a correction, `reserve` returns an `input`. Save it before
+   `steer` with that `input` and `text`. Steering never wakes an idle session.
+3. After the daemon saves a stop, send `stop`. `stopping` fences the turn.
+   `interrupt` reports the first SDK receipt. `cancelled` identifies each
+   removed input. `idle` requires settled admissions, an empty inbox and
+   inactive SDK execution. It leaves remote cessation unknown. A timeout,
+   disconnect or `unknown` needs a fresh check. `status` reads the journal.
+4. `proposal` names a synthetic `record` call. The daemon owns transport.
+   After a crash inspect `status`, stop the old attempt and check the sink
+   by prompt and call. Only then send `reconcile` with `call` and `receipt`.
+   A new attempt for that case stays blocked until reconciliation. A stale
+   request returns `rejected`. No operation retries an external action.
+
+Keep `turns.db` and `sessions.db` together. The helper records IDs before
+SDK submission and marks interrupted runs unknown on restart. It never
+replays pending input. Keep exclusive ownership during recovery. Cleanup
+requires the private `active-home` record to match the directory name,
+device and inode. Unidentified directories stay untouched.
+
 ## SDK upgrade checks
 
 - [SDK 2.6.7](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/sdk/src/internal/host.ts)
   defaults to an in-memory database. Keep the explicit path. The
   [Effect entry point](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/sdk/src/effect/opencode.ts)
   exposes direct session operations. Avoid its deprecated runtime overrides.
+- Recheck [prompt admission and inbox cancellation](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/core/src/session/session.ts)
+  and [interrupt behavior](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/core/src/session/execution.ts).
+  The helper uses `experimental.session.wait` alongside `sessions.active`
+  and `sessions.inbox.list`. Run both control builds on each SDK change.
 - [Server options](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/server/src/options.ts)
   expose project and Claude discovery switches. The
   [core discovery code](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/core/src/config/discovery.ts)
