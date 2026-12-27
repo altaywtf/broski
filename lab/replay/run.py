@@ -17,7 +17,7 @@ WORKER = HERE.parent / "worker.py"
 
 def trial(binary, token="", *, drop=False, model="receipt"):
     args = ["--replay", token, "--twice"] if token else [
-        "--seed", "1", "--runs", "1" if drop and model != "recovery" else "20"
+        "--seed", "1", "--runs", "1" if drop and model in ("receipt", "intake") else "20"
     ]
     result = subprocess.run(
         ["bun", TEAR, "test", f"{model}.tear.ts", "--json",
@@ -98,7 +98,7 @@ def run(binary, token=""):
         raise RuntimeError("Python interpreter unavailable for lab/worker.py")
     subprocess.run(["blood", "build", "-o", binary], cwd=HERE.parents[1], check=True)
     if token:
-        model = token.split(":")[0] if token.startswith(("intake:", "recovery:")) else "receipt"
+        model = token.split(":")[0] if token.startswith(("intake:", "recovery:", "deadlines:")) else "receipt"
         token = token.removeprefix(model + ":")
         raw = token.removeprefix("drop:")
         if not raw.startswith("tpbt1_"):
@@ -106,7 +106,8 @@ def run(binary, token=""):
         return int(bool(trial(binary, raw, drop=raw != token, model=model)))
     if trial(binary):
         return 1
-    for model, assertion in (("intake", "committed-effects"), ("recovery", "unresolved-transport")):
+    for model, assertion in (("intake", "committed-effects"), ("recovery", "unresolved-transport"),
+                             ("deadlines", "occurrence-history")):
         if trial(binary, model=model):
             return 1
         fault = trial(binary, model=model, drop=True)

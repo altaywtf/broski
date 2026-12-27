@@ -24,7 +24,8 @@ mise run setup
 
 [SQLite setup](lab/setup_sqlite.py) checks the SQLite 3.55.0 archive against its
 published SHA3-256 and builds a static library with FTS5 and mutexes.
-`mise run setup` also installs the locked replay tools. Repeat setup after changing
+`mise run setup` also fetches Blood's locked `time` package and installs
+the locked replay tools. Install system `tzdata` for named zones. Repeat setup after changing
 the compiler, SQLite pin or replay lockfile.
 
 Run `mise run verify` offline. It checks the Blood package, lint, unit tests,
@@ -129,6 +130,41 @@ The [controller](lab/recovery.py) shows each exchange.
   Restart discards unused approvals and claims. Require fresh intent
   before approving again. Never replay queued commands after a crash.
 
+## Recover deadlines
+
+Use the trusted daemon pipe to set a schedule. Start with revision 1.
+Each edit must supply the next revision. Use the current `ready.owner`.
+
+```json
+{"v":1,"op":"schedule","owner":123,"id":7,"revision":1,"zone":"Australia/Lord_Howe","local":1775353500,"period":86400,"text":"inspect"}
+```
+
+`local` encodes the requested calendar fields as Unix seconds **as if UTC**.
+The example means April 5, 2026 at 01:45 in Lord Howe. Blood resolves
+the earlier instant in a fold. It moves a missing time forward by the
+actual gap (02:15 becomes 02:45 there). The next day uses the original
+local time. Missing or invalid zone data returns `zone_error`. Restore
+the database and submit a new revision if a wake entered that state.
+
+- `period` zero runs once. Values below 86400 count elapsed seconds.
+  Whole days up to 365 follow the local calendar. After sleep, each
+  recurring schedule queues only its latest due occurrence.
+- Use `schedule_status` or `schedule_wake` with the `status` frame fields
+  and positive schedule ID and revision. Decode the status `text` for
+  `due`, `cursor`, `held` and the last work `event` and `serial`.
+  Use that negative event ID and serial as the work ID and revision.
+  Scheduled cases use negative IDs to keep intake cases separate.
+- A wake commits the occurrence, pending work and cursor together. Only
+  the latest work for the current schedule revision can enter dispatch.
+  Approval, claim and send still apply. An uncertain send holds that
+  schedule across edits until the receiver supplies evidence. Stopping
+  its latest work also stops recurrence for that revision.
+- The daemon checks the control pipe before each automatic wake and
+  defers wakes while saving stops. It rechecks persisted deadlines at
+  least once per second when idle. `--daemon-test` disables automatic
+  wakes and accepts a test `clock` frame with Unix seconds in `now`.
+  See [the clock fixtures](lab/deadlines.py) and run `mise run deadlines`.
+
 ## Replay a receipt
 
 Run `mise run replay` to exercise the packaged binary with [Tear](https://github.com/anomalyco/tear).
@@ -137,6 +173,8 @@ availability. Its negative control deletes the proposed effect. Keep the
 `intake:` prefix when replaying that model.
 The `recovery:` model reorders sends, replies, stops, corrections and
 restarts. Its negative control erases the unresolved transport.
+The `deadlines:` model mixes jumps, rollbacks, edits, wakes and restarts.
+Its negative control deletes a committed occurrence.
 
 The original lab model uses the no-argument protocol.
 Each trial uses one synthetic message and a fresh working directory.

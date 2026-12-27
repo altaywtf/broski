@@ -6,7 +6,7 @@ struct Control {
     v: u64
     op: str
     owner: u64
-    id: u64
+    id: i64
     revision: u64
     attempt: u64
     destination: str
@@ -17,12 +17,12 @@ struct Control {
 struct Answer {
     v: u64 = 1
     kind: str
-    id: u64 = 0
+    id: i64 = 0
     revision: u64 = 0
     attempt: u64 = 0
     owner: u64 = 0
     instance: u64 = 0
-    case_id: u64 = 0
+    case_id: i64 = 0
     destination: str = ""
     text: str = ""
 }
@@ -68,6 +68,7 @@ fn start_owner(binding: str) -> i64 needs { Storage } {
         !execute(r#"CREATE TRIGGER IF NOT EXISTS grant_replace AFTER INSERT ON grants BEGIN
         UPDATE owners SET active=0 WHERE (binding=new.binding OR (source=new.source AND account=new.account))
         AND active=1; END"#) ||
+        !initialize_schedules() ||
         !execute("UPDATE owners SET active=0 WHERE active=1") ||
         !execute(r#"UPDATE runs SET state='stopping' WHERE state='stopped'
             AND EXISTS(SELECT 1 FROM pending_cessation WHERE target=runs.run)"#) ||
@@ -126,7 +127,10 @@ fn status(c: Control, run: i64) -> Answer needs { Storage } {
 
 fn current(run: str) -> i64 needs { Storage } {
     Storage.step(r#"SELECT count(*) FROM deliveries d JOIN runs r USING(run)
-        WHERE d.run=?1 AND r.state IN ('pending','waiting') AND NOT EXISTS(
+        WHERE d.run=?1 AND r.state IN ('pending','waiting')
+        AND (d.event>0 OR EXISTS(SELECT 1 FROM occurrences o JOIN schedules s ON s.slot=o.slot
+          WHERE o.run=d.run AND s.revision=o.revision AND s.latest=d.run AND s.state IN ('active','complete')))
+        AND NOT EXISTS(
         SELECT 1 FROM deliveries n WHERE n.source=d.source AND n.account=d.account
         AND n.case_id=d.case_id AND n.revision>d.revision)
         AND NOT EXISTS(SELECT 1 FROM stop_scope s JOIN effects e ON e.run=s.member
@@ -143,7 +147,9 @@ fn save_stop(c: Control, key: str) -> Answer needs { Storage } {
     let stopped = Storage.step("SELECT count(*) FROM runs WHERE run=?1 AND state='stopped'", key, "")
     if stopped < 0 { return c.answer("unavailable") }
     if stopped == 1 { return c.answer("stopped") }
-    if Storage.step(r#"INSERT INTO stops(run,saved,reason)
+    if Storage.step(r#"UPDATE schedules SET state='stopped' WHERE latest=?1 AND EXISTS(
+        SELECT 1 FROM occurrences o WHERE o.run=?1 AND o.revision=schedules.revision)"#, key, "") != 0 ||
+        Storage.step(r#"INSERT INTO stops(run,saved,reason)
         SELECT member,unixepoch(),?2 FROM stop_scope WHERE target=?1 ON CONFLICT DO NOTHING"#, key, c.text) != 0 ||
         Storage.step(r#"UPDATE runs SET state='stopping' WHERE state<>'stopped'
         AND run IN (SELECT member FROM stop_scope WHERE target=?1)"#, key, "") != 0 ||
@@ -245,11 +251,11 @@ fn apply_control(c: Control, run: i64) -> Answer needs { Storage } {
         if Storage.step("UPDATE effects SET state='uncertain' WHERE run=?1 AND state='claimed' RETURNING 1", key, "") != 1 ||
             Storage.step("UPDATE runs SET state='waiting' WHERE run=?1 RETURNING 1", key, "") != 1 { return failed }
         let request = c.answer("request")
-        let case_id = Storage.step("SELECT case_id FROM deliveries WHERE run=?1", key, "")
+        let case_id = Storage.step("SELECT abs(case_id) FROM deliveries WHERE run=?1", key, "")
         let instance = Storage.step("SELECT instance FROM identity WHERE slot=1", "", "")
         if case_id <= 0 || instance <= 0 { return failed }
         request.instance = instance.to_u64()
-        request.case_id = case_id.to_u64()
+        request.case_id = if c.id < 0 { -case_id } else { case_id }
         request.destination = c.destination.clone()
         request.text = c.text.clone()
         return request

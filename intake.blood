@@ -97,10 +97,12 @@ fn record(binding: str, data: str, event: Delivery) -> Receipt needs { Storage }
         SELECT source,account,?2->>'id',?2->>'case_id',(?2->>'expected')+1,?2->>'text',principal,audience,unixepoch()
         FROM grants WHERE binding=?1 RETURNING run"#, binding, data)
     if run <= 0 { return unavailable }
-    let key = "$run"
-    if Storage.step("INSERT INTO runs VALUES(?1,?2->>'deadline','pending') RETURNING run", key, data) != run ||
-        Storage.step("INSERT INTO effects VALUES(?1,'investigate','proposed') RETURNING run", key, "") != run {
-        return unavailable
-    }
+    if !queue_work(run, event.deadline.to_i64()) { return unavailable }
     Receipt { kind: "queued", id, revision }
+}
+
+fn queue_work(run: i64, due: i64) -> bool needs { Storage } {
+    let key = "$run"
+    Storage.step("INSERT INTO runs VALUES(?1,?2,'pending') RETURNING run", key, "$due") == run &&
+        Storage.step("INSERT INTO effects VALUES(?1,'investigate','proposed') RETURNING run", key, "") == run
 }
