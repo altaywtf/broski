@@ -3,6 +3,7 @@
 from contextlib import closing
 import fcntl
 from http.server import ThreadingHTTPServer
+import json
 import os
 from pathlib import Path
 import re
@@ -25,6 +26,31 @@ def completed(db, event):
         select.select([], [], [], 0.01)
 
 
+def steering_replies(db, lookup, update):
+    attempt, base, session, prompt = db.execute("SELECT attempt,base,session,prompt FROM active_pair").fetchone()
+    frame = dict(json.loads(base), request=f"dispatch{attempt}", session=session, prompt=prompt,
+                 event="proposal", tool="record", call="held")
+    for stage in ("reserve", "reserve_sent", "steer", "steer_sent", "running"):
+        db.execute("SAVEPOINT steering")
+        db.execute("UPDATE turns SET stage=?,correction='finish' WHERE attempt=?", (stage, attempt))
+        for patch in (dict(audience="other"), dict(request=f"steer{attempt}"), {}):
+            found, = db.execute(lookup, (json.dumps(frame | patch),)).fetchone()
+            assert found == (0 if patch else attempt), (stage, patch, found)
+        assert db.execute(update, (str(attempt), json.dumps(frame))).fetchone() == (1,)
+        assert db.execute("SELECT stage FROM turns WHERE attempt=?", (attempt,)).fetchone() == ("stop",)
+        db.execute("ROLLBACK TO steering")
+        db.execute("RELEASE steering")
+    print("PASS steering: dispatch proposals require matching scope and stop at every steering stage")
+    for stage, event in (("running", "answer"), ("status_sent", "status")):
+        db.execute("SAVEPOINT unproven")
+        db.execute("UPDATE turns SET stage=? WHERE attempt=?", (stage, attempt))
+        missing = dict(event=event, phase="completed", pending=0, text="obsolete")
+        assert db.execute(update, (str(attempt), json.dumps(missing))).fetchone() == (1,)
+        assert db.execute("SELECT answer FROM turns WHERE attempt=?", (attempt,)).fetchone() == (None,)
+        db.execute("ROLLBACK TO unproven")
+        db.execute("RELEASE unproven")
+
+
 def history_cost(db, candidate):
     root = Path(__file__).resolve().parents[2]
     statements = [sql for name in ("intake", "deadlines", "refresh", "pair")
@@ -35,6 +61,9 @@ def history_cost(db, candidate):
     page, = [sql for sql in statements if sql.startswith("WITH page AS MATERIALIZED")]
     recover, = [sql for sql in statements if sql.startswith("UPDATE turns SET updated=unixepoch(),rechecks=0")]
     admit, = [sql for sql in statements if sql.startswith("INSERT OR IGNORE INTO turns")]
+    reply, = [sql for sql in statements if sql.startswith("SELECT coalesce((SELECT attempt FROM active_pair")]
+    update, = [sql for sql in statements if sql.startswith("WITH event AS (SELECT ?2->>'event'")]
+    steering_replies(db, reply, update)
 
     def steps(sql, args=(), expected=()):
         count = 0
@@ -58,7 +87,8 @@ def history_cost(db, candidate):
 
     def measure():
         return (steps(page, ("0", "7258118400"), ((candidate,),)),
-                steps(recover), steps(admit, ("99", "99"), ((1,),)))
+                steps(recover), steps(admit, ("99", "99"), ((1,),)),
+                steps(reply, ('{"v":1,"request":"dispatch99999","event":"proposal"}',), ((0,),)))
 
     costs = []
     for first, last in [(68, 99), (100, 1099), (1100, 10099)]:
@@ -82,7 +112,7 @@ def history_cost(db, candidate):
     unindexed = measure()
     db.execute("ROLLBACK TO unindexed")
     db.execute("RELEASE unindexed")
-    for name, indexed, slow in zip(("selection", "recovery", "admission"), zip(*costs), unindexed):
+    for name, indexed, slow in zip(("selection", "recovery", "admission", "unmatched reply"), zip(*costs), unindexed):
         print(f"Paired {name} VM steps (0, 1000, 10000 answered; unindexed):", indexed, slow)
         assert max(indexed) < 2 * indexed[0] < slow, (name, indexed, slow)
 

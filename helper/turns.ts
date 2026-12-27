@@ -29,11 +29,11 @@ type Journal = {
   directory: string
 }
 
-export function send(frame: Frame, data: object) {
+export function send(frame: Frame & { answeredInput?: string }, data: object) {
   const base = "prompt" in frame ? {
     instance: frame.instance, case: frame.case, attempt: frame.attempt, revision: frame.revision,
     audience: frame.audience, evidence: frame.evidence, session: frame.session, prompt: frame.prompt,
-    provider: frame.provider, model: frame.model,
+    provider: frame.provider, model: frame.model, input: frame.answeredInput,
   } : {}
   const bytes = Buffer.from(JSON.stringify({ v: 1, request: frame.request, ...base, ...data }) + "\n")
   if (bytes.length > 4096 || writeSync(1, bytes) !== bytes.length) throw Error()
@@ -98,6 +98,10 @@ export function propose(journal: Journal, session: string, call: string) {
   })
 }
 
+function answer(frame: Dispatch & { answeredInput: string }, text: string) {
+  send(frame, { event: "answer", text })
+}
+
 function submit(
   host: OpenCode.Interface, journal: Journal, frame: Dispatch,
   active: Running, done: Deferred.Deferred<void>,
@@ -138,11 +142,7 @@ function submit(
     journal.db.run("UPDATE turns SET phase='completed',answer=?,answered_input=? WHERE session=?", [text, input.id, sessionID])
     active.transport.abort()
     journal.live.delete(sessionID)
-    if (input.id === frame.prompt) {
-      send(frame, { event: "answer", text })
-    } else {
-      send(frame, { event: "answer", text, input: input.id })
-    }
+    answer({ ...frame, answeredInput: input.id }, text)
   })
 }
 
@@ -219,7 +219,7 @@ export function control(host: OpenCode.Interface, journal: Journal, frame: Contr
       `).get(frame.case, session)
       return send(frame, {
         event: "status", phase: turn.phase, call: turn.call, receipt: turn.receipt, pending: active?.pending.size ?? 0,
-        ...(turn.phase === "completed" && turn.answer !== null && !superseded
+        ...(turn.phase === "completed" && turn.answer !== null && turn.answered_input !== null && !superseded
           ? { text: turn.answer, input: turn.answered_input } : {}),
       })
     }

@@ -45,7 +45,7 @@ fn pair_schema() -> bool needs { Storage } {
         FROM turns t JOIN attempts a USING(attempt) JOIN deliveries d USING(run)
         JOIN pair_principal p ON (p.source,p.account,p.principal,p.audience)=(d.source,d.account,d.principal,d.audience)
         CROSS JOIN identity i"#) &&
-    execute(r#"CREATE TEMP VIEW active_pair AS SELECT attempt FROM pair_context
+    execute(r#"CREATE TEMP VIEW active_pair AS SELECT * FROM pair_context
         WHERE stage NOT IN ('answered','reconciled','abandoned','idle')"#) &&
     execute(r#"CREATE TEMP VIEW pair_frames AS
         SELECT *,json_patch(json_set(base,'$.op',CASE WHEN stage='recover' THEN 'prepare' ELSE stage END,'$.request',stage||attempt),
@@ -141,18 +141,20 @@ fn pair_control(c: Control, run: i64) -> Answer needs { Storage } {
 }
 
 fn pair_reply(text: str, owner: u64) -> bool needs { Storage } {
-    let attempt = Storage.step(r#"SELECT coalesce(max(attempt),0) FROM pair_context
+    let attempt = Storage.step(r#"SELECT coalesce((SELECT attempt FROM active_pair
         WHERE ?1->>'v'=1 AND json_type(?1,'$.request')='text'
         AND NOT EXISTS(SELECT 1 FROM json_each(?1) GROUP BY key HAVING count(*)>1)
-        AND (CASE stage
+        AND (CASE WHEN stage IN ('reserve','reserve_sent','steer','steer_sent') AND (?1->>'event')='proposal'
+          THEN 'dispatch' ELSE CASE stage
           WHEN 'create_sent' THEN 'create' WHEN 'prepare_sent' THEN 'prepare' WHEN 'recover_sent' THEN 'recover'
           WHEN 'dispatch_sent' THEN 'dispatch' WHEN 'running' THEN 'dispatch'
           WHEN 'reserve_sent' THEN 'reserve' WHEN 'steer_sent' THEN 'steer'
           WHEN 'stop_sent' THEN 'stop' WHEN 'status_sent' THEN 'status'
-          WHEN 'reconcile_sent' THEN 'reconcile' END)||attempt=(?1->>'request')
+          WHEN 'reconcile_sent' THEN 'reconcile' END END)||attempt=(?1->>'request')
         AND (stage IN ('create_sent','prepare_sent','recover_sent') OR (
           session=(?1->>'session') AND prompt=(?1->>'prompt') AND NOT EXISTS(
-            SELECT 1 FROM json_each(base) b WHERE json_extract(?1,'$.'||b.key) IS NOT b.value)))"#, text, "")
+            SELECT 1 FROM json_each(base) b WHERE json_extract(?1,'$.'||b.key) IS NOT b.value)))
+        LIMIT 1),0)"#, text, "")
     if attempt < 0 { return false }
     if attempt == 0 { return true }
     let key = "$attempt"
@@ -173,9 +175,10 @@ fn pair_reply(text: str, owner: u64) -> bool needs { Storage } {
           WHEN stage='dispatch_sent' AND kind='accepted' AND item=prompt THEN 'running'
           WHEN ((stage='running' AND kind='answer') OR (stage='status_sent' AND kind='status'
                 AND (?2->>'phase')='completed' AND (?2->>'pending')=0))
-            AND eligible AND coalesce(item,prompt)=intent AND call IS NULL AND tool IS NULL
+            AND eligible AND typeof(item)='text' AND item=intent AND call IS NULL AND tool IS NULL
             AND typeof(reply)='text' AND length(reply)>0 THEN 'answered'
           WHEN stage='running' AND kind='answer' THEN 'status'
+          WHEN stage IN ('reserve','reserve_sent','steer','steer_sent') AND kind='proposal' THEN 'stop'
           WHEN stage='running' AND kind='proposal' AND (NOT eligible OR correction IS NOT NULL) THEN 'stop'
           WHEN stage='running' AND kind='proposal' AND (?2->>'tool')='record' AND typeof(tool)='text'
             AND length(tool) BETWEEN 1 AND 128 AND tool NOT GLOB '*[^A-Za-z0-9_-]*' THEN 'proposed'
