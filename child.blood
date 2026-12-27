@@ -23,13 +23,23 @@ fn Daemon.supervise(mut d: Daemon, instance: i64) needs { Storage, std.os.Libc, 
                 let status = child.try_wait() catch { std.sys.IoError { .. } => .Some(std.sys.Exit.Unknown) }
                 d.helper_lost = status is .Some
             }
-            if d.fences.len() > 0 { continue }
-            let result = pipe.drain(mut child, d.owner)
-            if !result.is_empty() {
-                reason = result
-                break
+            let fenced = d.fences.len() > 0
+            if fenced && !d.helper_lost && pipe.batch.len() < 1048576 {
+                // Leave space for synchronous interrupt replies without applying other frames under a fence.
+                let _ = child.read_stdout_within(mut pipe.batch, 0) catch {
+                    std.sys.IoError { kind, .. } => {
+                        if !(kind is .TimedOut) { reason = "read"; break }
+                        0u64
+                    }
+                }
+            } else if !fenced {
+                let result = pipe.drain(mut child, d.owner)
+                if !result.is_empty() {
+                    reason = result
+                    break
+                }
             }
-            if !d.helper_lost && !pair_write(mut child, d.owner) {
+            if !d.helper_lost && !pair_write(mut child, d.owner, fenced) {
                 reason = "write"
                 break
             }
@@ -199,7 +209,7 @@ fn PairPipe.drain(mut pipe: PairPipe, mut child: std.sys.IoChild, owner: u64) ->
     ""
 }
 
-fn pair_write(mut child: std.sys.IoChild, owner: u64) -> bool needs { Storage } {
+fn pair_write(mut child: std.sys.IoChild, owner: u64, fenced: bool) -> bool needs { Storage } {
     let revoked = Storage.step(r#"SELECT EXISTS(SELECT 1 FROM owners WHERE owner=?1 AND active=0)
         AND EXISTS(SELECT 1 FROM pair_context WHERE stage IN ('running','dispatch_sent','reserve_sent','steer_sent','proposed'))"#, "$owner", "")
     if revoked < 0 { return false }
@@ -209,9 +219,13 @@ fn pair_write(mut child: std.sys.IoChild, owner: u64) -> bool needs { Storage } 
                 WHERE stage IN ('running','dispatch_sent','reserve_sent','steer_sent','proposed'))"#, "", "")
         if changed != 0 { return changed == -2 }
     }
-    let attempt = Storage.step(r#"SELECT coalesce((SELECT attempt FROM pair_context
-        WHERE stage IN ('create','prepare','recover','dispatch','reserve','steer','stop','reconcile','status')
-        ORDER BY stage='stop' DESC,attempt LIMIT 1),0)"#, "", "")
+    let attempt = if fenced {
+        Storage.step("SELECT coalesce(min(attempt),0) FROM pair_context WHERE stage='stop'", "", "")
+    } else {
+        Storage.step(r#"SELECT coalesce((SELECT attempt FROM pair_context
+            WHERE stage IN ('create','prepare','recover','dispatch','reserve','steer','stop','reconcile','status')
+            ORDER BY stage='stop' DESC,attempt LIMIT 1),0)"#, "", "")
+    }
     if attempt <= 0 { return attempt == 0 }
     let begin = Storage.step("BEGIN IMMEDIATE", "", "")
     if begin != 0 { return begin == -2 }

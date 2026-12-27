@@ -10,7 +10,7 @@ struct Daemon {
     eof: bool = false
     retry_at: u64 = 0
     refreshes: RefreshCursor = RefreshCursor {}
-    fences: Map<i64, Fence> = Map.new()
+    fences: std.VecDeque<Fence> = std.VecDeque.new()
 }
 
 struct Fence {
@@ -18,11 +18,12 @@ struct Fence {
     run: i64
     case_id: i64
     deadline: u64
+    after: i64 = 0
 }
 
 fn Daemon.blocked(d: Daemon, case_id: i64, revision: u64) -> bool {
-    for id in d.fences.keys_view() {
-        if d.fences.get_view(id) is .Some(fence) {
+    for i in 0..d.fences.len() {
+        if d.fences.get(i) is .Some(fence) {
             if fence.case_id == case_id && revision <= fence.stop.revision { return true }
         }
     }
@@ -142,14 +143,12 @@ fn Daemon.receive(mut d: Daemon, line: std.bytes.Bytes) -> bool needs { Storage,
         }
         let case_id = if c.id < 0 { -number } else { number }
         if d.blocked(case_id, c.revision) { return emit(c.answer("stopping")) }
+        if d.paired && c.op == "send" { return emit(c.answer("busy")) }
         if c.op == "stop" {
-            if d.fences.len() >= 256 {
-                let _ = emit(c.answer("unavailable"))
-                return false
-            }
+            if d.fences.len() >= 256 { return emit(c.answer("busy")) }
             let admitted = c.answer("admitted")
             let deadline = std.sys.Clock.now() + 5000000000
-            let _ = d.fences.insert(c.id, Fence { stop: c, run, case_id, deadline })
+            d.fences.push_back(Fence { stop: c, run, case_id, deadline })
             return emit(admitted)
         }
     }
@@ -163,36 +162,44 @@ fn Daemon.receive(mut d: Daemon, line: std.bytes.Bytes) -> bool needs { Storage,
     emit(result) && result.kind != "unavailable"
 }
 
-fn Fence.interrupt(f: Fence) -> bool needs { Storage, std.os.Libc, std.sys.Clock } {
-    let after: i64 = 0
-    while true {
+fn Fence.interrupt(mut f: Fence) -> bool needs { Storage, std.os.Libc, std.sys.Clock } {
+    let count = 0
+    while count < 4 {
         let attempt = Storage.step(r#"SELECT coalesce(min(attempt),0) FROM pending_cessation
-            WHERE target=?1 AND attempt>CAST(?2 AS INTEGER)"#, "${f.run}", "$after")
+            WHERE target=?1 AND attempt>CAST(?2 AS INTEGER)"#, "${f.run}", "${f.after}")
         if attempt < 0 { return false }
-        if attempt == 0 { return true }
+        if attempt == 0 {
+            f.after = 0
+            return true
+        }
         let id = Storage.step("SELECT abs(event) FROM attempts JOIN deliveries USING(run) WHERE attempt=?1", "$attempt", "")
         let revision = Storage.step("SELECT revision FROM attempts JOIN deliveries USING(run) WHERE attempt=?1", "$attempt", "")
         if id <= 0 || revision <= 0 { return false }
         if !emit(Answer { kind: "interrupt", id: if f.case_id < 0 { -id } else { id }, revision: revision.to_u64(),
             attempt: attempt.to_u64(), owner: f.stop.owner, case_id: f.case_id }) { return false }
-        after = attempt
+        f.after = attempt
+        count += 1
     }
-    false
+    true
 }
 
 fn Daemon.flush(mut d: Daemon) -> bool needs { Storage, std.os.Libc, std.sys.Clock } {
-    if d.fences.len() == 0 { return true }
-    let id = d.fences.keys_view()[0]
-    let .Some(fence) = d.fences.lookup(id) else { return false }
-    let saved = transact(fence.stop, d.paired)
-    if saved.kind == "busy" {
-        if std.sys.Clock.now() < fence.deadline { return true }
-        let _ = emit(fence.stop.answer("unavailable"))
-        return false
+    let .Some(fence) = d.fences.pop_front() else { return true }
+    if fence.after == 0 {
+        let saved = transact(fence.stop, d.paired)
+        if saved.kind == "busy" {
+            if std.sys.Clock.now() < fence.deadline {
+                d.fences.push_front(move fence)
+                return true
+            }
+            let _ = emit(fence.stop.answer("unavailable"))
+            return false
+        }
+        if !emit(saved) { return false }
+        if saved.kind != "saved" { return saved.kind == "stopped" }
     }
-    if !emit(saved) || (saved.kind != "saved" && saved.kind != "stopped") { return false }
-    if saved.kind == "saved" && !fence.interrupt() { return false }
-    let _ = d.fences.remove(id)
+    if !fence.interrupt() { return false }
+    if fence.after > 0 { d.fences.push_back(move fence) }
     true
 }
 
