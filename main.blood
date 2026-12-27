@@ -1,0 +1,99 @@
+namespace broski
+
+@derive(std.Json)
+struct Input {
+    kind: str
+    id: u64
+    text: str = ""
+}
+
+@derive(std.Json)
+struct Output {
+    kind: str
+    id: u64
+    text: str = ""
+}
+
+@derive(Copy)
+enum State {
+    Idle
+    Waiting { id: u64 }
+}
+
+@derive(Copy)
+struct Session {
+    state: State = .Idle
+    last_id: u64 = 0
+}
+
+fn Session.receive(mut s: Session, input: Input) -> Output {
+    let id = input.id
+    match input.kind {
+        "status" => {
+            let text = match s.state {
+                .Idle => "idle"
+                .Waiting { .. } => "waiting"
+            }
+            Output { kind: "status", id, text }
+        }
+        "message" => {
+            if s.state is .Waiting { .. } { return Output { kind: "busy", id } }
+            if id <= s.last_id || input.text.is_empty() { return Output { kind: "invalid", id } }
+            s.last_id = id
+            s.state = .Waiting { id }
+            Output { kind: "request", id, text: input.text.clone() }
+        }
+        "completed" | "disconnected" => {
+            if s.state is .Waiting { id: active } {
+                if id == active {
+                    s.state = .Idle
+                    if input.kind == "completed" {
+                        return Output { kind: "reply", id, text: input.text.clone() }
+                    }
+                    return Output { kind: "interrupted", id }
+                }
+            }
+            Output { kind: "stale", id }
+        }
+        _ => Output { kind: "invalid", id }
+    }
+}
+
+fn handle(mut session: Session, line: std.bytes.Bytes) -> str {
+    let text = line.to_str() catch { std.Malformed { .. } => return "{\"kind\":\"invalid\"}" }
+    let input = std.json.decode<Input>(text) catch { std.json.Bad { .. } => return "{\"kind\":\"invalid\"}" }
+    std.json.encode(session.receive(input))
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let session = Session {}
+    let chunk = std.bytes.Bytes.new()
+    let line = std.bytes.Bytes.new()
+    while true {
+        chunk.clear()
+        if std.sys.Stdio.read_in_max(mut chunk, 4096)? == 0 { return }
+        for byte in chunk.view_of() {
+            if byte == 10 {
+                let response = handle(mut session, line)
+                std.sys.Stdio.write_out("$response\n")?
+                line.clear()
+            } else {
+                if line.len() == 65536 {
+                    std.sys.Stdio.write_out("{\"kind\":\"too_large\"}\n")?
+                    return
+                }
+                line.push_byte(byte)
+            }
+        }
+    }
+}
+
+test "a disconnected attempt cannot reply to the next message" {
+    let session = Session {}
+    assert session.receive(Input { kind: "message", id: 1, text: "one" }).kind == "request"
+    assert session.receive(Input { kind: "disconnected", id: 1 }).kind == "interrupted"
+    assert session.receive(Input { kind: "message", id: 1, text: "one" }).kind == "invalid"
+    assert session.receive(Input { kind: "message", id: 2, text: "two" }).kind == "request"
+    assert session.receive(Input { kind: "completed", id: 1, text: "late" }).kind == "stale"
+    assert session.receive(Input { kind: "completed", id: 2, text: "current" }).text == "current"
+}
