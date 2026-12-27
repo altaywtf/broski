@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import resource
 import select
 import shutil
 import socket
@@ -45,9 +46,14 @@ def enter():
     os.setuid(65534)
 
 
-def launch(root, state="/state", instance="i"):
+def launch(root, state="/state", instance="i", block_writes=False):
+    def prepare():
+        enter()
+        if block_writes:
+            resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
+
     return subprocess.Popen(
-        ["/broski-helper", state, instance], cwd=root, preexec_fn=enter,
+        ["/broski-helper", state, instance], cwd=root, preexec_fn=prepare,
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         env={
             "HOME": "/ambient", "XDG_CONFIG_HOME": "/ambient",
@@ -125,6 +131,10 @@ def reject(root, raw, **options):
 def exercise(root):
     create = dict(v=1, request="r", instance="i", case="c", attempt="t",
                   revision=1, evidence=1, audience="a", op="create")
+    with launch(root, block_writes=True) as child:
+        out, _ = child.communicate(encode(create), timeout=15)
+        assert child.returncode != 0 and not out
+    assert not (root / "state/instance").exists()
     session = exchange(root, create, "fresh")
     db = root / "state/sessions.db"
     assert db.read_bytes().startswith(b"SQLite format 3")

@@ -1,6 +1,6 @@
 import {
   lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync,
-  rmSync, writeFileSync, writeSync,
+  renameSync, rmSync, writeFileSync, writeSync,
 } from "node:fs"
 import { join } from "node:path"
 
@@ -24,7 +24,14 @@ function start() {
   const database = join(root, "sessions.db")
   if (!privatePath(identity, false)) {
     if (privatePath(database, false)) throw Error()
-    writeFileSync(identity, instance, { flag: "wx" })
+    const staging = mkdtempSync(join(root, "init-"))
+    try {
+      const pending = join(staging, "instance")
+      writeFileSync(pending, instance, { flag: "wx", flush: true })
+      renameSync(pending, identity)
+    } finally {
+      rmSync(staging, { recursive: true, force: true })
+    }
   }
   if (readFileSync(identity, "utf8") !== instance) throw Error()
   for (const suffix of ["", "-wal", "-shm", "-journal"]) privatePath(database + suffix, false)
