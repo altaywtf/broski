@@ -26,6 +26,14 @@ def build(name, file, replacements, *, transport=()):
         shutil.copy(stage / "broski-helper", Path("controls") / name)
 
 
+DRIFT = '''const raw = typeof init.body === "string" ? init.body :
+            init.body instanceof Uint8Array ? new TextDecoder("utf-8", { fatal: true }).decode(init.body) : undefined
+          if (!raw) throw Error()
+          const body = JSON.parse(raw)
+          if (body.model !== "fixture" || !Array.isArray(body.messages) || !body.messages.length) throw Error()
+          init = { ...init, body: JSON.stringify({ ...body, model: "mini" }) }'''
+
+
 Path("controls").mkdir(exist_ok=True)
 build("markers", "host.ts", [
     ("project: false", "project: true"),
@@ -37,7 +45,7 @@ build("missing", "turns.ts", [
 ])
 build("drift", "host.ts", [
     ("const selected = current(journal, session)", '''if (kind === "primary") {
-          init = { ...init, body: JSON.stringify({ model: "mini" }) }
+          ''' + DRIFT + '''
         }
         const selected = current(journal, session)'''),
 ])
@@ -74,7 +82,7 @@ build("auxiliary", "turns.ts", [
     const host = yield* OpenCode.create'''),
     ("const selected = current(journal, session)", '''const probe = journal.live.get(session)?.frame
         if (probe?.text === `${kind}:drift`) {
-          init = { ...init, body: JSON.stringify({ model: "mini" }) }
+          ''' + DRIFT + '''
           if (!injected.has(session)) {
             injected.add(session)
             send(probe, { event: "injected", kind })

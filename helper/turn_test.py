@@ -397,6 +397,9 @@ def before_delivery(root):
     with helper(root) as pipe:
         status = pipe.ask(binding, "status", "status")
         assert status["phase"] == "unknown" and status["call"] == call and status["receipt"] is None
+        pipe.ask(binding, "reconcile", "rejected", call=call, receipt="closed")
+        status = pipe.ask(binding, "status", "status")
+        assert status["phase"] == "unknown" and status["call"] == call and status["receipt"] is None
         pipe.ask(binding, "dispatch", "rejected", text="record")
         pipe.ask(binding, "stop", "stopping")
         pipe.read("interrupt")
