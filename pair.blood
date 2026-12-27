@@ -1,0 +1,175 @@
+namespace broski
+
+fn pair_schema() -> bool needs { Storage } {
+    execute(r#"CREATE TABLE IF NOT EXISTS children(
+        owner INTEGER PRIMARY KEY REFERENCES owners, pid INTEGER NOT NULL, started INTEGER NOT NULL,
+        ended INTEGER, outcome TEXT, reason TEXT) STRICT"#) &&
+    execute(r#"CREATE TABLE IF NOT EXISTS turns(
+        attempt INTEGER PRIMARY KEY REFERENCES attempts, scope INTEGER NOT NULL, stage TEXT NOT NULL,
+        session TEXT UNIQUE, prompt TEXT UNIQUE, input TEXT, correction TEXT,
+        admitted INTEGER, proposed INTEGER, call TEXT, answer TEXT, interrupted INTEGER,
+        idle INTEGER, cancelled TEXT, reconciled INTEGER, updated INTEGER NOT NULL) STRICT"#) &&
+    execute("CREATE INDEX IF NOT EXISTS turn_stage ON turns(stage,attempt)") &&
+    execute(r#"CREATE TEMP VIEW pair_context AS
+        SELECT t.*,a.owner,a.run,a.arguments,a.evidence,a.destination,d.event,d.case_id,d.revision,
+        json_object('v',1,'instance','i'||i.instance,'case','c'||t.scope,'revision',d.revision,
+            'attempt','a'||t.attempt,'audience','u'||t.scope,'evidence',a.evidence_version,
+            'provider','synthetic','model','fixture') AS base
+        FROM turns t JOIN attempts a USING(attempt) JOIN deliveries d USING(run) CROSS JOIN identity i"#) &&
+    execute(r#"CREATE TEMP VIEW pair_frames AS
+        SELECT *,json_patch(json_set(base,'$.op',stage,'$.request',stage||attempt),
+          json_object('session',session,'prompt',prompt,
+            'input',CASE WHEN stage='steer' THEN input END,
+            'text',CASE stage WHEN 'dispatch' THEN arguments WHEN 'steer' THEN correction END,
+            'call',CASE WHEN stage='reconcile' THEN call END,
+            'receipt',CASE WHEN stage='reconcile' THEN 'r'||attempt END)) AS frame
+        FROM pair_context"#) &&
+    execute(r#"CREATE TEMP TRIGGER stop_turn AFTER INSERT ON stops BEGIN
+        UPDATE turns SET stage=CASE WHEN prompt IS NULL THEN 'abandoned' ELSE 'stop' END,updated=unixepoch()
+        WHERE attempt IN (SELECT attempt FROM attempts WHERE run=new.run) AND idle IS NULL;
+        END"#) &&
+    execute(r#"CREATE TEMP TRIGGER receipt_turn AFTER UPDATE OF resolved ON attempts WHEN new.resolved IS NOT NULL BEGIN
+        UPDATE turns SET stage=CASE WHEN idle IS NULL THEN 'stop' ELSE 'reconcile' END,updated=unixepoch()
+        WHERE attempt=new.attempt AND call IS NOT NULL AND reconciled IS NULL;
+        END"#)
+}
+
+fn recover_turns() -> bool needs { Storage } {
+    execute(r#"UPDATE turns SET updated=unixepoch(),stage=CASE
+        WHEN idle IS NOT NULL AND (call IS NULL OR reconciled IS NOT NULL) THEN 'idle'
+        WHEN prompt IS NULL THEN 'abandoned' ELSE 'status' END WHERE stage NOT IN ('answered','reconciled')"#)
+}
+
+fn pair_allowed(attempt: i64, owner: u64) -> bool needs { Storage } {
+    Storage.step(r#"SELECT count(*) FROM attempts a JOIN deliveries d USING(run) JOIN effects e USING(run)
+        JOIN owners o ON o.owner=a.owner JOIN grants g ON g.binding=o.binding
+        WHERE a.attempt=?1 AND a.owner=?2 AND o.active AND g.enabled
+        AND (o.source,o.account,o.principal,o.audience)=(g.source,g.account,g.principal,g.audience)
+        AND (o.source,o.account,o.principal,o.audience)=(d.source,d.account,d.principal,d.audience)
+        AND a.arguments=d.body AND a.destination=d.audience AND a.evidence_version=d.revision
+        AND a.action=e.action AND e.action='investigate' AND e.state='claimed'
+        AND a.claimed IS NOT NULL AND a.sent IS NULL"#, "$attempt", "$owner") == 1
+}
+
+fn pair_control(c: Control, run: i64) -> Answer needs { Storage } {
+    let token = "${c.attempt}"
+    let stale = c.answer("stale")
+    if c.op == "absent" {
+        let unsent = Storage.step(r#"SELECT count(*) FROM pair_context t JOIN attempts a USING(attempt)
+            WHERE t.run=?1 AND t.attempt=?2 AND t.stage='idle' AND t.call IS NOT NULL
+            AND a.sent IS NULL AND a.resolved IS NULL"#, "$run", token)
+        if unsent != 1 { return stale }
+        if Storage.step("UPDATE attempts SET evidence=?2,resolved=unixepoch() WHERE attempt=?1 RETURNING 1", token, c.text) != 1 {
+            return c.answer("unavailable")
+        }
+        return c.answer("absent")
+    }
+    if c.op == "turn" {
+        let .Some(record) = read_record(r#"SELECT json_object('stage',stage,'attempt',attempt,'owner',owner,
+            'session',session,'prompt',prompt,'admitted',admitted,'call',call,'proposed',proposed,'evidence',evidence,
+            'next',CASE WHEN call IS NOT NULL AND evidence IS NULL THEN 'receiver'
+              WHEN stage IN ('stop','stop_sent','reconcile','reconcile_sent','status','status_sent') THEN 'helper'
+              ELSE 'none' END,
+            'interrupted',interrupted,'idle',idle,'cancelled',cancelled,'reconciled',reconciled,
+            'answer',CASE WHEN stage='answered' AND NOT EXISTS(
+                SELECT 1 FROM deliveries n JOIN deliveries d USING(source,account,case_id)
+                WHERE d.run=?1 AND n.revision>d.revision) THEN answer END)
+            FROM pair_context WHERE run=?1 AND attempt=?2"#, run, c.attempt.to_i64()) else { return stale }
+        let result = c.answer("turn")
+        result.text = record
+        return result
+    }
+    if current("$run") != 1 || !pair_allowed(c.attempt.to_i64(), c.owner) ||
+        Storage.step("SELECT count(*) FROM attempts WHERE attempt=?1 AND run=?2", token, "$run") != 1 { return stale }
+    if c.revision > 9007199254740991 { return c.answer("invalid") }
+    if c.op == "think" {
+        let added = Storage.step(r#"INSERT OR IGNORE INTO turns(attempt,scope,stage,updated)
+            SELECT ?1,min(p.run),'create',unixepoch() FROM deliveries d JOIN deliveries p
+            USING(source,account,principal,audience,case_id) WHERE d.run=?2
+            HAVING count(*)>0 AND (SELECT count(*) FROM turns WHERE stage NOT IN
+                ('idle','answered','abandoned','reconciled'))<32 RETURNING 1"#, token, "$run")
+        if added < 0 { return c.answer("unavailable") }
+        if added == 0 { return stale }
+    } else {
+        if Storage.step(r#"UPDATE turns SET stage='reserve',correction=?2,updated=unixepoch()
+            WHERE attempt=?1 AND stage='running' AND input IS NULL RETURNING 1"#, token, c.text) != 1 { return stale }
+    }
+    let fits = Storage.step(r#"SELECT count(*) FROM pair_context WHERE attempt=?1
+        AND length(coalesce(correction,arguments))<=2048
+        AND length(CAST(json_set(base,'$.request','dispatch'||attempt,'$.op','dispatch','$.session',hex(zeroblob(64)),
+        '$.prompt',hex(zeroblob(64)),'$.input',hex(zeroblob(64)),'$.text',coalesce(correction,arguments)) AS BLOB))<4096"#, token, "")
+    if fits != 1 {
+        if c.op == "think" {
+            if Storage.step("DELETE FROM turns WHERE attempt=?1", token, "") != 0 { return c.answer("unavailable") }
+        } else if Storage.step("UPDATE turns SET stage='running',correction=NULL WHERE attempt=?1", token, "") != 0 {
+            return c.answer("unavailable")
+        }
+        return c.answer("invalid")
+    }
+    c.answer("queued")
+}
+
+fn pair_reply(text: str, owner: u64) -> bool needs { Storage } {
+    let attempt = Storage.step(r#"SELECT coalesce(max(attempt),0) FROM pair_context
+        WHERE ?1->>'v'=1 AND json_type(?1,'$.request')='text'
+        AND NOT EXISTS(SELECT 1 FROM json_each(?1) GROUP BY key HAVING count(*)>1)
+        AND (CASE stage
+          WHEN 'create_sent' THEN 'create' WHEN 'prepare_sent' THEN 'prepare'
+          WHEN 'dispatch_sent' THEN 'dispatch' WHEN 'running' THEN 'dispatch'
+          WHEN 'reserve_sent' THEN 'reserve' WHEN 'steer_sent' THEN 'steer'
+          WHEN 'stop_sent' THEN 'stop' WHEN 'status_sent' THEN 'status'
+          WHEN 'reconcile_sent' THEN 'reconcile' END)||attempt=(?1->>'request')
+        AND (stage IN ('create_sent','prepare_sent') OR (
+          session=(?1->>'session') AND prompt=(?1->>'prompt') AND NOT EXISTS(
+            SELECT 1 FROM json_each(base) b WHERE json_extract(?1,'$.'||b.key) IS NOT b.value)))"#, text, "")
+    if attempt < 0 { return false }
+    if attempt == 0 { return true }
+    let key = "$attempt"
+    let run = Storage.step("SELECT run FROM pair_context WHERE attempt=?1 AND stage NOT IN ('stop_sent','status_sent','reconcile_sent')", key, "")
+    if run < 0 { return false }
+    if run > 0 && (!pair_allowed(attempt, owner) || current("$run") != 1) {
+        return Storage.step("UPDATE turns SET stage=CASE WHEN prompt IS NULL THEN 'abandoned' ELSE 'stop' END WHERE attempt=?1", key, "") == 0
+    }
+    let change = Storage.step(r#"WITH event AS (SELECT ?2->>'event' AS kind,?2->>'session' AS sid,
+        ?2->>'prompt' AS mid,?2->>'input' AS item,?2->>'call' AS tool,?2->>'text' AS reply),
+        next AS MATERIALIZED (SELECT *,CASE
+          WHEN stage='create_sent' AND kind IS NULL AND session IS NULL AND typeof(sid)='text'
+            AND length(sid) BETWEEN 1 AND 128 AND sid NOT GLOB '*[^A-Za-z0-9_-]*' THEN 'prepare'
+          WHEN stage='prepare_sent' AND kind='prepared' AND session=sid AND typeof(mid)='text'
+            AND length(mid) BETWEEN 1 AND 128 AND mid NOT GLOB '*[^A-Za-z0-9_-]*' THEN 'dispatch'
+          WHEN stage='dispatch_sent' AND kind='accepted' AND item=prompt THEN 'running'
+          WHEN stage='running' AND kind='answer' AND typeof(reply)='text' AND length(reply)>0 THEN 'answered'
+          WHEN stage='running' AND kind='proposal' AND (?2->>'tool')='record' AND typeof(tool)='text'
+            AND length(tool) BETWEEN 1 AND 128 AND tool NOT GLOB '*[^A-Za-z0-9_-]*' THEN 'proposed'
+          WHEN stage='reserve_sent' AND kind='reserved' AND typeof(item)='text' AND length(item) BETWEEN 1 AND 128
+            AND item NOT GLOB '*[^A-Za-z0-9_-]*' THEN 'steer'
+          WHEN stage='steer_sent' AND kind='accepted' AND item=input THEN 'running'
+          WHEN stage='stop_sent' AND kind IN ('stopping','interrupt','cancelled') THEN stage
+          WHEN stage='stop_sent' AND kind='idle' AND (?2->>'inbox')=0 AND (?2->>'remote')='unknown' THEN 'status'
+          WHEN stage='stop_sent' AND kind='rejected' THEN 'status'
+          WHEN stage='status_sent' AND kind='status' AND (?2->>'phase')='idle'
+            AND (?2->>'receipt')='r'||attempt AND evidence IS NOT NULL AND call=tool THEN 'reconciled'
+          WHEN stage='status_sent' AND kind='status' AND (?2->>'phase') IN ('completed','idle')
+            AND (?2->>'pending')=0 THEN 'idle'
+          WHEN stage='status_sent' AND kind='status' AND (?2->>'phase') IN ('unknown','running','prepared') THEN 'stop'
+          WHEN stage='reconcile_sent' AND kind='reconciled' AND tool=call AND (?2->>'receipt')='r'||attempt THEN 'reconciled'
+          WHEN kind IN ('rejected','unknown') THEN 'unknown'
+        END AS target FROM pair_context,event WHERE attempt=?1)
+        UPDATE turns SET updated=unixepoch(),
+          stage=CASE WHEN n.target='idle' AND n.evidence IS NOT NULL AND n.call IS NOT NULL THEN 'reconcile' ELSE n.target END,
+          session=CASE WHEN n.target='prepare' THEN n.sid ELSE n.session END,
+          prompt=CASE WHEN n.target='dispatch' THEN n.mid ELSE n.prompt END,
+          admitted=CASE WHEN n.stage='dispatch_sent' AND n.target='running' THEN unixepoch() ELSE n.admitted END,
+          answer=CASE WHEN n.target='answered' THEN n.reply ELSE n.answer END,
+          input=CASE WHEN n.target='steer' THEN n.item ELSE n.input END,
+          call=CASE WHEN n.target='proposed' OR (n.kind='status' AND n.call IS NULL AND typeof(n.tool)='text'
+            AND length(n.tool) BETWEEN 1 AND 128 AND n.tool NOT GLOB '*[^A-Za-z0-9_-]*') THEN n.tool ELSE n.call END,
+          proposed=CASE WHEN n.target='proposed' OR (n.kind='status' AND n.tool IS NOT NULL AND n.call IS NULL)
+            THEN unixepoch() ELSE n.proposed END,
+          interrupted=CASE WHEN n.kind='interrupt' THEN unixepoch() ELSE n.interrupted END,
+          cancelled=CASE WHEN n.kind='cancelled' THEN n.item ELSE n.cancelled END,
+          idle=CASE WHEN n.target='idle' THEN unixepoch() ELSE n.idle END,
+          reconciled=CASE WHEN n.target='reconciled' THEN unixepoch() ELSE n.reconciled END
+        FROM next n WHERE turns.attempt=n.attempt AND n.target IS NOT NULL RETURNING 1"#, key, text)
+    change >= 0
+}

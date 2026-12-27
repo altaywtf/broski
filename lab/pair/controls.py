@@ -1,0 +1,25 @@
+"""Compile disposable helper faults from the same SDK and locked dependencies."""
+
+import runpy
+
+build = runpy.run_path("controls.py")["build"]
+build("undelivered", "turns.ts", [
+    ('send(active.frame, { event: "proposal", tool: "record", call })',
+     ''),
+])
+build("lost", "turns.ts", [
+    ('send(frame, { event: "interrupt", interrupted: first.interrupted })',
+     '''send({ ...frame, request: "dispatch" + frame.attempt.slice(1) },
+             { event: "answer", text: "obsolete" })
+        yield* Effect.never'''),
+])
+build("foreign", "turns.ts", [
+    ('send(frame, { event: "accepted", input: id })',
+     '''send(frame, { event: "accepted", input: id })
+        send({ ...frame, audience: "foreign" }, { event: "answer", text: "obsolete" })
+        send(frame, { event: "confirmed", receipt: "forged" })'''),
+])
+for name, line in [("crlf", "{}\\r\\n"), ("truncated", "{"), ("oversized", "x" * 4096)]:
+    build(name, "main.ts", [
+        ('await run(state)', f'writeSync(1, "{line}"); process.exit(0)'),
+    ])

@@ -3,12 +3,14 @@ import {
   renameSync, rmSync, writeFileSync, writeSync,
 } from "node:fs"
 import { join } from "node:path"
+import { Database } from "bun:sqlite"
 
 function start() {
   process.umask(0o077)
   for (const key of Object.keys(process.env)) delete process.env[key]
   const [, , root, instance] = process.argv
-  const synthetic = process.argv.length === 5 && process.argv[4] === "--synthetic"
+  const supervised = process.argv.length === 5 && process.argv[4] === "--supervised"
+  const synthetic = supervised || (process.argv.length === 5 && process.argv[4] === "--synthetic")
   if ((!synthetic && process.argv.length !== 4) || !/^[A-Za-z0-9_-]{1,64}$/.test(instance)) throw Error()
   if (process.platform !== "linux" || lstatSync("/etc/opencode", { throwIfNoEntry: false })) throw Error()
   if (synthetic) {
@@ -25,6 +27,10 @@ function start() {
     return true
   }
   if (!privatePath(root, true) || root !== realpathSync(root)) throw Error()
+  const lockPath = join(root, "ownership.db")
+  for (const suffix of ["", "-journal", "-wal", "-shm"]) privatePath(lockPath + suffix, false)
+  const lock = new Database(lockPath, { create: true })
+  lock.exec("PRAGMA journal_mode=MEMORY; PRAGMA busy_timeout=0; BEGIN EXCLUSIVE")
   const identity = join(root, "instance")
   const database = join(root, "sessions.db")
   const journal = join(root, "turns.db")
@@ -64,17 +70,19 @@ function start() {
     XDG_DATA_HOME: join(home, "data"), XDG_CACHE_HOME: join(home, "cache"),
     XDG_STATE_HOME: join(home, "state"),
   })
-  return { home, instance, database, directory, synthetic, journal, ownerFile }
+  return { home, instance, database, directory, synthetic, journal, ownerFile, supervised, lock }
 }
 
 async function main() {
   const state = start()
   try {
+    if (state.supervised) writeSync(1, '{"v":1,"event":"owned"}\n')
     const { run } = await import("./host")
     await run(state)
   } finally {
     rmSync(state.home, { recursive: true, force: true })
     rmSync(state.ownerFile)
+    state.lock.close()
   }
 }
 

@@ -1,0 +1,575 @@
+"""Installed Linux acceptance. Only the daemon has access to the helper pipes."""
+
+from collections import defaultdict
+from contextlib import contextmanager, closing
+import fcntl
+from http.server import ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import resource
+import select
+import shutil
+import signal
+import socket
+import sqlite3
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+from time import monotonic, monotonic_ns
+
+HELPER = Path(__file__).resolve().parents[2] / "helper"
+sys.path.insert(0, str(HELPER))
+from test import encode, enter, install, tree
+from turn_test import Provider
+
+BIG = 2**53 + 1
+samples = defaultdict(list)
+counts = defaultdict(int)
+peak = 0
+cpu = 0
+
+
+def child_cpu():
+    usage = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return usage.ru_utime + usage.ru_stime
+
+
+def sample(pid, done):
+    global peak
+    while not done.is_set():
+        peak = max(peak, tree(pid))
+        done.wait(0.01)
+
+
+def record(name, start):
+    samples[name].append((monotonic_ns() - start) / 1e6)
+
+
+def read(app, kind, timeout=8):
+    if not select.select([app.stdout], [], [], timeout)[0]:
+        counts["timeouts"] += 1
+        raise TimeoutError(kind)
+    raw = app.stdout.readline(65537)
+    if not raw:
+        raise AssertionError((kind, app.poll(), app.stderr.read(512)))
+    reply = json.loads(raw)
+    assert reply["kind"] == kind, (kind, reply)
+    return reply
+
+
+def exchange(app, frame, kind):
+    start = monotonic_ns()
+    counts["requests"] += 1
+    data = encode(frame)
+    assert len(data) <= 4096 and app.stdin.write(data) == len(data)
+    result = read(app, kind)
+    assert result["id"] == frame["id"], (result, frame)
+    counts["replies"] += 1
+    record(frame.get("op", kind), start)
+    return result
+
+
+@contextmanager
+def process(root, mode, binding):
+    global cpu
+    start = child_cpu()
+    with open(root / "fixture", "wb") as fixture, subprocess.Popen(
+        ["/broski", mode, binding], cwd=root, preexec_fn=enter, env={"FIXTURE": "parent-only"},
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        bufsize=0, pass_fds=(fixture.fileno(),),
+    ) as app:
+        done = threading.Event()
+        monitor = threading.Thread(target=sample, args=(app.pid, done))
+        if mode == "--pair":
+            monitor.start()
+        try:
+            yield app
+            if app.poll() is None:
+                app.stdin.close()
+                assert app.wait(6) == 0, app.stderr.read(512)
+            assert not app.stdout.read() and not app.stderr.read()
+        finally:
+            if app.poll() is None:
+                app.kill()
+                app.wait(4)
+            if mode == "--pair":
+                done.set()
+                monitor.join()
+                cpu += child_cpu() - start
+
+
+@contextmanager
+def installation(binary):
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        root.chmod(0o755)
+        install(root, HELPER / "broski-helper")
+        (root / "etc/passwd").write_text("lab:x:65534:65534::/nonexistent:/bin/false\n")
+        shutil.copy2(binary, root / "broski")
+        for word in subprocess.check_output(["ldd", binary], text=True).split():
+            if word.startswith("/"):
+                dest = root / word[1:]
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy(word, dest)
+        os.chown(root / "ambient", 65534, 65534)
+        subprocess.run(["mount", "-t", "proc", "proc", root / "proc"], check=True)
+        try:
+            with process(root, "--intake", "first") as app:
+                deliver(app, 1, "finish", kind="denied")
+            with closing(sqlite3.connect(root / "ambient/broski.db", isolation_level=None)) as db:
+                for name, account in [("first", "a"), ("second", "b")]:
+                    db.execute("INSERT INTO grants VALUES(?,'pipe',?,'owner','private',1)", (name, account))
+                for path in (root / "ambient").glob("broski.db-*"):
+                    os.chown(path, 65534, 65534)
+                yield root, db
+                assert not list((root / "tmp").glob("marker-*"))
+        finally:
+            subprocess.run(["umount", root / "proc"], check=True)
+
+
+def deliver(app, event, text, case=None, expected=0, account="a", kind="queued"):
+    return exchange(app, dict(source="pipe", account=account, id=event, case_id=case or event,
+                              expected=expected, deadline=1900000000, text=text), kind)
+
+
+class Client:
+    def __init__(self, app, db):
+        self.app = app
+        self.db = db
+        ready = read(app, "ready")
+        self.owner = ready["owner"]
+        self.instance = ready["instance"]
+        self.pid, = db.execute("SELECT pid FROM children WHERE owner=?", (self.owner,)).fetchone()
+
+    def call(self, op, kind, event, attempt=0, text="", revision=1, **patch):
+        frame = dict(v=1, op=op, owner=self.owner, id=event, attempt=attempt, revision=revision,
+                     text=text, destination="private" if op in ("approve", "send") else "")
+        return exchange(self.app, frame | patch, kind)
+
+    def claim(self, event, text, revision=1):
+        attempt = self.call("approve", "approved", event, text=text, revision=revision)["attempt"]
+        self.call("claim", "claimed", event, attempt, revision=revision)
+        return attempt
+
+    def think(self, event, text, revision=1):
+        attempt = self.claim(event, text, revision)
+        self.call("think", "queued", event, attempt, revision=revision)
+        return attempt
+
+    def wait(self, event, attempt, stage, revision=1, **fields):
+        deadline = monotonic() + 10
+        while True:
+            turn = json.loads(self.call("turn", "turn", event, attempt, revision=revision)["text"])
+            if turn["stage"] == stage and all(turn[k] == v for k, v in fields.items()):
+                return turn
+            assert monotonic() < deadline, (stage, turn, Provider.errors, Provider.requests)
+            select.select([], [], [], 0.01)
+
+    def check(self, event, revision=1, **fields):
+        status = json.loads(self.call("status", "status", event, revision=revision)["text"])
+        assert all(status[k] == v for k, v in fields.items()), (fields, status)
+        return status
+
+    def stop(self, event, revision=1):
+        start = monotonic_ns()
+        self.call("stop", "admitted", event, text="cancel", revision=revision)
+        saved = read(self.app, "saved")
+        assert saved["id"] == event
+        record("stop through commit", start)
+
+    def crash(self):
+        self.app.kill()
+        assert self.app.wait(4) == -signal.SIGKILL
+        fd = os.pidfd_open(self.pid)
+        try:
+            assert select.select([fd], [], [], 6)[0]
+            os.waitpid(self.pid, 0)
+        finally:
+            os.close(fd)
+
+
+@contextmanager
+def daemon(root, db, fault=None, binding="first"):
+    src = HELPER / ("controls/" + fault if fault else "broski-helper")
+    shutil.copy2(src, root / "broski-helper")
+    start = monotonic_ns()
+    with process(root, "--pair", binding) as app:
+        client = Client(app, db)
+        record("daemon ready", start)
+        yield client
+    if app.returncode == 0:
+        outcome, reason = db.execute("SELECT outcome,reason FROM children WHERE owner=?", (client.owner,)).fetchone()
+        assert outcome in ("exit:0", "signal:9"), (outcome, reason)
+        assert not Path(f"/proc/{client.pid}").exists()
+
+
+def reset():
+    for event in (Provider.stalled, Provider.disconnected, Provider.received, Provider.release):
+        event.clear()
+    Provider.admit.set()
+
+
+def conversations(root, db):
+    reset()
+    start = len(Provider.requests)
+    with process(root, "--intake", "first") as app:
+        deliver(app, BIG, "stall")
+        deliver(app, BIG, "stall", kind="duplicate")
+        deliver(app, BIG + 1, "finish")
+    with daemon(root, db) as d:
+        a = d.think(BIG, "stall")
+        assert Provider.stalled.wait(8)
+        first = d.wait(BIG, a, "running")
+        assert first["session"] and first["prompt"] and first["admitted"]
+        assert b"FIXTURE=" not in Path(f"/proc/{d.pid}/environ").read_bytes()
+        assert all("fixture" not in os.readlink(p) for p in Path(f"/proc/{d.pid}/fd").iterdir())
+        b = d.think(BIG + 1, "finish")
+        second = d.wait(BIG + 1, b, "answered", answer="done")
+        assert first["session"] != second["session"]
+        d.call("turn", "stale", BIG, b)
+        d.call("send", "stale", BIG, a, "stall")
+        d.call("nudge", "queued", BIG, a, "superseded")
+        deadline = monotonic() + 5
+        while not db.execute("SELECT input FROM turns WHERE attempt=?", (a,)).fetchone()[0]:
+            assert monotonic() < deadline
+            select.select([], [], [], 0.01)
+        d.wait(BIG, a, "running")
+        with process(root, "--intake", "first") as app:
+            deliver(app, 3, "finish", BIG, 1)
+        d.call("send", "stale", BIG, a, "stall")
+        t = monotonic_ns()
+        d.stop(3, 2)
+        assert Provider.disconnected.wait(4)
+        record("provider disconnected", t)
+        row = d.wait(BIG, a, "idle")
+        assert row["cancelled"] and row["interrupted"] and row["answer"] is None
+        d.check(BIG, state="stopping", effect="cancelled", ended=None, superseded=1)
+        d.call("ended", "stopped", BIG, text="loopback disconnected")
+        d.call("ended", "stopped", 3, text="no dispatch", revision=2)
+        d.check(3, 2, state="stopped")
+        assert not (root / "sink").exists()
+        check_obsolete(db, a)
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            db.execute("UPDATE turns SET answer='obsolete' WHERE attempt=?", (a,))
+            try:
+                check_obsolete(db, a)
+            except AssertionError as exc:
+                assert str(exc) == "obsolete answer persisted"
+                print("negative control: obsolete answer in stopped attempt detected")
+            else:
+                raise AssertionError("missed obsolete answer")
+        finally:
+            db.rollback()
+    assert Provider.requests[start:] == ["stall", "finish"]
+    print("adjacent large cases: B answered; A corrected, cancelled and disconnected; zero sends")
+
+
+def check_obsolete(db, attempt):
+    answer, = db.execute("SELECT answer FROM turns WHERE attempt=?", (attempt,)).fetchone()
+    assert answer is None, "obsolete answer persisted"
+
+
+def lost_interrupt(root, db):
+    reset()
+    start = len(Provider.requests)
+    with process(root, "--intake", "first") as app:
+        deliver(app, 4, "stall")
+    with daemon(root, db, "lost") as d:
+        a = d.think(4, "stall")
+        assert Provider.stalled.wait(8)
+        d.wait(4, a, "running")
+        d.call("nudge", "queued", 4, a, "retained")
+        d.wait(4, a, "running")
+        d.stop(4)
+        assert Provider.disconnected.wait(4)
+        d.check(4, state="stopping", ended=None)
+        d.wait(4, a, "stop_sent", interrupted=None, answer=None)
+        d.crash()
+    with daemon(root, db) as restarted:
+        assert restarted.owner != d.owner and restarted.instance == d.instance
+        restarted.call("reply", "stale", 4, a, "obsolete", owner=d.owner)
+        restarted.call("reply", "stale", 4, a, "obsolete")
+        row = restarted.wait(4, a, "idle", answer=None)
+        assert row["cancelled"]
+        restarted.check(4, state="stopping", proof=None, reply=None)
+        restarted.call("ended", "stopped", 4, text="provider socket closed")
+    assert Provider.requests[start:] == ["stall"]
+    print("lost interrupt receipt: restart cleared retained steering, no stale answer or replay")
+
+
+def effect(root, db):
+    reset()
+    with process(root, "--intake", "first") as app:
+        deliver(app, 5, "record")
+        deliver(app, 6, "finish")
+    with process(root, "--intake", "second") as app:
+        deliver(app, 5, "finish", account="b")
+    with daemon(root, db) as d:
+        a = d.think(5, "record")
+        proposal = d.wait(5, a, "proposed")
+        assert proposal["call"] and proposal["proposed"] and Provider.received.wait(5)
+        d.call("send", "denied", 5, a, "changed")
+        d.call("send", "denied", 5, a, "record", destination="other")
+        request = d.call("send", "request", 5, a, "record")
+        assert request == dict(v=1, kind="request", id=5, case_id=5, attempt=a, owner=d.owner,
+                               instance=d.instance, text="record", destination="private", revision=1)
+        with (root / "sink").open("ab") as sink:
+            sink.write(encode(request))
+            sink.flush()
+            os.fsync(sink.fileno())
+        d.crash()
+        Provider.release.set()
+    with daemon(root, db, binding="second") as other:
+        other.call("turn", "stale", 5, a)
+        other.call("confirm", "stale", 5, a, "wrong account")
+        b = other.think(5, "finish")
+        result = other.wait(5, b, "answered", answer="done")
+        assert result["session"] != proposal["session"]
+    with daemon(root, db) as restarted:
+        restarted.check(5, effect="uncertain", owner=d.owner, next="receiver", evidence=None, evidence_version=1)
+        assert db.execute("SELECT count(*) FROM effects WHERE state='uncertain'").fetchone() == (1,)
+        restarted.call("send", "stale", 5, a, "record")
+        restarted.call("approve", "stale", 5, text="record")
+        restarted.wait(6, restarted.think(6, "finish"), "answered", answer="done")
+        assert [json.loads(line) for line in (root / "sink").read_bytes().splitlines()] == [request]
+        receipt = f"sink-{d.instance}-{d.owner}-{a}"
+        restarted.wait(5, a, "idle")
+        restarted.call("absent", "stale", 5, a, "no receipt")
+        restarted.call("confirm", "confirmed", 5, a, receipt)
+        restarted.wait(5, a, "reconciled")
+        restarted.check(5, state="completed", effect="confirmed", evidence=receipt, owner=d.owner, next="none")
+        restarted.call("confirm", "stale", 5, a, receipt)
+        restarted.call("send", "stale", 5, a, "record")
+    assert len((root / "sink").read_bytes().splitlines()) == 1
+    print("one durable receiver record; same case in second account completed independently; receipt reconciled")
+
+
+def superseded_proposal(root, db):
+    reset()
+    before = (root / "sink").read_bytes()
+    with process(root, "--intake", "first") as app:
+        deliver(app, 30, "record")
+    with daemon(root, db) as d:
+        a = d.think(30, "record")
+        d.wait(30, a, "proposed")
+        assert Provider.received.wait(4)
+        with process(root, "--intake", "first") as app:
+            deliver(app, 31, "finish", 30, 1)
+        d.call("send", "stale", 30, a, "record")
+        d.stop(31, 2)
+        d.wait(30, a, "idle")
+        Provider.release.set()
+        d.check(30, state="stopping", effect="cancelled", sent=None)
+        assert (root / "sink").read_bytes() == before
+        d.call("absent", "absent", 30, a, f"fenced-before-send-{d.owner}-{a}")
+        d.wait(30, a, "reconciled")
+    print("correction after tool proposal blocked exact approved transport; receiver unchanged")
+
+
+def undelivered(root, db):
+    reset()
+    with process(root, "--intake", "first") as app:
+        deliver(app, 7, "record")
+    before = (root / "sink").read_bytes()
+    with daemon(root, db, "undelivered") as d:
+        a = d.think(7, "record")
+        assert Provider.received.wait(8)
+        pending = d.wait(7, a, "running", call=None)
+        with closing(sqlite3.connect(f"file:{root}/state/turns.db?mode=ro", uri=True)) as sdk:
+            call, = sdk.execute("SELECT call FROM turns WHERE prompt=?", (pending["prompt"],)).fetchone()
+            assert call
+        d.crash()
+        Provider.release.set()
+    with daemon(root, db) as fresh:
+        fresh.wait(7, a, "idle", call=call, evidence=None, next="receiver")
+        fresh.call("approve", "stale", 7, text="record")
+        fresh.call("confirm", "stale", 7, a, "missing")
+        # The only transport path commits sent before writing the receiver pipe.
+        assert db.execute("SELECT owner,sent FROM attempts WHERE attempt=?", (a,)).fetchone() == (d.owner, None)
+        assert (root / "sink").read_bytes() == before
+        proof = f"never-dispatched-{d.instance}-{d.owner}-{a}"
+        fresh.call("absent", "absent", 7, a, proof)
+        fresh.wait(7, a, "reconciled", evidence=proof, next="none")
+        fresh.call("absent", "stale", 7, a, proof)
+        with process(root, "--intake", "first") as app:
+            deliver(app, 8, "finish", 7, 1)
+        fresh.wait(8, fresh.think(8, "finish", 2), "answered", 2, answer="done")
+    assert (root / "sink").read_bytes() == before
+    print("proposal lost before delivery: durable unsent attempt plus independent sink check; reconciled and resumed")
+
+
+def orphan(root, db):
+    reset()
+    with process(root, "--intake", "first") as app:
+        deliver(app, 9, "stall")
+    with daemon(root, db) as d:
+        a = d.think(9, "stall")
+        assert Provider.stalled.wait(8)
+        d.wait(9, a, "running")
+        os.kill(d.pid, signal.SIGSTOP)
+        d.app.kill()
+        assert d.app.wait(4) == -signal.SIGKILL
+        state = root / "state"
+        marker = (state / "active-home").read_text()
+        home = state / marker.split(":")[0]
+        original = home.stat().st_ino
+        journal = {p: p.read_bytes() for p in state.glob("turns.db*")}
+        try:
+            with process(root, "--pair", "first") as contender:
+                read(contender, "unavailable")
+                assert contender.wait(6) == 0
+            assert (state / "active-home").read_text() == marker and home.stat().st_ino == original
+            assert journal == {p: p.read_bytes() for p in state.glob("turns.db*")}
+            assert not Provider.disconnected.is_set()
+            assert db.execute("SELECT idle FROM turns WHERE attempt=?", (a,)).fetchone() == (None,)
+        finally:
+            os.kill(d.pid, signal.SIGKILL)
+            assert os.waitpid(d.pid, 0)[1] == signal.SIGKILL
+    assert Provider.disconnected.wait(4)
+    with daemon(root, db) as fresh:
+        fresh.wait(9, a, "idle")
+        assert not home.exists()
+        fresh.check(9, ended=None, proof=None)
+    print("orphan: replacement denied while live; home and journal intact; recovered after verified exit")
+
+
+def controls(root, db):
+    for i, fault in enumerate(("foreign", "missing"), 10):
+        reset()
+        with process(root, "--intake", "first") as app:
+            deliver(app, i, "stall")
+        with daemon(root, db, fault) as d:
+            a = d.think(i, "stall")
+            assert Provider.stalled.wait(8)
+            d.wait(i, a, "running", answer=None)
+            d.check(i, effect="claimed", evidence=None)
+            d.stop(i)
+            if fault == "missing":
+                deadline = monotonic() + 3
+                while not db.execute("SELECT interrupted FROM turns WHERE attempt=?", (a,)).fetchone()[0]:
+                    assert monotonic() < deadline
+                    select.select([], [], [], 0.01)
+                assert not Provider.disconnected.wait(1)
+                Provider.release.set()
+                print("negative control: SDK interrupt receipt without provider disconnect detected")
+            else:
+                assert Provider.disconnected.wait(4)
+            stopped = d.wait(i, a, "idle", answer=None)
+            if fault == "missing":
+                with closing(sqlite3.connect(f"file:{root}/state/sessions.db?mode=ro", uri=True)) as sdk:
+                    assert sdk.execute("""SELECT 1 FROM session_part WHERE session_id=?
+                        AND type='text' AND data LIKE '%obsolete%'""", (stopped["session"],)).fetchone()
+                d.check(i, state="stopping", ended=None, proof=None)
+    for fault in ("crlf", "truncated", "oversized"):
+        with daemon(root, db, fault) as d:
+            assert d.app.wait(6) == 0
+        assert db.execute("SELECT reason FROM children WHERE owner=?", (d.owner,)).fetchone() == (fault,)
+    print("foreign reply and forged proof ignored; CRLF, truncated EOF and oversized child output rejected")
+
+
+def backpressure(root, db):
+    reset()
+    with process(root, "--intake", "first") as app:
+        for i in range(100, 142):
+            deliver(app, i, "finish")
+        deliver(app, 200, "x" * 2049)
+        deliver(app, 202, '"' * 1900)
+        deliver(app, 201, "finish")
+    db.execute("UPDATE deliveries SET revision=? WHERE event=201", (BIG,))
+    with daemon(root, db) as d:
+        os.kill(d.pid, signal.SIGSTOP)
+        with open(f"/proc/{d.pid}/fd/0", "rb", buffering=0) as pipe:
+            assert fcntl.fcntl(pipe, fcntl.F_SETPIPE_SZ, 4096) == 4096
+        for i, text, revision in [(200, "x" * 2049, 1), (201, "finish", BIG), (202, '"' * 1900, 1)]:
+            token = d.claim(i, text, revision)
+            d.call("think", "invalid", i, token, revision=revision)
+        for i in range(100, 141):
+            token = d.claim(i, "finish")
+            d.call("think", "queued" if i < 132 else "stale", i, token)
+        assert db.execute("SELECT count(*) FROM turns WHERE stage IN ('create','create_sent')").fetchone() == (32,)
+        assert 0 < db.execute("SELECT count(*) FROM turns WHERE stage='create_sent'").fetchone()[0] < 32
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            d.call("stop", "admitted", 100, text="busy")
+            d.check(101, effect="claimed")
+            d.call("think", "stopping", 100, 1)
+        finally:
+            db.rollback()
+        assert read(d.app, "saved")["id"] == 100
+        d.check(100, state="stopping", ended=None)
+    assert db.execute("SELECT outcome FROM children WHERE owner=?", (d.owner,)).fetchone() == ("signal:9",)
+    print("stopped child: bounded work, status and stop responsive, owned PID reaped with SIGKILL")
+
+
+def revoked(root, db):
+    reset()
+    with process(root, "--intake", "first") as app:
+        deliver(app, 20, "stall")
+        deliver(app, 21, "record")
+    with process(root, "--intake", "second") as app:
+        deliver(app, 20, "finish", account="b")
+    with daemon(root, db) as d:
+        a = d.think(20, "stall")
+        assert Provider.stalled.wait(8)
+        d.wait(20, a, "running")
+        pending = d.think(21, "record")
+        d.wait(21, pending, "proposed")
+        assert Provider.received.wait(4)
+        d.call("send", "request", 21, pending, "record")
+        db.execute("UPDATE grants SET enabled=0 WHERE binding='first'")
+        d.call("turn", "denied", 20, a)
+        d.call("send", "denied", 20, a, "stall")
+        for op in ("reply", "confirm"):
+            response = d.call(op, "denied", 21, pending, "late proof")
+            assert not response["text"]
+        assert not d.call("status", "denied", 21)["text"]
+        assert Provider.disconnected.wait(4)
+        Provider.release.set()
+    with daemon(root, db, binding="second") as other:
+        other.wait(20, other.think(20, "finish"), "answered", answer="done")
+        other.call("status", "denied", 21)
+        assert db.execute("""SELECT state,reply,evidence FROM effects JOIN attempts USING(run)
+                            WHERE attempt=?""", (pending,)).fetchone() == ("uncertain", None, None)
+    print("revocation interrupted inference, denied late proof, preserved uncertainty and allowed another account")
+
+
+def main(binary):
+    if not __debug__ or os.getpid() != 1 or socket.if_nameindex() != [(1, "lo")]:
+        raise SystemExit("requires assertions and unshare -mnpf --mount-proc")
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        fcntl.ioctl(sock, 0x8914, struct.pack("16sH22x", b"lo", 1))
+    with ThreadingHTTPServer(("127.0.0.1", 18473), Provider) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            with installation(binary) as (root, db):
+                conversations(root, db)
+                lost_interrupt(root, db)
+                effect(root, db)
+                superseded_proposal(root, db)
+                undelivered(root, db)
+                orphan(root, db)
+                controls(root, db)
+                revoked(root, db)
+            with installation(binary) as (root, db):
+                backpressure(root, db)
+            assert not Provider.errors, Provider.errors
+        except BaseException:
+            counts["errors"] += 1
+            raise
+        finally:
+            Provider.release.set()
+            server.shutdown()
+            print("Linux: sampled process tree peak MiB", round(peak / 2**20, 2),
+                  "pair windows CPU seconds including concurrent intake", round(cpu, 3))
+            print({k: counts[k] for k in ("requests", "replies", "timeouts", "errors")})
+            for name, data in samples.items():
+                print(name, "n", len(data), "p95/max ms", round(sorted(data)[(95*len(data)-1)//100], 3),
+                      round(max(data), 3))
+
+
+if __name__ == "__main__":
+    main(Path(sys.argv[1]).resolve())
