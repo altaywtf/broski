@@ -294,7 +294,9 @@ async def case_stop(root, binary, db):
         await a.check(9, effect="confirmed", state="stopping")
         await a.check(12, 2, effect="uncertain", state="stopping")
         await a.call("ended", "stopped", 9, first, text="first worker exited")
-        await a.check(13, 3, state="stopping", pending=[dict(id=12, revision=2, attempt=second)])
+        await a.check(13, 3, state="stopping", pending=[
+            dict(id=12, revision=2, attempt=second), dict(id=13, revision=3, attempt=0),
+        ])
         await clean_exit(intake)
         await kill(a.app)
     async with daemon(root, binary) as b:
@@ -344,6 +346,47 @@ async def inconsistent_attempt(root, binary, db):
         await clean_exit(app)
 
 
+async def unsent_revisions(root, binary, db):
+    async with writer(root, binary) as intake:
+        await deliver(intake, "queued", 2, id=10, case_id=1, expected=1)
+        await deliver(intake, "queued", 2, id=11, case_id=2, expected=1)
+        await clean_exit(intake)
+    async with daemon(root, binary) as a:
+        attempt = await a.claim(11, 2)
+        await a.call("send", "request", 11, attempt, revision=2)
+        for event in (10, 11):
+            await a.call("stop", "admitted", event, revision=2, text="stop revisions")
+            await a.read("saved", event)
+        await a.read("interrupt", 11)
+        await kill(a.app)
+    async with daemon(root, binary) as b:
+        await b.call("ended", "stale", 10, revision=2, text="premature")
+        await b.check(10, 2, state="stopping", pending=[
+            dict(id=1, revision=1, attempt=0), dict(id=10, revision=2, attempt=0),
+        ])
+        await b.call("ended", "stopped", 1, text="first queue drained")
+        await b.call("ended", "stopped", 10, revision=2, text="second queue drained")
+        await b.check(1, state="stopped", proof="first queue drained")
+        await b.check(10, 2, state="stopped", pending=[])
+        await b.call("ended", "stopping", 11, attempt, revision=2, text="receiver stopped")
+        await b.check(11, 2, state="stopping", pending=[dict(id=2, revision=1, attempt=0)])
+        await kill(b.app)
+    async with daemon(root, binary) as c:
+        await c.check(11, 2, state="stopping", pending=[dict(id=2, revision=1, attempt=0)])
+        await c.call("ended", "stopped", 2, text="earlier queue drained")
+        await c.check(11, 2, state="stopped", effect="uncertain", proof="receiver stopped", pending=[])
+        await clean_exit(c.app)
+    with db:
+        if db.execute("""UPDATE stops SET ended=NULL,proof=NULL WHERE run=(
+                SELECT run FROM deliveries WHERE event=1)""").rowcount != 1:
+            raise AssertionError("missing local cessation evidence before injection")
+    async with daemon(root, binary) as d:
+        await d.check(10, 2, state="stopping", pending=[dict(id=1, revision=1, attempt=0)])
+        await d.call("ended", "stopped", 1, text="queue inspected again")
+        await d.check(10, 2, state="stopped", pending=[])
+        await clean_exit(d.app)
+
+
 async def scenario(binary, *checks):
     with install(binary) as (root, installed):
         async with writer(root, installed) as app:
@@ -358,6 +401,7 @@ async def run(binary):
     async with asyncio.timeout(20):
         await scenario(binary, interrupted, lost_stop, races, paused_transport, claim_rollback)
         await scenario(binary, case_stop, busy_status)
+        await scenario(binary, unsent_revisions)
         await scenario(binary, inconsistent_attempt)
     print("PASS recovery: stop cuts, independent receipt, correction, grant revocation, transport fence")
 

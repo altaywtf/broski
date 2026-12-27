@@ -111,8 +111,9 @@ The [controller](lab/recovery.py) shows each exchange.
   `interrupt` to its original receiver. Check `status.pending` in the
   decoded status text after disconnect. Report `ended` for each original
   event, revision and attempt with distinct evidence of local and remote
-  cessation. For a revision without an attempt, report `ended` with zero
-  after earlier workers have stopped.
+  cessation. Pending entries with attempt zero represent local queues.
+  They receive no interrupt. Report `ended` for each in revision order,
+  after proving all earlier revisions have stopped.
 - `reply` records a current worker response. Only `confirm` or `failed`
   with independent receiver evidence resolves an uncertain transport.
   Inspect `status` for the original attempt, next owner and evidence.

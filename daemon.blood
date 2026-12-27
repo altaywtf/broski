@@ -107,8 +107,8 @@ fn Daemon.receive(mut d: Daemon, line: std.bytes.Bytes) -> bool needs { Storage,
 fn Fence.interrupt(f: Fence) -> bool needs { Storage, std.os.Libc } {
     let after: i64 = 0
     while true {
-        let attempt = Storage.step(r#"SELECT coalesce(min(attempt),0) FROM pending_interrupts
-            WHERE target=?1 AND attempt>?2"#, "${f.run}", "$after")
+        let attempt = Storage.step(r#"SELECT coalesce(min(attempt),0) FROM pending_cessation
+            WHERE target=?1 AND attempt>CAST(?2 AS INTEGER)"#, "${f.run}", "$after")
         if attempt < 0 { return false }
         if attempt == 0 { return true }
         let id = Storage.step("SELECT event FROM attempts JOIN deliveries USING(run) WHERE attempt=?1", "$attempt", "")

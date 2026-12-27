@@ -49,9 +49,9 @@ fn start_owner(binding: str) -> i64 needs { Storage } {
         !execute(r#"CREATE VIEW IF NOT EXISTS stop_scope AS
         SELECT d.run AS target,p.run AS member FROM deliveries d JOIN deliveries p
         USING(source,account,principal,audience,case_id) WHERE p.revision<=d.revision"#) ||
-        !execute(r#"CREATE VIEW IF NOT EXISTS pending_interrupts AS
-        SELECT x.target,x.member,a.attempt FROM stop_scope x JOIN stops s ON s.run=x.member
-        JOIN attempts a ON a.attempt=(SELECT max(attempt) FROM attempts WHERE run=x.member)
+        !execute(r#"CREATE VIEW IF NOT EXISTS pending_cessation AS
+        SELECT x.target,x.member,coalesce((SELECT max(attempt) FROM attempts WHERE run=x.member),0) AS attempt
+        FROM stop_scope x JOIN stops s ON s.run=x.member
         WHERE s.ended IS NULL"#) ||
         Storage.step(r#"SELECT EXISTS(SELECT 1 FROM attempts a LEFT JOIN effects e USING(run)
           WHERE a.sent IS NOT NULL AND (e.run IS NULL OR
@@ -68,6 +68,8 @@ fn start_owner(binding: str) -> i64 needs { Storage } {
         UPDATE owners SET active=0 WHERE (binding=new.binding OR (source=new.source AND account=new.account))
         AND active=1; END"#) ||
         !execute("UPDATE owners SET active=0 WHERE active=1") ||
+        !execute(r#"UPDATE runs SET state='stopping' WHERE state='stopped'
+            AND EXISTS(SELECT 1 FROM pending_cessation WHERE target=runs.run)"#) ||
         !execute("UPDATE effects SET state='proposed' WHERE state IN ('ready','claimed')") {
         let _ = execute("ROLLBACK")
         return -1
@@ -108,8 +110,8 @@ fn status(c: Control, run: i64) -> Answer needs { Storage } {
             WHERE p.source=d.source AND p.account=d.account AND p.case_id=d.case_id
             AND p.revision<d.revision AND x.state='uncertain') THEN 'receiver'
           WHEN e.state IN ('proposed','ready','claimed') THEN 'operator' ELSE 'none' END,
-        'pending',json((SELECT json_group_array(json_object('id',p.event,'revision',p.revision,'attempt',i.attempt))
-          FROM pending_interrupts i JOIN deliveries p ON p.run=i.member WHERE i.target=d.run)),
+        'pending',json((SELECT json_group_array(json_object('id',p.event,'revision',p.revision,'attempt',i.attempt)
+          ORDER BY p.revision) FROM pending_cessation i JOIN deliveries p ON p.run=i.member WHERE i.target=d.run)),
         'reason',s.reason,'saved',s.saved,'ended',s.ended,'proof',s.proof,
         'evidence',a.evidence,'resolved',a.resolved,'reply',a.reply)
         FROM deliveries d JOIN runs r USING(run) JOIN effects e USING(run)
@@ -164,7 +166,7 @@ fn apply_control(c: Control, run: i64) -> Answer needs { Storage } {
     let token = "${c.attempt}"
     if c.op == "ended" {
         if c.attempt == 0 {
-            let pending = Storage.step("SELECT count(*) FROM pending_interrupts WHERE target=?1", key, "")
+            let pending = Storage.step("SELECT count(*) FROM pending_cessation WHERE target=?1 AND member<>?1", key, "")
             if pending < 0 { return failed }
             if pending != 0 { return stale }
         }
@@ -177,7 +179,7 @@ fn apply_control(c: Control, run: i64) -> Answer needs { Storage } {
         if Storage.step(r#"UPDATE runs SET state='stopped' WHERE state='stopping'
             AND run IN (SELECT target FROM stop_scope WHERE member=?1)
             AND EXISTS(SELECT 1 FROM stops WHERE run=runs.run AND ended IS NOT NULL)
-            AND NOT EXISTS(SELECT 1 FROM pending_interrupts WHERE target=runs.run)"#, key, "") != 0 { return failed }
+            AND NOT EXISTS(SELECT 1 FROM pending_cessation WHERE target=runs.run)"#, key, "") != 0 { return failed }
         let done = Storage.step("SELECT count(*) FROM runs WHERE run=?1 AND state='stopped'", key, "")
         if done < 0 { return failed }
         return c.answer(if done == 1 { "stopped" } else { "stopping" })
