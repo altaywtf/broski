@@ -3,6 +3,7 @@
 import asyncio
 import json
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -35,7 +36,8 @@ async def child(directory, *command):
 
 async def expect(process, **fields):
     line = await process.stdout.readline()
-    if not line or json.loads(line) != fields:
+    received = json.loads(line) if line else None
+    if received != fields or any(type(received[k]) is not type(v) for k, v in fields.items()):
         raise AssertionError(f"expected {fields!r}, received {line!r}")
     return line
 
@@ -62,7 +64,8 @@ async def exercise(binary, name, fast_finished, both_started):
                 app.stdin.write(frame(kind="status", id=3))
                 await expect(app, kind="status", id=3, text="waiting")
                 worker.kill()
-                await worker.wait()
+                if await worker.wait() != -signal.SIGKILL:
+                    raise AssertionError("worker exited before the lab killed it")
                 if await worker.stdout.read():
                     raise AssertionError("stalled worker sent a reply")
                 app.stdin.write(frame(kind="disconnected", id=1))
