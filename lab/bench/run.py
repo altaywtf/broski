@@ -238,6 +238,8 @@ def verify(binary):
     reject("CR separator", "expected LF", lambda: decode(cr))
 
     with tempfile.TemporaryDirectory() as tmp:
+        if version(Path(tmp) / "missing-compiler", "--version") is not None:
+            raise AssertionError("expected unavailable compiler metadata")
         fixture = [sys.executable, "-I", ROOT / "lab/bench/descendant.py"]
         output, _, cpu = launch([*fixture, "wait"], tmp, b"")
         reported, parent = map(int, output.splitlines())
@@ -292,7 +294,13 @@ def compare(binaries, name, delay):
 
 
 def version(*command):
-    return subprocess.check_output(command, text=True).splitlines()[0]
+    try:
+        output = subprocess.check_output(
+            command, text=True, errors="replace", stderr=subprocess.DEVNULL, timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return output.strip().partition("\n")[0] or None
 
 
 def bench(binaries, calibrate):
@@ -302,7 +310,8 @@ def bench(binaries, calibrate):
         "cpu": version("sysctl", "-n", "machdep.cpu.brand_string")
         if sys.platform == "darwin" else platform.processor() or platform.machine(),
         "python": platform.python_version(), "blood": version("blood", "--version"),
-        "clang": version("clang", "--version"), "mise": version("mise", "--version"),
+        "clang": version(os.environ.get("BLOOD_CC") or "clang", "--version"),
+        "mise": version("mise", "--version"),
         "sha256": {k: hashlib.sha256(path.read_bytes()).hexdigest() for k, path in binaries.items()},
         "accounting": "wall through group exit; CPU includes waited descendants (RUSAGE_CHILDREN)",
         "scope": "Linux child subreaper" if LINUX else "macOS single process including sandbox-exec",

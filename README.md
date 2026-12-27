@@ -73,6 +73,9 @@ mise run bench > /tmp/calibration.json
 mise run bench ./baseline ./candidate > /tmp/comparison.json
 ```
 
+Tool versions describe the local environment. Set `BLOOD_CC` to select a
+Clang executable. Unavailable versions appear as `null` in the report.
+
 Calibration installs two copies of one build. It first expects no regression,
 then holds the candidate's stdin open for 50 ms before sending input or EOF
 on each launch. All three cases must detect the delay. A comparison exits 1
