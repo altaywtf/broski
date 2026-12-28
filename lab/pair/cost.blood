@@ -1,0 +1,167 @@
+namespace fixture
+
+fn contents(path: str) -> str needs { std.sys.Fs } {
+    std.sys.Fs.read_text(path) catch { _ => { assert false; "" } }
+}
+
+fn views(db: Db, names: Vec<str>) -> Vec<str> needs { Sql, std.sys.Fs } {
+    let statements: Vec<str> = []
+    for name in names {
+        let parts = contents("$name.blood").split("r#\"")
+        for i in 1..parts.len() {
+            let sql = parts[i].split("\"#")[0].clone()
+            if sql.starts_with("CREATE TEMP TABLE pair_principal ") || sql.starts_with("CREATE TEMP VIEW ") {
+                db.exec(sql)
+            }
+            statements.push(move sql)
+        }
+    }
+    statements
+}
+
+fn statement(statements: Vec<str>, prefix: str) -> str {
+    let found = statements.filter { s => s.starts_with(prefix) }
+    assert found.len() == 1
+    found[0].clone()
+}
+
+fn populate(db: Db, first: u64, last: u64, pending: bool) needs { Sql } {
+    db.exec("WITH RECURSIVE ids(i) AS (VALUES($first) UNION ALL SELECT i+1 FROM ids WHERE i<$last)
+        INSERT INTO deliveries SELECT i,'pipe','a',i,i,1,'finish','owner','private',10 FROM ids")
+    let state = if pending { "pending" } else { "completed" }
+    let effect = if pending { "claimed" } else { "confirmed" }
+    db.exec("INSERT INTO runs SELECT run,10,'$state' FROM deliveries WHERE run>=$first")
+    db.exec("INSERT INTO effects SELECT run,'investigate','$effect' FROM runs WHERE run>=$first")
+    db.exec("INSERT INTO attempts(attempt,owner,run,destination,arguments,action,evidence_version,approved,claimed)
+        SELECT run,owner,run,'private','finish','investigate',1,10,11 FROM runs CROSS JOIN owners
+        WHERE active=1 AND run>=$first")
+    if !pending {
+        db.exec("INSERT INTO turns(attempt,scope,stage,session,prompt,updated)
+            SELECT run,run,'answered','s'||run,'p'||run,12 FROM runs WHERE run>=$first")
+    }
+}
+
+fn fence_steps(db: Db, lookup: str, attempt: u64, run: str) -> i64 needs { Sql } {
+    let total: i64 = 0
+    for op in ["stop", "status"] {
+        let count = Counter { steps: 0 }
+        let frame = "{\"request\":\"$op$attempt\",\"attempt\":\"a$attempt\"}"
+        assert db.query(lookup, frame, "", mut count) == run
+        total += count.steps
+    }
+    total
+}
+
+fn fence_cost(db: Db, attempt: u64) needs { Sql, std.sys.Fs, std.sys.Stdio } {
+    let _ = views(db, ["intake", "deadlines", "pair"])
+    let body = contents("child.blood").split("fn Daemon.accept_reply(")
+    let lookup = body[1].split("r#\"")[1].split("\"#")[0].clone()
+    let run = db.one("SELECT run FROM attempts WHERE attempt=$attempt")
+    let _ = fence_steps(db, lookup, attempt, run)
+    let base = fence_steps(db, lookup, attempt, run)
+    assert base > 0
+    std.sys.Stdio.eprintln("Fence stop + status VM steps at 0: $base")
+    for first in [1000u64, 2000] {
+        db.exec("BEGIN IMMEDIATE")
+        let last: u64 = if first == 1000 { 1999 } else { 10999 }
+        populate(db, first, last, false)
+        db.exec("COMMIT")
+        let cost = fence_steps(db, lookup, attempt, run)
+        std.sys.Stdio.eprintln("Fence stop + status at ${last - 999}: $cost")
+        assert cost < 2 * base
+    }
+}
+
+fn steering(db: Db, lookup: str, update: str) needs { Sql } {
+    let id = db.one("SELECT attempt FROM active_pair")
+    let frame = db.one(r#"SELECT json_set(base,'$.request','dispatch'||attempt,'$.session',session,
+        '$.prompt',prompt,'$.event','proposal','$.tool','record','$.call','held') FROM active_pair"#)
+    for stage in ["reserve", "reserve_sent", "steer", "steer_sent", "running"] {
+        db.exec("SAVEPOINT steering")
+        db.exec("UPDATE turns SET stage='$stage',correction='finish' WHERE attempt=$id")
+        let foreign = db.bind(r#"SELECT json_set(?1,'$.audience','other')"#, frame, "")
+        let wrong = db.bind(r#"SELECT json_set(?1,'$.request','steer'||?2)"#, frame, id)
+        assert db.bind(lookup, foreign, "") == "0"
+        assert db.bind(lookup, wrong, "") == "0"
+        assert db.bind(lookup, frame, "") == id
+        assert db.bind(update, id, frame) == "1"
+        assert db.one("SELECT stage FROM turns WHERE attempt=$id") == "stop"
+        db.exec("ROLLBACK TO steering")
+        db.exec("RELEASE steering")
+    }
+    for stage in ["running", "status_sent"] {
+        db.exec("SAVEPOINT unproven")
+        db.exec("UPDATE turns SET stage='$stage' WHERE attempt=$id")
+        let event = if stage == "running" { "answer" } else { "status" }
+        let missing = "{\"event\":\"$event\",\"phase\":\"completed\",\"pending\":0,\"text\":\"obsolete\"}"
+        assert db.bind(update, id, missing) == "1"
+        assert db.one("SELECT answer FROM turns WHERE attempt=$id") == "<null>"
+        db.exec("ROLLBACK TO unproven")
+        db.exec("RELEASE unproven")
+    }
+}
+
+struct Plan {
+    sql: str
+    a: str = ""
+    b: str = ""
+    expected: str = "<none>"
+}
+
+fn measure_sql(db: Db, plans: Vec<Plan>) -> Vec<i64> needs { Sql } {
+    let costs: Vec<i64> = []
+    for p in plans {
+        for warm in [true, false] {
+            db.exec("SAVEPOINT measure")
+            let count = Counter { steps: if warm { -1 } else { 0 } }
+            assert db.query(p.sql, p.a, p.b, mut count) == p.expected
+            db.exec("ROLLBACK TO measure")
+            db.exec("RELEASE measure")
+            if !warm { costs.push(count.steps) }
+        }
+    }
+    costs
+}
+
+fn history_cost(source: Db, candidate: u64) needs { Sql, std.sys.Fs, std.sys.Stdio } {
+    let db = database(":memory:", 6)
+    defer db.close()
+    assert Sql.backup(db.handle, source.handle) == 0
+    let all = views(db, ["intake", "deadlines", "refresh", "pair"])
+    let page = statement(all, "WITH page AS MATERIALIZED")
+    let recover = statement(all, "UPDATE turns SET updated=unixepoch(),rechecks=0")
+    let admit = statement(all, "INSERT OR IGNORE INTO turns")
+    let reply = statement(all, "SELECT coalesce((SELECT attempt FROM active_pair")
+    steering(db, reply, statement(all, "WITH event AS (SELECT ?2->>'event'"))
+    let plans: Vec<Plan> = [
+        Plan { sql: page.clone(), a: "0", b: "7258118400", expected: "$candidate" },
+        Plan { sql: recover.clone() },
+        Plan { sql: admit.clone(), a: "99", b: "99", expected: "1" },
+        Plan { sql: reply.clone(), a: r#"{"v":1,"request":"dispatch1","event":"proposal"}"#, expected: "0" }
+    ]
+    populate(db, 68, 99, true)
+    let base = measure_sql(db, plans)
+    populate(db, 100, 1099, false)
+    let thousand = measure_sql(db, plans)
+    populate(db, 1100, 10099, false)
+    let ten = measure_sql(db, plans)
+    db.exec("SAVEPOINT unindexed")
+    db.exec("DROP INDEX pending_turns")
+    db.exec("DROP INDEX active_turns")
+    let slow = measure_sql(db, plans)
+    db.exec("ROLLBACK TO unindexed")
+    db.exec("RELEASE unindexed")
+    let labels = ["selection", "recovery", "admission", "unmatched reply"]
+    for i in 0..labels.len() {
+        std.sys.Stdio.eprintln("${labels[i]} VM steps (0, 1000, 10000; unindexed): ${base[i]} ${thousand[i]} ${ten[i]}; ${slow[i]}")
+        assert base[i] > 0 && thousand[i] < 2 * base[i] && ten[i] < 2 * base[i] && 2 * base[i] < slow[i]
+    }
+    assert db.num("SELECT count(*) FROM active_pair") == 1
+    for id in 68..99 { assert db.bind(admit, "$id", "$id") == "1" }
+    assert db.num("SELECT count(*) FROM active_pair") == 32
+    assert db.bind(admit, "99", "99") == "<none>"
+    db.exec(recover)
+    assert db.num("SELECT count(*) FROM turns WHERE stage='idle' AND call IS NOT NULL") == 1
+    assert db.num("SELECT count(*) FROM turns WHERE stage='status'") == 1
+    assert db.bind(admit, "99", "99") == "1"
+}

@@ -1,0 +1,189 @@
+namespace fixture
+
+fn Lab.reap(mut l: Lab, child: Child, seconds: u64) -> i32 needs { Linux, std.os.Libc, std.sys.Clock } {
+    let end = deadline(seconds)
+    loop {
+        let status = child.poll()
+        if status != 256 { return status }
+        l.pause(end)
+    }
+}
+
+fn drain(fd: i32) -> str needs { std.os.Libc } {
+    let data = std.bytes.Bytes.new()
+    while ready(fd, 1000) {
+        if read_chunk(fd, mut data) == 0 {
+            close_fd(fd)
+            return data.to_str() catch { _ => { assert false; "" } }
+        }
+    }
+    assert false
+    ""
+}
+
+fn Lab.done(mut l: Lab, pipe: Pipe, status: i32, seconds: u64, close: bool) needs { Linux, std.os.Libc, std.sys.Clock } {
+    if close { close_fd(pipe.child.input) }
+    let actual = l.reap(pipe.child, seconds)
+    let extra = pipe.buffered.clone()
+    extra.push(drain(pipe.child.output))
+    let error = drain(pipe.child.error)
+    for line in extra.lines() {
+        let frame = parse(line)
+        if text(frame, "kind") == "request" { let _ = l.evidence(frame, "recorded") }
+    }
+    check(actual == status && extra == "" && error == "", "pid ${pipe.child.pid}: $actual stdout=$extra stderr=$error")
+}
+
+fn Lab.begin(mut l: Lab, binding: str) needs { Linux, std.os.Libc } {
+    l.intake = Pipe { child: spawn(l.root, "/broski", "--intake", binding, "pair") }
+}
+
+fn Lab.end(mut l: Lab) needs { Linux, std.os.Libc, std.sys.Clock } {
+    let pipe = std.mem.replace(mut l.intake, Pipe {})
+    l.done(pipe, 0, 6, true)
+}
+
+fn Lab.single(mut l: Lab, id: u64, body: str) needs { Linux, std.os.Libc, std.sys.Clock } {
+    l.begin("first")
+    l.deliver(id, body)
+    l.end()
+}
+
+fn Lab.ready(mut l: Lab) needs { Sql, std.os.Libc, std.sys.Clock } {
+    let reply = l.read("ready", false)
+    l.owner = integer(reply, "owner")
+    l.instance = integer(reply, "instance")
+    l.pid = l.db.num("SELECT pid FROM children WHERE owner=${l.owner}").to_i32()
+    assert l.pid > 1
+}
+
+fn copy_binary(src: str, dst: str) needs { std.sys.Fs } {
+    assert (std.sys.Fs.copy_file(src, dst) ?? 0) > 0
+}
+
+fn Lab.launch(mut l: Lab, fault: str, binding: str) -> u64 needs { Linux, std.os.Libc, std.sys.Fs, std.sys.Clock } {
+    let src = if fault == "" { "helper/broski-helper" } else { "helper/controls/$fault" }
+    copy_binary(src, "${l.root}/broski-helper")
+    let start = now()
+    l.app = Pipe { child: spawn(l.root, "/broski", "--pair", binding, "pair") }
+    start
+}
+
+fn Lab.daemon(mut l: Lab, fault: str, binding: str) needs { Linux, Sql, std.os.Libc, std.sys.Fs, std.sys.Clock } {
+    let start = l.launch(fault, binding)
+    l.ready()
+    l.stats.record("daemon ready", start)
+}
+
+fn Lab.shutdown(mut l: Lab) needs { Linux, Sql, std.os.Libc, std.sys.Fs, std.sys.Clock } {
+    let pipe = std.mem.replace(mut l.app, Pipe {})
+    l.done(pipe, 0, 6, true)
+    let outcome = l.db.one("SELECT outcome FROM children WHERE owner=${l.owner}")
+    assert outcome == "exit:0" || outcome == "signal:9"
+    assert !exists("/proc/${l.pid}")
+}
+
+fn Lab.kill_app(mut l: Lab) needs { Kernel, Linux, std.os.Libc, std.sys.Clock } {
+    let pipe = std.mem.replace(mut l.app, Pipe {})
+    assert Kernel.signal(pipe.child.pid, 9) == 0
+    l.done(pipe, -9, 4, true)
+}
+
+fn Lab.crash(mut l: Lab) needs { Kernel, Linux, std.os.Libc, std.sys.Clock } {
+    l.kill_app()
+    let fd = Kernel.pidfd(l.pid)
+    assert fd >= 0 && ready(fd, 6000)
+    let status = Linux.wait(l.pid)
+    assert status != -256 && status != 256
+    close_fd(fd)
+}
+
+fn Lab.unavailable(mut l: Lab) needs { Linux, std.os.Libc, std.sys.Clock } {
+    l.app = Pipe { child: spawn(l.root, "/broski", "--pair", "first", "pair") }
+    let _ = l.read("unavailable", false)
+    let pipe = std.mem.replace(mut l.app, Pipe {})
+    l.done(pipe, 0, 6, true)
+}
+
+fn installation(move suite: Suite, binary: str, receiver: str) -> Lab needs { Kernel, Linux, Sql, std.os.Libc, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let root = run("mktemp", ["-d", "/tmp/pair.XXXXXXXX"])
+    assert root.starts_with("/tmp/pair.")
+    let _ = run("chmod", ["755", root.clone()])
+    install(root, "helper/broski-helper")
+    let _ = run("cp", ["-p", "helper/broski-launcher", "$root/broski-launcher"])
+    write_file("$root/etc/passwd", "lab:x:65534:65534::/nonexistent:/bin/false\n")
+    let _ = run("cp", ["-p", binary.clone(), "$root/broski"])
+    libraries(root, binary)
+    let _ = run("chown", ["65534:65534", "$root/ambient"])
+    let _ = run("mount", ["-t", "proc", "proc", "$root/proc"])
+    let cmd = std.sys.command(receiver)
+    cmd.cwd = root.clone()
+    cmd.env = .Some([])
+    std.sys.arg(mut cmd, "ledger")
+    suite.stats.start()
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+    let l = Lab { root: root.clone(), p: move suite.p, stats: move suite.stats, receiver: move child }
+    l.begin("first")
+    l.feed(Delivery { id: 1, case_id: 1, text: "finish" }, "denied")
+    assert (residents().bytes.get(l.intake.child.pid) ?? 0) > 0
+    l.end()
+    l.db = database("$root/ambient/broski.db", 2)
+    l.db.exec("INSERT INTO grants VALUES('first','pipe','a','owner','private',1)")
+    l.db.exec("INSERT INTO grants VALUES('second','pipe','b','owner','private',1)")
+    for name in names("$root/ambient", "broski.db-") {
+        nobody("$root/ambient/$name")
+    }
+    move l
+}
+
+fn Lab.cleanup(move l: Lab) -> Suite needs { Kernel, Sql, std.os.Libc, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    l.db.close()
+    let Lab { root, p, stats, receiver, .. } = move l
+    receiver.close_stdin()
+    assert (receiver.wait_within(5000000000) ?? .None) is .Some(.Code(0))
+    let result = receiver.close()?
+    assert result.status is .Code(0) && result.stdout == "" && result.stderr == ""
+    stats.finish()
+    p.pump()
+    assert p.pending.is_empty()
+    assert names("$root/tmp", "marker-").is_empty()
+    let _ = run("umount", ["$root/proc"])
+    let _ = run("rm", ["-rf", "--", root])
+    Suite { p, stats }
+}
+
+fn Lab.child_exit(mut l: Lab, reason: str, outcome: str) needs { Sql, Linux, std.os.Libc, std.sys.Fs, std.sys.Clock } {
+    let end = deadline(5)
+    let row = " FROM children WHERE owner=${l.owner} AND pid=${l.pid}"
+    while l.db.one("SELECT ended$row") == "<null>" { l.pause(end) }
+    assert l.db.num("SELECT ended$row") > 0
+    assert l.db.one("SELECT reason$row") == reason && l.db.one("SELECT outcome$row") == outcome
+    assert !exists("/proc/${l.pid}") && l.app.child.poll() == 256
+}
+
+fn Lab.marker(mut l: Lab, name: str, seconds: u64) -> str needs { Kernel, std.os.Libc, std.sys.Fs, std.sys.Clock } {
+    let path = "${l.root}/state/$name"
+    let end = deadline(seconds)
+    while Kernel.stat("$path\0", 2) <= 0 { l.pause(end) }
+    contents(path)
+}
+
+fn Lab.sdk(l: Lab, name: str) -> Db needs { Sql } {
+    database("${l.root}/state/$name.db", 1)
+}
+
+fn Lab.until(mut l: Lab, db: Db, sql: str, a: str, b: str, seconds: u64) -> str needs { Sql, std.os.Libc, std.sys.Clock } {
+    let end = deadline(seconds)
+    loop {
+        let value = db.bind(sql, a, b)
+        if value != "<none>" && value != "<null>" && value != "" && value != "0" { return value }
+        l.pause(end)
+    }
+}
+
+fn Lab.traffic(l: Lab, offset: u64) -> Vec<str> { l.p.requests.slice(offset, l.p.requests.len()) }
+
+fn Lab.sink(l: Lab, request: std.json.Value) needs { std.os.Libc, std.sys.Fs } {
+    let lines = contents("${l.root}/sink").lines()
+    assert lines.len() == 1 && parse(lines[0]) == request
+}

@@ -1,0 +1,111 @@
+namespace fixture
+
+fn nobody(path: str) needs { Kernel } {
+    assert Kernel.chown("$path\0", 65534, 65534) == 0
+}
+
+fn rename_file(src: str, dst: str) needs { std.sys.Fs } {
+    std.sys.Fs.rename(src, dst) catch { _ => { assert false } }
+}
+
+fn symlink(target: str, path: str) needs { std.sys.Fs } {
+    std.sys.Fs.symlink(target, path) catch { _ => { assert false } }
+}
+
+fn remove_file(path: str) needs { std.sys.Fs } {
+    std.sys.Fs.remove(path) catch { _ => { assert false } }
+}
+
+fn Lab.probe(mut l: Lab, program: str, expected: str) needs { Linux, std.os.Libc, std.sys.Clock } {
+    let child = Child {}
+    assert Linux.spawn(mut child, "${l.root}\0", "$program\0/state\0i1\0--supervised\0", "", 0, 0) == 0
+    close_fd(child.input)
+    let code = l.reap(child, 5)
+    let out = drain(child.output)
+    assert drain(child.error) == ""
+    if expected == "refused" { assert code == 125 && out == ""; return }
+    assert code == 0
+    let lines = out.lines()
+    let ops = ["database", "journal", "write", "truncate", "rename", "remove", "create", "list", "mode", "state-link"]
+    assert lines.len() == ops.len()+1 && lines[0] == "pid ${child.pid}"
+    for op in ops { assert lines.contains("$op $expected") }
+}
+
+fn Lab.boundary(mut l: Lab, binary: str) needs { Kernel, Linux, std.sys.Fs, std.os.Libc, std.sys.Clock } {
+    let dir = "${l.root}/ambient/fixture"
+    std.sys.Fs.make_dir_all(dir) catch { _ => { assert false } }
+    nobody(dir)
+    let files: Vec<str> = ["broski.db", "broski.db-journal", "broski.db-shm", "broski.db-wal", "control", "evidence"]
+    for file in files {
+        write_file("$dir/$file", "synthetic")
+        nobody("$dir/$file")
+    }
+    symlink("/ambient/fixture/broski.db", "${l.root}/state/alias")
+    copy_binary(binary, "${l.root}/broski-helper")
+    l.probe("/broski-launcher", "denied")
+    assert names(dir, "") == files
+    for file in files { assert contents("$dir/$file") == "synthetic" }
+    l.probe("/broski-helper", "allowed")
+    assert !exists("$dir/evidence") && Kernel.stat("$dir/broski.db-shm\0", 2) == 0
+}
+
+fn Lab.home(l: Lab) -> str needs { std.sys.Fs } {
+    let state = "${l.root}/state"
+    let name = contents("$state/active-home").split(":")
+    "$state/${name[0]}"
+}
+
+fn Lab.installed(mut l: Lab, binary: str) needs { Kernel, Linux, Sql, std.sys.Fs, std.os.Libc, std.sys.Clock } {
+    let root = l.root.clone()
+    let state = "$root/state"
+    let launcher = "$root/broski-launcher"
+    let saved = "$root/installed-launcher"
+    rename_file(launcher, saved)
+    copy_binary(binary, launcher)
+    l.unavailable()
+    assert l.db.num("SELECT reason='startup' AND outcome='exit:125' FROM children") == 1
+    assert !exists("$state/ownership.db")
+    rename_file(saved, launcher)
+    let original: Vec<i64> = []
+    for cycle in 0..4 {
+        if cycle == 1 {
+            std.sys.Fs.make_dir_all("$root/usr") catch { _ => { assert false } }
+            rename_file("$root/lib64", "$root/usr/lib64")
+            symlink("/usr/lib64", "$root/lib64")
+        }
+        if cycle == 2 {
+            let loader = "$root/usr/lib64/ld-linux-x86-64.so.2"
+            let target = "/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2"
+            rename_file(loader, "$root$target")
+            symlink("/ambient/broski.db", loader)
+            l.probe("/broski-launcher", "refused")
+            remove_file(loader)
+            symlink(target, loader)
+        }
+        if cycle == 3 {
+            rename_file("$root/lib", "$root/usr/lib")
+            symlink("/usr/lib", "$root/lib")
+        }
+        l.daemon("", "first")
+        let proc = "/proc/${l.pid}"
+        for part in [0i32, 3] {
+            let actual = Kernel.stat("$proc/exe\0", part)
+            assert actual >= 0 && actual == Kernel.stat("$root/broski-helper\0", part)
+        }
+        assert contents("$proc/environ") == "" && contents("$proc/status").contains("NoNewPrivs:\t1")
+        assert !link_target("$proc/fd/3").ends_with("/net/dev")
+        let home = l.home()
+        assert (Kernel.stat("$home\0", 1) & 0xf000) == 0x4000
+        l.shutdown()
+        assert !exists(home) && !exists("$state/active-home")
+        let current: Vec<i64> = []
+        for file in ["ownership.db", "turns.db", "sessions.db"] {
+            let path = "$state/$file\0"
+            let inode = Kernel.stat(path, 0)
+            assert inode > 0 && (Kernel.stat(path, 1) & 511) == 384
+            current.push(inode)
+        }
+        if cycle > 0 { assert current == original }
+        original = move current
+    }
+}

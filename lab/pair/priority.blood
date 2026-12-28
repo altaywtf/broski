@@ -1,0 +1,207 @@
+namespace fixture
+
+fn Lab.fenced_receipts(mut l: Lab) needs { Kernel, Linux, Sql, std.os.Libc, std.sys.Fs, std.sys.Clock } {
+    l.reset()
+    let backlog: Vec<u64> = [2]
+    for id in 100..164 { backlog.push(id) }
+    l.begin("first")
+    l.deliver(1, "record")
+    for id in backlog { l.deliver(id, "finish") }
+    l.end()
+    backlog.push(1)
+    l.daemon("", "first")
+    let owner = l.owner
+    let a = l.proposal(1, 5)
+    l.crash()
+    l.p.set("release")
+    let traffic = l.p.requests.clone()
+    l.daemon("fenced", "first")
+    let _ = l.wait(1, a, "idle", 1, RECEIVER)
+    let b = l.think(2, "finish", 1)
+    let _ = l.wait(2, b, "prepare_sent", 1, r#"{"prompt":null}"#)
+    let prompt = l.marker("prepared", 5)
+    let proof = l.seal(owner, 1, a)
+    l.expect("absent", "absent", 1, a, proof)
+    let _ = l.wait(1, a, "reconcile_sent", 1, "{\"evidence\":\"$proof\"}")
+    let db = l.db
+    db.exec("BEGIN IMMEDIATE")
+    for id in backlog { l.expect("stop", "admitted", id, 0, "cancel") }
+    write_file("${l.root}/state/resume", "")
+    assert l.marker("replied", 5) == "r$a"
+    l.expect("turn", "stopping", 1, a, "")
+    db.exec("ROLLBACK")
+    for id in backlog {
+        assert integer(l.read("saved", false), "id") == id
+        if id == 140 {
+            assert db.one("SELECT 1 FROM stops JOIN deliveries USING(run) WHERE event=1") == "<none>"
+            let rows = parse(db.one("SELECT json_group_array(json_array(stage,reconciled IS NOT NULL,prompt,admitted))
+                FROM (SELECT * FROM turns ORDER BY attempt)"))
+            let first = at(rows, 0)
+            assert at(first, 0).encode() == "\"reconciled\"" && at(first, 1).encode() == "1"
+            assert at(rows, 1) == parse("[\"idle\",0,\"$prompt\",null]")
+        }
+    }
+    let _ = l.wait(1, a, "reconciled", 1, "{\"evidence\":\"$proof\"}")
+    let _ = l.wait(2, b, "idle", 1, "{\"prompt\":\"$prompt\",\"admitted\":null}")
+    assert l.p.requests == traffic && !exists("${l.root}/sink")
+    l.shutdown()
+}
+
+struct Queue {
+    admitted: Vec<u64> = Vec.new()
+    saved: Vec<u64> = Vec.new()
+    start: u64 = 0
+}
+
+fn Queue.commit(mut q: Queue, mut stats: Stats, reply: std.json.Value) needs { std.os.Libc, std.sys.Clock } {
+    let id = integer(reply, "id")
+    q.saved.push(id)
+    if id == 1 { stats.record("backlog A through commit", q.start) }
+}
+
+fn Lab.during(mut l: Lab, mut q: Queue, op: str, kind: str, id: u64, attempt: u64, body: str) -> std.json.Value needs { std.os.Libc, std.sys.Clock } {
+    let frame = command(l.owner, op, id, attempt, body, 1)
+    let data = "${std.json.encode(frame)}\n"
+    let began = now()
+    single_write(l.app.child.input, data)
+    l.stats.requests += 1
+    loop {
+        let reply = l.read(kind, true)
+        if text(reply, "kind") == "saved" {
+            q.commit(mut l.stats, reply)
+            continue
+        }
+        assert integer(reply, "id") == id
+        l.stats.replies += 1
+        l.stats.record("backlog $op", began)
+        return reply
+    }
+}
+
+fn Lab.refill(mut l: Lab, mut q: Queue, fault: str, a: u64) -> bool needs { Sql, std.os.Libc, std.sys.Clock } {
+    let observed = false
+    for id in 156..284 {
+        let _ = l.during(mut q, "stop", "admitted", id, 0, "refill")
+        q.admitted.push(id)
+        l.p.pump()
+        if !observed && l.p.seen("disconnected") {
+            observed = true
+            l.stats.record("backlog A observed disconnect", q.start)
+        }
+        if id < 171 { continue }
+        let row = parse(l.db.one("SELECT json_object('stage',stage,'interrupted',interrupted) FROM turns WHERE attempt=$a"))
+        let interrupted = present(row, "interrupted")
+        if (fault == "lost" && observed) || (fault == "missing" && interrupted) { return observed }
+        if fault == "" && observed && text(row, "stage") == "idle" && interrupted {
+            l.stats.record("backlog A verified idle", q.start)
+            return true
+        }
+    }
+    check(false, "cancellation failed to progress under continuous admissions: $fault")
+    false
+}
+
+fn Lab.priority(mut l: Lab, fault: str) needs { Kernel, Linux, Sql, std.os.Libc, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    l.reset()
+    let q = Queue {}
+    for id in 100..156 {
+        if id == 108 { q.admitted.push(1) }
+        q.admitted.push(id)
+    }
+    l.begin("first")
+    l.deliver(1, "stall")
+    l.deliver(2, "finish")
+    l.deliver(3, "record")
+    if fault == "" {
+        l.deliver(4, "concurrent")
+        q.admitted.push(4)
+    }
+    for id in 100..284 { l.deliver(id, "finish") }
+    l.end()
+    l.daemon(fault, "first")
+    let db = l.db
+    let a = l.stall(1)
+    let b = l.claim(2, "finish", 1)
+    let late = 0u64
+    let c = 0u64
+    let session = ""
+    if fault == "" {
+        l.p.clear("concurrent")
+        l.p.clear("answer")
+        late = l.think(4, "concurrent", 1)
+        assert l.p.wait("concurrent", 5)
+        session = text(l.wait(4, late, "running", 1, "{}"), "session")
+        c = l.proposal(3, 5)
+        fence_cost(db, a)
+    }
+    let traffic = l.p.requests.clone()
+    db.exec("BEGIN IMMEDIATE")
+    for id in q.admitted {
+        if id == 1 { q.start = now() }
+        l.expect("stop", "admitted", id, 0, "cancel")
+        if id == 1 { l.stats.record("backlog A admission", q.start) }
+    }
+    l.expect("nudge", "stopping", 1, a, "late")
+    if fault == "" {
+        l.p.set("answer")
+        let sdk = l.sdk("turns")
+        let _ = l.until(sdk, "SELECT 1 FROM turns WHERE session=? AND answer='done'", session, "", 3)
+        sdk.close()
+        l.expect("turn", "stopping", 4, late, "")
+    }
+    let _ = l.status(2, 1, r#"{"effect":"claimed"}"#)
+    assert db.one("SELECT 1 FROM stops") == "<none>"
+    l.p.pump()
+    assert !l.p.seen("disconnected")
+    db.exec("ROLLBACK")
+    let first = l.read("saved", false)
+    q.commit(mut l.stats, first)
+    let _ = l.during(mut q, "think", "queued", 2, b, "")
+    let observed = l.refill(mut q, fault, a)
+    let status = parse(text(l.during(mut q, "status", "status", 2, 0, ""), "text"))
+    assert field(status, "sent") is .Null
+    let turn = parse(text(l.during(mut q, "turn", "turn", 1, a, ""), "text"))
+    assert field(turn, "answer") is .Null
+    if fault == "" {
+        assert text(turn, "stage") == "idle" && present(turn, "idle") && present(turn, "interrupted")
+    } else if fault == "missing" {
+        assert present(turn, "interrupted") && !observed
+    } else { assert field(turn, "interrupted") is .Null && observed }
+    let pending = q.admitted.len() - db.num("SELECT count(*) FROM stops")
+    assert pending > 0 && q.saved.contains(1) && q.saved == q.admitted.slice(0, q.saved.len())
+    assert db.num("SELECT stage='create' AND session IS NULL FROM turns WHERE attempt=$b") == 1
+    if fault == "" {
+        assert no_obsolete(db, late)
+        let _ = l.during(mut q, "send", "busy", 3, c, "record")
+    }
+    let _ = l.during(mut q, "stop", "admitted", 2, 0, "cancel queued work")
+    let _ = l.during(mut q, "send", "stopping", 2, b, "finish")
+    q.admitted.push(2)
+    while q.saved.len() < q.admitted.len() {
+        let reply = l.read("saved", false)
+        q.commit(mut l.stats, reply)
+    }
+    assert q.saved == q.admitted
+    let _ = l.wait(2, b, "abandoned", 1, r#"{"session":null,"prompt":null}"#)
+    let _ = l.status(1, 1, STOPPING)
+    let _ = l.status(2, 1, r#"{"state":"stopping","sent":null}"#)
+    if fault == "" {
+        let _ = l.wait(4, late, "idle", 1, HIDDEN)
+        assert no_obsolete(db, late)
+    }
+    assert !exists("${l.root}/sink") && l.p.requests == traffic
+    if fault == "lost" {
+        let _ = l.wait(1, a, "stop_sent", 1, r#"{"interrupted":null,"answer":null}"#)
+        l.crash()
+        l.daemon("", "first")
+        let _ = l.wait(1, a, "idle", 1, HIDDEN)
+        let _ = l.status(1, 1, STOPPING)
+        assert l.p.requests == traffic
+    } else {
+        if fault == "missing" { assert !l.p.wait("disconnected", 1) }
+        l.p.set("release")
+        assert present(l.wait(1, a, "idle", 1, HIDDEN), "interrupted")
+    }
+    l.shutdown()
+    std.sys.Stdio.eprintln("stop priority $fault: $pending pending, FIFO saves, queued B never dispatched, disconnect $observed")
+}

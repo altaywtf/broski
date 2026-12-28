@@ -1,0 +1,59 @@
+namespace fixture
+
+@derive(Copy)
+struct Db {
+    handle: i64
+}
+
+@repr(C)
+@derive(Copy)
+struct Counter {
+    steps: i64 = -1
+}
+
+extern service Sql {
+    fn open(path: [u8], flags: i32) -> i64 = "pair_open"
+    fn close(db: i64) -> i32 = "pair_close"
+    fn backup(dst: i64, src: i64) -> i32 = "pair_backup"
+    fn query(db: i64, sql: [u8], a: [u8], b: [u8], mut out: [u8], mut count: Counter) -> i32 = "pair_query"
+}
+
+fn database(path: str, flags: i32) -> Db needs { Sql } {
+    let handle = Sql.open(path, flags)
+    assert handle != 0
+    Db { handle }
+}
+
+fn Db.close(db: Db) needs { Sql } {
+    assert Sql.close(db.handle) == 0
+}
+
+fn Db.query(db: Db, sql: str, a: str, b: str, mut count: Counter) -> str needs { Sql } {
+    let data = Vec.filled<u8>(65536, 0)
+    let n = Sql.query(db.handle, sql, a, b, mut data, mut count)
+    if n == -1 { return "<none>" }
+    if n == -2 { return "<null>" }
+    assert n >= 0
+    std.text.from_utf8_slice(data.view_of()[0..n.to_u64()]) catch { _ => { assert false; "" } }
+}
+
+fn Db.bind(db: Db, sql: str, a: str, b: str) -> str needs { Sql } {
+    let count = Counter {}
+    db.query(sql, a, b, mut count)
+}
+
+fn Db.one(db: Db, sql: str) -> str needs { Sql } {
+    db.bind(sql, "", "")
+}
+
+fn Db.exec(db: Db, sql: str) needs { Sql } {
+    assert db.one(sql) == "<none>"
+}
+
+fn number(s: str) -> u64 {
+    std.num.parse_u64(s) catch { _ => { assert false; 0 } }
+}
+
+fn Db.num(db: Db, sql: str) -> u64 needs { Sql } {
+    number(db.one(sql))
+}

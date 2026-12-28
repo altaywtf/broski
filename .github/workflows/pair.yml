@@ -18,15 +18,21 @@ jobs:
       - uses: jdx/mise-action@5228313ee0372e111a38da051671ca30fc5a96db
       - run: mise run setup
       - run: blood build -o /tmp/broski
+      - run: |
+          mkdir -p shared
+          cp ../../helper/fixture/{linux.c,linux.blood,json.blood,provider.blood,build.blood,controls.blood} shared/
+          blood check
+          blood build -o /tmp/installed-pair
+        working-directory: lab/pair
       - run: bun install --frozen-lockfile --ignore-scripts
         working-directory: helper
       - run: bun run build
         working-directory: helper
       - run: bun run launcher
         working-directory: helper
-      - run: sudo unshare -mnpf --mount-proc python3 -u lab/pair/storage.py /tmp/broski /tmp/storage-probe
-      - run: python3 ../lab/pair/controls.py
+      - run: sudo unshare -mnpf --mount-proc /tmp/installed-pair storage
+      - run: /tmp/installed-pair controls
         working-directory: helper
-      - run: sudo unshare -mnpf --mount-proc python3 -u lab/pair/run.py /tmp/broski
-      - run: sudo unshare -mnpf --mount-proc python3 -u lab/pair/due.py /tmp/broski
-      - run: sudo unshare -mnpf --mount-proc python3 -u lab/pair/answers.py /tmp/broski
+      - run: sudo unshare -mnpf --mount-proc /tmp/installed-pair run
+      - run: sudo unshare -mnpf --mount-proc /tmp/installed-pair due
+      - run: sudo unshare -mnpf --mount-proc /tmp/installed-pair answers
