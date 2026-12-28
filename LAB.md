@@ -29,7 +29,7 @@ the compiler, SQLite pin or replay lockfile.
 
 ## Verify the build
 
-The test harness requires Python 3.11+ with SQLite 3.37+.
+The test harness requires Python 3.11+ with SQLite 3.38+ for `unixepoch()`.
 Run `mise run verify` offline. It checks the Blood package, lint, unit tests,
 isolated processes, SQLite recovery, work counts and receipt replay.
 
