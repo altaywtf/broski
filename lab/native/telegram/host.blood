@@ -57,14 +57,14 @@ fn follow_host() needs { Harness } {
     serve_poll(".", "")
     defer Native.tls_close(1)
     log("ready")
-    for id in 0u64..15 {
+    for id in 0u64..20 {
         if id <= 1 {
             check(Native.ready(Native.tls_fd(), -1, 15000), "missing private identity request")
             check(tls_request("getMe").is_empty(), "unexpected identity parameters")
             tls_reply(r#"{"ok":true,"result":{"id":9,"is_bot":true}}"#)
         }
-        let message = if id >= 13 { id+1 } else if id >= 10 { 13u64 } else { std.num.max(id, 1) }
-        let prompt = if id == 1 || id == 10 || id == 13 { "stall" } else { "finish" }
+        let message = if id >= 13 { id+4 } else if id >= 10 { 13u64 } else { std.num.max(id, 1) }
+        let prompt = if id == 1 || id == 10 || id == 18 { "stall" } else { "finish" }
         let seq = if id >= 8 { id+5 } else if id >= 5 { id+4 } else if id >= 2 { id+3 } else { 2 }
         let update = poll_update(seq, message).replace("body-$message", "/think $prompt")
         let form = match id {
@@ -102,6 +102,18 @@ fn follow_host() needs { Harness } {
         } else if id == 11 || id == 12 {
             let edit = update.replace("\"message\":{", "\"edited_message\":{\"edit_date\":$id,")
             tls_reply(telegram([if id == 12 { edit.replace("/think finish", "/think ") } else { edit }]))
+        } else if id >= 13 && id <= 17 {
+            let item = match id {
+                13 => "/think review agenda"
+                14 => "review agenda moved to noon"
+                15 => "/think watch agenda"
+                16 => "watch agenda moved to noon"
+                _ => "watch agenda moved to three"
+            }
+            let row = poll_update(seq, if id == 17 { 20 } else { message }).replace(
+                if id == 17 { "body-20" } else { "body-$message" }, item)
+            if id == 17 { row = row.replace("\"message\":{", "\"edited_message\":{\"edit_date\":240,") }
+            tls_reply(telegram([row]))
         } else { tls_reply(telegram([update])) }
     }
     check(line(0).is_empty() && !Native.ready(Native.tls_fd(), -1, 0), "extra private traffic")

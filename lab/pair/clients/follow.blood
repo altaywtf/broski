@@ -185,6 +185,33 @@ fn Lab.private_cases(mut l: Lab) needs { TerminalLab } {
     l.p.clear("disconnected")
     l.private_poll(poller)
     assert l.p.wait("stalled", 8)
+    let agenda = l.progress("latest", "working", "none")
+    l.private_poll(poller)
+    assert l.p.wait("disconnected", 5)
+    l.private_request(sink, 17, "Review at noon.", mut requests)
+    accept_final(sink, "confirm")
+    let _ = l.progress("$agenda", "completed", "confirmed")
+    assert l.db.num("SELECT count(DISTINCT session) FROM turns JOIN attempts USING(attempt) JOIN deliveries USING(run) WHERE case_id=17") == 2
+    l.p.clear("stalled")
+    l.p.clear("disconnected")
+    l.private_poll(poller)
+    assert l.p.wait("stalled", 8)
+    let watch = l.progress("latest", "working", "none")
+    l.p.clear("stalled")
+    l.private_poll(poller)
+    assert l.p.wait("disconnected", 5) && l.p.wait("stalled", 8)
+    l.p.clear("disconnected")
+    l.private_poll(poller)
+    assert l.p.wait("disconnected", 5)
+    let _ = l.progress("$watch", "paused", "none")
+    l.end_paired(move owner)
+    let restarted = l.paired("--synthetic-private")
+    let _ = l.progress("$watch", "paused", "none")
+    assert l.db.num("SELECT count(*) FROM attempts JOIN deliveries USING(run) WHERE case_id=19") == 2
+    l.p.clear("stalled")
+    l.p.clear("disconnected")
+    l.private_poll(poller)
+    assert l.p.wait("stalled", 8)
     let stalled = l.progress("latest", "working", "none")
     assert Kernel.signal(l.pid, 9) == 0
     let _ = l.progress("$stalled", "paused", "none")
@@ -196,13 +223,14 @@ fn Lab.private_cases(mut l: Lab) needs { TerminalLab } {
     assert l.terminal_output(terminal_spawn(l.root, "status"), 0, 2).contains("Reasoning paused.")
     l.private_poll(poller)
     assert l.progress("latest", "paused", "none") != stalled
-    l.end_paired(move owner)
+    l.end_paired(move restarted)
     l.done(Pipe { child: poller }, 0, 3, true)
     l.done(Pipe { child: sink }, 0, 3, true)
     assert contents("$dir/requests") == requests && contents("$dir/accepted") == requests
-    assert l.traffic(start) == ["stall", "finish", "finish", "finish", "draft status", "backup status", "draft status", "backup status", "stall", "finish", "stall"]
-    assert l.db.num("SELECT count(*) FROM final_replies WHERE receipt IS NOT NULL") == 5
+    assert l.traffic(start) == ["stall", "finish", "finish", "finish", "draft status", "backup status", "draft status", "backup status", "stall", "finish",
+        "review agenda", "review agenda", "watch agenda", "watch agenda", "stall"]
+    assert l.db.num("SELECT count(*) FROM final_replies WHERE receipt IS NOT NULL") == 6
     for message in l.p.messages { assert !message.contains("terminal-only") }
     l.p.clear("context")
-    std.sys.Stdio.eprintln("Private follow: 9 private investigation attempts, 2 preference replies, 3 uncertain deliveries, 4 dispatcher restarts")
+    std.sys.Stdio.eprintln("Private follow: 13 private investigation attempts, 2 preference replies, 3 uncertain deliveries, 5 dispatcher restarts")
 }

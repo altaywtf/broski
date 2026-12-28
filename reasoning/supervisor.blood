@@ -32,7 +32,7 @@ fn Daemon.supervise(mut d: Daemon, instance: i64, parent: i32 = 0) needs { Stora
             return
         }
     }
-    let context = ContextPipe {}
+    let context = ContextPipe { private }
     let pipe = PairPipe {}
     let relay = model_relay()
     let reason = "startup"

@@ -149,6 +149,8 @@ fn context_schema() -> bool needs { Storage } {
 }
 
 struct ContextPipe {
+    private: bool = false
+    replacement: bool = false
     job: i64 = 0
     previous: i64 = 0
     history: i64 = 0
@@ -201,6 +203,12 @@ fn ContextPipe.advance(mut p: ContextPipe, mut reader: std.sys.IoChild) -> bool 
         let job = std.json.decode<i64>(command) catch { std.json.Bad { .. } => return false }
         p.rotate = !history && job != 0
         if history { p.history = job } else { p.previous = job }
+        p.replacement = false
+        if p.private && job == 0 {
+            job = replacement_job()
+            if job < 0 { return job == -2 }
+            p.replacement = job > 0
+        }
         if job == 0 { return true }
         let request = "$job\n"
         let n = reader.write_some(request) catch { std.sys.IoError { .. } => return false }
@@ -218,7 +226,8 @@ fn ContextPipe.advance(mut p: ContextPipe, mut reader: std.sys.IoChild) -> bool 
     let result = p.reply.to_str_range(0, p.reply.len()-1) catch { std.Malformed { .. } => return false }
     let begin = Storage.step("BEGIN IMMEDIATE", "", "")
     if begin != 0 { return begin == -2 }
-    if !save_context(p.job, result) || !execute("COMMIT") {
+    let saved = if p.replacement { check_replacement(p.job, result) } else { save_context(p.job, result) }
+    if !saved || !execute("COMMIT") {
         let _ = execute("ROLLBACK")
         return false
     }

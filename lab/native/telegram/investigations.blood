@@ -1,0 +1,188 @@
+namespace lab
+
+const INVESTIGATION_PROBE: str = r#"
+    int steps = s ? sqlite3_stmt_status(s, SQLITE_STMTSTATUS_VM_STEP, 0) : 0;
+    int rc = sqlite3_finalize(s);
+    const char *claim = "SELECT coalesce(min(run),0) FROM requested_investigations";
+    const char *read = "SELECT coalesce(min(i.previous),0) FROM eligible_investigations";
+    if (len >= strlen(claim) && !memcmp(sql, claim, strlen(claim)))
+        dprintf(1, "claim %lld %d\n", (long long)result, steps);
+    if (len >= strlen(read) && !memcmp(sql, read, strlen(read)))
+        dprintf(1, "read %lld %d\n", (long long)result, steps);
+"#
+
+priv fn investigation_cost(c: Client) -> (u64,u64) needs { Harness } {
+    write(c.app, "investigate\n")
+    let claim = c.observation("claim")
+    let _ = c.read("advanced", 0)
+    write(c.app, "preflight {}\n")
+    let read = c.observation("read")
+    let _ = c.read("advanced", 0)
+    check(claim.value == 0 && read.value == 1, "wrong preflight candidate")
+    (claim.steps,read.steps)
+}
+
+priv fn retired_investigations() needs { Harness } {
+    let root = probe_install(INVESTIGATION_PROBE)
+    serve_poll(root, "")
+    local_command(root, "init", 0, "Initialized")
+    let f = PollLab { root: root.clone(), db: db_open(root) }
+    defer f.close()
+    let setup = setup_daemon(root, poll_update(1, 99), true)
+    confirm_pair(root, "share progress\n", "Paired. Progress sharing confirmed.", 0)
+    kill(setup)
+    let c = connected(child(root, "broski", "--replies-test", "terminal"))
+    let base_claim = 0u64
+    let base_read = 0u64
+    for start in [1u64,2] {
+        let end: u64 = if start == 1 { 1 } else { 1001 }
+        sql(f.db, "BEGIN;
+            WITH RECURSIVE ids(i) AS (VALUES($start) UNION ALL SELECT i+1 FROM ids WHERE i<$end)
+            INSERT INTO deliveries SELECT i,'telegram','9',i,i,1,'agenda','11','22',10 FROM ids;
+            INSERT INTO provenance(run,binding,generation) SELECT run,'private',1 FROM deliveries WHERE run>=$start;
+            INSERT INTO runs SELECT run,10,'pending' FROM deliveries WHERE run>=$start;
+            INSERT INTO effects SELECT run,'investigate','proposed' FROM runs WHERE run>=$start;
+            INSERT INTO attempts(attempt,owner,run,destination,arguments,action,evidence_version,approved,claimed)
+                SELECT run,${c.owner},run,'22','agenda','investigate',1,10,11 FROM runs WHERE run>=$start;
+            INSERT INTO turns(attempt,scope,stage,idle,updated,generation)
+                SELECT run,run,'idle',12,12,1 FROM runs WHERE run>=$start;
+            INSERT INTO investigations(run,attempt) SELECT run,run FROM runs WHERE run>=$start;
+            INSERT INTO changed_investigations SELECT run,run FROM runs WHERE run>=$start;
+            INSERT INTO stops(run,saved,ended,reason) SELECT run,12,13,'stop' FROM runs WHERE run>1;
+            COMMIT")
+        if start == 1 {
+            let (claim,read) = investigation_cost(c)
+            base_claim = claim
+            base_read = read
+        }
+    }
+    let (claim,read) = investigation_cost(c)
+    clean_exit(c.app)
+    check(query(f.db, "SELECT count(*) FROM changed_investigations") == "[[1]]", "stopped investigations retained")
+    log("Private claim/preflight SQLite VM steps before and after 1000 stops: $base_claim/$base_read $claim/$read")
+    check(claim < 2*base_claim && read < 2*base_read, "private selection cost doubled")
+}
+
+priv fn step_investigation(c: Client, command: str = "investigate") needs { Harness } {
+    write(c.app, "$command\n")
+    let _ = c.read("advanced", 0)
+}
+
+priv fn preflight(root: str, c: Client, attempt: u64, usable: bool = true) needs { Harness } {
+    let reader = child(root, "broski", "--context-private", "terminal")
+    write(reader, "$attempt\n")
+    let snapshot = line(reader)
+    clean_exit(reader)
+    check(snapshot.contains("\"text\":") == usable && snapshot.contains("\"epoch\":"), "unexpected snapshot $snapshot")
+    step_investigation(c, "preflight ${snapshot.trim()}")
+}
+
+priv fn legacy_attempts(s: Scenario) needs { Harness } {
+    sql(s.db, "BEGIN IMMEDIATE;
+        PRAGMA defer_foreign_keys=ON;
+        CREATE TEMP TABLE saved AS SELECT attempt,owner,run,destination,arguments,action,evidence_version,
+            approved,claimed,sent,reply,replied,evidence,resolved FROM attempts;
+        DROP TABLE attempts;
+        CREATE TABLE attempts(
+            attempt INTEGER PRIMARY KEY, owner INTEGER NOT NULL REFERENCES owners, run INTEGER NOT NULL REFERENCES runs,
+            destination TEXT NOT NULL, arguments TEXT NOT NULL, action TEXT NOT NULL, evidence_version INTEGER NOT NULL,
+            approved INTEGER NOT NULL, claimed INTEGER, sent INTEGER, reply TEXT, replied INTEGER,
+            evidence TEXT, resolved INTEGER, UNIQUE(owner,run)) STRICT;
+        INSERT INTO attempts SELECT * FROM saved;
+        COMMIT")
+    s.rows("PRAGMA foreign_key_check", "[]")
+}
+
+priv fn investigation_recovery() needs { Harness } {
+    retired_investigations()
+    let root = poll_transport("")
+    local_command(root, "init", 0, "Initialized")
+    let f = PollLab { root: root.clone(), db: db_open(root) }
+    defer f.close()
+    let setup = setup_daemon(root, poll_update(1, 99), true)
+    confirm_pair(root, "share progress\n", "Paired. Progress sharing confirmed.", 0)
+    kill(setup)
+    f.start()
+    let s = Scenario { root: root.clone(), db: f.db }
+    for id in 1u64..6 {
+        f.poll(telegram([poll_update(id+1, id).replace("body-$id", "/think review agenda")]), 100+id)
+        let c = connected(child(root, "broski", "--replies-test", "terminal"))
+        step_investigation(c)
+        let first = if id == 5 { 8u64 } else { id*2-1 }
+        s.rows("SELECT attempt FROM investigations WHERE run=$id", "[[$first]]")
+        if id == 1 {
+            kill(c.app)
+            legacy_attempts(s)
+            c = connected(child(root, "broski", "--replies-test", "terminal"))
+            s.rows("PRAGMA foreign_key_check", "[]")
+            s.rows("SELECT * FROM saved EXCEPT SELECT attempt,owner,run,destination,arguments,action,evidence_version,
+                approved,claimed,sent,reply,replied,evidence,resolved FROM attempts", "[]")
+        }
+        let stage = if id == 2 { "status" } else if id == 3 { "status_sent" } else { "running" }
+        sql(f.db, "UPDATE turns SET stage='$stage',prompt='p$first' WHERE attempt=$first;
+            INSERT INTO input_context(attempt,steering,token,binding,generation,deps)
+            VALUES($first,0,'p$first','private',1,'[]')")
+        step_investigation(c, "retire $first")
+        s.rows("SELECT run,previous FROM changed_investigations", "[[$id,$first]]")
+        step_investigation(c)
+        s.rows("SELECT count(*) FROM attempts WHERE run=$id", "[[1]]")
+        sql(f.db, "UPDATE turns SET stage='idle',idle=unixepoch() WHERE attempt=$first")
+        if id != 2 { preflight(root, c, first) }
+        if id == 1 {
+            for state in ["held","confirmed"] {
+                sql(f.db, "INSERT INTO final_replies(run,attempt,audience,revision,generation,prompt,answered_input,body,state)
+                    SELECT run,attempt,destination,1,1,'p1','p1','done','$state' FROM attempts WHERE attempt=1")
+                step_investigation(c)
+                s.rows("SELECT attempt,state FROM final_replies", "[[1,\"$state\"]]")
+                s.rows("SELECT count(*) FROM attempts WHERE run=1", "[[1]]")
+                sql(f.db, "DELETE FROM final_replies")
+            }
+        }
+        if id == 3 {
+            sql(f.db, "UPDATE provenance SET pending=1 WHERE run=1")
+            preflight(root, c, first, false)
+            step_investigation(c)
+            s.rows("SELECT count(*) FROM attempts WHERE run=3", "[[1]]")
+            sql(f.db, "UPDATE provenance SET pending=0,mandatory=1 WHERE run=1;
+                UPDATE deliveries SET body=replace(hex(zeroblob(485)),'0',char(92)) WHERE run=1")
+            preflight(root, c, first)
+            step_investigation(c)
+            s.rows("SELECT count(*) FROM attempts WHERE run=3", "[[1]]")
+            sql(f.db, "UPDATE provenance SET mandatory=0 WHERE run=1;
+                UPDATE deliveries SET body='review agenda' WHERE run=1")
+            preflight(root, c, first)
+        }
+        if id == 4 {
+            sql(f.db, "INSERT INTO stops(run,saved,reason) VALUES(4,1,'owner')")
+            step_investigation(c)
+            s.rows("SELECT count(*) FROM attempts WHERE run=4", "[[1]]")
+            s.rows("SELECT count(*) FROM changed_investigations", "[[0]]")
+            kill(c.app)
+            continue
+        }
+        if id == 5 {
+            sql(f.db, "UPDATE grants SET enabled=0 WHERE binding='private'; UPDATE grants SET enabled=1 WHERE binding='private'")
+            step_investigation(c)
+            s.rows("SELECT count(*) FROM attempts WHERE run=5", "[[1]]")
+            s.rows("SELECT count(*) FROM changed_investigations", "[[0]]")
+            kill(c.app)
+            break
+        }
+        if id == 2 { kill(c.app) } else { step_investigation(c); kill(c.app) }
+        let restarted = connected(child(root, "broski", "--replies-test", "terminal"))
+        if id == 2 { preflight(root, restarted, first) }
+        step_investigation(restarted)
+        let replacement = first+1
+        s.rows("SELECT attempt,previous FROM attempts WHERE run=$id ORDER BY attempt", "[[$first,null],[$replacement,$first]]")
+        s.rows("SELECT attempt FROM investigations WHERE run=$id", "[[$replacement]]")
+        sql(f.db, "UPDATE turns SET stage='running',prompt='p$replacement' WHERE attempt=$replacement;
+            INSERT INTO input_context(attempt,steering,token,binding,generation,deps)
+            VALUES($replacement,0,'p$replacement','private',1,'[]')")
+        step_investigation(restarted, "retire $replacement")
+        sql(f.db, "UPDATE turns SET stage='idle',idle=unixepoch() WHERE attempt=$replacement")
+        step_investigation(restarted)
+        s.rows("SELECT count(*) FROM changed_investigations", "[[0]]")
+        s.rows("SELECT count(*) FROM attempts WHERE run=$id", "[[2]]")
+        clean_exit(restarted.app)
+    }
+}

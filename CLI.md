@@ -216,6 +216,13 @@ start with `/think ` under the same grant. Removing the prefix retires
 the investigation. Restoring it on an originally authorized investigation
 requests a new turn. Receipts stay with the revision that sent the reply.
 
+If selected evidence changes during a private investigation, the daemon
+interrupts the old turn and waits for the helper to report idle. It can
+start one fresh turn for that revision while the original grant is current
+and no delivery or tool outcome is in doubt. Restarting the daemon does
+not reset this limit. If the evidence changes again, `follow` shows
+`paused`. Check the original conversation before requesting more work.
+
 The fixture runs a separate poller with injected clock ticks and a recording
 receiver. Restarting the daemon alone does not restart these processes.
 
