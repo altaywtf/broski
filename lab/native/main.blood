@@ -91,6 +91,10 @@ pub fn main() {
             "recovery" => recovery()
             "workers" => workers()
             "incidents" => incidents()
+            "upgrade-notices" => {
+                check(args.len() == 2, "expected path to trusted prior daemon")
+                upgrade_notices(args[1])
+            }
             "exploration" => exploration()
             "restore" => restore()
             "monitor" => monitor()
