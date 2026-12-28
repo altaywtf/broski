@@ -67,6 +67,12 @@ principal gets the effective choice and reason. Undo and rejection records
 remain effective after a source disappears. They cannot authorize behavior.
 The preference journal is separate from work intake and the search index.
 
+On first open, the pipe upgrades journals that predate choice references
+in one transaction. It keeps event IDs, revisions, undo targets, rejections
+and client grants. Each old event gets a unique token. Its `observed` field
+stays empty because the old client supplied no reference. Ask `Why this
+reply length?` before undoing or rejecting a choice after upgrade.
+
 The [Tear model](replay/preferences.tear.ts) reopens the executable between
 actions and observations. Its control deletes a committed rejection.
 Run `mise run replay` to check the model. Keep the `preferences:` prefix on

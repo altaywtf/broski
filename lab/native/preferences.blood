@@ -111,6 +111,52 @@ fn preference_is(reply: std.json.Value, length: str = "standard", reason: str = 
         "expected $length $reason [$refs], got ${reply.encode()}")
 }
 
+fn preference_upgrade(s: Scenario) needs { Harness } {
+    sql(s.db, r#"BEGIN;
+        DROP TABLE preference_inferences;
+        DROP TABLE preference_events;
+        CREATE TABLE preference_events(
+        seq INTEGER PRIMARY KEY, binding TEXT NOT NULL, generation INTEGER NOT NULL,
+        source TEXT NOT NULL, account TEXT NOT NULL, principal TEXT NOT NULL, audience TEXT NOT NULL,
+        event INTEGER NOT NULL, case_id INTEGER NOT NULL, revision INTEGER NOT NULL,
+        op TEXT NOT NULL CHECK(op IN ('set','feedback','withdraw','undo','reject')),
+        value TEXT NOT NULL CHECK(value IN ('short','detailed','')), target INTEGER REFERENCES preference_events,
+        UNIQUE(source,account,event), UNIQUE(source,account,case_id,revision)) STRICT;
+        INSERT INTO preference_events VALUES
+            (2,'desk',1,'local','private-marker','owner','one',1,1,1,'feedback','short',NULL),
+            (3,'desk',1,'local','private-marker','owner','one',2,2,1,'feedback','short',NULL),
+            (5,'desk',1,'local','private-marker','owner','one',3,3,1,'reject','short',NULL),
+            (6,'desk',1,'local','private-marker','owner','one',4,4,1,'set','short',NULL),
+            (7,'desk',1,'local','private-marker','owner','one',5,4,2,'set','detailed',NULL),
+            (9,'mobile',1,'chat','device','owner','two',1,1,1,'set','short',NULL),
+            (10,'desk',1,'local','private-marker','owner','one',6,6,1,'undo','short',9);
+        CREATE TEMP TABLE history AS SELECT * FROM preference_events;
+        CREATE INDEX preference_inferences ON preference_clients(principal);
+        COMMIT"#)
+    let failed = s.preferences_client()
+    let _ = failed.result("unavailable")
+    clean_exit(failed.app)
+    s.rows("SELECT count(*) FROM (SELECT * FROM history EXCEPT SELECT * FROM preference_events)", "[[0]]")
+    sql(s.db, "DROP INDEX preference_inferences")
+    let desk = s.preferences_client()
+    let choice = desk.say()
+    preference_is(choice, "detailed", "explicit", "5:2")
+    clean_exit(desk.app)
+    s.rows(r#"SELECT count(*) FROM (SELECT * FROM history EXCEPT SELECT seq,binding,generation,
+        source,account,principal,audience,event,case_id,revision,op,value,target FROM preference_events)"#, "[[0]]")
+    s.rows(r#"SELECT count(*),count(DISTINCT token) FROM preference_events
+        WHERE observed='' AND length(token)=32"#, "[[7,7]]")
+    let mobile = s.preferences_client("mobile")
+    check(preference_reference(mobile.say()) == preference_reference(choice), "reference changed on reopen")
+    mobile.reject("stale", PREF_UNDO, 2)
+    preference_is(mobile.reverse(PREF_UNDO, 2, choice))
+    clean_exit(mobile.app)
+    desk = s.preferences_client()
+    preference_is(desk.say(PREF_LONG, 5, 4, 1, "duplicate"))
+    preference_is(desk.say(PREF_LIKE, 7))
+    clean_exit(desk.app)
+}
+
 fn preference_conversation(s: Scenario) needs { Harness } {
     for binding in ["unknown", "group", "missing"] {
         let blocked = s.preferences_client(binding)
@@ -322,9 +368,10 @@ fn preferences() needs { Harness } {
     let other = separate.preferences_client()
     preference_is(other.say(PREF_LONG, 1), "detailed", "explicit", "1:1")
     clean_exit(other.app)
-    for name in ["conversation", "inference", "delayed", "canonical", "revocation", "atomic"] {
+    for name in ["upgrade", "conversation", "inference", "delayed", "canonical", "revocation", "atomic"] {
         let s = preference_setup()
         match name {
+            "upgrade" => preference_upgrade(s)
             "conversation" => preference_conversation(s)
             "inference" => preference_inference(s)
             "delayed" => preference_delayed(s)

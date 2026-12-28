@@ -39,20 +39,48 @@ fn preference_intent(message: PreferenceMessage) -> PreferenceIntent {
     PreferenceIntent { op: "refuse" }
 }
 
-fn initialize_preferences(binding: str) -> bool needs { Storage } {
-    execute(r#"CREATE TABLE IF NOT EXISTS preference_clients(
-        binding TEXT PRIMARY KEY, generation INTEGER NOT NULL, principal TEXT NOT NULL, audience TEXT NOT NULL
-        ) STRICT"#) &&
-    execute(r#"CREATE TABLE IF NOT EXISTS preference_events(
+fn initialize_preference_events() -> bool needs { Storage } {
+    let columns = Storage.step(r#"SELECT count(*) FROM pragma_table_info('preference_events')
+        WHERE name IN ('observed','token')"#, "", "")
+    if columns == 2 { return true }
+    if columns != 0 { return false }
+    let width = Storage.step("SELECT count(*) FROM pragma_table_info('preference_events')", "", "")
+    if width == 0 { return create_preference_events() }
+    width == 13 &&
+    execute("ALTER TABLE preference_events RENAME TO previous_preference_events") &&
+    create_preference_events() &&
+    execute(r#"INSERT INTO preference_events(seq,binding,generation,source,account,principal,audience,
+        event,case_id,revision,op,value,target,observed)
+        SELECT seq,binding,generation,source,account,principal,audience,event,case_id,revision,op,value,target,''
+        FROM previous_preference_events"#) &&
+    execute("DROP TABLE previous_preference_events")
+}
+
+fn create_preference_events() -> bool needs { Storage } {
+    execute(r#"CREATE TABLE preference_events(
         seq INTEGER PRIMARY KEY, binding TEXT NOT NULL, generation INTEGER NOT NULL,
         source TEXT NOT NULL, account TEXT NOT NULL, principal TEXT NOT NULL, audience TEXT NOT NULL,
         event INTEGER NOT NULL, case_id INTEGER NOT NULL, revision INTEGER NOT NULL,
         op TEXT NOT NULL CHECK(op IN ('set','feedback','withdraw','undo','reject')),
         value TEXT NOT NULL CHECK(value IN ('short','detailed','')), target INTEGER REFERENCES preference_events,
         observed TEXT NOT NULL, token TEXT NOT NULL UNIQUE DEFAULT (lower(hex(randomblob(16)))),
-        UNIQUE(source,account,event), UNIQUE(source,account,case_id,revision)) STRICT"#) &&
+        UNIQUE(source,account,event), UNIQUE(source,account,case_id,revision)) STRICT"#)
+}
+
+fn initialize_preferences(binding: str) -> bool needs { Storage } {
+    if !execute("BEGIN IMMEDIATE") { return false }
+    if execute(r#"CREATE TABLE IF NOT EXISTS preference_clients(
+        binding TEXT PRIMARY KEY, generation INTEGER NOT NULL, principal TEXT NOT NULL, audience TEXT NOT NULL
+        ) STRICT"#) &&
+    initialize_preference_events() &&
     execute(r#"CREATE TABLE IF NOT EXISTS preference_inferences(
         principal TEXT PRIMARY KEY, members TEXT NOT NULL, token TEXT NOT NULL UNIQUE) STRICT"#) &&
+    execute("COMMIT") { return preference_views(binding) }
+    let _ = execute("ROLLBACK")
+    false
+}
+
+fn preference_views(binding: str) -> bool needs { Storage } {
     execute(r#"CREATE TEMP VIEW private_clients AS SELECT g.*,v.generation FROM authorized_grants g
         JOIN grant_versions v USING(binding) JOIN preference_clients USING(binding,generation,principal,audience)
         WHERE NOT EXISTS(SELECT 1 FROM preference_events e WHERE e.source=g.source AND e.account=g.account
