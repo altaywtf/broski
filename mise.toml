@@ -20,6 +20,21 @@ bun install --frozen-lockfile --ignore-scripts
 ../lab/package/bundle --fetch
 """
 
+[tasks.pair-controls]
+description = "Build the installed Linux fixture and helper controls on a disposable runner"
+depends = ["bundle-setup"]
+shell = "bash -e -c"
+run = """
+cd lab/pair
+mkdir -p shared
+cp ../../helper/fixture/{linux.c,linux.blood,json.blood,provider.blood,build.blood,controls.blood} shared/
+blood check
+blood build -o /tmp/installed-pair
+cd ../../helper
+bun build.ts --chosen
+/tmp/installed-pair controls
+"""
+
 [tasks.bundle]
 description = "Assemble the offline Linux x86-64 lab archive"
 run = """
