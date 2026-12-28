@@ -213,7 +213,7 @@ priv fn worker_verification() needs { Harness } {
     log("PASS verification: one independent confirmation, false success open, stale and failed checks refused")
 }
 
-priv fn scheduled_worker(edit: bool) needs { Harness } {
+priv fn scheduled_worker(edit: bool, direct: bool = false) needs { Harness } {
     let s = seeded(install())
     defer s.finish()
     let root = install()
@@ -228,11 +228,15 @@ priv fn scheduled_worker(edit: bool) needs { Harness } {
     let key = "{\"instance\":${c.instance},\"attempt\":$token}"
     let receipt = exchange_worker(worker,"run $key","reported")
     if edit { c.schedule(9,1800000000,0,2) }
-    else { c.call("schedule_stop","schedule_stopped",9) }
-    c.call("report","stale",event,1,token,receipt.encode(),0,"alpha")
+    else if !direct { c.call("schedule_stop","schedule_stopped",9) }
+    if !direct { c.call("report","stale",event,1,token,receipt.encode(),0,"alpha") }
     c.call("stop","admitted",event,1,0,"schedule edited")
     let _ = c.read("saved",event)
     let _ = c.read("interrupt",event)
+    if direct {
+        s.rows("SELECT state FROM schedules WHERE schedule=9","[[\"stopped\"]]")
+        c.call("report","stale",event,1,token,receipt.encode(),0,"alpha")
+    }
     let retired = exchange_worker(worker,"retire $key","retired")
     c.call("report","stopped",event,1,token,retired.encode(),0,"alpha")
     clean_exit(worker)
@@ -250,6 +254,10 @@ priv fn scheduled_worker(edit: bool) needs { Harness } {
         fields_are(next.status(replacement,2),"pending","proposed")
     } else { next.call("schedule_wake","idle",9) }
     clean_exit(next.app)
+    if direct {
+        let switched = s.reply_daemon()
+        clean_exit(switched.app)
+    }
 }
 
 priv fn refuse_switch(s: Scenario) needs { Harness } {
@@ -305,6 +313,7 @@ fn workers() needs { Harness } {
     pending_mode_switch(true)
     scheduled_worker(true)
     scheduled_worker(false)
+    scheduled_worker(false,true)
     worker_verification()
     worker_boundaries()
     let s = seeded(install())
