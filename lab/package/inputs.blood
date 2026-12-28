@@ -89,7 +89,7 @@ fn native_notices(jsc: str, tinycc: str) -> str {
     "\n## JavaScriptCore (COPYING.LIB)\n\n$jsc\n\n## TinyCC (COPYING)\n\n$tinycc\n"
 }
 
-struct Http3Notice {
+struct NativeNotice {
     name: str
     title: str
     source: str
@@ -98,24 +98,48 @@ struct Http3Notice {
 
 // Bun 9749a871: scripts/build/deps/{lsquic,lsqpack}.ts. lsquic compiles
 // ls-qpack's copy of xxHash, not the one in the lsquic source tree.
-fn http3_notices() -> Vec<Http3Notice> {
+fn http3_notices() -> Vec<NativeNotice> {
     let quic = "litespeedtech/lsquic/f52c00172e04f9b889ab9e28d21e5d1805133cfb"
     let qpack = "litespeedtech/ls-qpack/91567706c41c0d97ab8dc576873ecd472d7869fa"
-    let pins: Vec<Http3Notice> = [
-        Http3Notice { name: "lsquic", title: "lsquic (LICENSE)", source: "$quic/LICENSE",
+    let pins: Vec<NativeNotice> = [
+        NativeNotice { name: "lsquic", title: "lsquic (LICENSE)", source: "$quic/LICENSE",
             digest: "c2e37f3b7f89a934f2c29fba096c68b845ada47ed9e470a8a28133977ac7df4b" },
-        Http3Notice { name: "lsquic-chrome", title: "lsquic (LICENSE.chrome)", source: "$quic/LICENSE.chrome",
+        NativeNotice { name: "lsquic-chrome", title: "lsquic (LICENSE.chrome)", source: "$quic/LICENSE.chrome",
             digest: "e90cac85bef22a83455809809fb6b491d2eef63f8b0c67f16ab83aec37d88824" },
-        Http3Notice { name: "ls-qpack", title: "ls-qpack (LICENSE)", source: "$qpack/LICENSE",
+        NativeNotice { name: "ls-qpack", title: "ls-qpack (LICENSE)", source: "$qpack/LICENSE",
             digest: "152c5f430adf08cdb6613b46db9212e215e882818be9feb5f5c722214f16ac90" },
-        Http3Notice { name: "xxhash.c", title: "xxHash (ls-qpack deps/xxhash/xxhash.c, lines 1-32)",
+        NativeNotice { name: "xxhash.c", title: "xxHash (ls-qpack deps/xxhash/xxhash.c, lines 1-32)",
             source: "$qpack/deps/xxhash/xxhash.c",
             digest: "4f0d6fa1a933443edab632fd61946a7d05d46e1fb94aaa49a900da9ecc805cf7" }
     ]
     pins
 }
 
-fn http3_section(title: str, body: str) -> str {
+fn native_notice_pins() -> Vec<NativeNotice> {
+    let pins = http3_notices()
+    let ssl = "oven-sh/boringssl/3b0ec9f1c48faf732ff266a876053a503da3cb2d"
+    pins.push(NativeNotice { name: "boringssl", title: "BoringSSL (LICENSE)", source: "$ssl/LICENSE",
+        digest: "428395faa33cfc2f9c295fd16371d7d4dba1c3c443f4e62c1b6c80505a317f46" })
+    pins.push(NativeNotice { name: "fiat-license", title: "BoringSSL (third_party/fiat/LICENSE)",
+        source: "$ssl/third_party/fiat/LICENSE",
+        digest: "96b36647c611e3cd45dfaf40e70fce1d17b33714d4828bcf3a772f543a47c06b" })
+    pins.push(NativeNotice { name: "fiat-authors", title: "BoringSSL (third_party/fiat/AUTHORS)",
+        source: "$ssl/third_party/fiat/AUTHORS",
+        digest: "cda33e2b618db9bb5bdc7b42cc15539159bccc66c4ce875338e8c84b9ba87d95" })
+    pins.push(NativeNotice { name: "icu", title: "ICU 79.1 (LICENSE)",
+        source: "unicode-org/icu/ddc6b66926bfac6036144ca9902992a0d6d50af9/LICENSE",
+        digest: "014a19655973d0ea6af08ee4b03957649c90e1f7cca595d7e8f9bfc648159ff5" })
+    // Bun's scripts/build/deps/lolhtml.ts uses the Rust crate directly, without c-api.
+    pins.push(NativeNotice { name: "lol-html", title: "lol-html (LICENSE)",
+        source: "oven-sh/lol-html/725ce499aa9b71e38b7a2d0a9fbb6d7294a4079e/LICENSE",
+        digest: "dda8a2a0ea0ffc04b61b6d613099ca9f2eff3685c1ac6f8f67e920be65b9de6c" })
+    pins.push(NativeNotice { name: "highway", title: "Highway (LICENSE)",
+        source: "google/highway/2607d3b5b0113992fe84d3848859eae13b3b52c1/LICENSE",
+        digest: "34d444c49b9e4772ba4dcb23f574d77443fa19ee4d68b9863400d57baab9b6db" })
+    pins
+}
+
+fn native_section(title: str, body: str) -> str {
     "\n## $title\n\n$body\n"
 }
 
@@ -212,14 +236,14 @@ pub fn main() fails { std.sys.IoError, std.sys.Nonzero, std.Malformed } {
             "oven-sh/WebKit/98ba5155977261a0fdb17431816ab17b7fff031b/Source/JavaScriptCore/COPYING.LIB",JSC_SHA3,fetch)?
         let tinycc = upstream("tinycc","oven-sh/tinycc/05f0fafaa3be31e31d7b4b5c17dc60f62c991171/COPYING",
             TINYCC_SHA3,fetch)?
-        let http3 = ""
-        for pin in http3_notices() {
+        let sections = ""
+        for pin in native_notice_pins() {
             let xxhash = pin.name == "xxhash.c"
             let expected = if xxhash { XXHASH_SOURCE_SHA3 } else { pin.digest.clone() }
             let source = upstream(pin.name,pin.source,expected,fetch)?
             let body = if xxhash { xxhash_header(source)? } else { source }
             if notice_digest(body) != pin.digest { fail invalid(pin.name) }
-            http3.push(http3_section(pin.title,body))
+            sections.push(native_section(pin.title,body))
         }
         let opencode = upstream("opencode","anomalyco/opencode/v2.6.7/LICENSE",
             "452e1d071d2e07d34a08eba9fd23a886e156c3ad77d58172ba7149a5b61fc158",fetch)?
@@ -247,7 +271,7 @@ pub fn main() fails { std.sys.IoError, std.sys.Nonzero, std.Malformed } {
         }
         let output = "Blood 0.0.25\n$blood\n${sqlite_notice()}\nBun 1.5.0\n$bun\n"
         output.push(native_notices(jsc,tinycc))
-        output.push(http3)
+        output.push(sections)
         output.push("\n## OpenCode\n\nOpenCode core includes the local private-mode patch in helper/patches/opencode-core-2.6.7.patch.\n")
         for dir in dirs {
             let path = "$dir/package.json"
