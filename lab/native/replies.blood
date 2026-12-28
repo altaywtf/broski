@@ -107,7 +107,7 @@ fn reply_fixture(mode: str = "") -> ReplyLab needs { Harness } {
         let _ = c.read("frame", 0)
     }
     if mode == "scheduled" { s.rows("SELECT stage,answer FROM turns", "[[\"answered\",\"done\"]]") }
-    if mode == "legacy" { s.rows("SELECT stage,answer FROM turns", "[[\"idle\",null]]") }
+    if mode == "legacy" || mode == "oversize" { s.rows("SELECT stage,answer FROM turns", "[[\"idle\",null]]") }
     s.rows("SELECT state FROM final_replies", if mode == "partial" || mode == "oversize" || mode == "scheduled" || mode == "legacy" { "[]" } else { "[[\"queued\"]]" })
     let body = "{\"instance\":${c.instance},\"attempt\":$attempt,\"revision\":1,\"audience\":\"private\",\"text\":\"$answer\"}"
     ReplyLab { s, c, attempt, listener, body }
