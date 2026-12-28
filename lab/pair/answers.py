@@ -80,6 +80,9 @@ def history(root, db):
     def answers():
         return db.execute("SELECT * FROM turns WHERE stage='answered' ORDER BY attempt").fetchall()
 
+    def stages():
+        return dict(db.execute("SELECT stage,count(*) FROM turns GROUP BY stage"))
+
     with daemon(root, db, "history") as d:
         with process(root, "--intake", "first") as app:
             for revision in range(1, 34):
@@ -102,23 +105,24 @@ def history(root, db):
         assert d.wait(35, live, "status_sent", 2, idle=None)["interrupted"]
         d.stop(33, 33)
         d.stop(33, 33)
-        before = db.execute("SELECT stage,count(*) FROM turns GROUP BY stage").fetchall()
+        before = stages()
         print("History after repeated stop:", before)
+        stopped_answer(d, 33, last, 33)
+        assert answers() == saved
         d.crash()
     (root / "state/restarted").touch()
     with daemon(root, db, "history") as fresh:
-        restart = db.execute("SELECT stage,count(*) FROM turns GROUP BY stage").fetchall()
-        print("History on restart:", restart)
-        assert dict(before) == {"answered": 34, "status_sent": 1}
+        print("History on restart:", stages())
+        assert before == {"answered": 34, "status_sent": 1}
         fresh.wait(35, live, "status_sent", 2)
-        after = db.execute("SELECT stage,count(*) FROM turns GROUP BY stage").fetchall()
-        assert after == before
+        assert stages() == before
         assert answers() == saved
         stopped_answer(fresh, 33, last, 33)
         stopped_answer(fresh, 34, settled)
         fresh.stop(35, 2)
         other = fresh.think(36, "finish")
         fresh.wait(35, live, "status_sent", 2)
+        assert answers() == saved
         (root / "state/resume").touch()
         fresh.wait(35, live, "idle", 2, answer=None)
         fresh.check(35, 2, state="stopping", ended=None, proof=None)
@@ -301,10 +305,9 @@ if __name__ == "__main__":
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
             with installation(Path(sys.argv[1]).resolve()) as (root, db):
-                history(root, db)
-            with installation(Path(sys.argv[1]).resolve()) as (root, db):
-                Provider.requests.clear()
                 exercise(root, db)
+            with installation(Path(sys.argv[1]).resolve()) as (root, db):
+                history(root, db)
         finally:
             GatedProvider.proceed.set()
             Provider.admit.set()
