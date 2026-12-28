@@ -170,6 +170,10 @@ fn Lab.terminal_cases(mut l: Lab) needs { TerminalLab } {
     let _ = l.invoke("chat 2 12 --think", "finish", "queued")
     l.await_status(2, 1, r#"{"answer":"done"}"#)
     assert text(l.terminal_status(1, 1), "turn") == "running"
+    let boundary = std.text.repeat("\"", 1800)
+    let _ = l.invoke("correct 1 1 13 --think", boundary, "invalid", 2)
+    assert text(l.terminal_status(1, 1), "turn") == "running"
+    let _ = l.invoke("status 1 2", "", "missing", 2)
     for id in 1u64..3 {
         let event = if id == 1 { "13" } else { "15" }
         let _ = l.invoke("correct $id 1 $event --think", std.text.repeat("\"", 1900), "invalid", 2)
@@ -227,9 +231,11 @@ fn Lab.terminal_cases(mut l: Lab) needs { TerminalLab } {
     let escaped = std.text.repeat("\"", 1730)
     let _ = l.invoke("chat 6 61 --think", escaped, "queued")
     l.await_status(6, 1, r#"{"answer":"done"}"#)
+    let _ = l.invoke("chat 7 71 --think", boundary, "queued")
+    l.await_status(7, 1, r#"{"answer":"done"}"#)
     l.end_paired(move fresh)
     l.p.clear("escaped_dispatch")
-    assert l.p.requests.len() == start + 5 && l.p.requests[start + 4] == escaped
+    assert l.traffic(start + 4) == [escaped, boundary]
     assert !exists("${l.root}/sink")
 }
 

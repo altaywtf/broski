@@ -2,9 +2,9 @@ name: Helper
 on:
   push:
     branches: [main]
-    paths: ["helper/**", ".github/workflows/helper.yml"]
+    paths: ["helper/**", ".github/workflows/helper.yml", "mise.toml"]
   pull_request:
-    paths: ["helper/**", ".github/workflows/helper.yml"]
+    paths: ["helper/**", ".github/workflows/helper.yml", "mise.toml"]
 permissions:
   contents: read
 jobs:
@@ -18,19 +18,29 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-        with:
-          bun-version: 1.5.0
+      - uses: jdx/mise-action@5228313ee0372e111a38da051671ca30fc5a96db
+      - run: sqlite3 --version
+      - run: blood build -o /tmp/helper-test
+        working-directory: helper/fixture
       - run: bun install --frozen-lockfile --ignore-scripts
       - run: bun run check
       - run: bun run build
-      - run: python3 controls.py
-      - run: sudo unshare -mn python3 -u test.py
-      - run: sudo unshare -mn python3 -u turn_test.py
-      - run: sudo unshare -mn python3 -u provider_test.py
-      - run: sudo unshare -mn python3 -u test.py markers
-      - run: sudo unshare -mn python3 -u turn_test.py missing
-      - run: sudo unshare -mn python3 -u provider_test.py drift
-      - run: sudo unshare -mn python3 -u provider_test.py misroute
-      - run: sudo unshare -mn python3 -u turn_test.py journal
-      - run: sudo unshare -mn python3 -u provider_test.py auxiliary
+      - run: /tmp/helper-test controls
+        id: controls
+      - run: sudo unshare -mn /tmp/helper-test startup
+      - run: sudo unshare -mn /tmp/helper-test turns
+        if: "!cancelled() && steps.controls.outcome == 'success'"
+      - run: sudo unshare -mn /tmp/helper-test providers
+        if: "!cancelled() && steps.controls.outcome == 'success'"
+      - run: sudo unshare -mn /tmp/helper-test markers
+        if: "!cancelled() && steps.controls.outcome == 'success'"
+      - run: sudo unshare -mn /tmp/helper-test missing
+        if: "!cancelled() && steps.controls.outcome == 'success'"
+      - run: sudo unshare -mn /tmp/helper-test drift
+        if: "!cancelled() && steps.controls.outcome == 'success'"
+      - run: sudo unshare -mn /tmp/helper-test misroute
+        if: "!cancelled() && steps.controls.outcome == 'success'"
+      - run: sudo unshare -mn /tmp/helper-test journal
+        if: "!cancelled() && steps.controls.outcome == 'success'"
+      - run: sudo unshare -mn /tmp/helper-test auxiliary
+        if: "!cancelled() && steps.controls.outcome == 'success'"

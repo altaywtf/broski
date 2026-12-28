@@ -96,7 +96,7 @@ fn pair_allowed(attempt: i64, owner: u64) -> bool needs { Storage } {
 
 fn pair_frame_fits(run: i64, attempt: i64) -> i64 needs { Storage } {
     // Until approval assigns an attempt, reserve its full width in both identifiers.
-    Storage.step(r#"WITH candidate AS (
+    let .Some(body) = read_record(r#"WITH candidate AS (
         SELECT base,attempt,coalesce(correction,arguments) AS body,
             CASE WHEN correction IS NULL THEN 'dispatch' ELSE 'steer' END AS op
         FROM pair_context WHERE attempt=?2 AND run=?1
@@ -104,11 +104,12 @@ fn pair_frame_fits(run: i64, attempt: i64) -> i64 needs { Storage } {
         SELECT json_set(header,'$.case','c'||scope,'$.attempt','a9223372036854775807','$.audience','u'||scope),
             9223372036854775807,d.body,'dispatch' FROM deliveries d JOIN pair_headers USING(run)
         JOIN (SELECT min(member) AS scope FROM stop_scope WHERE target=?1) ON scope IS NOT NULL
-        WHERE d.run=?1 AND ?2='0')
-        SELECT count(*) FROM candidate WHERE length(body)<=2048
-        AND length(CAST(json_patch(json_set(base,'$.request',op||attempt,'$.op',op,'$.session',hex(zeroblob(64)),
+        WHERE d.run=?1 AND ?2=0)
+        SELECT CASE WHEN length(CAST(json_patch(json_set(base,'$.request',op||attempt,'$.op',op,'$.session',hex(zeroblob(64)),
         '$.prompt',hex(zeroblob(64)),'$.text',body),
-        json_object('input',CASE WHEN op='steer' THEN hex(zeroblob(64)) END)) AS BLOB))<4096"#, "$run", "$attempt")
+        json_object('input',CASE WHEN op='steer' THEN hex(zeroblob(64)) END)) AS BLOB))<4096
+        THEN body ELSE '' END FROM candidate"#, run, attempt) else { return -1 }
+    if !body.is_empty() && std.utf16.utf8_to_utf16(body).len() <= 2048 { 1 } else { 0 }
 }
 
 fn pair_control(c: Control, run: i64) -> Answer needs { Storage } {

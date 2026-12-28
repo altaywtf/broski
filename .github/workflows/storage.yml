@@ -3,11 +3,13 @@ on:
   pull_request:
     paths:
       - lab/storage/**
+      - lab/setup_sqlite.blood
       - .github/workflows/storage.yml
   push:
     branches: [main]
     paths:
       - lab/storage/**
+      - lab/setup_sqlite.blood
       - .github/workflows/storage.yml
 permissions:
   contents: read
@@ -35,7 +37,9 @@ jobs:
       - name: Build the driver and compare both engines
         run: |
           mkdir "$RUNNER_TEMP/storage-home"
-          env -i HOME="$RUNNER_TEMP/storage-home" PATH="$RUNNER_TEMP/cli:/usr/bin:/bin" BLOOD_CC=/usr/bin/clang-18 \
-            sh lab/storage/build.sh "$RUNNER_TEMP/src"
-          env -i HOME="$RUNNER_TEMP/storage-home" PATH=/usr/bin:/bin \
-            python3 -I lab/storage/run.py "$RUNNER_TEMP/src/storage-probe"
+          export HOME="$RUNNER_TEMP/storage-home" PATH="$RUNNER_TEMP/cli:/usr/bin:/bin" BLOOD_CC=/usr/bin/clang-18
+          env -i HOME="$HOME" PATH="$PATH" BLOOD_CC="$BLOOD_CC" blood run lab/setup_sqlite.blood
+          env -i HOME="$HOME" PATH="$PATH" BLOOD_CC="$BLOOD_CC" sh lab/storage/build.sh "$RUNNER_TEMP/src"
+          cd lab/storage
+          env -i HOME="$HOME" PATH="$PATH" BLOOD_CC="$BLOOD_CC" blood test
+          env -i HOME="$HOME" PATH="$PATH" BLOOD_CC="$BLOOD_CC" blood run -- "$RUNNER_TEMP/src/storage-probe"

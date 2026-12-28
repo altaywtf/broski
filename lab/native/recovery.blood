@@ -1,0 +1,556 @@
+namespace lab
+
+struct Scenario {
+    root: str
+    db: i32
+}
+
+fn seeded(root: str) -> Scenario needs { Harness } {
+    clean_exit(writer(root, "first"))
+    let db = db_open(root)
+    let intake = writer(root, "first")
+    deliver(intake, Event {}, "denied", 0)
+    sql(db, "INSERT INTO grants VALUES('first','pipe','a','owner','private',1)")
+    for i in 1u64..10 {
+        deliver(intake, Event { id: i, case_id: i }, "queued", 1)
+    }
+    clean_exit(intake)
+    Scenario { root: root.clone(), db: db }
+}
+
+fn Scenario.finish(s: Scenario) needs { Harness } {
+    db_close(s.db)
+    cleanup(s.root)
+}
+
+fn Scenario.rows(s: Scenario, stmt: str, expected: str) needs { Harness } {
+    let actual = query(s.db, stmt)
+    check(actual == expected, "$stmt expected $expected got $actual")
+}
+
+fn Scenario.sink(s: Scenario, expected: str) needs { Harness } {
+    let observed = std.Vec.new<i64>()
+    for raw in std.text.lines(read_file("${s.root}/sink")) {
+        observed.push(number(received_json(raw), "attempt"))
+    }
+    check(std.json.encode(observed) == expected, "unexpected receiver attempts: ${std.json.encode(observed)}")
+}
+
+struct Client {
+    app: i32
+    owner: i64
+    instance: i64
+}
+
+fn connected(app: i32) -> Client needs { Harness } {
+    let ready = received_json(line(app))
+    let owner = number(ready, "owner")
+    check(string_field(ready, "kind") == "ready" && owner != 0, ready.encode())
+    Client { app: app, owner: owner, instance: number(ready, "instance") }
+}
+
+fn Scenario.daemon(s: Scenario) -> Client needs { Harness } {
+    connected(child(s.root, "broski", "--daemon", "first"))
+}
+
+fn Scenario.refused(s: Scenario) needs { Harness } {
+    let app = child(s.root, "broski", "--daemon", "first")
+    check(string_field(received_json(line(app)), "kind") == "unavailable", "unexpected dispatch owner")
+    clean_exit(app)
+}
+
+fn Client.read(c: Client, kind: str, id: i64) -> std.json.Value needs { Harness } {
+    let raw = line(c.app)
+    let reply = received_json(raw)
+    check(string_field(reply, "kind") == kind && number(reply, "id") == id && number(reply, "v") == 1,
+        "expected $kind for $id, got $raw")
+    move reply
+}
+
+fn Client.send_frame(c: Client, op: str, id: i64, rev: i64, attempt: i64, text: str,
+    owner: i64 = 0, destination: str = "", version: i64 = 1, extra: str = "") needs { Harness } {
+    let exact = op == "approve" || op == "send"
+    let who = if owner == 0 { c.owner } else { owner }
+    let dest = if exact && destination.is_empty() { "private" } else { destination.clone() }
+    let body = if exact && text.is_empty() { Event {}.text.clone() } else { text.clone() }
+    let fields = "\"v\":$version,\"op\":\"$op\",\"owner\":$who,\"id\":$id,\"revision\":$rev,\"attempt\":$attempt"
+    write(c.app, "{$fields,\"destination\":${std.json.encode(dest)},\"text\":${std.json.encode(body)}$extra}\n")
+}
+
+fn Client.call(c: Client, op: str, kind: str, id: i64, rev: i64 = 1, attempt: i64 = 0,
+    text: str = "", owner: i64 = 0, destination: str = "", version: i64 = 1, extra: str = "") needs { Harness } {
+    c.send_frame(op, id, rev, attempt, text, owner, destination, version, extra)
+    let _ = c.read(kind, if kind == "invalid" { 0 } else { id })
+}
+
+fn Client.approve(c: Client, id: i64, rev: i64 = 1) -> i64 needs { Harness } {
+    c.send_frame("approve", id, rev, 0, "")
+    number(c.read("approved", id), "attempt")
+}
+
+fn Client.claim(c: Client, id: i64, rev: i64 = 1) -> i64 needs { Harness } {
+    let attempt = c.approve(id, rev)
+    c.call("claim", "claimed", id, rev, attempt)
+    attempt
+}
+
+fn Client.status(c: Client, id: i64, rev: i64 = 1, after: i64 = 0) -> std.json.Value needs { Harness } {
+    let extra = if after == 0 { "" } else { ",\"after\":$after" }
+    c.send_frame("status", id, rev, 0, "", 0, "", 1, extra)
+    received_json(string_field(c.read("status", id), "text"))
+}
+
+fn fields_are(status: std.json.Value, state: str = "", effect: str = "", next: str = "") needs { Harness } {
+    check((state.is_empty() || string_field(status, "state") == state) &&
+        (effect.is_empty() || string_field(status, "effect") == effect) &&
+        (next.is_empty() || string_field(status, "next") == next), status.encode())
+}
+
+fn Client.accept(c: Client, worker: i32, id: i64, rev: i64, attempt: i64, case_id: i64) needs { Harness } {
+    c.send_frame("send", id, rev, attempt, "")
+    let req = c.read("request", id)
+    check(number(req, "case_id") == case_id && number(req, "revision") == rev &&
+        number(req, "owner") == c.owner && number(req, "instance") == c.instance &&
+        string_field(req, "text") == Event {}.text, req.encode())
+    write(worker, "${req.encode()}\n")
+    expect(worker, "{\"kind\":\"accepted\",\"attempt\":$attempt}")
+}
+
+fn interrupted(s: Scenario) needs { Harness } {
+    let stalled = child(s.root, "lab", "receiver", "")
+    let a = s.daemon()
+    s.refused()
+    a.call("approve", "denied", 1, 1, 0, "", 0, "other")
+    a.call("approve", "denied", 1, 1, 0, "different")
+    let attempt = a.claim(1)
+    a.call("claim", "stale", 1, 1, attempt)
+    a.call("send", "denied", 1, 1, attempt, "different")
+    a.call("send", "stale", 1, 1, attempt + 1)
+    a.accept(stalled, 1, 1, attempt, 1)
+    a.call("send", "stale", 1, 1, attempt)
+    kill(a.app)
+    let b = s.daemon()
+    check(b.instance == a.instance && b.owner != a.owner, "restart lost instance or reused owner")
+    let prior = b.status(1)
+    fields_are(prior, "", "uncertain", "receiver")
+    check(number(prior, "attempt") == attempt && number(prior, "owner") == a.owner, prior.encode())
+    b.call("reply", "stale", 1, 1, attempt, "late")
+    b.call("approve", "stale", 1)
+    b.call("send", "stale", 1, 1, attempt)
+    sql(s.db, "BEGIN IMMEDIATE")
+    let start = now_ns()
+    b.call("stop", "admitted", 1, 1, 0, "cancel")
+    let admitted = now_ns()
+    b.call("send", "stopping", 1, 1, attempt)
+    fields_are(b.status(2), "", "proposed")
+    check(now_ns() - start < 400000000, "stop admission and independent status exceeded 400ms")
+    sql(s.db, "ROLLBACK")
+    let _ = b.read("saved", 1)
+    let saved = now_ns()
+    let interrupt = b.read("interrupt", 1)
+    let stopping = b.status(1)
+    fields_are(stopping, "stopping", "uncertain")
+    check(member(stopping, "ended").is_null() && string_field(stopping, "reason") == "cancel", stopping.encode())
+    kill(b.app)
+    let c = s.daemon()
+    let resumed = c.status(1)
+    fields_are(resumed, "stopping", "uncertain")
+    check(member(resumed, "proof").is_null(), resumed.encode())
+    c.call("reply", "stale", 1, 1, attempt, "late")
+    let fast = child(s.root, "lab", "receiver", "")
+    let other = c.claim(2)
+    c.accept(fast, 2, 1, other, 2)
+    clean_exit(fast)
+    c.call("reply", "received", 2, 1, other, "done")
+    let replied = c.status(2)
+    fields_are(replied, "", "uncertain")
+    check(string_field(replied, "reply") == "done", replied.encode())
+    c.call("confirm", "confirmed", 2, 1, other, "receipt B")
+    fields_are(c.status(2), "completed", "confirmed")
+    check(running(stalled), "worker ended before interruption")
+    write(stalled, "${interrupt.encode()}\n")
+    clean_exit(stalled)
+    c.call("ended", "stopped", 1, 1, attempt, "receiver exited")
+    let ended = now_ns()
+    let stopped = c.status(1)
+    fields_are(stopped, "stopped", "uncertain", "receiver")
+    check(string_field(stopped, "proof") == "receiver exited", stopped.encode())
+    c.call("stop", "admitted", 1, 1, 0, "duplicate")
+    let _ = c.read("stopped", 1)
+    let intake = writer(s.root, "first")
+    deliver(intake, Event { id: 11, case_id: 1, expected: 1 }, "queued", 2)
+    clean_exit(intake)
+    c.call("approve", "stale", 11, 2)
+    fields_are(c.status(11, 2), "", "", "receiver")
+    c.call("confirm", "confirmed", 1, 1, attempt, "receipt A")
+    c.call("approve", "approved", 11, 2)
+    c.call("failed", "stale", 1, 1, attempt, "contradiction")
+    let confirmed = c.status(1)
+    fields_are(confirmed, "stopped", "confirmed")
+    check(string_field(confirmed, "evidence") == "receipt A", confirmed.encode())
+    clean_exit(c.app)
+    log("Stop elapsed us (includes restart and B): admitted ${(admitted-start)/1000}, saved ${(saved-start)/1000}, confirmed cessation ${(ended-start)/1000}")
+    s.sink("[$attempt,$other]")
+}
+
+fn lost_stop(s: Scenario) needs { Harness } {
+    let a = s.daemon()
+    let attempt = a.approve(3)
+    sql(s.db, "BEGIN IMMEDIATE")
+    a.call("stop", "admitted", 3, 1, 0, "withdraw")
+    a.call("claim", "stopping", 3, 1, attempt)
+    kill(a.app)
+    sql(s.db, "ROLLBACK")
+    let b = s.daemon()
+    let status = b.status(3)
+    fields_are(status, "", "proposed")
+    check(member(status, "saved").is_null(), status.encode())
+    b.call("approve", "stale", 3, 1, 0, "", a.owner)
+    b.call("claim", "stale", 3, 1, attempt)
+    b.call("send", "stale", 3, 1, attempt)
+    b.call("wake", "invalid", 3)
+    b.call("claim", "invalid", 3, 1, attempt, "", 0, "", 1, ",\"scope\":\"grant\"")
+    b.call("claim", "invalid", 3, 1, attempt, "", 0, "", 2)
+    let _ = b.claim(3)
+    clean_exit(b.app)
+}
+
+fn races(s: Scenario) needs { Harness } {
+    let a = s.daemon()
+    let attempt = a.claim(4)
+    let intake = writer(s.root, "first")
+    deliver(intake, Event { id: 10, case_id: 4, expected: 1 }, "queued", 2)
+    clean_exit(intake)
+    a.call("send", "stale", 4, 1, attempt)
+    check(number(a.status(4), "superseded") == 1, "correction did not supersede claim")
+    let corrected = a.claim(10, 2)
+    a.call("stop", "admitted", 10, 2, 0, "withdraw")
+    let _ = a.read("saved", 10)
+    a.call("ended", "stopped", 4, 1, 0, "first claim withdrawn")
+    a.call("ended", "stopped", 10, 2, 0, "correction withdrawn")
+    a.call("send", "stale", 10, 2, corrected)
+    let revoked = a.claim(5)
+    sql(s.db, "UPDATE grants SET enabled=0")
+    a.call("send", "denied", 5, 1, revoked)
+    sql(s.db, "UPDATE grants SET enabled=1")
+    a.call("send", "denied", 5, 1, revoked)
+    clean_exit(a.app)
+    let b = s.daemon()
+    let fenced = b.claim(6)
+    sql(s.db, "CREATE TRIGGER revoke_before_transport AFTER UPDATE OF state ON effects WHEN new.state='uncertain' BEGIN UPDATE grants SET enabled=0; END;")
+    b.call("send", "uncertain", 6, 1, fenced)
+    clean_exit(b.app)
+    sql(s.db, "DROP TRIGGER revoke_before_transport; UPDATE grants SET enabled=1")
+    let c = s.daemon()
+    fields_are(c.status(6), "", "uncertain")
+    c.call("failed", "failed", 6, 1, fenced, "receiver proved no request")
+    fields_are(c.status(6), "", "failed")
+    clean_exit(c.app)
+}
+
+fn pending_is(status: std.json.Value, expected: str) needs { Harness } {
+    fields_are(status, if expected == "[]" { "stopped" } else { "stopping" })
+    check(member(status, "pending").encode() == expected, status.encode())
+}
+
+fn paused_transport(s: Scenario) needs { Harness } {
+    let a = s.daemon()
+    let attempt = a.claim(7)
+    sql(s.db, "BEGIN IMMEDIATE")
+    a.call("send", "busy", 7, 1, attempt)
+    a.call("stop", "admitted", 7, 1, 0, "cancel paused request")
+    a.call("send", "stopping", 7, 1, attempt)
+    close_input(a.app)
+    sql(s.db, "ROLLBACK")
+    let _ = a.read("saved", 7)
+    clean_exit(a.app)
+    let b = s.daemon()
+    let paused = b.status(7)
+    fields_are(paused, "stopping", "cancelled")
+    check(member(paused, "sent").is_null(), paused.encode())
+    pending_is(paused, r#"[{"id":7,"revision":1,"attempt":0}]"#)
+    b.call("send", "stale", 7, 1, attempt)
+    b.call("reply", "stale", 7, 1, attempt, "obsolete")
+    b.call("ended", "stale", 7, 1, attempt + 1, "wrong attempt")
+    let ignored = b.status(7)
+    check(member(ignored, "ended").is_null() && member(ignored, "reply").is_null(), ignored.encode())
+    b.call("ended", "stopped", 7, 1, 0, "claim withdrawn")
+    b.call("approve", "approved", 8)
+    b.call("stop", "admitted", 8, 1, 0, "before claim")
+    let _ = b.read("saved", 8)
+    b.call("ended", "stopped", 8, 1, 0, "approval withdrawn")
+    clean_exit(b.app)
+}
+
+fn claim_rollback(s: Scenario) needs { Harness } {
+    let a = s.daemon()
+    let attempt = a.approve(9)
+    sql(s.db, "CREATE TRIGGER lose_claim BEFORE UPDATE OF state ON effects WHEN new.state='claimed' BEGIN SELECT RAISE(ABORT,'lost claim'); END;")
+    a.call("claim", "unavailable", 9, 1, attempt)
+    clean_exit(a.app)
+    sql(s.db, "DROP TRIGGER lose_claim")
+    s.rows("SELECT claimed,sent FROM attempts WHERE attempt=$attempt", "[[null,null]]")
+    let b = s.daemon()
+    b.call("send", "stale", 9, 1, attempt)
+    fields_are(b.status(9), "", "proposed")
+    clean_exit(b.app)
+}
+
+struct Sent {
+    id: i64
+    rev: i64
+    attempt: i64
+    worker: i32
+}
+
+fn Client.interrupt(c: Client, sent: Sent) needs { Harness } {
+    let start = now_ns()
+    check(!silent(c.app, 2000), "interrupt timeout")
+    let msg = c.read("interrupt", sent.id)
+    check(now_ns() - start < 2000000000, "interrupt exceeded 2s")
+    check(number(msg, "revision") == sent.rev && number(msg, "attempt") == sent.attempt, msg.encode())
+    write(sent.worker, "${msg.encode()}\n")
+}
+
+fn case_stop(s: Scenario) needs { Harness } {
+    sql(s.db, "INSERT INTO grants VALUES('other','pipe','b','owner','private',1)")
+    let other = writer(s.root, "other")
+    deliver(other, Event { id: 9, case_id: 9, account: "b" }, "queued", 1)
+    clean_exit(other)
+    let a = s.daemon()
+    let intake = writer(s.root, "first")
+    let one = child(s.root, "lab", "receiver", "")
+    let two = child(s.root, "lab", "receiver", "")
+    deliver(intake, Event { id: 9, case_id: 9 }, "duplicate", 1)
+    let first = a.claim(9)
+    a.accept(one, 9, 1, first, 9)
+    a.call("confirm", "confirmed", 9, 1, first, "accepted, still running")
+    deliver(intake, Event { id: 12, case_id: 9, expected: 1 }, "queued", 2)
+    let second = a.claim(12, 2)
+    a.accept(two, 12, 2, second, 9)
+    deliver(intake, Event { id: 13, case_id: 9, expected: 2 }, "queued", 3)
+    sql(s.db, "BEGIN IMMEDIATE")
+    a.call("stop", "admitted", 13, 3, 0, "whole case")
+    a.call("send", "stopping", 9, 1, first)
+    a.call("reply", "stopping", 12, 2, second, "late")
+    sql(s.db, "ROLLBACK")
+    let _ = a.read("saved", 13)
+    a.interrupt(Sent { id: 9, rev: 1, attempt: first, worker: one })
+    clean_exit(one)
+    a.interrupt(Sent { id: 12, rev: 2, attempt: second, worker: two })
+    clean_exit(two)
+    a.call("ended", "stale", 13, 3, 0, "no attempt")
+    fields_are(a.status(9), "stopping", "confirmed")
+    fields_are(a.status(12, 2), "stopping", "uncertain")
+    a.call("ended", "stopped", 9, 1, first, "first worker exited")
+    pending_is(a.status(13, 3), "[{\"id\":12,\"revision\":2,\"attempt\":$second},{\"id\":13,\"revision\":3,\"attempt\":0}]")
+    clean_exit(intake)
+    kill(a.app)
+    let b = s.daemon()
+    b.call("ended", "stale", 13, 3, 0, "still waiting")
+    b.call("ended", "stale", 12, 2, first, "wrong worker")
+    b.call("ended", "stale", 12, 2, second, "first worker exited")
+    b.call("ended", "stopped", 12, 2, second, "second worker exited")
+    b.call("ended", "stopped", 13, 3, 0, "local queue drained")
+    let x = b.status(9)
+    let y = b.status(12, 2)
+    fields_are(x, "stopped", "confirmed")
+    fields_are(y, "stopped", "uncertain")
+    check(string_field(x, "proof") == "first worker exited" && string_field(y, "proof") == "second worker exited", "wrong worker proof")
+    fields_are(b.status(13, 3), "stopped", "cancelled")
+    clean_exit(b.app)
+    s.rows("SELECT runs.state,effects.state FROM deliveries JOIN runs USING(run) JOIN effects USING(run) WHERE account='b'", "[[\"pending\",\"proposed\"]]")
+}
+
+fn busy_interrupts(s: Scenario) needs { Harness } {
+    let d = connected(special_daemon(s.root, "gate"))
+    let intake = writer(s.root, "first")
+    let sent: std.Vec<Sent> = []
+    for rev in 1u64..6 {
+        let id = 20 + rev
+        deliver(intake, Event { id: id, case_id: 21, expected: rev-1 }, "queued", rev)
+        let attempt = d.claim(id.to_i64(), rev.to_i64())
+        let worker = child(s.root, "lab", "receiver", "")
+        d.accept(worker, id.to_i64(), rev.to_i64(), attempt, 21)
+        d.call("confirm", "confirmed", id.to_i64(), rev.to_i64(), attempt, "accepted $id")
+        sent.push(Sent { id: id.to_i64(), rev: rev.to_i64(), attempt: attempt, worker: worker })
+    }
+    clean_exit(intake)
+    sql(s.db, "BEGIN IMMEDIATE")
+    d.call("stop", "admitted", 25, 5, 0, "whole case")
+    d.call("stop", "admitted", 2, 1, 0, "other case")
+    let size = fill_pipe(d.app)
+    check(size > 0, "failed to gate saved frame")
+    sql(s.db, "ROLLBACK")
+    let start = now_ns()
+    while query(s.db, "SELECT 1 FROM stops JOIN deliveries USING(run) WHERE event=25") == "[]" {
+        check(now_ns() - start < 800000000, "stop did not commit in 800ms")
+        sleep_ms(1)
+    }
+    sql(s.db, "BEGIN IMMEDIATE")
+    drain_pipe(d.app, size)
+    let _ = d.read("saved", 25)
+    for req in sent { d.interrupt(req) }
+    s.rows("SELECT 1 FROM stops JOIN deliveries USING(run) WHERE event=2", "[]")
+    sql(s.db, "ROLLBACK")
+    let _ = d.read("saved", 2)
+    for req in sent { clean_exit(req.worker) }
+    clean_exit(d.app)
+    log("PASS committed fifth interrupt while a writer blocked an unrelated stop")
+}
+
+fn busy_status(s: Scenario) needs { Harness } {
+    let a = s.daemon()
+    sql(s.db, "BEGIN IMMEDIATE")
+    a.call("stop", "admitted", 8, 1, 0, "busy")
+    let start = now_ns()
+    for _ in 0..1000 { let _ = a.status(2) }
+    sql(s.db, "ROLLBACK")
+    let _ = a.read("saved", 8)
+    log("Stop saved after 1000 status round trips, us: ${(now_ns()-start)/1000}")
+    fields_are(a.status(8), "stopping")
+    clean_exit(a.app)
+}
+
+fn inconsistent_attempt(s: Scenario) needs { Harness } {
+    let a = s.daemon()
+    let attempt = a.claim(6)
+    a.call("send", "request", 6, 1, attempt)
+    kill(a.app)
+    sql(s.db, "UPDATE effects SET state='cancelled' WHERE state='uncertain'")
+    let intake = writer(s.root, "first")
+    deliver(intake, Event { id: 10, case_id: 6, expected: 1 }, "queued", 2)
+    clean_exit(intake)
+    s.refused()
+}
+
+fn unsent_revisions(s: Scenario) needs { Harness } {
+    let intake = writer(s.root, "first")
+    deliver(intake, Event { id: 10, case_id: 1, expected: 1 }, "queued", 2)
+    deliver(intake, Event { id: 11, case_id: 2, expected: 1 }, "queued", 2)
+    clean_exit(intake)
+    let a = s.daemon()
+    let attempt = a.claim(11, 2)
+    a.call("send", "request", 11, 2, attempt)
+    for id in 10i64..12 {
+        a.call("stop", "admitted", id, 2, 0, "stop revisions")
+        let _ = a.read("saved", id)
+    }
+    let _ = a.read("interrupt", 11)
+    kill(a.app)
+    let b = s.daemon()
+    b.call("ended", "stale", 10, 2, 0, "premature")
+    pending_is(b.status(10, 2), r#"[{"id":1,"revision":1,"attempt":0},{"id":10,"revision":2,"attempt":0}]"#)
+    b.call("ended", "stopped", 1, 1, 0, "first queue drained")
+    b.call("ended", "stopped", 10, 2, 0, "second queue drained")
+    let prior = b.status(1)
+    fields_are(prior, "stopped")
+    check(string_field(prior, "proof") == "first queue drained", prior.encode())
+    pending_is(b.status(10, 2), "[]")
+    b.call("ended", "stopping", 11, 2, attempt, "receiver stopped")
+    let waiting = r#"[{"id":2,"revision":1,"attempt":0}]"#
+    pending_is(b.status(11, 2), waiting)
+    kill(b.app)
+    let c = s.daemon()
+    pending_is(c.status(11, 2), waiting)
+    c.call("ended", "stopped", 2, 1, 0, "earlier queue drained")
+    let done = c.status(11, 2)
+    pending_is(done, "[]")
+    fields_are(done, "stopped", "uncertain")
+    check(string_field(done, "proof") == "receiver stopped", done.encode())
+    clean_exit(c.app)
+    sql(s.db, "UPDATE stops SET ended=NULL,proof=NULL WHERE run=(SELECT run FROM deliveries WHERE event=1)")
+    s.rows("SELECT changes()", "[[1]]")
+    let d = s.daemon()
+    pending_is(d.status(10, 2), r#"[{"id":1,"revision":1,"attempt":0}]"#)
+    d.call("ended", "stopped", 1, 1, 0, "queue inspected again")
+    pending_is(d.status(10, 2), "[]")
+    clean_exit(d.app)
+}
+
+fn startup_contention(s: Scenario) needs { Harness } {
+    sql(s.db, "BEGIN IMMEDIATE")
+    let app = child(s.root, "broski", "--daemon", "first")
+    check(silent(app, 100), "startup did not wait for intake")
+    sql(s.db, "ROLLBACK")
+    let _ = connected(app)
+    clean_exit(app)
+}
+
+fn large_status(s: Scenario) needs { Harness } {
+    let a = s.daemon()
+    let attempt = a.claim(1)
+    a.call("send", "request", 1, 1, attempt)
+    let data = std.text.repeat("\"", 1800)
+    a.call("reply", "received", 1, 1, attempt, data)
+    a.call("confirm", "confirmed", 1, 1, attempt, data)
+    a.call("stop", "admitted", 1, 1, 0, data)
+    let _ = a.read("saved", 1)
+    let _ = a.read("interrupt", 1)
+    a.call("ended", "stopped", 1, 1, attempt, data)
+    let status = a.status(1)
+    for key in ["reply", "evidence", "reason", "proof"] {
+        check(string_field(status, key) == data, "short status $key")
+    }
+    fields_are(a.status(2), "pending")
+    clean_exit(a.app)
+    let b = connected(special_daemon(s.root, "socket"))
+    check(string_field(b.status(1), "proof") == data, "short status frame")
+    clean_exit(b.app)
+}
+
+fn large_case(s: Scenario) needs { Harness } {
+    sql(s.db, r#"BEGIN;
+        WITH RECURSIVE revisions(i) AS (VALUES(2) UNION ALL SELECT i+1 FROM revisions WHERE i<2000)
+        INSERT INTO deliveries(run,source,account,event,case_id,revision,body,principal,audience,received)
+        SELECT i+10,'pipe','a',i+10,3,i,'case','owner','private',unixepoch() FROM revisions;
+        INSERT INTO runs SELECT run,42,'pending' FROM deliveries WHERE run>10;
+        INSERT INTO effects SELECT run,'investigate','proposed' FROM deliveries WHERE run>10;
+        COMMIT;"#)
+    let a = s.daemon()
+    a.call("stop", "admitted", 2010, 2000, 0, "stop all")
+    let _ = a.read("saved", 2010)
+    let cursor = 0i64
+    while cursor < 2000 {
+        let page = member(a.status(2010, 2000, cursor), "pending")
+        check(page.is_array() && page.len() > 0 && page.len() <= 64, "unbounded or empty pending page")
+        for i in 0..page.len() {
+            cursor += 1
+            check(number(item_at(page, i), "revision") == cursor, "missing or duplicate revision $cursor")
+        }
+    }
+    check(cursor == 2000, "extra revisions")
+    fields_are(a.status(2), "pending")
+    clean_exit(a.app)
+}
+
+fn recovery() needs { Harness } {
+    timeout_ms(20000)
+    let first = seeded(install())
+    interrupted(first)
+    lost_stop(first)
+    races(first)
+    paused_transport(first)
+    claim_rollback(first)
+    first.finish()
+    let second = seeded(install())
+    case_stop(second)
+    busy_status(second)
+    second.finish()
+    let third = seeded(install())
+    busy_interrupts(third)
+    third.finish()
+    let fourth = seeded(install())
+    unsent_revisions(fourth)
+    fourth.finish()
+    let fifth = seeded(install())
+    inconsistent_attempt(fifth)
+    fifth.finish()
+    let last = seeded(install())
+    startup_contention(last)
+    large_status(last)
+    large_case(last)
+    last.finish()
+    timeout_ms(0)
+    log("PASS recovery: stop cuts, independent receipt, correction, grant revocation, transport fence")
+}

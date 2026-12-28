@@ -1,0 +1,14 @@
+Package {
+    name: "comparison"
+    entry: "comparison.main"
+    caps: [.Stdio, .Db, .Env, .Clock, .Fs, .Process]
+    ffi: Ffi {
+        symbols: ["up_open", "up_step", "up_close"]
+        common: Link {
+            c_sources: ["upstream.c"]
+            lib_dirs: ["sqlite"]
+            libs: ["broski_sqlite"]
+        }
+        linux: Link { libs: ["m"], ld_flags: ["-pthread"] }
+    }
+}

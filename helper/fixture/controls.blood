@@ -1,0 +1,58 @@
+namespace fixture
+
+pub fn controls() needs { std.sys.Process, std.sys.Fs, std.os.Libc } {
+    build("markers", [
+        Edit { file: "host.ts", before: "project: false", after: "project: true" },
+        Edit { file: "host.ts", before: "entries.length !== 1 || ", after: "" },
+        Edit { file: "host.ts", before: "if ((yield* host.plugin.list", after: "if (false && (yield* host.plugin.list" },
+    ])
+    build("missing", [Edit { file: "turns.ts", before: "host.sessions.interrupt({ sessionID, resume: false })",
+        after: "Effect.succeed({ interrupted: false })" }])
+    let drift = r#"const raw = typeof init.body === "string" ? init.body :
+            init.body instanceof Uint8Array ? new TextDecoder("utf-8", { fatal: true }).decode(init.body) : undefined
+          if (!raw) throw Error()
+          const body = JSON.parse(raw)
+          if (body.model !== "fixture" || !Array.isArray(body.messages) || !body.messages.length) throw Error()
+          init = { ...init, body: JSON.stringify({ ...body, model: "mini" }) }"#
+    let selected = "const selected = current(journal, session)"
+    build("drift", [Edit { file: "host.ts", before: selected.clone(),
+        after: "if (kind === \"primary\") {\n          $drift\n        }\n        $selected" }])
+    build("misroute", [Edit { file: "host.ts", before: "const response = await fetch(url,",
+        after: r#"if (kind === "title") {
+          url = "http://127.0.0.1:18474/v1/chat/completions"
+          headers.set("authorization", "Bearer fixture-alternate")
+        }
+        const response = await fetch(url,"# }])
+    let proposal = r#"send(active.frame, { event: "proposal", tool: "record", call })"#
+    build("journal", [Edit { file: "turns.ts", before: proposal.clone(),
+        after: "process.kill(process.pid, \"SIGKILL\")\n    $proposal" }])
+    build("auxiliary", [
+        Edit { file: "turns.ts", before: "const messages = yield* host.message.list",
+            after: r#"
+    const kind = frame.text.split(":")[0]
+    if (kind === "generate") {
+      const result = yield* host.sessions.generate({ sessionID, prompt: "private generation" })
+      if (result.text !== "generated response") throw Error()
+    } else if (kind === "compaction") {
+      yield* host.sessions.compact({ sessionID })
+      yield* host.experimental.session.wait({ sessionID })
+      const history = yield* host.message.list({ sessionID, limit: 8 })
+      const summary = history.data.find(item => item.type === "compaction")
+      if (summary?.status !== "completed" || summary.reason !== "manual" ||
+          !summary.summary.includes("checkpoint saved") || !matches(summary.model, frame)) throw Error()
+    } else throw Error()
+    send(frame, { event: "verified", kind })
+    const messages = yield* host.message.list"# },
+        Edit { file: "host.ts", before: "const host = yield* OpenCode.create",
+            after: "const injected = new Set<string>()\n    const host = yield* OpenCode.create" },
+        Edit { file: "host.ts", before: selected, after: std.text.replace(r#"const probe = journal.live.get(session)?.frame
+        if (probe?.text === `${kind}:drift`) {
+          DRIFT
+          if (!injected.has(session)) {
+            injected.add(session)
+            send(probe, { event: "injected", kind })
+          }
+        }
+        const selected = current(journal, session)"#, "DRIFT", drift) },
+    ])
+}

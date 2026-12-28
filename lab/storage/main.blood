@@ -1,0 +1,245 @@
+namespace comparison
+
+fn expect(actual: str, wanted: str) fails { std.sys.IoError } {
+    if actual != wanted { fail std.sys.io(.Invalid, "expected '$wanted', got '$actual'") }
+}
+
+fn call(mut db: std.sys.IoChild, op: str, sql: str = "", error: bool = false) -> str needs { std.sys.Clock } fails { std.sys.IoError } {
+    let line = std.json.encode(Command { op: op.clone(), sql_text: sql.clone() })
+    exchange(mut db, line, error)?
+}
+
+fn exchange(mut db: std.sys.IoChild, line: str, error: bool) -> str needs { std.sys.Clock } fails { std.sys.IoError } {
+    db.write_all("$line\n")?
+    let buf = std.bytes.Bytes.new()
+    let deadline = std.sys.Clock.now() + 5000000000
+    while true {
+        let start = buf.len()
+        let now = std.sys.Clock.now()
+        if now >= deadline || db.read_stdout_within(mut buf, deadline - now)? == 0 {
+            fail std.sys.io(.TimedOut, line)
+        }
+        let lf = std.bytes.find_byte(buf.view_of(), start, buf.len(), 10)
+        if lf == buf.len() { continue }
+        if lf + 1 != buf.len() { fail std.sys.io(.Invalid, "extra writer output for $line") }
+        break
+    }
+    let text = buf.to_str() catch { std.Malformed { .. } => fail std.sys.io(.Invalid, line) }
+    let reply = std.text.trim(text)
+    if reply.is_empty() || reply.starts_with("!") != error { fail std.sys.io(.Invalid, "$line: $reply") }
+    move reply
+}
+
+fn setting(mut db: std.sys.IoChild, name: str, value: str, expected: str) needs { std.sys.Clock } fails { std.sys.IoError } {
+    let _ = call(mut db, "set", "$name = $value")?
+    expect(call(mut db, if name == "journal_mode" { "mode" } else { "get" }, name)?, expected)?
+}
+
+fn settings(mut db: std.sys.IoChild) needs { std.sys.Clock } fails { std.sys.IoError } {
+    setting(mut db, "journal_mode", "WAL", "wal")?
+    setting(mut db, "synchronous", "FULL", "2")?
+    setting(mut db, "foreign_keys", "ON", "1")?
+    if std.os.macos() { setting(mut db, "fullfsync", "ON", "1")? }
+}
+
+fn writer(program: str, root: str, blood: bool) -> std.sys.IoChild needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let cmd = std.sys.command(program)
+    if !blood { std.sys.arg(mut cmd, "--worker") }
+    std.sys.in_dir(mut cmd, root)
+    cmd.env = .Some(["HOME=$root"])
+    let opts = std.sys.SpawnOptions.piped()
+    opts.stderr = .Inherit
+    let db = std.sys.spawn_io(cmd, opts)?
+    settings(mut db) catch {
+        std.sys.IoError { kind, path } => {
+            db.abort()
+            fail std.sys.io(kind, path)
+        }
+    }
+    move db
+}
+
+fn finish(mut db: std.sys.IoChild, cut: bool = false) needs { std.sys.Process } fails { std.sys.IoError } {
+    if cut {
+        std.sys.Process.kill(db.pid().to_u64(), 9) catch {
+            std.os.Errno { code } => fail std.sys.io_of(code, "SIGKILL")
+        }
+    } else { db.close_stdin() }
+    let status = db.wait_within(5000000000)?
+    let expected = if cut { status is .Some(.Signal { number: 9 }) } else { status is .Some(.Code { code: 0 }) }
+    if !expected {
+        fail std.sys.io(.Invalid, "unexpected writer exit or timeout (cut=$cut)")
+    }
+    let extra = std.bytes.Bytes.new()
+    if db.read_stdout_within(mut extra, 0)? != 0 {
+        fail std.sys.io(.Invalid, "extra writer output at exit")
+    }
+}
+
+fn intake(mut db: std.sys.IoChild, key: u64) needs { std.sys.Clock } fails { std.sys.IoError } {
+    let _ = call(mut db, "begin")?
+    expect(call(mut db, "exec", "INSERT INTO events VALUES($key, 'synthetic note $key')")?, "1")?
+    expect(call(mut db, "exec", "INSERT INTO jobs VALUES($key, NULL)")?, "1")?
+}
+
+fn body(mut db: std.sys.IoChild, key: u64) needs { std.sys.Clock } fails { std.sys.IoError } {
+    expect(call(mut db, "query", "SELECT body FROM events WHERE id=$key")?, "synthetic note $key")?
+}
+
+fn reconcile(mut db: std.sys.IoChild, key: u64) -> str needs { std.sys.Clock } fails { std.sys.IoError } {
+    let found = call(mut db, "query", "SELECT count(*) FROM events WHERE id=$key")?
+    expect(call(mut db, "query", "SELECT count(*) FROM jobs WHERE id=$key")?, found)?
+    if found == "0" {
+        intake(mut db, key)?
+        let _ = call(mut db, "commit")?
+    }
+    body(mut db, key)?
+    move found
+}
+
+const SEARCH: str = "SELECT count(*) FROM search WHERE search MATCH 'synthetic'"
+
+fn check_index(mut db: std.sys.IoChild) needs { std.sys.Clock } fails { std.sys.IoError } {
+    expect(call(mut db, "query", SEARCH)?, "23")?
+    expect(call(mut db, "query", "SELECT count(*) FROM search WHERE search MATCH 'missing'")?, "0")?
+}
+
+fn rebuild(mut db: std.sys.IoChild, blood: bool) needs { std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let create = "CREATE VIRTUAL TABLE search USING fts5(body, content='events', content_rowid='id')"
+    let _ = call(mut db, "exec", create)?
+    expect(call(mut db, "query", SEARCH)?, "0")?
+    let result = call(mut db, "exec", "INSERT INTO search(search) VALUES('rebuild')", blood)?
+    if blood {
+        expect(result, "!Error.Usage")?
+        expect(call(mut db, "query", SEARCH)?, "0")?
+        std.sys.Stdio.write_out("FTS5 rebuild: $result\n")?
+    } else {
+        check_index(mut db)?
+        std.sys.Stdio.write_out("FTS5 rebuild: ok\n")?
+    }
+    let _ = call(mut db, "begin")?
+    let _ = call(mut db, "exec", "DROP TABLE search")?
+    let _ = call(mut db, "exec", create)?
+    let _ = call(mut db, "exec", "INSERT INTO search(rowid, body) SELECT id, body FROM events")?
+    let _ = call(mut db, "commit")?
+    check_index(mut db)?
+}
+
+fn ms(ns: u64) -> f64 { ((ns + 500) / 1000).to_f64() / 1000.0 }
+
+fn report(label: str, mut times: Vec<u64>) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    times.sort_by_key { x => x }
+    std.sys.Stdio.write_out("$label ms min/p50/p95/max: ${ms(times[0])} ${ms(times[9])} ${ms(times[18])} ${ms(times[19])}\n")?
+}
+
+fn contention(program: str, root: str, blood: bool) needs { std.sys.Clock, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError } {
+    let a = writer(program, root, blood)?
+    defer std.sys.IoChild.abort(move a)
+    let b = writer(program, root, blood)?
+    defer std.sys.IoChild.abort(move b)
+    let _ = call(mut a, "begin")?
+    expect(call(mut a, "exec", "UPDATE jobs SET owner='first' WHERE id=1 AND owner IS NULL")?, "1")?
+    let busy = call(mut b, "begin", "", true)?
+    expect(busy, if blood { "!Error.Busy" } else { "!SQLITE_BUSY" })?
+    let _ = call(mut a, "commit")?
+    let _ = call(mut b, "begin")?
+    expect(call(mut b, "exec", "UPDATE jobs SET owner='second' WHERE id=1 AND owner IS NULL")?, "0")?
+    let _ = call(mut b, "commit")?
+    expect(call(mut b, "query", "SELECT owner FROM jobs WHERE id=1")?, "first")?
+    std.sys.Stdio.write_out("blocked: $busy claims: 1/0\n")?
+    let samples: Vec<u64> = []
+    let retries: Vec<u64> = []
+    for key in 2..22 {
+        let _ = call(mut a, "begin")?
+        let start = std.sys.Clock.now()
+        expect(call(mut b, "begin", "", true)?, busy)?
+        let _ = call(mut a, "rollback")?
+        let released = std.sys.Clock.now()
+        intake(mut b, key)?
+        let _ = call(mut b, "commit")?
+        let end = std.sys.Clock.now()
+        samples.push(end - start)
+        retries.push(end - released)
+    }
+    report("contended", mut samples)?
+    report("after release", mut retries)?
+    finish(mut b)?
+    finish(mut a)?
+}
+
+fn compare(program: str, root: str, blood: bool) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError } {
+    let db = writer(program, root, blood)?
+    defer std.sys.IoChild.abort(move db)
+    let _ = call(mut db, "exec", "CREATE TABLE events(id INTEGER PRIMARY KEY, body TEXT NOT NULL)")?
+    let _ = call(mut db, "exec", "CREATE TABLE jobs(id INTEGER PRIMARY KEY REFERENCES events(id), owner TEXT)")?
+    let orphan = call(mut db, "exec", "INSERT INTO jobs VALUES(99, NULL)", true)?
+    expect(orphan, if blood { "!Error.ForeignKeyViolation" } else { "!SQLITE_CONSTRAINT_FOREIGNKEY" })?
+    let sync = if std.os.macos() { "fullfsync" } else { "" }
+    std.sys.Stdio.write_out("WAL FULL FK $sync $orphan\n")?
+    intake(mut db, 1)?
+    let _ = call(mut db, "commit")?
+    finish(mut db)?
+    contention(program, root, blood)?
+    for key in 22..24 {
+        let doomed = writer(program, root, blood)?
+        defer std.sys.IoChild.abort(move doomed)
+        intake(mut doomed, key)?
+        expect(call(mut doomed, if key == 23 { "cut_after" } else { "cut_before" })?, "cut")?
+        finish(mut doomed, true)?
+        let fresh = writer(program, root, blood)?
+        defer std.sys.IoChild.abort(move fresh)
+        expect(reconcile(mut fresh, key)?, if key == 23 { "1" } else { "0" })?
+        expect(reconcile(mut fresh, key)?, "1")?
+        finish(mut fresh)?
+    }
+    let restored = "$root/restored"
+    std.sys.Fs.create_dir(restored)?
+    for name in ["events.db", "events.db-wal"] {
+        if std.sys.Fs.exists("$root/$name")? {
+            let _ = std.sys.Fs.copy_file("$root/$name", "$restored/$name")?
+        }
+    }
+    let copy = writer(program, restored, blood)?
+    defer std.sys.IoChild.abort(move copy)
+    expect(call(mut copy, "query", "SELECT count(*) FROM events JOIN jobs USING(id)")?, "23")?
+    for key in 1..24 { body(mut copy, key)? }
+    expect(call(mut copy, "query", "SELECT owner FROM jobs WHERE id=1")?, "first")?
+    std.sys.Stdio.write_out("reopen, lost acknowledgement, restore: ok\n")?
+    rebuild(mut copy, blood)?
+    finish(mut copy)?
+    let reopened = writer(program, restored, blood)?
+    defer std.sys.IoChild.abort(move reopened)
+    check_index(mut reopened)?
+    finish(mut reopened)?
+    std.sys.Stdio.write_out("manual index rebuild and reopen: ok\n")?
+}
+
+fn run() needs { SQLite, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() != 1 { fail std.sys.io(.Invalid, "pass storage-probe path") }
+    if args[0] == "--worker" { worker()?; return }
+    let probe = std.sys.Fs.resolve(args[0])?
+    let upstream = std.sys.Process.self_path()?
+    for trial in 1..3 {
+        for blood in [false, true] {
+            let label = if blood { "Blood 0.0.25" } else { "SQLite 3.55.0" }
+            std.sys.Stdio.write_out("$trial $label\n")?
+            let root = std.os.temp_dir(std.sys.temp_dir(), "broski-storage") catch {
+                std.os.Errno { code } => fail std.sys.io_of(code, "temp directory")
+            }
+            defer { let _ = try std.sys.Fs.remove_tree(root) }
+            compare(if blood { probe } else { upstream }, root, blood)?
+        }
+    }
+}
+
+pub fn main() needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    provide { SQLite, std.os.Libc } {
+        run() catch {
+            std.sys.IoError { kind, path } => {
+                std.sys.Stdio.eprintln("storage: ${kind.message()}: $path")
+                std.sys.Process.exit(1)
+            }
+        }
+    }
+}

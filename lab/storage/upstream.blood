@@ -1,0 +1,60 @@
+namespace comparison
+
+extern service SQLite {
+    fn open() -> i32 = "up_open"
+    fn step(sql: [u8], scalar: i32, mut out: [u8]) -> i32 = "up_step"
+    fn close() -> i32 = "up_close"
+}
+
+@derive(std.Json)
+struct Command {
+    op: str
+    sql_text: str
+}
+
+fn execute(cmd: Command) -> str needs { SQLite } {
+    let s = cmd.sql_text
+    let sql = match cmd.op {
+        "cut_before" => return "cut"
+        "cut_after" | "commit" => "COMMIT"
+        "begin" => "BEGIN IMMEDIATE"
+        "rollback" => "ROLLBACK"
+        "mode" | "get" | "set" => "PRAGMA $s"
+        _ => s.clone()
+    }
+    let scalar = cmd.op == "mode" || cmd.op == "get" || cmd.op == "query"
+    let buf: [u8; 1024] = [0; 1024]
+    let n = SQLite.step(sql, if scalar { 1 } else { 0 }, mut buf)
+    if n == -787 { return "!SQLITE_CONSTRAINT_FOREIGNKEY" }
+    if n == -5 { return "!SQLITE_BUSY" }
+    if n < 0 { return "!sqlite code $n" }
+    if cmd.op == "cut_after" { return "cut" }
+    if cmd.op == "exec" {
+        n = SQLite.step("SELECT changes()", 1, mut buf)
+        if n < 0 { return "!changes" }
+    }
+    if n == 0 { return "ok" }
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_bytes(buf[0..n.to_u64()])
+    bytes.to_str() catch { std.Malformed { .. } => "!encoding" }
+}
+
+fn worker() needs { std.sys.Stdio, SQLite } fails { std.sys.IoError } {
+    if SQLite.open() != 1 { fail std.sys.io(.Invalid, "expected SQLite 3.55.0") }
+    let line = std.bytes.Bytes.new()
+    let chunk = std.bytes.Bytes.new()
+    while true {
+        chunk.clear()
+        if std.sys.Stdio.read_in_max(mut chunk, 4096)? == 0 { break }
+        for byte in chunk.view_of() {
+            if byte != 10 { line.push_byte(byte); continue }
+            let cmd = std.json.decode_bytes<Command>(line.view_of()) catch {
+                std.json.Bad { .. } => fail std.sys.io(.Invalid, "command")
+            }
+            let reply = execute(cmd)
+            std.sys.Stdio.write_out("$reply\n")?
+            line.clear()
+        }
+    }
+    if SQLite.close() != 0 { fail std.sys.io(.Invalid, "sqlite close") }
+}

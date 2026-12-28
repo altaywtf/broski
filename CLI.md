@@ -6,7 +6,7 @@ Offline chat saves work locally. It never sends a message or runs a model.
 Run `broski` in a terminal for usage. Empty stdin exits without creating
 state. Nonempty piped input with no arguments selects the legacy lab.
 
-Follow the [lab setup](README.md#run-the-lab). From the checkout:
+Follow the [build instructions](README.md#try-it-offline). From the checkout:
 
 ```sh
 mise exec -- blood build -o broski
@@ -84,7 +84,7 @@ final LF. It reads a line interactively or piped input through EOF.
 
 `--think` must also fit the helper's 4,096-byte frame, including JSON
 escaping, identifiers and the final LF. The daemon reserves the maximum
-attempt width even when approval must wait. If the frame is too large,
+attempt width only when approval must wait. If the frame is too large,
 `invalid` leaves the current revision and its turn intact.
 
 `stop` covers the named case through the supplied revision. The CLI prints
@@ -104,7 +104,7 @@ The terminal cannot supply receiver evidence.
 
 ## Synthetic Linux lab
 
-Use `broski daemon --synthetic` only in the [isolated installation](lab/pair/terminal.py)
+Use `broski daemon --synthetic` only in the [isolated installation](lab/pair/terminal.blood)
 with the [confined helper](helper/README.md) and loopback fixture.
 Restart a paired database in the same mode. Request one synthetic turn
 by appending `--think` to `chat` or `correct`:
@@ -130,7 +130,7 @@ a handoff and lacks the outcome. Both block further approvals in the case.
 Keep the original attempt and receiver records. Never resend to check.
 
 The terminal cannot send or supply evidence. In the isolated lab, stop
-the daemon and use the [operator recovery fixture](lab/pair/terminal.py)
+the daemon and use the [operator recovery fixture](lab/pair/terminal.blood)
 with the original instance and the `terminal` binding. For an unsent
 attempt, verify the receiver sealed its absence. For a handoff, inspect
 the receiver ledger for the original outcome. Reconcile the exact attempt
@@ -159,7 +159,7 @@ also passes a read-only descriptor for the current `broski.local` over the
 socket. The helper cannot open that file. Other processes with your UID
 and access to the private directory share your authority.
 
-Run `mise run local` from the checkout to exercise the installed commands.
+Run `mise run local` and `mise run cases` from the checkout to exercise the installed commands.
 `mise run replay` includes the terminal disconnect and restart model.
 Keep the `terminal:` prefix when replaying a failure.
-The [foreign peer fixture](lab/local_peer.py) runs only in disposable Linux CI.
+The [foreign peer fixture](lab/native/local_peer.blood) runs only in disposable Linux CI.
