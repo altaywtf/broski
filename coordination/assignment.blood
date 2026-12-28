@@ -34,7 +34,7 @@ fn worker_control(c: Control, run: i64) -> Answer needs { Storage } {
         let receipt = std.json.decode<WorkerReport>(c.text) catch { std.json.Bad { .. } => return c.answer("stale") }
         if receipt.host != c.destination || receipt.attempt != c.attempt ||
             receipt.instance != Storage.step("SELECT instance FROM identity", "", "") ||
-            Storage.step("SELECT count(*) FROM assignments WHERE attempt=?1 AND host=?2",
+            Storage.step("SELECT count(*) FROM current_assignments WHERE attempt=?1 AND host=?2",
                 "${c.attempt}", c.destination) != 1 { return c.answer("stale") }
         if (receipt.kind == "retired" || receipt.kind == "absent") && receipt.text.is_empty() {
             let ended = c.clone()
@@ -54,10 +54,9 @@ fn worker_control(c: Control, run: i64) -> Answer needs { Storage } {
         let saved = Storage.step(r#"UPDATE assignments SET report=(?2->>'text')
             WHERE attempt=(?2->>'attempt') AND host=(?2->>'destination') AND report IS NULL
             AND project=((?2->>'text')->>'project')
-            AND EXISTS(SELECT 1 FROM attempts a JOIN owners o ON o.owner=(?2->>'owner')
-                JOIN grant_versions v USING(binding) WHERE a.attempt=assignments.attempt
-                AND a.run=?1 AND a.sent IS NOT NULL AND a.resolved IS NULL
-                AND v.generation=assignments.generation) RETURNING 1"#, "$run", std.json.encode(c))
+            AND EXISTS(SELECT 1 FROM attempts a
+                WHERE a.attempt=assignments.attempt AND a.run=?1 AND a.sent IS NOT NULL
+                AND a.resolved IS NULL) RETURNING 1"#, "$run", std.json.encode(c))
         return c.answer(if saved == 1 { "unverified" } else if saved == 0 { "stale" } else { "unavailable" })
     }
     let offer = std.json.decode<WorkerOffer>(c.text) catch { std.json.Bad { .. } => return c.answer("denied") }

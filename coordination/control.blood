@@ -67,6 +67,11 @@ fn start_owner(binding: str, paired: bool) -> i64 needs { Storage } {
         !execute(r#"CREATE TABLE IF NOT EXISTS assignments(
             attempt INTEGER PRIMARY KEY REFERENCES attempts,host TEXT NOT NULL,project TEXT NOT NULL,
             generation INTEGER NOT NULL,report TEXT) STRICT"#) ||
+        !execute(r#"CREATE TEMP VIEW current_assignments AS
+            SELECT w.*,a.run FROM assignments w JOIN attempts a USING(attempt)
+            JOIN owners original ON original.owner=a.owner
+            JOIN owners active ON active.binding=original.binding AND active.active=1
+            JOIN grant_versions v ON v.binding=active.binding AND v.generation=w.generation"#) ||
         !execute(r#"CREATE TABLE IF NOT EXISTS stops(
         run INTEGER PRIMARY KEY REFERENCES runs, saved INTEGER NOT NULL, reason TEXT NOT NULL,
         ended INTEGER, proof TEXT) STRICT"#) ||
@@ -141,6 +146,9 @@ fn status(c: Control, run: i64) -> Answer needs { Storage } {
         'superseded',EXISTS(SELECT 1 FROM deliveries n WHERE n.source=d.source AND n.account=d.account
           AND n.case_id=d.case_id AND n.revision>d.revision),
         'delivery',json((SELECT json_object('state',state,'attempt',attempt) FROM reply_status WHERE run=d.run)),
+        'worker',CASE WHEN w.attempt IS NOT NULL THEN json_object('host',w.host,'project',w.project,'state',
+            CASE WHEN s.ended IS NOT NULL THEN 'retired' WHEN w.report IS NULL THEN 'assigned' ELSE 'unverified' END)
+            END,
         'next',CASE WHEN e.state='uncertain' OR EXISTS(SELECT 1 FROM reply_status WHERE run=d.run AND state='held')
           THEN 'receiver' WHEN r.state='stopping' THEN 'worker'
           WHEN EXISTS(SELECT 1 FROM reply_status WHERE run=d.run AND state='confirmed') THEN 'none'
@@ -160,15 +168,19 @@ fn status(c: Control, run: i64) -> Answer needs { Storage } {
         'pending',json((SELECT json_group_array(json_object('id',event,'revision',revision,'attempt',attempt))
           FROM (SELECT p.event,p.revision,i.attempt FROM pending_cessation i JOIN deliveries p ON p.run=i.member
           WHERE i.target=d.run AND p.revision>?2 ORDER BY p.revision LIMIT 64))),
-        'reason',s.reason,'saved',s.saved,'ended',s.ended,'proof',s.proof,
-        'evidence',a.evidence,'resolved',a.resolved,'reply',CASE WHEN a.reply IS NOT NULL
+        'reason',s.reason,'saved',s.saved,'ended',s.ended,
+        'proof',CASE WHEN assigned.attempt IS NULL OR w.attempt IS NOT NULL THEN s.proof END,
+        'evidence',CASE WHEN assigned.attempt IS NULL OR w.attempt IS NOT NULL THEN a.evidence END,
+        'resolved',a.resolved,'reply',CASE WHEN a.reply IS NOT NULL
             AND (d.event>0 OR EXISTS(SELECT 1 FROM occurrences f JOIN schedules timer USING(slot)
                 WHERE f.run=d.run AND timer.revision=f.revision AND timer.latest=d.run
                 AND timer.state IN ('active','complete')))
             AND EXISTS(SELECT 1 FROM visible_replies x WHERE x.attempt=a.attempt) THEN a.reply END)
         FROM deliveries d JOIN runs r USING(run) JOIN effects e USING(run)
         LEFT JOIN refreshes q USING(run) LEFT JOIN stops s USING(run) LEFT JOIN attempts a ON a.attempt=(
-          SELECT max(attempt) FROM attempts WHERE run=d.run) WHERE d.run=?1"#, run, c.after.to_i64())
+          SELECT max(attempt) FROM attempts WHERE run=d.run)
+        LEFT JOIN assignments assigned ON assigned.attempt=a.attempt
+        LEFT JOIN current_assignments w ON w.attempt=a.attempt WHERE d.run=?1"#, run, c.after.to_i64())
     else { return c.answer("unavailable") }
     result.text = record
     result

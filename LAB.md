@@ -193,7 +193,10 @@ and saving it share a transaction. Replaying `run` returns the saved result,
 including `missing` if no observation matched.
 Removing or replacing project access retires pending work.
 
-The launcher passes the original host and the worker receipt to `report`.
+After restart, read `status` for the attempt ID and `worker.host` and
+`worker.project`. Only the original binding and grant generation can
+recover this route. The launcher passes the original host and the worker
+receipt to `report`.
 A current result stays `unverified`. After a stop, a retirement receipt
 proves cessation. Only `absent` also proves the lookup never ran. A worker
 that missed the assignment records the retired key before acknowledging
