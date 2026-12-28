@@ -37,7 +37,8 @@ fn CaseCommand.reply(q: CaseCommand, kind: str) -> CaseReply {
 
 fn CaseCommand.valid(q: CaseCommand, pin: LocalIdentity) -> bool {
     let max: u64 = 9223372036854775807
-    if q.v != 1 || q.pin.instance != pin.instance || q.pin.owner != pin.owner ||
+    if std.json.encode(q).len() + 16 > 4096 + "${pin.owner}".len() ||
+        q.v != 1 || q.pin.instance != pin.instance || q.pin.owner != pin.owner ||
         q.case_id == 0 || q.case_id > max || q.revision > 256 || q.event > max { return false }
     if q.op == "status" || q.op == "stop" {
         return q.revision > 0 && q.event == 0 && !q.think && q.text.is_empty()
@@ -53,9 +54,9 @@ fn terminal_authorized(pin: LocalIdentity) -> i64 needs { Storage } {
         "${pin.owner}", "${pin.instance}")
 }
 
-fn approve_turn(q: CaseCommand, revision: u64) -> str needs { Storage } {
-    let c = Control { v: 1, owner: q.pin.owner, id: q.event.to_i64(), revision, attempt: 0,
-        op: "approve", destination: "private", text: q.text.clone() }
+fn approve_turn(owner: u64, event: i64, revision: u64, text: str) -> str needs { Storage } {
+    let c = Control { v: 1, owner, id: event, revision, attempt: 0,
+        op: "approve", destination: "private", text: text.clone() }
     let approval = control_locked(c, true)
     if approval.kind != "approved" { return approval.kind }
     c.attempt = approval.attempt
@@ -68,6 +69,50 @@ fn approve_turn(q: CaseCommand, revision: u64) -> str needs { Storage } {
     control_locked(c, true).kind
 }
 
+fn cancel_previous(q: CaseCommand, paired: bool) -> bool needs { Storage } {
+    let id = Storage.step(r#"SELECT event FROM deliveries WHERE source='terminal' AND account='offline'
+        AND principal='owner' AND audience='private' AND case_id=?1 AND revision=?2"#,
+        "${q.case_id}", "${q.revision}")
+    if id <= 0 { return false }
+    let c = Control { v: 1, owner: q.pin.owner, id, revision: q.revision, attempt: 0,
+        op: "stop", destination: "", text: "superseded" }
+    let result = control_locked(c, paired)
+    result.kind == "saved" || result.kind == "stopped"
+}
+
+@derive(std.Json)
+struct Correction {
+    event: i64
+    revision: u64
+    body: str
+}
+
+fn Daemon.resume_correction(d: Daemon) -> bool needs { Storage } {
+    let run = Storage.step(r#"SELECT coalesce((SELECT w.run FROM waiting_corrections w
+        JOIN schedule_owners o USING(owner) JOIN runs r USING(run)
+        WHERE w.owner=?1 AND r.state='pending'
+        AND NOT EXISTS(SELECT 1 FROM blocked_approvals WHERE target=w.run)
+        AND NOT EXISTS(SELECT 1 FROM stop_scope x JOIN effects e ON e.run=x.member
+            WHERE x.target=w.run AND e.state='uncertain')
+        AND (SELECT count(*) FROM active_pair)<32 ORDER BY w.run LIMIT 1),0)"#, "${d.owner}", "")
+    if run <= 0 { return run == 0 }
+    let begin = Storage.step("BEGIN IMMEDIATE", "", "")
+    if begin != 0 { return begin == -2 }
+    let result = resume_locked(run, d.owner)
+    if result == "queued" && Storage.step("DELETE FROM waiting_corrections WHERE run=?1", "$run", "") == 0 &&
+        execute("COMMIT") { return true }
+    let _ = execute("ROLLBACK")
+    if result == "unavailable" || result == "queued" { return false }
+    Storage.step("UPDATE waiting_corrections SET owner=NULL WHERE run=?1", "$run", "") == 0
+}
+
+fn resume_locked(run: i64, owner: u64) -> str needs { Storage } {
+    let .Some(data) = read_record(r#"SELECT json_object('event',event,'revision',revision,'body',body)
+        FROM deliveries WHERE run=?1 AND ?2=0"#, run, 0) else { return "unavailable" }
+    let intent = std.json.decode<Correction>(data) catch { std.json.Bad { .. } => return "unavailable" }
+    approve_turn(owner, intent.event, intent.revision, intent.body)
+}
+
 fn Daemon.submit(d: Daemon, q: CaseCommand) -> CaseReply needs { Storage, std.sys.Fs } {
     let event = Delivery { source: "terminal", account: "offline", id: q.event, case_id: q.case_id,
         expected: q.revision, deadline: 9223372036854775807, text: q.text.clone() }
@@ -76,14 +121,31 @@ fn Daemon.submit(d: Daemon, q: CaseCommand) -> CaseReply needs { Storage, std.sy
     if receipt.kind == "duplicate" {
         let same = Storage.step(r#"SELECT count(*) FROM deliveries d WHERE source='terminal' AND account='offline'
             AND event=(?1->>'id') AND case_id=(?1->>'case_id') AND revision=(?1->>'expected')+1 AND body=(?1->>'text')
-            AND EXISTS(SELECT 1 FROM attempts a WHERE a.run=d.run)=CAST(?2 AS INTEGER)"#, data, if q.think { "1" } else { "0" })
+            AND (EXISTS(SELECT 1 FROM attempts a WHERE a.run=d.run) OR
+                EXISTS(SELECT 1 FROM waiting_corrections w WHERE w.run=d.run))=CAST(?2 AS INTEGER)"#, data, if q.think { "1" } else { "0" })
         if same < 0 { return q.reply("unavailable") }
         if same != 1 { return q.reply("conflict") }
-    } else if receipt.kind == "queued" && q.think {
+    } else if receipt.kind == "queued" && q.op == "correct" && !cancel_previous(q, d.paired) {
+        return q.reply("unavailable")
+    }
+    if receipt.kind == "queued" && q.think {
         if !d.paired || !d.helper_available() { return q.reply("no_helper") }
         if d.stops_pending() { return q.reply("busy") }
-        let result = approve_turn(q, receipt.revision)
-        if result != "queued" { return q.reply(result) }
+        let defer_turn = q.op == "correct" && Storage.step(r#"SELECT EXISTS(SELECT 1 FROM deliveries d
+            JOIN stop_scope x ON x.target=d.run JOIN effects e ON e.run=x.member
+            WHERE d.source='terminal' AND d.account='offline' AND d.event=?1 AND
+              (e.state='uncertain' OR EXISTS(SELECT 1 FROM blocked_approvals WHERE target=d.run)))"#,
+            "${q.event}", "") == 1
+        if defer_turn {
+            if Storage.step(r#"SELECT count(*) FROM waiting_corrections w JOIN runs r USING(run)
+                WHERE w.owner=?1 AND r.state='pending'"#, "${d.owner}", "") >= 32 { return q.reply("busy") }
+            if Storage.step(r#"INSERT INTO waiting_corrections SELECT run,?2 FROM deliveries
+                WHERE source='terminal' AND account='offline' AND event=?1 RETURNING 1"#,
+                "${q.event}", "${d.owner}") != 1 { return q.reply("unavailable") }
+        } else {
+            let result = approve_turn(d.owner, q.event.to_i64(), receipt.revision, q.text)
+            if result != "queued" { return q.reply(result) }
+        }
     }
     let result = q.reply(receipt.kind)
     result.revision = receipt.revision
@@ -91,10 +153,12 @@ fn Daemon.submit(d: Daemon, q: CaseCommand) -> CaseReply needs { Storage, std.sy
 }
 
 fn case_views(paired: bool) -> bool needs { Storage } {
+    execute("CREATE TABLE IF NOT EXISTS waiting_corrections(run INTEGER PRIMARY KEY REFERENCES deliveries, owner INTEGER REFERENCES owners) STRICT") &&
+    execute("CREATE INDEX IF NOT EXISTS waiting_owner ON waiting_corrections(owner,run)") &&
     execute(if paired {
-        "CREATE TEMP VIEW terminal_turns AS SELECT run,attempt,stage,idle,visible_answer FROM visible_turns"
+        "CREATE TEMP VIEW terminal_turns AS SELECT run,attempt,stage,idle,call,visible_answer FROM visible_turns"
     } else {
-        "CREATE TEMP VIEW terminal_turns(run,attempt,stage,idle,visible_answer) AS SELECT NULL,NULL,NULL,NULL,NULL WHERE 0"
+        "CREATE TEMP VIEW terminal_turns(run,attempt,stage,idle,call,visible_answer) AS SELECT NULL,NULL,NULL,NULL,NULL,NULL WHERE 0"
     })
 }
 
@@ -104,14 +168,18 @@ fn Daemon.case_status(d: Daemon, q: CaseCommand, run: i64) -> CaseReply needs { 
         'observed_ms',CAST(unixepoch('subsec')*1000 AS INTEGER),
         'superseded',EXISTS(SELECT 1 FROM deliveries n WHERE n.source=d.source AND n.account=d.account
             AND n.case_id=d.case_id AND n.revision>d.revision),
-        'turn',coalesce(t.stage,'none'),'answer',coalesce(t.visible_answer,''),
+        'turn',coalesce(t.stage,CASE WHEN w.run IS NULL THEN 'none' WHEN r.state<>'pending' THEN 'abandoned'
+            WHEN w.owner=(SELECT owner FROM schedule_owners) THEN 'waiting' ELSE 'expired' END),'answer',coalesce(t.visible_answer,''),
         'idle',CASE WHEN NOT EXISTS(SELECT 1 FROM stop_scope x JOIN terminal_turns p ON p.run=x.member
             WHERE x.target=d.run) THEN -1 ELSE NOT EXISTS(SELECT 1 FROM stop_scope x JOIN terminal_turns p ON p.run=x.member
             WHERE x.target=d.run AND p.idle IS NULL AND p.stage NOT IN ('answered','abandoned','reconciled')) END,
         'remote',CASE WHEN r.state='stopped' THEN 'confirmed' ELSE 'unknown' END,
         'receiver',CASE WHEN EXISTS(SELECT 1 FROM stop_scope x JOIN effects e ON e.run=x.member
-            WHERE x.target=d.run AND e.state='uncertain') THEN 'unresolved' ELSE 'none' END)
+            WHERE x.target=d.run AND e.state='uncertain') THEN 'unresolved'
+            WHEN EXISTS(SELECT 1 FROM stop_scope x JOIN terminal_turns p ON p.run=x.member
+                WHERE x.target=d.run AND p.call IS NOT NULL AND p.stage<>'reconciled') THEN 'proposal' ELSE 'none' END)
         FROM deliveries d JOIN runs r USING(run) LEFT JOIN stops s USING(run)
+        LEFT JOIN waiting_corrections w USING(run)
         LEFT JOIN terminal_turns t ON t.attempt=(SELECT max(attempt) FROM attempts WHERE run=d.run)
         WHERE d.run=?1 AND d.case_id=?2"#, run, q.case_id.to_i64()) else { return q.reply("unavailable") }
     let result = std.json.decode<CaseReply>(data) catch { std.json.Bad { .. } => return q.reply("unavailable") }

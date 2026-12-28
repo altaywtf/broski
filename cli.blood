@@ -90,7 +90,7 @@ fn case_cli(args: Vec<str>, pin: LocalIdentity) -> u8 needs { std.os.Libc, std.s
         revision: if op == "chat" { 0 } else { number(args[2]) },
         event: if writing { number(args[count-1]) } else { 0 }, think,
         text: if writing { message()? } else { "" } }
-    if !q.valid(pin) || std.json.encode(q).len() > 4096 { return report("Invalid case request.", 2)? }
+    if !q.valid(pin) { return report("Invalid case request.", 2)? }
     let deadline = std.sys.Clock.now() + 6000000000
     while true {
         let reply = exchange(pin, std.json.encode(q))

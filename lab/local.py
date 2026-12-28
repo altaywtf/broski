@@ -41,13 +41,15 @@ def invocation(root, binary):
 
 
 @contextmanager
-def daemon(root):
+def daemon(root, *, pid_out=None):
     with subprocess.Popen([root / "broski", "daemon"], cwd=root, env={}, stdin=subprocess.DEVNULL,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE) as app:
         try:
             assert select.select([app.stdout], [], [], 6)[0]
             ready = app.stdout.readline()
             assert ready == b"Ready.\n", ready
+            if pid_out is not None:
+                pid_out.append(app.pid)
             yield json.loads((root / "broski.local").read_bytes())
             assert app.poll() is None
         finally:

@@ -70,16 +70,21 @@ different request. `busy` permits a retry. `stale` means you should check
 the current revision before submitting a new event.
 
 `correct` takes the expected revision before the new event number.
-Only one competing correction can advance that revision. A correction
-hides superseded answers. Stop the prior turn explicitly if it is still
-running. Each case accepts up to 256 revisions. Use up to 2,048 UTF-8
-bytes of text, within a 4,096-byte encoded request. The CLI strips one
+Only one competing correction can advance that revision. The daemon saves
+the new intent and cancellation of older revisions together. It hides old
+answers and asks the helper to interrupt obsolete work and clear pending
+inputs. A replacement always uses a fresh session.
+
+Each case accepts up to 256 revisions. Use up to 2,048 UTF-8
+bytes of text, within a 4,096-byte encoded request. This limit reserves
+16 digits for the daemon owner across restarts. The CLI strips one
 final LF. It reads a line interactively or piped input through EOF.
 
 `stop` covers the named case through the supplied revision. The CLI prints
 `Stopping. Waiting for storage.` on stderr after admission. It uses fresh
 status connections to check for the committed `saved` timestamp. Closing
-the client leaves the stop queued. A daemon crash before commit can lose
+the client or reaching its six-second deadline leaves the stop queued
+while storage is busy. A daemon crash before commit can lose
 the admission. After a disconnect or timeout, check `status CASE REV`.
 Repeat the stop if `saved` is zero and the daemon has restarted.
 
@@ -102,18 +107,35 @@ echo finish | /broski chat 8 103 --think
 /broski status 8 1
 ```
 
-The receipt, approval, claim and turn commit together. Read `turn` and
-`answer` through status. Only a current eligible answer is visible.
-`no_helper` leaves no new event. A pending prior turn can block a new
-approval. No terminal command can dispatch a proposal or replay an old
-approval.
+Read `turn` and `answer` through status. Only a current eligible answer
+is visible. `no_helper` leaves no new event. A correction with `--think`
+can return `queued` while `turn` is `waiting`. The daemon waits for local
+clearance and receiver reconciliation before approving the new turn.
+It accepts up to 32 waiting corrections. A restart expires waiting requests.
+Check the current revision and submit a fresh correction with `--think`
+to authorize another turn. A duplicate never renews authority.
+
+### Recover a blocked case
+
+Local idle can leave a tool call open. `receiver: proposal` means a call
+still needs reconciliation. `receiver: unresolved` means the daemon recorded
+a handoff and lacks the outcome. Both block further approvals in the case.
+Keep the original attempt and receiver records. Never resend to check.
+
+The terminal cannot send or supply evidence. In the isolated lab, stop
+the daemon and use the [operator recovery fixture](lab/pair/terminal.py)
+with the original instance and the `terminal` binding. For an unsent
+attempt, verify the receiver sealed its absence. For a handoff, inspect
+the receiver ledger for the original outcome. Reconcile the exact attempt
+and wait for `reconciled` before restarting the terminal daemon. If evidence
+is missing, leave the case blocked. A receipt does not prove remote cessation.
 
 ## Keep the instance private
 
 Use a new directory owned by your effective user with mode `0700`.
 Keep its parents trusted. Reserve it for the terminal. Keep the database,
 `broski.local` identity record and `broski.writer` together. Never copy
-an active instance or mix it with the pipe labs.
+an active instance or run another writer alongside the daemon.
 
 Run `init` again only while stopped. It checks the existing identity and
 grant. It cannot restore revoked access. If initialization was interrupted

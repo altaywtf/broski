@@ -50,6 +50,9 @@ fn pair_schema() -> bool needs { Storage } {
         FROM pair_context"#) &&
     execute(r#"CREATE TEMP VIEW active_pair AS SELECT * FROM pair_context
         WHERE stage NOT IN ('answered','reconciled','abandoned','idle')"#) &&
+    execute(r#"CREATE TEMP VIEW blocked_approvals AS SELECT x.target FROM stop_scope x
+        JOIN pair_context t ON t.run=x.member WHERE t.stage NOT IN ('answered','abandoned','reconciled')
+        AND (t.idle IS NULL OR t.call IS NOT NULL)"#) &&
     execute(r#"CREATE TEMP VIEW pair_frames AS
         SELECT *,json_patch(json_set(base,'$.op',CASE WHEN stage='recover' THEN 'prepare' ELSE stage END,'$.request',stage||attempt),
           json_object('session',session,'prompt',prompt,

@@ -18,7 +18,7 @@ import sys
 import threading
 from time import monotonic, monotonic_ns, sleep
 
-from run import Provider, enter, installation, reset
+from run import Client, Provider, enter, evidence, installation, reset
 from storage import probe
 
 
@@ -151,19 +151,33 @@ def exercise(root, binary):
         invoke(root, "chat", 2, 12, "--think", text="finish", kind="queued")
         wait_for(root, 2, 1, answer="done")
         assert invoke(root, "status", 1, 1)["turn"] == "running"
-        invoke(root, "correct", 1, 1, 13, text="finish", kind="queued")
+        os.kill(pid, signal.SIGSTOP)
+        try:
+            invoke(root, "correct", 1, 1, 13, "--think", text="finish", kind="queued")
+            invoke(root, "correct", 1, 1, 13, "--think", text="finish", kind="duplicate")
+            assert invoke(root, "status", 1, 1)["saved"]
+            assert invoke(root, "status", 1, 2)["turn"] == "waiting"
+            assert invoke(root, "status", 2, 1)["answer"] == "done"
+        finally:
+            os.kill(pid, signal.SIGCONT)
         invoke(root, "correct", 1, 1, 14, text="replace", kind="stale", code=2)
         assert invoke(root, "status", 1, 1)["superseded"]
         with closing(sqlite3.connect(root / "other/broski.db", isolation_level=None)) as db:
-            db.execute("BEGIN IMMEDIATE")
-            stop(root, 1, 2, db)
             assert Provider.disconnected.wait(5)
             wait_for(root, 1, 1, turn="idle", idle=1, answer="", remote="unknown")
+            wait_for(root, 1, 2, answer="done", remote="unknown")
+            assert db.execute("""SELECT count(DISTINCT session) FROM turns JOIN attempts USING(attempt)
+                JOIN deliveries USING(run) WHERE case_id=1""").fetchone() == (2,)
+            assert db.execute("SELECT interrupted IS NOT NULL FROM turns ORDER BY attempt LIMIT 1").fetchone() == (1,)
+            invoke(root, "chat", 4, 17, text="fixture", kind="queued")
+            db.execute("BEGIN IMMEDIATE")
+            stop(root, 4, 1, db)
             assert db.execute("SELECT count(*) FROM attempts WHERE sent IS NOT NULL").fetchone() == (0,)
             assert db.execute("SELECT count(*) FROM stops WHERE ended IS NULL").fetchone() == (2,)
-    assert Provider.requests == ["stall", "finish"]
+    assert Provider.requests == ["stall", "finish", "finish"]
     with paired(root) as pid:
-        assert invoke(root, "status", 1, 2)["saved"]
+        wait_for(root, 1, 1, turn="idle", idle=1, answer="", remote="unknown")
+        wait_for(root, 1, 2, answer="done")
         wait_for(root, 2, 1, answer="done")
         invoke(root, "correct", 2, 1, 15, "--think", text="finish", kind="queued")
         wait_for(root, 2, 2, answer="done")
@@ -179,9 +193,73 @@ def exercise(root, binary):
             invoke(root, "status", 2, 2, kind="denied", code=2)
     with paired(root):
         assert not invoke(root, "status", 2, 2)["answer"]
-    assert Provider.requests == ["stall", "finish", "finish"] and not Provider.errors
+    assert Provider.requests == ["stall", "finish", "finish", "finish"] and not Provider.errors
     assert not (root / "sink").exists()
     print("PASS installed terminal: stalled turn, correction, stop, restart, helper exit and revocation")
+
+
+@contextmanager
+def operator(root, db):
+    with subprocess.Popen(["/broski", "--pair", "terminal"], cwd=root, env={}, preexec_fn=terminal_root,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0) as app:
+        try:
+            yield Client(app, db)
+            app.stdin.close()
+            assert app.wait(6) == 0 and not app.stderr.read()
+        finally:
+            app.kill()
+
+
+def proposals(root):
+    reset()
+    invoke(root, "init", kind=None)
+    with paired(root):
+        invoke(root, "chat", 5, 51, "--think", text="record", kind="queued")
+        wait_for(root, 5, 1, turn="proposed")
+        assert Provider.received.wait(5)
+        invoke(root, "correct", 5, 1, 52, "--think", text="finish", kind="queued")
+        wait_for(root, 5, 1, turn="idle", receiver="proposal", remote="unknown")
+        Provider.release.set()
+        wait_for(root, 5, 2, turn="waiting", receiver="proposal")
+    with closing(sqlite3.connect(f"file:{root}/other/broski.db?mode=ro", uri=True, isolation_level=None)) as db:
+        owner, attempt, instance, sent = db.execute(
+            "SELECT owner,attempt,instance,sent FROM attempts CROSS JOIN identity").fetchone()
+        assert sent is None and not (root / "sink").exists()
+        with operator(root, db) as op:
+            op.call("approve", "stale", 52, text="finish", revision=2)
+            proof = evidence(dict(kind="seal", instance=instance, owner=owner, attempt=attempt,
+                                  id=51, revision=1), "absent")
+            op.call("absent", "absent", 51, attempt, proof)
+            op.wait(51, attempt, "reconciled")
+        with paired(root):
+            wait_for(root, 5, 2, turn="expired", receiver="none")
+            invoke(root, "correct", 5, 2, 53, "--think", text="finish", kind="queued")
+            wait_for(root, 5, 3, answer="done")
+            invoke(root, "chat", 6, 61, text="record", kind="queued")
+        reset()
+        with operator(root, db) as op:
+            sent = op.think(61, "record")
+            op.wait(61, sent, "proposed")
+            assert Provider.received.wait(5)
+            request = op.call("send", "request", 61, sent, "record")
+            Provider.release.set()
+        with paired(root):
+            invoke(root, "correct", 6, 1, 62, text="finish", kind="queued")
+            wait_for(root, 6, 1, turn="idle", receiver="unresolved", remote="unknown")
+            wait_for(root, 6, 2, receiver="unresolved")
+        with operator(root, db) as op:
+            op.call("approve", "stale", 62, text="finish", revision=2)
+            proof = evidence(dict(request, kind="inspect"), "recorded")
+            op.call("confirm", "confirmed", 61, sent, proof)
+            op.wait(61, sent, "reconciled", evidence=proof)
+        with paired(root):
+            wait_for(root, 6, 2, receiver="none", remote="unknown")
+            invoke(root, "correct", 6, 2, 63, "--think", text="finish", kind="queued")
+            wait_for(root, 6, 3, answer="done")
+            assert db.execute("SELECT evidence FROM attempts WHERE attempt=?", (sent,)).fetchone() == (proof,)
+        assert [json.loads(row) for row in (root / "sink").read_bytes().splitlines()] == [request]
+        assert not Provider.errors
+    print("PASS terminal: idle proposal blocks approval, sealed absence and handed-off receipt survive correction")
 
 
 class WorkloadProvider(Provider):
@@ -264,6 +342,9 @@ if __name__ == "__main__":
                         exercise(root, check)
                     else:
                         workload(root)
+                if provider is Provider:
+                    with installation(binary) as (root, _):
+                        proposals(root)
             finally:
                 Provider.release.set()
                 server.shutdown()

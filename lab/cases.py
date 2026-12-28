@@ -3,6 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 import json
+import os
 from pathlib import Path
 import select
 import socket
@@ -69,12 +70,16 @@ def deliveries(root, db, pin):
     assert command(root, "status", 1, 2)["event"] in (21, 22)
     assert db.execute("SELECT count(*) FROM deliveries").fetchone() == (5,)
     assert not db.execute("SELECT * FROM attempts").fetchall()
-    assert db.execute("SELECT count(*) FROM effects WHERE state='proposed'").fetchone() == (5,)
+    assert db.execute("SELECT count(*) FROM effects WHERE state='proposed'").fetchone() == (4,)
+    assert db.execute("""SELECT d.revision,p.binding,p.generation=v.generation FROM deliveries d
+        JOIN provenance p USING(run) JOIN grant_versions v USING(binding) WHERE d.case_id=1
+        ORDER BY d.revision""").fetchall() == [(1, "terminal", 1), (2, "terminal", 1)]
+    assert command(root, "status", 1, 1)["saved"]
 
 
 @contextmanager
-def admitted(root, case):
-    with subprocess.Popen(["./broski", "stop", str(case), "1"], cwd=root, env={},
+def admitted(root, case, revision=1):
+    with subprocess.Popen(["./broski", "stop", str(case), str(revision)], cwd=root, env={},
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE) as app:
         try:
             assert select.select([app.stderr], [], [], 2)[0]
@@ -85,31 +90,48 @@ def admitted(root, case):
             app.wait(3)
 
 
-def disconnect(root, db, pin):
+def sockets(pid):
+    if sys.platform != "linux":
+        return {}
+    return {p.name: os.readlink(p) for p in Path(f"/proc/{pid}/fd").iterdir() if p.is_socket()}
+
+
+def disconnect(root, db, pin, pid):
     db.execute("BEGIN IMMEDIATE")
-    with admitted(root, 1):
-        waiting = command(root, "status", 1, 1)
-        assert waiting["state"] == "waiting_for_storage" and not waiting["saved"]
+    before = sockets(pid)
+    with connect(root) as a:
+        assert line(a).startswith(b"hello 1 ")
+        proof(root, a)
+        first = sockets(pid)
+        a.sendall(frame(pin, "stop", 1, 2))
+        assert json.loads(line(a))["kind"] == "admitted" and not a.recv(1)
     with connect(root) as b:
         assert line(b).startswith(b"hello 1 ")
         proof(root, b)
+        if sys.platform == "linux":
+            fd, = first.keys() - before.keys()
+            assert sockets(pid)[fd] != first[fd]
+            print("PASS Linux: same daemon descriptor, different socket inode")
         db.rollback()
         deadline = monotonic() + 1
-        while not db.execute("SELECT * FROM stops").fetchone():
+        while db.execute("SELECT count(*) FROM stops").fetchone() != (2,):
             assert monotonic() < deadline
             sleep(.005)
         b.sendall(frame(pin, "status", 2, 1))
         other = json.loads(line(b))
         assert other["case_id"] == 2 and not other["saved"] and not b.recv(1)
     assert command(root, "status", 1, 1)["saved"]
-    assert not command(root, "status", 1, 2)["saved"]
-    assert command(root, "stop", 1, 2)["remote"] == "unknown"
+    assert command(root, "status", 1, 2)["saved"]
     db.execute("BEGIN IMMEDIATE")
     with admitted(root, 3) as app:
+        assert app.wait(9) == 2 and app.stdout.read() == b"Stop unconfirmed. Check status.\n"
+        waiting = command(root, "status", 3, 1)
+        assert waiting["state"] == "waiting_for_storage" and not waiting["saved"]
         assert not command(root, "status", 2, 1)["saved"]
         db.rollback()
-        assert app.wait(3) == 0
-        assert json.loads(app.stdout.read())["saved"]
+        deadline = monotonic() + 2
+        while not command(root, "status", 3, 1)["saved"]:
+            assert monotonic() < deadline
     assert db.execute("SELECT count(*) FROM stops WHERE ended IS NULL").fetchone() == (3,)
 
 
@@ -118,9 +140,10 @@ def exercise(binary):
         root = Path(tmp) / "cases"
         setup(root, binary)
         with closing(sqlite3.connect(root / "broski.db", isolation_level=None)) as db:
-            with daemon(root) as pin:
+            pid = []
+            with daemon(root, pid_out=pid) as pin:
                 deliveries(root, db, pin)
-                disconnect(root, db, pin)
+                disconnect(root, db, pin, pid[0])
                 db.execute("BEGIN IMMEDIATE")
                 with admitted(root, 4):
                     assert not command(root, "status", 4, 1)["saved"]
@@ -143,10 +166,29 @@ def exercise(binary):
                     command(root, "status", 2, 2, kind="denied", code=2)
                     command(root, "chat", 4, 14, text="fourth", kind="denied", code=2)
                     command(root, "stop", 2, 2, kind="denied", code=2)
-                    assert db.execute("SELECT count(*) FROM stops").fetchone() == (3,)
+                    assert db.execute("SELECT count(*) FROM stops").fetchone() == (4,)
                 db.execute("UPDATE grants SET enabled=1")
             assert db.execute("SELECT count(*) FROM deliveries").fetchone() == (6,)
     print("PASS terminal: lost acknowledgement, competing revisions, disconnect, contention, crash and revocation")
+
+
+def boundary(binary):
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp) / "boundary"
+        setup(root, binary)
+        with daemon(root) as pin:
+            maximum = pin | {"owner": 2**52}
+            room = 4097 - len(frame(maximum, "chat", 1, 0, 1))
+            text = '"' * (room // 2) + "x" * (room % 2)
+            assert len(frame(maximum, "chat", 1, 0, 1, text)) == 4097
+            command(root, "chat", 1, 1, text=text, kind="queued")
+        with daemon(root):
+            command(root, "chat", 1, 1, text=text, kind="duplicate")
+        short = pin | {"owner": 1}
+        (root / "broski.local").write_text(json.dumps(short, separators=(",", ":")))
+        invalid = subprocess.run(["./broski", "chat", "1", "1"], input=(text+"x").encode(),
+                                 cwd=root, env={}, capture_output=True, timeout=4)
+        assert invalid.returncode == 2 and invalid.stdout == b"Invalid case request.\n"
 
 
 if __name__ == "__main__":
@@ -159,3 +201,4 @@ if __name__ == "__main__":
         else:
             subprocess.run(["blood", "build", "-o", binary], cwd=ROOT, check=True)
         exercise(binary)
+        boundary(binary)

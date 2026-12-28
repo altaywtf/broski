@@ -37,6 +37,10 @@ fn Daemon.supervise(mut d: Daemon, instance: i64) needs { Storage, TerminalPeer,
                 reason = result
                 break
             }
+            if !d.helper_lost && d.local.listener >= 0 && !d.stops_pending() && !d.resume_correction() {
+                reason = "storage"
+                break
+            }
             if !d.helper_lost && !pair_write(mut child, d.owner, d.stops_pending()) {
                 reason = "write"
                 break
