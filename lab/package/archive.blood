@@ -37,6 +37,8 @@ fn archive() needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sy
         let bytes = std.sys.Fs.copy_file_with(src,"$dir/$name",std.sys.CopyOptions { mode: .Preserve })?
         if bytes == 0 { fail invalid(src) }
     }
+    // The isolated service runs under a different UID from the builder.
+    let _ = run("chmod",["0755","broski","broski-helper","broski-launcher"],dir)?
     let revision = run("git",["rev-parse","HEAD"])?
     write("$dir/VERSIONS","Broski $revision\nLinux x86_64\nBlood 0.0.25\nBun 1.5.0+9749a871a\nOpenCode 2.6.7\nSQLite 3.55.0\n")?
     files.push("VERSIONS")
@@ -56,12 +58,12 @@ fn check_archive() needs { std.sys.Process, std.sys.Fs, std.sys.Stdio }
     defer {
         std.sys.Fs.remove_tree(dir) catch { _ => std.sys.Stdio.eprintln("Could not clean $dir") }
     }
-    let _ = run("tar",["-xf","broski-linux-x86_64.tar","-C",dir.clone()])?
+    let _ = run("tar",["-xpf","broski-linux-x86_64.tar","-C",dir.clone()])?
     let files: Vec<str> = ["broski","broski-helper","broski-launcher","LICENSE","NOTICES","VERSIONS"]
     if std.sys.Fs.list(dir)?.len() != files.len()+1 ||
         std.sys.Fs.read_text("$dir/SHA256SUMS")?.trim() != run("sha256sum",files,dir)? { fail invalid("bundle contents") }
     for exe in ["broski","broski-helper","broski-launcher"] {
-        if (std.sys.Fs.stat("$dir/$exe")?.mode & 0o111) != 0o111 { fail invalid(exe) }
+        if (std.sys.Fs.stat("$dir/$exe")?.mode & 0o7777) != 0o755 { fail invalid(exe) }
     }
     let text = std.sys.Fs.read_text("$dir/NOTICES")?
     for required in ["## @opencode/sdk@2.6.7 (MIT)","## effect@4.1.0 (MIT)","Copyright (c) 2025 opencode",

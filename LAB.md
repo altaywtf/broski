@@ -442,7 +442,8 @@ builds `broski-linux-x86_64.tar` offline. The archive contains the daemon,
 launcher, compiled helper, versions, checksums, license and notices. It
 excludes credentials, test clients, certificate authorities and instance data.
 
-The installed-pair job checks this checkout's own archive, then exercises
+The installed-pair job extracts this checkout's own archive under umask
+`027`, checks that the three programs retain mode `0755`, then exercises
 the extracted binaries in the isolated lab below. The host supplies system
 libraries and kernel isolation. The checksums detect incomplete copies.
 They do not authenticate downloaded archives. No package is published.
