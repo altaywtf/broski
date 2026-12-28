@@ -612,6 +612,7 @@ priv fn chosen_session() needs { Harness } {
 
 fn client_tests() needs { Harness } {
     timeout_ms(60000)
+    stop_advisory()
     chosen_session()
     interactive_pair()
     investigation_recovery()

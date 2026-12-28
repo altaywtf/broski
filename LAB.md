@@ -326,6 +326,12 @@ This records retirement separately from success and nonexecution. A new
 approval is still required to dispatch the correction. Restoring the same
 binding permits retirement but keeps the previous result and route hidden.
 
+Editing or stopping a schedule also makes its previous occurrence obsolete.
+Retire the stopped lookup before waking the edited schedule. The dispatcher
+refuses paired startup until every worker assignment has a settled result
+and a cessation receipt. Stop even a verified lookup and record its worker
+receipt before switching. Later stops can cover earlier revisions.
+
 ### Dispatcher commands
 
 - `status` includes up to 64 pending entries in revision order. If the page

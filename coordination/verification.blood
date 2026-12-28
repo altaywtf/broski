@@ -7,9 +7,8 @@ fn retire_lookup(c: Control, run: i64) -> Answer needs { Storage } {
         evidence=(SELECT proof FROM stops WHERE run=?1)
         WHERE run=?1 AND attempt=?2 AND sent IS NOT NULL AND resolved IS NULL
         AND EXISTS(SELECT 1 FROM binding_assignments w JOIN stops s USING(run)
-            JOIN deliveries d USING(run) JOIN runs r USING(run)
-            JOIN deliveries n USING(source,account,case_id)
-            WHERE w.run=?1 AND w.attempt=?2 AND r.state='stopped' AND n.revision>d.revision
+            JOIN obsolete_lookups USING(run,attempt) JOIN runs r USING(run)
+            WHERE w.run=?1 AND w.attempt=?2 AND r.state='stopped'
               AND s.ended IS NOT NULL AND (s.proof->>'kind')='retired'
               AND (s.proof->>'host')=w.host AND (s.proof->>'attempt')=w.attempt)
         RETURNING 1"#,"$run","${c.attempt}")

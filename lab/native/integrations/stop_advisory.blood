@@ -1,0 +1,41 @@
+namespace lab
+
+fn stop_advisory() needs { Harness } {
+    let root = poll_transport("")
+    local_command(root,"init",0,"Initialized")
+    let f = PollLab { root: root.clone(), db: db_open(root) }
+    defer f.close()
+    let setup = setup_daemon(root,poll_update(1,99),true)
+    confirm_pair(root,"share progress\n","Paired. Progress sharing confirmed.",0)
+    kill(setup)
+    let app = local_daemon(root)
+    let link = case_reply(root,["--session-test","link","ses_source"],"share status and allow private stop","linked")
+    let ref = number(link,"reference")
+    let _ = case_reply(root,["chat","$ref","17"],"source","queued")
+    sql(f.db,"UPDATE session_links SET run=(SELECT run FROM deliveries)")
+    let _ = case_reply(root,["--session-test","watch","ses_target","ses_source"],"task_fix -","watching")
+    let _ = case_reply(root,["--session-test","offer","ses_source","ses_target"],"task_fix","offered")
+    let pin = case_pin(root)
+    let stop = case_socket(root)
+    let note = case_socket(root)
+    let status = case_socket(root)
+    // A status round trip lets the daemon consume all peer proofs before
+    // the stop and read become ready in the same poll.
+    let _ = case_status(root,ref)
+    pause_child(app)
+    send_bytes(stop,case_frame(pin,"stop",ref,1))
+    send_bytes(note,"session 1 {\"pin\":${std.json.encode(pin)},\"op\":\"note\",\"session\":\"ses_target\",\"message\":\"ses_source\",\"text\":\"\"}\n")
+    send_bytes(status,case_frame(pin,"status",ref,1))
+    resume_child(app)
+    check(string_field(received_json(read_bytes(stop,true)),"kind") == "admitted","missing stop")
+    let response = received_json(read_bytes(note,true))
+    let snapshot = received_json(read_bytes(status,true))
+    Native.close(status)
+    Native.close(stop)
+    Native.close(note)
+    kill(app)
+    check(string_field(snapshot,"state") == "waiting_for_storage" && number(snapshot,"saved") == 0,
+        "note read missed the interval before durable stop: ${snapshot.encode()}")
+    check(string_field(response,"kind") == "denied","advisory after stop: ${response.encode()}")
+    timeout_ms(60000)
+}
