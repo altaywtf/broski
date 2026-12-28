@@ -5,10 +5,14 @@ bundle Harness = { Native, Sqlite, std.sys.SystemFs, std.sys.SystemStdio, std.sy
 extern service Native {
     fn tls_listen(@ptr cert: [u8], @ptr key: [u8]) -> i32 = "lab_tls_listen"
     fn tls_fd() -> i32 = "lab_tls_fd"
+    fn tls_no_tickets() -> i32 = "lab_tls_no_tickets"
     fn tls_accept() -> i32 = "lab_tls_accept"
     fn tls_read(mut data: [u8]) -> i32 = "lab_tls_read"
     fn tls_write(data: [u8]) -> i32 = "lab_tls_write"
     fn tls_close(stop: i32) = "lab_tls_close"
+    fn poll_owner() -> i32 = "poll_owner"
+    fn poll_request(port: i32, offset: i64, limit: i32, mut bytes: [u8]) -> i32 = "poll_request"
+    fn poll_seconds() -> i32 = "lab_poll_seconds"
     fn pid(app: i32) -> i32 = "lab_pid"
     fn shutdown_write(fd: i32) = "lab_shutdown_write"
     fn proof(fd: i32, path: [u8]) = "lab_proof"
@@ -73,6 +77,7 @@ pub fn main() {
             "run" | "lab" => run_pipes()
             "coordination" => coordination()
             "poll" => poll_tests()
+            "poll-prerequisite" => poll_prerequisite_client()
             "clients" => client_tests()
             "stop-advisory" => stop_advisory()
             "subscriber" => resource_cases(args[1])
