@@ -30,7 +30,7 @@ priv fn compare_starts(enabled: bool) needs { Harness } {
     s.rows("SELECT count(*) FROM effects WHERE state='proposed'","[[5]]")
 }
 
-priv fn boundary(replay: bool, due: bool) needs { Harness } {
+priv fn boundary(replay: bool, due: bool, initial: str = "1") needs { Harness } {
     let root = install()
     clean_exit(writer(root,"first"))
     let s = Scenario { root: root.clone(), db: db_open(root) }
@@ -40,7 +40,7 @@ priv fn boundary(replay: bool, due: bool) needs { Harness } {
     let c = s.controlled()
     c.clock(1727999999)
     deliver(feed,observation(1,0,"critical"),"queued",1)
-    c.call("explore_on","enabled",1,1,0,"1")
+    c.call("explore_on","enabled",1,1,0,initial)
     if due {
         c.schedule(9,1727999999,0,1,"Etc/UTC","scheduled","priority")
         idle(c)
@@ -66,6 +66,15 @@ priv fn boundary(replay: bool, due: bool) needs { Harness } {
     else { c.clock(1728000000) }
     idle(c)
     s.rows("SELECT day,previous_critical FROM explorations","[[19999,0]]")
+    if replay {
+        deliver(feed,observation(2,1,"warning"),"queued",2)
+        idle(c)
+        s.rows("SELECT count(*) FROM explorations","[[1]]")
+        c.call("explore_on","enabled",2,2,0,"2")
+        idle(c)
+        idle(c)
+        s.rows("SELECT day,previous_critical FROM explorations ORDER BY run","[[19999,0],[19999,1]]")
+    }
     clean_exit(c.app)
     clean_exit(feed)
 }
@@ -104,6 +113,7 @@ fn exploration() needs { Harness } {
     history_window()
     boundary(false,false)
     boundary(true,false)
+    boundary(true,false,"2")
     boundary(false,true)
     compare_starts(false)
     compare_starts(true)
@@ -138,8 +148,11 @@ fn exploration() needs { Harness } {
     s.rows(results,"[[1,null]]")
     deliver(feed,observation(3,2,"warning"),"queued",3)
     idle(c)
+    s.rows(results,"[[1,null],[3,null]]")
+    c.call("explore_on","enabled",3,3,0,"3")
     idle(c)
     s.rows(results,"[[1,null],[3,1]]")
+    c.call("explore_on","enabled",3,3,0,"2")
     kill(c.app)
     let resumed = s.controlled()
     resumed.clock(1700000100)

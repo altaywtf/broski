@@ -208,7 +208,8 @@ incident event and revision, attempt zero, an empty destination and a
 positive daily start limit in `text`. This selects one incident at a time.
 The limit counts starts for that source account across selections and
 restarts, using UTC days. `explore_off` takes empty text and withdraws
-the selection. Re-enabling it preserves spent starts.
+the selection. Re-enabling it preserves spent starts. Editing only the
+limit affects future starts and lets a reserved lookup finish.
 
 After an idle second, a current pending warning or critical observation
 can reserve one lookup. On a later idle turn the dispatcher checks the

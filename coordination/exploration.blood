@@ -36,7 +36,7 @@ fn exploration_control(c: Control, run: i64) -> Answer needs { Storage } {
     let saved = Storage.step(r#"INSERT INTO exploration(binding,generation,account,case_id,allowance)
         SELECT binding,generation,account,case_id,?2 FROM incident_stages WHERE run=?1
         ON CONFLICT(binding) DO UPDATE SET choice=CASE WHEN
-            (generation,account,case_id,allowance)=(excluded.generation,excluded.account,excluded.case_id,excluded.allowance)
+            (generation,account,case_id)=(excluded.generation,excluded.account,excluded.case_id)
             THEN choice ELSE excluded.choice END,generation=excluded.generation,
             account=excluded.account,case_id=excluded.case_id,allowance=excluded.allowance RETURNING 1"#,
         "$run","$limit")
