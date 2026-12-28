@@ -134,7 +134,7 @@ fn Daemon.present(d: Daemon, c: Control) -> bool needs { Storage, std.os.Libc, s
     }
 }
 
-fn Daemon.transact(d: Daemon, c: Control) -> Answer needs { Storage } {
+fn Daemon.transact(mut d: Daemon, c: Control) -> Answer needs { Storage } {
     let begin = Storage.step(if c.op == "status" || c.op == "turn" { "BEGIN" } else { "BEGIN IMMEDIATE" }, "", "")
     if begin == -2 { return c.answer("busy") }
     if begin != 0 { return c.answer("unavailable") }
@@ -143,7 +143,15 @@ fn Daemon.transact(d: Daemon, c: Control) -> Answer needs { Storage } {
     let result = if allowed < 0 { c.answer("unavailable") }
         else if allowed != 1 { c.answer("denied") }
         else { control_locked(c, d.paired) }
-    if result.kind != "unavailable" && execute("COMMIT") { return result }
+    let cancelled = if result.kind == "saved" && (d.replies.phase is .Reserved || d.replies.phase is .Cancelling) {
+        Storage.step(r#"UPDATE final_replies SET state='cancelled'
+            WHERE attempt=?1 AND sender=?2 AND state='held' AND run IN (SELECT run FROM stops)
+            RETURNING 1"#, "${d.replies.attempt}", "${d.owner}")
+    } else { 0i64 }
+    if result.kind != "unavailable" && cancelled >= 0 && execute("COMMIT") {
+        if cancelled == 1 { d.replies.phase = .Idle }
+        return result
+    }
     let _ = execute("ROLLBACK")
     c.answer("unavailable")
 }

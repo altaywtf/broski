@@ -293,15 +293,19 @@ fn reply_orders() needs { Harness } {
     reply_shutdown(false, 0)
     let legacy = reply_fixture("legacy")
     legacy.close()
-    let stopped = reply_fixture()
-    stopped.advance()
-    stopped.c.call("stop", "admitted", 1, 1, 0, "cancel")
-    close_input(stopped.c.app)
-    let _ = stopped.c.read("saved", 1)
-    let _ = finish(stopped.c.app, false, 0)
-    stopped.s.rows("SELECT state FROM final_replies", "[[\"cancelled\"]]")
-    stopped.c = stopped.s.reply_daemon()
-    stopped.close()
+    for eof in [false,true] {
+        let stopped = reply_fixture()
+        stopped.advance()
+        stopped.c.call("stop", "admitted", 1, 1, 0, "cancel")
+        if eof { close_input(stopped.c.app) }
+        let _ = stopped.c.read("saved", 1)
+        stopped.s.rows("SELECT state FROM final_replies JOIN stops USING(run)", "[[\"cancelled\"]]")
+        if eof {
+            let _ = finish(stopped.c.app, false, 0)
+            stopped.c = stopped.s.reply_daemon()
+        }
+        stopped.close()
+    }
     for mode in ["shapes","limit","completing","queued","reserved"] {
         let f = reply_fixture(mode)
         defer f.close()
