@@ -622,6 +622,21 @@ and includes their opening notices: `VM.cpp` (lines 1–27),
 `JSGlobalObject.cpp` (1–30) and `JSONObject.cpp` (1–25). It preserves
 contributor lines, trailing spaces and the final line feed.
 
+Four more source notices come from the same WebKit revision. The packager
+checks each complete file and copies these lines verbatim:
+
+- `JavaScriptCore/inspector/InjectedScriptSource.js` (1–28): Apple and
+  Google credits and all three conditions, including the endorsement clause.
+- `JavaScriptCore/JavaScriptCorePrefix.h` (1–24): Apple's 2018 notice.
+- `WTF/wtf/generic/RunLoopGeneric.cpp` (1–25): Konstantin Tokavev and
+  Yusuke Suzuki. `WTF/wtf/bun/RunLoopBun.cpp` includes this file on line 6.
+- `WTF/wtf/PreciseSum.cpp` (1–59): Apple's opening comment, the blank
+  line and the full MIT notice for Radford M. Neal's xsum implementation
+  and Keita Nonaka's C++ port, including trailing spaces.
+
+These ranges describe the source files. Binary inclusion and legal review
+remain open. Redistribution stays on hold.
+
 The reconstructed Linux x86-64 target identifies four candidate Rust build
 inputs. Inclusion in the helper and source availability remain unverified.
 `NOTICES` includes `encoding_rs` 0.8.35 `COPYRIGHT`, `LICENSE-APACHE`,
