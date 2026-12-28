@@ -272,8 +272,27 @@ fn Lab.terminal_cases(mut l: Lab) needs { TerminalLab } {
     l.await_status(6, 1, r#"{"answer":"done"}"#)
     let _ = l.invoke("chat 7 71 --think", boundary, "queued")
     l.await_status(7, 1, r#"{"answer":"done"}"#)
+    l.await_status(6, 1, r#"{"answer":"done"}"#)
     l.end_paired(move fresh)
     l.p.clear("escaped_dispatch")
+
+    let attempts = l.db.num("SELECT count(*) FROM attempts")
+    let saved = l.db.num(r#"SELECT attempt FROM attempts JOIN deliveries USING(run)
+        WHERE source='terminal' AND case_id=6 AND event=61"#)
+    assert l.db.num("SELECT count(*) FROM input_context c JOIN turns t USING(attempt)
+        WHERE attempt=$saved AND c.steering=0 AND c.token=t.prompt AND c.generation=t.generation") == 1
+    l.db.exec("DELETE FROM input_context WHERE attempt=$saved")
+    let restored = l.paired()
+    let hidden = parse(r#"{"turn":"answered","answer":""}"#)
+    assert matches(l.terminal_status(6, 1), hidden)
+    let _ = l.invoke("chat 6 61 --think", escaped, "duplicate")
+    assert matches(l.terminal_status(6, 1), hidden)
+    assert text(l.terminal_status(7, 1), "answer") == "done"
+    l.end_paired(move restored)
+    assert l.db.num("SELECT count(*) FROM attempts") == attempts
+    assert l.db.num("SELECT stage='answered' AND answer='done' AND answered_input=prompt
+        FROM turns WHERE attempt=$saved") == 1
+    assert l.db.num("SELECT count(*) FROM input_context WHERE attempt=$saved") == 0
     assert l.traffic(start + 6) == [escaped, boundary]
     assert !exists("${l.root}/sink")
 }
