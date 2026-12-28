@@ -106,7 +106,7 @@ fn pair_write(mut child: std.sys.IoChild, owner: u64, fenced: bool) -> bool need
     if !fenced {
         let invalid = Storage.step(r#"SELECT coalesce((SELECT t.attempt FROM active_pair t
             WHERE stage IN ('dispatch','dispatch_sent','running','reserve','reserve_sent','steer','steer_sent','proposed')
-            AND ((t.delegated AND NOT t.eligible) OR EXISTS(SELECT 1 FROM input_context c WHERE c.attempt=t.attempt AND c.invalid)
+            AND ((t.delegated AND (NOT t.eligible OR t.stage='proposed')) OR EXISTS(SELECT 1 FROM input_context c WHERE c.attempt=t.attempt AND c.invalid)
               OR EXISTS(SELECT 1 FROM admissions g WHERE g.attempt=t.attempt AND
                 (g.input IS NOT t.intent OR g.generation IS NOT t.generation OR g.permitted+12<=unixepoch())))
             LIMIT 1),0)"#, "", "")

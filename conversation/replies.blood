@@ -61,6 +61,8 @@ struct ReplyWorker {
     attempt: i64 = 0
     socket: i32 = -1
     deadline: u64 = 0
+    retries: u64 = 0
+    reconnect_at: u64 = 0
     receipt: str = ""
     received: u64 = 0
 }
@@ -80,6 +82,8 @@ fn ReplyWorker.reserve_choice(mut w: ReplyWorker, owner: u64) -> bool needs { St
 }
 
 fn ReplyWorker.reserve(mut w: ReplyWorker, owner: u64) -> bool needs { Storage } {
+    w.retries = 0
+    w.reconnect_at = 0
     if w.choices && !w.choice {
         if !w.reserve_choice(owner) { return false }
         if w.phase is .Reserved { return true }
@@ -123,11 +127,21 @@ fn Daemon.cancel_unsent(mut d: Daemon) -> bool needs { Storage } {
 }
 
 fn Daemon.dispatch_reply(mut d: Daemon) -> bool needs { Storage, std.os.Libc, std.sys.Clock, std.sys.Fs } {
+    if std.sys.Clock.now() < d.replies.reconnect_at { return true }
     let waiting = if d.replies.choice { 0i64 } else { Storage.step(r#"SELECT EXISTS(SELECT 1 FROM pending_context c
         JOIN pair_context t USING(attempt) WHERE c.attempt=?1 AND t.eligible)"#, "${d.replies.attempt}", "") }
     if waiting != 0 { return waiting == 1 || waiting == -2 }
     let fd = std.os.unix_connect_nonblocking("reply.sock") catch {
-        std.os.Errno { .. } => return d.cancel_unsent()
+        std.os.Errno { code } => {
+            // A failed connect is proof that no bytes reached the receiver.
+            // Keep the durable hold across the delay and any process death.
+            if !d.replies.choices || d.replies.retries >= 2 ||
+                (code != std.os.ENOENT && code != std.os.ECONNREFUSED) { return d.cancel_unsent() }
+            let delay: u64 = if d.replies.retries == 0 { 250000000 } else { 750000000 }
+            d.replies.reconnect_at = std.sys.Clock.now() + delay
+            d.replies.retries += 1
+            return true
+        }
     }
     let keep = false
     defer { if keep { d.replies.socket = std.os.into_raw(move fd) } else { std.os.close_quiet(move fd) } }

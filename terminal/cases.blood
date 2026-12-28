@@ -239,7 +239,10 @@ fn Daemon.local_request(mut d: Daemon, fd: std.os.Fd, line: std.bytes.Bytes, pin
         if request.reference < -4503599627370496 || request.reference > 4503599627370496 ||
             request.pin.instance != pin.instance || request.pin.owner != pin.owner ||
             text != "follow 1 ${std.json.encode(request)}" { return true }
-        return follow(fd, request, d.paired && !d.helper_available())
+        let retrying = if d.replies.phase is .Reserved && !d.replies.choice && d.replies.retries > 0 {
+            d.replies.attempt
+        } else { 0i64 }
+        return follow(fd, request, d.paired && !d.helper_available(), retrying)
     }
     if d.local.setup is .Some(cfg) {
         let preview = pair_preview(pin, cfg)
