@@ -1,6 +1,6 @@
 # Private reply preferences
 
-Run `mise run preferences` after setup. The [offline fixture](preferences.py)
+Run `mise run preferences` after setup. The [offline fixture](native/preferences.blood)
 installs two independent agents and opens two private clients for one owner.
 The [Blood service](../preferences.blood) handles one preference: reply
 length. It renders a synthetic draft status. Required review text stays
@@ -69,7 +69,7 @@ The preference journal is separate from work intake and the search index.
 
 The [Tear model](replay/preferences.tear.ts) reopens the executable between
 actions and observations. Its control deletes a committed rejection.
-Use `mise run preferences TOKEN` with the printed token to replay it.
+Use `mise run replay TOKEN` with the printed token to replay it.
 
 ## Before closing [memory](https://github.com/altaywtf/broski/issues/19)
 
