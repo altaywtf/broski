@@ -188,12 +188,13 @@ fn http(status: str, mime: str, body: str) -> str {
     "HTTP/1.0 $status\r\nConnection: close\r\n${content}Content-Length: ${body.len()}\r\n\r\n$body"
 }
 
-priv fn completion(model: str, content: str, stream: bool, tool: bool, name: str = "record") -> str {
+priv fn completion(model: str, content: str, stream: bool, tool: bool, name: str = "record", args: str = "{}") -> str {
     let kind = if stream { "chat.completion.chunk" } else { "chat.completion" }
     let key = if stream { "delta" } else { "message" }
     let reason = if tool { "tool_calls" } else { "stop" }
     let msg = if tool {
-        r#"{"role":"assistant","tool_calls":[{"index":0,"type":"function","id":"call_record","function":{"name":"record","arguments":"{}"}}]}"#.replace("\"record\"", std.json.encode(name))
+        r#"{"role":"assistant","tool_calls":[{"index":0,"type":"function","id":"call_record","function":{"name":"record","arguments":"{}"}}]}"#
+            .replace("\"record\"", std.json.encode(name)).replace("\"{}\"", std.json.encode(args))
     } else { "{\"role\":\"assistant\",\"content\":${std.json.encode(content)}}" }
     let chunk = "{\"id\":\"reply\",\"object\":\"$kind\",\"model\":${std.json.encode(model)},\"created\":10,\"choices\":[{\"index\":0,\"$key\":$msg,\"finish_reason\":\"$reason\"}]}"
     if stream { http("200 OK", "text/event-stream", "data: $chunk\n\ndata: [DONE]\n\n") }
@@ -212,8 +213,10 @@ fn Provider.turn(mut p: Provider, mut c: Connection, body: std.json.Value) needs
     for i in 0..tools.len() { names.push(text(field(at(tools, i), "function"), "name")) }
     let checklist = p.seen("checklist")
     let recording = p.seen("checklist_record")
+    let calendar = p.seen("calendar")
     check(text(body, "model") == "fixture" && names.contains("record") &&
-        names.len() == (if recording { 3 } else if checklist { 2 } else { 1 }) &&
+        names.len() == (if recording || calendar { 3 } else if checklist { 2 } else { 1 }) &&
+        names.contains("utc_date") == calendar && names.contains("calendar_record") == calendar &&
         names.contains("checklist") == checklist && names.contains("checklist_record") == recording,
         "synthetic model or tools: ${std.json.encode(names)}")
     if p.seen("extensions") {
@@ -249,8 +252,23 @@ fn Provider.turn(mut p: Provider, mut c: Connection, body: std.json.Value) needs
         }
     }
     p.requests.push(prompt.clone())
+    if calendar {
+        if prompt == "UTC for 951782400" {
+            c.response = completion("fixture", "", true, true, "utc_date", r#"{"seconds":951782400}"#)
+            return
+        }
+        if text(last, "role") == "tool" && prompt.contains("2000-02-29T00:00:00.000Z") {
+            p.set("converted")
+            c.response = completion("fixture", "done", true, false)
+            return
+        }
+        if prompt == "record calendar question" {
+            c.response = completion("fixture", "", true, true, "calendar_record")
+            return
+        }
+    }
     if p.seen("extensions") {
-        if text(last, "role") == "tool" && !recording {
+        if text(last, "role") == "tool" && !recording && !calendar {
             check(!prompt.contains("Proposal received"), "disabled callback ran")
             p.set("refused")
             c.response = completion("fixture", "done", true, false)

@@ -30,6 +30,51 @@ priv fn checklist_approval(mut l: Lab) needs { TerminalLab } {
     l.reset()
 }
 
+priv fn calendar_journey(mut l: Lab) needs { TerminalLab } {
+    l.reset()
+    let setup = l.paired()
+    let seen = l.invoke("extension", "inspect calendar 1", "extension")
+    let ref = text(seen, "reference")
+    let _ = l.invoke("extension $ref", "enable calendar 1 with utc_date", "denied", 2)
+    configure(mut l, "calendar 1", "absent", "enable calendar 1 with utc_date and calendar_record")
+    l.end_paired(move setup)
+
+    l.p.set("calendar")
+    let app = l.paired()
+    let _ = l.invoke("chat 6 16 --think", "UTC for 951782400", "queued")
+    l.await_status(6, 1, r#"{"answer":"done"}"#)
+    assert l.p.seen("converted")
+    let _ = l.invoke("chat 7 17", "record calendar question", "queued")
+    l.end_paired(move app)
+    l.terminal_operator()
+    let attempt = l.think(17, "record calendar question", 1)
+    let _ = l.wait(17, attempt, "proposed", 1, "{}")
+    assert l.p.wait("received", 5)
+    let scope = text(l.call("review_tool", "proposal", 17, attempt, ""), "text")
+    let action = parse(scope)
+    assert text(action, "extension") == "calendar" && text(action, "tool") == "calendar_record"
+    assert text(action, "artifact") == text(seen, "artifact") && integer(action, "version") == 1
+    let call = text(action, "call")
+    l.expect("tool_callback", "denied", 17, attempt, call)
+    l.expect("approve_tool", "denied", 17, attempt, scope.replace("calendar_record", "checklist_record"))
+    l.expect("approve_tool", "authorized", 17, attempt, scope)
+    let request = l.call("tool_callback", "request", 17, attempt, call)
+    l.p.set("release")
+    l.close_operator()
+
+    let revoke = l.paired()
+    configure(mut l, "calendar 1", "enabled", "disable calendar")
+    l.end_paired(move revoke)
+    l.p.clear("calendar")
+    l.terminal_operator()
+    let proof = l.inspect(request)
+    l.expect("confirm", "confirmed", 17, attempt, proof)
+    l.close_operator()
+    assert l.db.one("SELECT evidence FROM attempts WHERE attempt=$attempt") == proof
+    l.sink(request)
+    std.sys.Stdio.eprintln("calendar: UTC leap day, scoped callback, one receipt after disable")
+}
+
 fn Lab.extensions(mut l: Lab) needs { TerminalLab } {
     l.p.set("extensions")
     let setup = l.paired()
@@ -81,5 +126,6 @@ fn Lab.extensions(mut l: Lab) needs { TerminalLab } {
     let result = l.invoke("extension", "inspect checklist 2", "extension")
     assert text(result, "state") == "disabled" && integer(result, "selected") == 2
     l.end_paired(move incompatible)
+    calendar_journey(mut l)
     std.sys.Stdio.eprintln("extensions: skill, plugin upgrade, refusal after disable, incompatible restart and rollback")
 }

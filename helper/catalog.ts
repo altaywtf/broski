@@ -1,6 +1,8 @@
 // The package review covers these grants and the exact bytes of each entry.
 const checklist = "6db39452352be005f7b0e94f6a8fdf945d5e30ab0431bef8537efd059d23a6e2"
 export const catalog = [
+  { name: "calendar", version: 1, kind: "plugin", purpose: "Convert Unix seconds to UTC and propose recording the question.",
+    tools: ["utc_date"], proposal: "calendar_record", artifact: "3120e1c18ace188aefcbd251b5a6f87991a38c06a2f34168707286abcc6efb0e", file: "calendar.ts" },
   { name: "brief", version: 1, kind: "skill", purpose: "Lead with the outcome and list unresolved actions.",
     tools: [], proposal: null, artifact: "2c43b4916cd9699e3af34c86d8a87c2751fe4e72e50cdcec999b026a5db27595", file: "brief.ts" },
   { name: "checklist", version: 1, kind: "plugin", purpose: "Show the recording checklist.",
@@ -12,6 +14,7 @@ export const catalog = [
 ]
 
 export const packages = {
+  "calendar.ts": () => import("./calendar"),
   "brief.ts": async () => ({ api: 1, instructions: (await import("./brief")).brief }),
   "checklist.ts": async () => ({ api: 1, activate: (await import("./checklist")).checklist }),
   "fixture/future.ts": () => import("./fixture/future"),
