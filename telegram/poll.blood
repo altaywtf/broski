@@ -69,7 +69,7 @@ fn private_envelope(update: std.json.Cursor, cfg: PollConfig, edited: bool = fal
         sender.field("id")?.as_u64()? != cfg.sender || chat.field("id")?.as_u64()? != cfg.chat ||
         sender.field("is_bot")?.as_bool()? { return .None }
     let id = message.field("message_id")?.as_u64()?
-    if id == 0 || id > 9223372036854775807 { return .None }
+    if id == 0 || id >= 4503599627370496 { return .None }
     .Some(message)
 }
 
@@ -104,7 +104,7 @@ fn private_message(message: std.json.Cursor, edited: bool, cfg: PollConfig, star
     let command = text.clone()
     let reversal = text.starts_with("Undo my short setting") || text.starts_with("Undo my detailed setting") ||
         text.starts_with("Reject inferred short replies") || text.starts_with("Reject inferred detailed replies")
-    if reversal {
+    if reversal && !edited {
         if !registered { return .None }
         let parts = text.split(" Reference: ")
         if parts.len() > 2 { return .None }
@@ -113,23 +113,26 @@ fn private_message(message: std.json.Cursor, edited: bool, cfg: PollConfig, star
             reference = parts[1].clone()
         }
     }
-    let choice = if registered {
+    let choice = if registered && !(edited && reversal) {
         preference_intent(PreferenceMessage { id, case_id: id, expected: 0, origin: "owner",
             original: "private", reference: reference.clone(), text: command })
     } else { PreferenceIntent { op: "refuse" } }
-    if reversal && choice.op != "undo" && choice.op != "reject" { return .None }
-    if edited && choice.op == "refuse" { return .None }
-    if choice.op != "refuse" && date <= preferences { return .None }
-    if text.starts_with("/think ") || choice.op != "refuse" {
+    if reversal && !edited && choice.op != "undo" && choice.op != "reject" { return .None }
+    if choice.op != "refuse" && date <= preferences {
+        if !edited { return .None }
+        choice = PreferenceIntent { op: "refuse" }
+    }
+    if edited || text.starts_with("/think ") || choice.op != "refuse" {
         for key in ["forward_origin", "forward_date", "forward_from", "forward_from_chat", "forward_sender_name",
             "is_automatic_forward", "via_bot", "sender_business_bot", "business_connection_id", "quote", "external_reply"] {
             if message.get_field(key)?.is_some() { return .None }
         }
-        if text.starts_with("/think ") && (text.len() == 7 || !valid_field(text[7..text.len()])) { return .None }
+        if !edited && text.starts_with("/think ") && text[7..].trim().is_empty() { return .None }
     }
     report.decoded += 1
     .Some(PrivateInput { edit, choice, reference, event: Delivery { source: "telegram", account: "${cfg.bot}",
-        id, case_id: id, expected: 0, deadline: start.to_u64(), text } })
+        id, case_id: id, expected: 0, deadline: start.to_u64(),
+        text: if edited && reversal { "[redacted]" } else { text } } })
 }
 
 fn stage_updates(binding: str, cfg: PollConfig, bytes: [u8], tick: PollTick, offset: i64, limit: i32, mut report: PollReport) -> i64
@@ -163,7 +166,7 @@ fn stage_updates(binding: str, cfg: PollConfig, bytes: [u8], tick: PollTick, off
             if !pending.remove(id) { return -1 }
         } else if id <= 0 || id < offset || id < next || id >= 2147483647 { return -1 }
         next = std.num.max(next, id + 1)
-        let edited = preferences > 0 && update.get_field("edited_message")?.is_some()
+        let edited = paired == 1 && update.get_field("edited_message")?.is_some()
         let envelope = private_envelope(update, cfg, edited) catch { std.json.Bad { .. } => .None }
         let delivery: Option<PrivateInput> = .None
         if envelope is .Some(message) {
@@ -175,15 +178,26 @@ fn stage_updates(binding: str, cfg: PollConfig, bytes: [u8], tick: PollTick, off
             }
         }
         if delivery is .Some(input) {
+            let prior = Storage.step("SELECT EXISTS(SELECT 1 FROM prior_choices WHERE account=?1 AND message=?2)",
+                input.event.account, "${input.event.id}")
+            if prior < 0 { return -1 }
+            if edited && prior == 0 {
+                if !stage_private_edit(binding, input, id) || !apply_private_edit(binding, input.event) { return -1 }
+            }
             if input.choice.op != "refuse" {
                 if !record_choice(input, id) { return -1 }
+                if !edited && Storage.step(r#"DELETE FROM private_edits WHERE binding=?1 AND message=?2
+                    AND generation=(SELECT generation FROM grant_versions WHERE binding=?1)
+                    AND EXISTS(SELECT 1 FROM prior_choices WHERE message=?2 AND account=(SELECT account FROM authorized_grants WHERE binding=?1))"#,
+                    binding, "${input.event.id}") != 0 { return -1 }
                 if tick.cut == "during" { std.sys.Process.exit(71) }
                 continue
             }
             let event = input.event
-            let prior = Storage.step("SELECT EXISTS(SELECT 1 FROM prior_choices WHERE account=?1 AND message=?2)",
-                event.account, "${event.id}")
-            if prior < 0 { return -1 }
+            if edited {
+                if tick.cut == "during" { std.sys.Process.exit(71) }
+                continue
+            }
             if prior == 1 { continue }
             let think = paired == 1 && event.text.starts_with("/think ") && event.text.len() > 7
             if think { event.text = event.text[7..event.text.len()].clone() }
@@ -199,6 +213,7 @@ fn stage_updates(binding: str, cfg: PollConfig, bytes: [u8], tick: PollTick, off
             else if think && Storage.step(r#"INSERT INTO investigations(run)
                 SELECT run FROM deliveries WHERE source='telegram' AND account=?1 AND event=?2 RETURNING 1"#,
                 event.account, "${event.id}") != 1 { return -1 }
+            if paired == 1 && !apply_private_edit(binding, event) { return -1 }
         } else {
             report.rejected += 1
         }
@@ -289,7 +304,8 @@ fn polling(binding: str, automatic: bool = false) needs { Storage, Poll, std.sys
     if session.state is .Unavailable || initialize_intake() != 0 || !poll_preferences(binding) { return }
     let config = if automatic { endpoint() } else { poll_config() }
     let .Some(cfg) = config else { return }
-    if !poll_allowed(binding, cfg, automatic) || !investigation_schema() || !consent_schema() { return }
+    if !poll_allowed(binding, cfg, automatic) || !investigation_schema() || !consent_schema() ||
+        !private_edit_schema() { return }
     if !verify_bot(cfg) || !poll_allowed(binding, cfg, automatic) { return }
     let state = PollState { previous: PollTick { start: 0, elapsed: 0, awake: 0 } }
     if automatic {
