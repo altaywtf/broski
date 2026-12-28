@@ -212,7 +212,7 @@ fn Lab.terminal_cases(mut l: Lab) needs { TerminalLab } {
     let _ = l.invoke("chat 8 81 --think", "stall", "queued")
     assert l.p.wait("stalled", 8)
     l.await_status(8, 1, r#"{"turn":"running"}"#)
-    assert text(l.terminal_status(1, 2), "answer") == "done"
+    l.await_status(1, 2, r#"{"answer":"done"}"#)
     assert !l.p.seen("disconnected")
     l.end_paired(move app)
     assert l.p.wait("disconnected", 5)

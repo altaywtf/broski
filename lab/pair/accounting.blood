@@ -7,6 +7,8 @@ extern service Kernel {
     fn pidfd(pid: i32) -> i32 = "pair_pidfd"
     fn stopped(pid: i32) -> i32 = "pair_stopped"
     fn pipe(path: [u8], size: i32) -> i32 = "pair_pipe"
+    fn pending(fd: i32) -> i32 = "pair_pending"
+    fn output(pid: i32) -> i32 = "pair_output"
     fn cpu() -> i64 = "pair_cpu"
     fn ticks() -> i64 = "pair_ticks"
     fn hz() -> i64 = "pair_hz"

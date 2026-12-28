@@ -2,6 +2,19 @@ namespace fixture
 
 fn faults() needs { std.sys.Process, std.sys.Fs, std.os.Libc } {
     controls()
+    for fault in ["gate", "bypass"] {
+        let admit = if fault == "gate" { "state.supervised" } else { "state.supervised && !held" }
+        let pause = r#"const held = sequence === (active.frame.text === "record" ? 1 : 0)
+        if (held) {
+          await Bun.write("/state/held", active.frame.prompt)
+          while (!(await Bun.file("/state/fetch").exists())) await Bun.sleep(5)
+        }"#
+        let ask = r#"send(frame, { event: "admit", ticket, input, kind })"#
+        build(fault, [
+            Edit { file: "host.ts", before: "if (state.supervised) {", after: "$pause\n        if ($admit) {" },
+            Edit { file: "host.ts", before: ask.clone(), after: "$ask\n              if (held) void Bun.write(\"/state/asked\", frame.prompt)" }
+        ])
+    }
     build("split", [Edit { file: "main.ts",
         before: r#"if (state.supervised) writeSync(1, '{"v":1,"event":"owned"}\n')"#,
         after: r#"if (state.supervised) {

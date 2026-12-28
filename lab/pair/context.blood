@@ -33,8 +33,24 @@ fn Lab.context_changes(mut l: Lab) needs { TerminalLab } {
     db.exec("UPDATE provenance SET mandatory=1 WHERE binding='second'")
     let _ = l.wait(100, a, "answered", 1, DONE)
     assert db.num("SELECT epoch FROM input_context WHERE attempt=$a") == epoch
+    let pid = l.app.child.pid
+    assert Kernel.pipe("/proc/$pid/fd/1\0", 4096) == 4096
+    let writer = Kernel.output(pid)
+    assert writer >= 0
+    single_write(writer, std.text.repeat("x", 4096))
+    close_fd(writer)
+    let frame = command(l.owner, "turn", 100, a, "", 1)
+    event("request 1")
+    single_write(l.app.child.input, "${std.json.encode(frame)}\n")
+    let end = deadline(2)
+    while Kernel.pending(l.app.child.input) != 0 { l.pause(end) }
     let began = now()
     l.single(7, "report report report")
+    let padding = std.bytes.Bytes.new()
+    assert read_chunk(l.app.child.output, mut padding) == 4096
+    let withheld = parse(text(l.read("turn", false), "text"))
+    event("reply")
+    assert field(withheld, "answer") is .Null
     let _ = l.wait(100, a, "answered", 1, HIDDEN)
     let _ = l.until(db, "SELECT invalid FROM input_context WHERE attempt=$a", "", "", 5)
     record("new top hit through invalidation", began)
@@ -166,6 +182,12 @@ fn Lab.context_transport(mut l: Lab) needs { TerminalLab } {
     let _ = l.wait(2, b, "reconciled", 1, "{\"evidence\":\"$receipt\"}")
     let _ = l.status(2, 1, "{\"effect\":\"confirmed\",\"evidence\":\"$receipt\",\"reply\":null}")
     l.shutdown()
+    l.app = Pipe { child: spawn(l.root, "/broski", "--daemon", "first", "pair") }
+    let ready = l.read("ready", false)
+    l.owner = integer(ready, "owner")
+    let _ = l.status(2, 1, "{\"effect\":\"confirmed\",\"evidence\":\"$receipt\",\"reply\":null}")
+    let pipe = std.mem.replace(mut l.app, Pipe {})
+    l.done(pipe, 0, 6, true)
     l.sink(sent)
     assert l.traffic(start).len() == 6
     l.p.clear("context")

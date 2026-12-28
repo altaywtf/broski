@@ -22,6 +22,11 @@ fn pair_schema() -> bool needs { Storage } {
     execute(r#"CREATE INDEX IF NOT EXISTS pending_turns ON turns(attempt)
         WHERE stage NOT IN ('answered','abandoned','reconciled') AND (idle IS NULL OR call IS NOT NULL)"#) &&
     context_schema() &&
+    execute(r#"CREATE TEMP TABLE admissions(ticket INTEGER PRIMARY KEY, attempt INTEGER NOT NULL,
+        session TEXT NOT NULL, prompt TEXT NOT NULL, input TEXT NOT NULL) STRICT"#) &&
+    execute(r#"CREATE TEMP TRIGGER cancel_admission AFTER UPDATE OF stage ON turns
+        WHEN new.stage NOT IN ('dispatch_sent','running','reserve','reserve_sent','steer','steer_sent','proposed') BEGIN
+        DELETE FROM admissions WHERE attempt=new.attempt; END"#) &&
     execute(r#"CREATE TEMP TABLE pair_principal AS SELECT source,account,principal,audience FROM owners WHERE active=1"#) &&
     execute(r#"CREATE TEMP VIEW context_authority AS SELECT o.binding,v.generation,coalesce(c.epoch,0) AS epoch
         FROM schedule_owners o JOIN grant_versions v USING(binding)
@@ -185,6 +190,19 @@ fn pair_control(c: Control, run: i64) -> Answer needs { Storage } {
 }
 
 fn pair_reply(text: str, owner: u64) -> bool needs { Storage } {
+    if Storage.step("SELECT coalesce((?1->>'event')='admit',0)", text, "") == 1 {
+        return Storage.step(r#"INSERT INTO admissions
+            SELECT ?1->>'ticket',attempt,session,prompt,?1->>'input' FROM active_pair
+            WHERE attempt=CAST(substr(?1->>'attempt',2) AS INTEGER) AND owner=?2
+            AND stage IN ('dispatch_sent','reserve','reserve_sent','steer','steer_sent','running','proposed')
+            AND json_type(?1,'$.ticket')='integer' AND (?1->>'ticket') BETWEEN 1 AND 9007199254740991
+            AND (?1->>'kind') IN ('primary','title','generate','compaction')
+            AND 'dispatch'||attempt=(?1->>'request') AND session IS (?1->>'session')
+            AND prompt IS (?1->>'prompt') AND json_type(?1,'$.input')='text'
+            AND NOT EXISTS(SELECT 1 FROM json_each(?1) GROUP BY key HAVING count(*)>1)
+            AND NOT EXISTS(SELECT 1 FROM json_each(base) b WHERE json_extract(?1,'$.'||b.key) IS NOT b.value)
+            AND (SELECT count(*) FROM admissions)<64"#, text, "$owner") == 0
+    }
     let attempt = Storage.step(r#"SELECT coalesce((SELECT attempt FROM active_pair
         WHERE ?1->>'v'=1 AND json_type(?1,'$.request')='text'
         AND NOT EXISTS(SELECT 1 FROM json_each(?1) GROUP BY key HAVING count(*)>1)

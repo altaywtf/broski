@@ -97,7 +97,12 @@ fn context_pipe(binding: str) needs { Storage, std.sys.Stdio } fails { std.sys.I
                     LEFT JOIN context_versions v USING(source,account)
                     WHERE s.epoch=coalesce(v.epoch,0) AND unixepoch()>=since AND unixepoch()<until"#, "", "")
                 if current == 1 { std.sys.Stdio.write_out("$snapshot\n")? }
-                else { std.sys.Stdio.write_out("{}\n")? }
+                else if snapshot != "{}" && Storage.step(r#"SELECT count(*) FROM input_context
+                    WHERE attempt=abs(CAST(?1 AS INTEGER)) AND steering=(CAST(?1 AS INTEGER)<0)
+                    AND token=(?2->>'token') AND generation=(?2->>'generation') AND deps IS NOT NULL
+                    AND (deps IS NOT (?2->>'deps') OR body IS NOT (?2->>'text'))"#, "$job", snapshot) == 1 {
+                    std.sys.Stdio.write_out("{\"retire\":true}\n")?
+                } else { std.sys.Stdio.write_out("{}\n")? }
                 line.clear()
             } else {
                 if line.len() >= 20 { return }
@@ -133,36 +138,42 @@ fn context_schema() -> bool needs { Storage } {
 
 struct ContextPipe {
     job: i64 = 0
+    previous: i64 = 0
     reply: std.bytes.Bytes = std.bytes.Bytes.new()
 }
 
-fn next_context() -> Option<str> needs { Storage } {
+fn next_context(previous: i64) -> Option<str> needs { Storage } {
     read_record(r#"SELECT coalesce((SELECT CASE WHEN c.steering THEN -c.attempt ELSE c.attempt END
         FROM active_pair t CROSS JOIN input_context c USING(attempt)
         JOIN context_authority g ON g.binding=c.binding AND g.generation=c.generation
         WHERE c.invalid=0 AND (c.epoch<>g.epoch OR c.until<=unixepoch() OR c.since>unixepoch())
-        ORDER BY c.epoch>=0,c.attempt LIMIT 1),
-        (SELECT CASE WHEN steering THEN -attempt ELSE attempt END FROM pending_context LIMIT 1),0)
-        WHERE ?1=?2"#, 0, 0)
+        ORDER BY (c.attempt,c.steering)<=(abs(?1),?2),c.attempt,c.steering LIMIT 1),
+        (SELECT CASE WHEN steering THEN -attempt ELSE attempt END FROM pending_context LIMIT 1),0)"#,
+        previous, if previous < 0 { 1 } else { 0 })
 }
 
 fn save_context(job: i64, result: str) -> bool needs { Storage } {
     if result == "{}" { return true }
+    if result == "{\"retire\":true}" {
+        return Storage.step(r#"UPDATE input_context SET invalid=1 WHERE attempt=abs(CAST(?1 AS INTEGER))
+            AND steering=(CAST(?1 AS INTEGER)<0) AND deps IS NOT NULL"#, "$job", "") == 0
+    }
     let saved = Storage.step(r#"UPDATE input_context AS c SET epoch=?2->>'epoch',since=?2->>'since',until=?2->>'until',
         invalid=(?2->>'text' IS NULL OR (deps IS NOT NULL AND
             (deps IS NOT (?2->>'deps') OR body IS NOT (?2->>'text')))),
         deps=coalesce(deps,?2->>'deps'),body=coalesce(body,?2->>'text')
         WHERE attempt=abs(CAST(?1 AS INTEGER)) AND steering=(CAST(?1 AS INTEGER)<0) AND invalid=0
         AND token=(?2->>'token') AND generation=(?2->>'generation')
-        AND unixepoch()>=(?2->>'since') AND unixepoch()<(?2->>'until')
-        AND EXISTS(SELECT 1 FROM context_authority g WHERE g.binding=c.binding
-            AND g.generation=c.generation AND g.epoch=(?2->>'epoch'))"#, "$job", result)
+        AND ((deps IS NOT NULL AND (deps IS NOT (?2->>'deps') OR body IS NOT (?2->>'text')))
+            OR (unixepoch()>=(?2->>'since') AND unixepoch()<(?2->>'until')
+                AND EXISTS(SELECT 1 FROM context_authority g WHERE g.binding=c.binding
+                    AND g.generation=c.generation AND g.epoch=(?2->>'epoch'))))"#, "$job", result)
     saved == 0
 }
 
 fn ContextPipe.advance(mut p: ContextPipe, mut reader: std.sys.IoChild) -> bool needs { Storage } {
     if p.job == 0 {
-        let .Some(command) = next_context() else { return false }
+        let .Some(command) = next_context(p.previous) else { return false }
         let job = std.json.decode<i64>(command) catch { std.json.Bad { .. } => return false }
         if job == 0 { return true }
         let request = "$job\n"
@@ -185,6 +196,7 @@ fn ContextPipe.advance(mut p: ContextPipe, mut reader: std.sys.IoChild) -> bool 
         let _ = execute("ROLLBACK")
         return false
     }
+    p.previous = p.job
     p.job = 0
     p.reply.clear()
     true

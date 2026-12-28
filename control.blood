@@ -76,6 +76,8 @@ fn start_owner(binding: str, paired: bool) -> i64 needs { Storage } {
         !initialize_refreshes(paired) ||
         !execute(if paired {
             "CREATE TEMP VIEW visible_replies AS SELECT attempt FROM pair_context WHERE fresh"
+        } else if Storage.step("SELECT count(*) FROM sqlite_schema WHERE name='turns'", "", "") != 0 {
+            "CREATE TEMP VIEW visible_replies AS SELECT attempt FROM attempts WHERE NOT EXISTS(SELECT 1 FROM turns WHERE turns.attempt=attempts.attempt)"
         } else {
             "CREATE TEMP VIEW visible_replies AS SELECT attempt FROM attempts"
         }) ||

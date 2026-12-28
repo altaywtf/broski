@@ -1,7 +1,7 @@
 import { AbsolutePath, Location, OpenCode, Session } from "@opencode/sdk/effect"
 import { Effect, Schema } from "effect"
 import { join } from "node:path"
-import { kindHeader, matches, pin, select, sessionHeader, synthetic, wireModel } from "./synthetic"
+import { inputHeader, kindHeader, matches, pin, select, sessionHeader, synthetic, wireModel } from "./synthetic"
 import { control, current, openJournal, propose, send } from "./turns"
 
 const id = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]{1,128}$/))
@@ -20,6 +20,7 @@ const protocol = Schema.Union([
   Schema.Struct({ ...fields, op: Schema.Literal("prepare"), session: Schema.optional(id) }),
   Schema.Struct({ ...turn, op: Schema.Literal("dispatch"), text }),
   Schema.Struct({ ...turn, op: Schema.Literal("steer"), text, input: id }),
+  Schema.Struct({ ...turn, op: Schema.Literal("permit"), input: id, ticket: version }),
   Schema.Struct({ ...turn, op: Schema.Literals(["reserve", "stop", "status"]) }),
   Schema.Struct({ ...turn, op: Schema.Literal("reconcile"), call: id, receipt: id }),
 ])
@@ -46,11 +47,13 @@ async function* frames() {
 }
 
 export function run(state: {
-  home: string; instance: string; database: string; directory: string; synthetic: boolean; journal: string
+  home: string; instance: string; database: string; directory: string; synthetic: boolean; journal: string; supervised: boolean
 }) {
   return Effect.runPromise(Effect.scoped(Effect.gen(function* () {
     const directory = join(state.home, "private")
     const journal = state.synthetic ? yield* openJournal(state.journal, state.directory) : undefined
+    const permits = new Map<number, (frame: Extract<Frame, { op: "permit" }>) => void>()
+    let sequence = 0
     const host = yield* OpenCode.create({
       database: { path: state.database },
       config: { directory, project: false, claude: false },
@@ -64,6 +67,8 @@ export function run(state: {
         const session = headers.get(sessionHeader)
         headers.delete(sessionHeader)
         const kind = headers.get(kindHeader)
+        const primary = headers.get(inputHeader)
+        headers.delete(inputHeader)
         if (!session || !kind || !["primary", "title", "generate", "compaction"].includes(kind)) throw Error()
         const selected = current(journal, session)
         if (!selected || String(url) !== selected.endpoint + "/v1/chat/completions") throw Error()
@@ -73,6 +78,31 @@ export function run(state: {
         if (kind === "title") active.titleSent = true
         const signal = kind === "primary" ? init.signal :
           init.signal ? AbortSignal.any([init.signal, active.transport.signal]) : active.transport.signal
+        if (state.supervised) {
+          const frame = active.frame
+          const input = kind === "primary" ? primary : frame.prompt
+          if (!input || input !== active.intent || permits.size >= 64) throw Error()
+          const ticket = ++sequence
+          const abort = AbortSignal.any([active.transport.signal, AbortSignal.timeout(10000), ...(signal ? [signal] : [])])
+          try {
+            await new Promise<void>((resolve, reject) => {
+              abort.throwIfAborted()
+              abort.addEventListener("abort", () => reject(Error()), { once: true })
+              permits.set(ticket, permit => {
+                if (permit.request !== frame.request || permit.instance !== frame.instance || permit.case !== frame.case ||
+                    permit.revision !== frame.revision || permit.attempt !== frame.attempt || permit.audience !== frame.audience ||
+                    permit.evidence !== frame.evidence || permit.session !== frame.session || permit.prompt !== frame.prompt ||
+                    permit.input !== input || pin(permit) !== pin(frame)) return reject(Error())
+                resolve()
+              })
+              send(frame, { event: "admit", ticket, input, kind })
+            })
+          } finally {
+            permits.delete(ticket)
+          }
+          abort.throwIfAborted()
+          if (journal.live.get(session) !== active || active.intent !== input || !current(journal, session)) throw Error()
+        }
         const response = await fetch(url, { ...init, headers, signal, redirect: "error" })
         if (!response.ok && kind !== "title") {
           active.failure = response.status === 429 ? "quota" : "unavailable"
@@ -90,6 +120,11 @@ export function run(state: {
       const next = yield* Effect.promise(() => input.next())
       if (next.done) return
       const frame = next.value
+      if (frame.op === "permit") {
+        if (!state.supervised) throw Error()
+        permits.get(frame.ticket)?.(frame)
+        continue
+      }
       const selected = select(frame)
       const local = frame.op === "resume" || (frame.op === "create" && !frame.autoTitle)
       if (journal ? !selected : !local || frame.provider || frame.model) {

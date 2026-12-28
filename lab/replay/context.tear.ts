@@ -78,6 +78,10 @@ const reader = host<App, Action, null, { fresh: number[]; visible: boolean }>({
     const [, steer] = snapshot(root)
     db.run(save, ["-1", steer])
     if (frame.get()?.text !== "report") throw new Error("steer")
+    db.exec("SAVEPOINT churn; UPDATE input_context SET epoch=-1")
+    const jobs = db.query(next)
+    if (jobs.values(1, 0)[0][0] !== -1 || jobs.values(-1, 1)[0][0] !== 1) throw new Error("context rotation")
+    db.exec("ROLLBACK TO churn; RELEASE churn")
     db.exec("UPDATE turns SET stage='answered',answered_input='steer',answer='summary'")
     return { root, db, event: 2, revision: 1 }
   },
