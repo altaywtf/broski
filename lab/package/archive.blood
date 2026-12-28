@@ -240,6 +240,28 @@ test "HTTP/3 sections require their own exact text and exclude xxHash code" {
     }
 }
 
+test "candidate Rust inputs retain distinct MPL copies and the leading Apache newline" {
+    let css = "Candidate Rust build input: cssparser 0.36.0 (LICENSE)"
+    let dtoa = "Candidate Rust build input: dtoa-short 0.3.5 (LICENSE)"
+    let apache = "Candidate Rust build input: encoding_rs 0.8.35 (LICENSE-APACHE)"
+    let text = ""
+    for pin in native_notice_pins() {
+        if pin.title.starts_with("Candidate Rust build input: ") {
+            if pin.name == "cssparser" { text.push(native_section(pin.title,"material, in \n")) }
+            else if pin.name == "dtoa-short" { text.push(native_section(pin.title,"material, in\n")) }
+            else { text.push(native_section(pin.title,"\n${pin.name}\n")) }
+        }
+    }
+    assert text.split("\n## Candidate Rust build input: ").len() == 8
+    text.push("\n## OpenCode\n")
+    assert has_native_notice(text,css,notice_digest("material, in \n"))
+    assert has_native_notice(text,dtoa,notice_digest("material, in\n"))
+    assert !has_native_notice(text,css,notice_digest("material, in\n"))
+    assert !has_native_notice(text,dtoa,notice_digest("material, in \n"))
+    assert has_native_notice(text,apache,notice_digest("\nencoding-apache\n"))
+    assert !has_native_notice(text,apache,notice_digest("encoding-apache\n"))
+}
+
 test "JavaScriptCore runtime sections retain their own contributors and whitespace" {
     let text = ""
     for pin in native_notice_pins() {
