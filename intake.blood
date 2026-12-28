@@ -52,6 +52,10 @@ fn initialize_grants() -> bool needs { Storage } {
         INSERT INTO grant_versions VALUES(new.binding,2)
         ON CONFLICT(binding) DO UPDATE SET generation=generation+1;
         INSERT INTO grant_accounts VALUES(new.source,new.account) ON CONFLICT DO NOTHING; END"#) &&
+    authorized_grants()
+}
+
+fn authorized_grants() -> bool needs { Storage } {
     execute(r#"CREATE TEMP VIEW authorized_grants AS SELECT g.* FROM grants g
         WHERE g.enabled=1 AND g.principal<>'' AND g.audience<>''
         AND coalesce((SELECT d.principal=g.principal AND d.audience=g.audience FROM deliveries d
@@ -73,6 +77,12 @@ fn initialize_intake() -> i64 needs { Storage } {
         principal TEXT NOT NULL, audience TEXT NOT NULL, received INTEGER NOT NULL,
         UNIQUE(source,account,event), UNIQUE(source,account,case_id,revision)) STRICT"#) &&
         execute("CREATE INDEX IF NOT EXISTS account_history ON deliveries(source,account,run)") &&
+        execute(r#"CREATE TABLE IF NOT EXISTS provenance(
+        run INTEGER PRIMARY KEY REFERENCES deliveries, binding TEXT NOT NULL, generation INTEGER NOT NULL,
+        observed INTEGER, expires INTEGER, mandatory INTEGER NOT NULL DEFAULT 0 CHECK(mandatory IN (0,1)),
+        pending INTEGER NOT NULL DEFAULT 0 CHECK(pending IN (0,1)),
+        CHECK(observed IS NULL OR observed>=0),
+        CHECK(expires IS NULL OR (observed IS NOT NULL AND expires>observed))) STRICT"#) &&
         initialize_grants() &&
         execute(r#"CREATE TABLE IF NOT EXISTS runs(
         run INTEGER PRIMARY KEY REFERENCES deliveries, due INTEGER NOT NULL, state TEXT NOT NULL) STRICT"#) &&
@@ -136,6 +146,14 @@ fn record(binding: str, data: str, event: Delivery) -> Receipt needs { Storage }
         SELECT source,account,?2->>'id',?2->>'case_id',(?2->>'expected')+1,?2->>'text',principal,audience,unixepoch()
         FROM grants WHERE binding=?1 RETURNING run"#, binding, data)
     if run <= 0 { return unavailable }
+    if Storage.step(r#"INSERT INTO provenance(run,binding,generation,pending)
+        SELECT d.run,v.binding,v.generation,EXISTS(
+            SELECT 1 FROM deliveries old JOIN provenance p USING(run)
+            WHERE old.source=d.source AND old.account=d.account AND old.case_id=d.case_id
+            AND old.revision=d.revision-1 AND p.binding=v.binding AND p.generation=v.generation
+            AND (p.mandatory OR p.observed IS NOT NULL OR p.pending))
+        FROM deliveries d JOIN grant_versions v ON v.binding=?1 WHERE d.run=?2 RETURNING run"#,
+        binding, "$run") != run { return unavailable }
     if !queue_work(run, event.deadline.to_i64()) { return unavailable }
     Receipt { kind: "queued", id, revision }
 }
