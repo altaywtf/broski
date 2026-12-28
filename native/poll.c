@@ -53,27 +53,31 @@ int32_t poll_owner(void) {
 typedef struct {
     unsigned char *bytes;
     size_t used, cap;
+    int overflow;
 } Response;
 
 static size_t append(char *data, size_t size, size_t count, void *ctx) {
     Response *r = ctx;
-    if (!size || count > (r->cap - r->used) / size) return 0;
+    if (!size || count > (r->cap - r->used) / size) {
+        r->overflow = 1;
+        return 0;
+    }
     memcpy(r->bytes + r->used, data, size * count);
     r->used += size * count;
     return size * count;
 }
 
-int32_t poll_request(int32_t port, int64_t offset, unsigned char *bytes, size_t cap) {
+int32_t poll_request(int32_t port, int64_t offset, int32_t limit, unsigned char *bytes, size_t cap) {
     if (port < 1024 || port > 65535) return -1;
     char url[128], form[96] = "";
     snprintf(url, sizeof url, "https://127.0.0.1:%d/botLAB_ONLY/%s", port, offset < 0 ? "getMe" : "getUpdates");
     if (offset > 0) snprintf(form, sizeof form, "offset=%lld&", (long long)offset);
-    if (offset >= 0) strcat(form, "limit=100&timeout=5");
+    if (offset >= 0) strcat(form, limit == 1 ? "limit=1&timeout=5" : "limit=100&timeout=5");
     Stamp start = sample();
     if (offset > 0 && fresh(NULL, NULL, NULL, 0, 0)) return -1;
     CURL *c = curl_easy_init();
     if (!c) return -1;
-    Response response = {bytes, 0, cap};
+    Response response = {bytes, 0, cap, 0};
     long status = 0;
     int32_t result = -1;
 #define SET(name, value) if (curl_easy_setopt(c, CURLOPT_##name, value) != CURLE_OK) goto done
@@ -96,5 +100,5 @@ int32_t poll_request(int32_t port, int64_t offset, unsigned char *bytes, size_t 
 done:
     curl_easy_cleanup(c);
     previous = start;
-    return result;
+    return response.overflow ? -2 : result;
 }
