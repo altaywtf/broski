@@ -1,0 +1,98 @@
+namespace broski
+
+// One explicit case per stdio child. Request IDs keep their JSON type.
+@derive(Copy)
+enum ResourceRequest {
+    Discover
+    List
+    Read
+    Listen
+    Empty
+    Cancel
+    Ignore
+    Error(i64)
+}
+
+struct ResourceFrame {
+    id: str
+    request: ResourceRequest
+}
+
+priv fn stream_id(value: std.json.Cursor) -> str fails { std.json.Bad } {
+    if value.kind()? == .Str {
+        let text = value.as_str()?
+        let encoded = std.json.encode(text)
+        return if encoded.len() <= 128 { encoded } else { "" }
+    }
+    "${value.as_i64()?}"
+}
+
+priv fn resource_method(method: str, params: std.json.Cursor, uri: str) -> ResourceRequest fails { std.json.Bad } {
+    let meta = params.field("_meta")?
+    if !distinct_fields(meta)? || meta.field("io.modelcontextprotocol/protocolVersion")?.as_str()? != "2026-07-28" ||
+        !distinct_fields(meta.field("io.modelcontextprotocol/clientCapabilities")?)? { return .Error(-32602) }
+    match method {
+        "server/discover" => .Discover
+        "resources/list" => .List
+        "resources/read" => if params.field("uri")?.as_str()? == uri { .Read } else { .Error(-32602) }
+        "subscriptions/listen" => {
+            let filters = params.field("notifications")?
+            if !distinct_fields(filters)? { return .Error(-32602) }
+            let .Some(requested) = filters.get_field("resourceSubscriptions")? else { return .Empty }
+            let agreed = false
+            while true {
+                let .Some(item) = requested.next_elem()? else { break }
+                if item.as_str()? == uri { agreed = true }
+            }
+            if agreed { .Listen } else { .Empty }
+        }
+        _ => .Error(-32601)
+    }
+}
+
+fn resource_frame(bytes: [u8], uri: str) -> Option<ResourceFrame> fails { std.json.Bad } {
+    let docs = std.json.Cursor.new(bytes)
+    let .Some(root) = docs.next_doc()? else { return .None }
+    if !docs.at_end() || !distinct_fields(root)? || root.field("jsonrpc")?.as_str()? != "2.0" { return .None }
+    let method = root.field("method")?.as_str()?
+    if root.get_field("id")?.is_none() {
+        let ignore = ResourceFrame { id: "", request: .Ignore }
+        if method != "notifications/cancelled" { return .Some(ignore) }
+        let id = cancellation_id(root) catch { std.json.Bad { .. } => return .Some(ignore) }
+        if id.is_empty() { return .Some(ignore) }
+        return .Some(ResourceFrame { id, request: .Cancel })
+    }
+    let params = root.field("params")?
+    if !distinct_fields(params)? { return .None }
+    let id = stream_id(root.field("id")?)?
+    if id.is_empty() { return .None }
+    let request = resource_method(method, params, uri) catch { std.json.Bad { .. } => .Error(-32602) }
+    .Some(ResourceFrame { id, request })
+}
+
+priv fn cancellation_id(root: std.json.Cursor) -> str fails { std.json.Bad } {
+    let params = root.field("params")?
+    if !distinct_fields(params)? { return "" }
+    stream_id(params.field("requestId")?)?
+}
+
+fn resource_result(id: str, fields: str) -> str {
+    let meta = r#""_meta":{"io.modelcontextprotocol/serverInfo":{"name":"broski","version":"1"}}"#
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"resultType\":\"complete\",\"ttlMs\":0,\"cacheScope\":\"private\",$meta,$fields}}\n"
+}
+
+fn resource_error(id: str, code: i64) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":$code,\"message\":\"Request unavailable\"}}\n"
+}
+
+fn resource_event(id: str, uri: str, acknowledge: bool) -> str {
+    let method = if acknowledge { "subscriptions/acknowledged" } else { "resources/updated" }
+    let body = if uri.is_empty() { "\"notifications\":{}" }
+        else if acknowledge { "\"notifications\":{\"resourceSubscriptions\":[\"$uri\"]}" } else { "\"uri\":\"$uri\"" }
+    "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/$method\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/subscriptionId\":$id},$body}}\n"
+}
+
+fn resource_complete(id: str) -> str {
+    let info = r#""io.modelcontextprotocol/serverInfo":{"name":"broski","version":"1"}"#
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"resultType\":\"complete\",\"_meta\":{$info,\"io.modelcontextprotocol/subscriptionId\":$id}}}\n"
+}
