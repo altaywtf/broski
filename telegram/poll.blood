@@ -83,6 +83,7 @@ fn consent_schema() -> bool needs { Storage } {
 }
 
 struct PrivateInput {
+    date: i64
     event: Delivery
     edit: i64
     choice: PreferenceIntent
@@ -122,7 +123,7 @@ fn private_message(message: std.json.Cursor, edited: bool, cfg: PollConfig, star
         if !edited { return .None }
         choice = PreferenceIntent { op: "refuse" }
     }
-    if edited || text.starts_with("/think ") || choice.op != "refuse" {
+    if edited || text.starts_with("/think ") || text.starts_with("/case ") || choice.op != "refuse" {
         for key in ["forward_origin", "forward_date", "forward_from", "forward_from_chat", "forward_sender_name",
             "is_automatic_forward", "via_bot", "sender_business_bot", "business_connection_id", "quote", "external_reply"] {
             if message.get_field(key)?.is_some() { return .None }
@@ -130,9 +131,9 @@ fn private_message(message: std.json.Cursor, edited: bool, cfg: PollConfig, star
         if !edited && text.starts_with("/think ") && text[7..].trim().is_empty() { return .None }
     }
     report.decoded += 1
-    .Some(PrivateInput { edit, choice, reference, event: Delivery { source: "telegram", account: "${cfg.bot}",
+    .Some(PrivateInput { date, edit, choice, reference, event: Delivery { source: "telegram", account: "${cfg.bot}",
         id, case_id: id, expected: 0, deadline: start.to_u64(),
-        text: if edited && reversal { "[redacted]" } else { text } } })
+        text: if edited && (reversal || text.starts_with("/case ")) { "[redacted]" } else { text } } })
 }
 
 fn stage_updates(binding: str, cfg: PollConfig, bytes: [u8], tick: PollTick, offset: i64, limit: i32, mut report: PollReport) -> i64
@@ -178,6 +179,11 @@ fn stage_updates(binding: str, cfg: PollConfig, bytes: [u8], tick: PollTick, off
             }
         }
         if delivery is .Some(input) {
+            if paired == 1 && input.event.text.starts_with("/case ") {
+                if !edited && !private_control(input, id) { return -1 }
+                if tick.cut == "during" { std.sys.Process.exit(71) }
+                continue
+            }
             let prior = Storage.step("SELECT EXISTS(SELECT 1 FROM prior_choices WHERE account=?1 AND message=?2)",
                 input.event.account, "${input.event.id}")
             if prior < 0 { return -1 }

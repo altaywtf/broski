@@ -6,10 +6,10 @@ const disabled = new Map([
   ["#pty", "pty/pty.workerd.js"],
 ])
 await Bun.build({
-  entrypoints: ["main.ts"],
+  entrypoints: [process.argv[2] === "--chosen" ? "chosen.ts" : "main.ts"],
   target: "bun",
   compile: {
-    outfile: "broski-helper",
+    outfile: process.argv[2] === "--chosen" ? "broski-chosen" : "broski-helper",
     autoloadDotenv: false,
     autoloadBunfig: false,
     autoloadTsconfig: false,

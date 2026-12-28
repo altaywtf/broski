@@ -165,7 +165,7 @@ fn Daemon.dispatch_reply(mut d: Daemon) -> bool needs { Storage, std.os.Libc, st
     if begin != 0 { return begin == -2 }
     d.replies.phase = .Cancelling
     let query = if d.replies.choice {
-        r#"SELECT json_object('instance',instance,'preference',id,
+        r#"SELECT json_object('instance',instance,channel,id,
         'revision',revision,'audience',audience,'text',body) FROM sendable_choices
         WHERE id=?1 AND sender=?2 AND state='held'"#
     } else { r#"SELECT json_object('instance',instance,'attempt',attempt,

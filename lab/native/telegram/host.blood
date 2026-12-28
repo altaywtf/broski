@@ -52,6 +52,29 @@ fn automatic_host() needs { Harness } {
     check(line(0).is_empty() && !Native.ready(Native.tls_fd(), -1, 0), "unexpected extra private traffic")
 }
 
+fn chosen_host() needs { Harness } {
+    timeout_ms(60000)
+    serve_poll(".", "")
+    defer Native.tls_close(1)
+    log("ready")
+    for n in 0u64..2 {
+        check(tls_request("getMe").is_empty(), "chosen bot verification")
+        tls_reply(r#"{"ok":true,"result":{"id":9,"is_bot":true}}"#)
+        if n == 0 {
+            check(tls_request("getUpdates") == "limit=1&timeout=5", "chosen setup")
+            tls_reply(telegram([poll_update(1, 99)]))
+        }
+    }
+    let reference = line(0).trim().clone()
+    for n in 1u64..4 {
+        let prefix = if n == 1 { "" } else { "offset=$n&" }
+        check(tls_request("getUpdates") == "${prefix}limit=100&timeout=5", "chosen poll")
+        let op = if n == 1 { "status" } else { "stop" }
+        let id = std.num.min(n, 2)
+        tls_reply(telegram([poll_update(n,id).replace("body-$id", "/case $op $reference 1")]))
+    }
+}
+
 fn follow_host() needs { Harness } {
     timeout_ms(90000)
     serve_poll(".", "")

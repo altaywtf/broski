@@ -248,7 +248,8 @@ fn Provider.turn(mut p: Provider, mut c: Connection, body: std.json.Value) needs
         answer = if agenda == "" { "Time unknown." } else { "Meeting at ten." }
     } else if prompt == "review agenda" && agenda == "review agenda moved to noon" {
         answer = "Review at noon."
-    } else if prompt == "stall" || prompt == "review agenda" || prompt == "watch agenda" {
+    } else if prompt == "stall" || prompt == "review agenda" || prompt == "watch agenda" ||
+        prompt == "Investigate the synthetic incident\nSymptom: stall" {
         p.set("stalled")
         c.hold("release", if p.seen("terminal_workload") { 360 } else { 15 })
         answer = "obsolete"
