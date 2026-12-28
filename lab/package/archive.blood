@@ -1,0 +1,77 @@
+namespace bundle
+
+// Stage only the runtime inputs. The caller owns the build tree.
+fn run(program: str, args: Vec<str>, cwd: str = "") -> str needs { std.sys.Process }
+    fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command(program)
+    cmd.cwd = cwd.clone()
+    cmd.args = args.clone()
+    cmd.timeout_ns = 120000000000
+    cmd.stderr = .Inherit
+    std.sys.Process.run(cmd)?.stdout.trim()
+}
+
+fn write(path: str, data: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out = std.sys.AtomicFile.create(path,0o644)?
+    out.write_all(data) catch { std.sys.IoError { kind, path: target } => {
+        out.abort()
+        fail std.sys.IoError { kind, path: target }
+    } }
+    out.commit_durable(.Stable)?
+}
+
+fn archive() needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero } {
+    if !std.os.linux() || run("uname",["-m"])? != "x86_64" ||
+        !run("blood",["--version"])?.starts_with("blood 0.0.25 ") ||
+        run("bun",["--revision"])? != "1.5.0+9749a871a" {
+        std.sys.Stdio.eprintln("Expected the pinned Linux x86-64 toolchain")
+        fail invalid("toolchain")
+    }
+    let dir = run("mktemp",["-d","./bundle.XXXXXXXX"])?
+    defer {
+        std.sys.Fs.remove_tree(dir) catch { _ => std.sys.Stdio.eprintln("Could not clean $dir") }
+    }
+    let files: Vec<str> = ["broski","broski-helper","broski-launcher","LICENSE","NOTICES"]
+    for name in files {
+        let src = if name == "broski" || name == "LICENSE" { name.clone() } else { "helper/$name" }
+        let bytes = std.sys.Fs.copy_file_with(src,"$dir/$name",std.sys.CopyOptions { mode: .Preserve })?
+        if bytes == 0 { fail invalid(src) }
+    }
+    let revision = run("git",["rev-parse","HEAD"])?
+    write("$dir/VERSIONS","Broski $revision\nLinux x86_64\nBlood 0.0.25\nBun 1.5.0+9749a871a\nOpenCode 2.6.7\nSQLite 3.55.0\n")?
+    files.push("VERSIONS")
+    let checks = run("sha256sum",files,dir)?
+    write("$dir/SHA256SUMS","$checks\n")?
+    let args: Vec<str> = ["--owner=0","--group=0","--numeric-owner","-cf","bundle.tar","SHA256SUMS"]
+    for name in files { args.push(name.clone()) }
+    let _ = run("tar",args,dir)?
+    std.sys.Fs.rename("$dir/bundle.tar","broski-linux-x86_64.tar")?
+}
+
+// Only the archive just produced by this checkout is trusted. The checksum
+// file detects incomplete copies; it does not authenticate a publisher.
+fn check_archive() needs { std.sys.Process, std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError, std.sys.Nonzero, std.Malformed } {
+    let dir = run("mktemp",["-d","./unpack.XXXXXXXX"])?
+    defer {
+        std.sys.Fs.remove_tree(dir) catch { _ => std.sys.Stdio.eprintln("Could not clean $dir") }
+    }
+    let _ = run("tar",["-xf","broski-linux-x86_64.tar","-C",dir.clone()])?
+    let files: Vec<str> = ["broski","broski-helper","broski-launcher","LICENSE","NOTICES","VERSIONS"]
+    if std.sys.Fs.list(dir)?.len() != files.len()+1 ||
+        std.sys.Fs.read_text("$dir/SHA256SUMS")?.trim() != run("sha256sum",files,dir)? { fail invalid("bundle contents") }
+    for exe in ["broski","broski-helper","broski-launcher"] {
+        if (std.sys.Fs.stat("$dir/$exe")?.mode & 0o111) != 0o111 { fail invalid(exe) }
+    }
+    let text = std.sys.Fs.read_text("$dir/NOTICES")?
+    for required in ["## @opencode/sdk@2.6.7 (MIT)","## effect@4.1.0 (MIT)","Copyright (c) 2025 opencode",
+        "Copyright (c) 2026 Anomaly","JavaScriptCore","SQLite 3.55.0"] {
+        if !text.contains(required) { fail invalid(required) }
+    }
+    std.sys.Stdio.write_out(std.sys.Fs.read_text("$dir/VERSIONS")?)?
+    // Supply the existing installed-pair fixture only with extracted binaries.
+    let _ = run("cp",["-p","$dir/broski","/tmp/broski"])?
+    for exe in ["broski-helper","broski-launcher"] {
+        std.sys.Fs.rename("$dir/$exe","helper/$exe")?
+    }
+}
