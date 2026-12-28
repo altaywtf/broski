@@ -284,6 +284,29 @@ check `status` before issuing any commands that change work.
 All fields are required. Use the intake event ID and returned revision.
 The [controller](lab/native/coordination/recovery.blood) shows each exchange.
 
+### Offline restore and rollback
+
+`lab/native/lab restore` enrolls one synthetic operation in `restore_scope`
+before taking a SQLite `VACUUM INTO` snapshot. The lab verifies integrity
+and foreign keys on a second installation. Ordinary dispatchers refuse
+both enrolled copies. Use only trusted lab files for this exercise.
+
+`broski --restore-test /absolute/path/to/receiver.db` starts a quarantined
+controller. The trusted launcher keeps this SQLite recording receiver
+outside the snapshot. It grants the new process access to one exact
+operation. The controller must `refresh`, `reconcile` and `activate` before
+it can use `approve`, `claim` or `send`. A receipt arriving after inspection
+forces another reconciliation. The receiver serializes owner changes and
+recordings. An older sender cannot record after ownership changes. If the
+receiver aborts after the local hold commits, preserve the hold. A fresh
+controller can retry the exact attempt after checking that the receiver
+still has no receipt. Each activation permits one handoff. An aborted insert
+requires fresh authorization and inspection even in the same process.
+The receiver's unique operation key prevents a second recording.
+
+This tests an offline handover with two processes on one host. It does
+not restore live integrations, move credentials or authorize a cutover.
+
 ### Offline worker
 
 `lab/native/lab workers` runs a dispatcher and two worker installations with
