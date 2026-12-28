@@ -1,0 +1,69 @@
+namespace fixture
+
+// Only the originating private chat may edit the investigation. The paired
+// terminal follows its reference without receiving either region name.
+fn Lab.private_incident(mut l: Lab) needs { TerminalLab } {
+    l.reset()
+    l.p.set("context")
+    let start = l.p.requests.len()
+    l.private_setup()
+    l.instance = l.db.num("SELECT instance FROM identity")
+    let poller = terminal_spawn(l.root,"--poll-test private","",true)
+    terminal_line(poller.output,5,"ready\n")
+    let sink = terminal_spawn(l.root,"reply-sink","",true)
+    terminal_line(sink.output,5,"ready\n")
+    let app = l.paired("--synthetic-private")
+    let owner = l.db.num("SELECT owner FROM owners WHERE active=1")
+    l.private_poll(poller)
+    assert l.p.wait("stalled",8)
+    let ref = l.progress("latest","working","none")
+    l.private_poll(poller)
+    assert l.db.num("SELECT count(*) FROM deliveries") == 1
+    let _ = l.invoke("status 41 1","","missing",2)
+    let _ = l.progress("$ref","working","none")
+    assert !l.p.seen("disconnected") && l.traffic(start) == ["investigate outage east"]
+    l.p.clear("stalled")
+    l.private_poll(poller)
+    assert l.p.wait("disconnected",5) && l.p.wait("stalled",8)
+    let _ = l.progress("$ref","working","none",2)
+    l.p.clear("disconnected")
+    // Removing /think withdraws the replacement without starting a third turn.
+    l.private_poll(poller)
+    assert l.p.wait("disconnected",5)
+    let _ = l.progress("$ref","pending","none",3)
+    let end = deadline(6)
+    for revision in 1u64..3 {
+        let sql = "SELECT count(*) FROM turns t JOIN attempts USING(attempt) JOIN deliveries d USING(run) WHERE d.source='telegram' AND d.case_id=41 AND d.revision=$revision"
+        while l.db.num("$sql AND t.idle IS NOT NULL AND t.interrupted IS NOT NULL") != 1 {
+            l.pause(end,"incident revision $revision locally idle")
+        }
+    }
+    assert !exists("${l.root}/other/requests")
+    l.end_paired(move app)
+    let began = now()
+    let resumed = l.paired("--synthetic-private")
+    assert l.db.num("SELECT instance FROM identity") == l.instance
+    assert l.db.num("SELECT owner FROM owners WHERE active=1") != owner
+    let _ = l.progress("$ref","pending","none",3)
+    assert l.db.one("SELECT group_concat(body,'|') FROM (SELECT body FROM deliveries WHERE source='telegram' AND case_id=41 ORDER BY revision)") ==
+        "investigate outage east|investigate outage west|Investigation withdrawn"
+    assert l.db.num("SELECT count(DISTINCT session) FROM turns") == 2
+    assert l.db.num("SELECT count(*) FROM final_replies") == 0
+    let requests = ""
+    l.private_poll(poller)
+    l.private_request(sink,42,"done",mut requests)
+    accept_final(sink,"confirm")
+    let _ = l.progress("latest","completed","confirmed")
+    let elapsed = now()-began
+    l.end_paired(move resumed)
+    let checked = l.paired("--synthetic-private")
+    let _ = l.progress("$ref","pending","none",3)
+    let _ = l.progress("latest","completed","confirmed")
+    assert l.db.num("SELECT count(*) FROM final_replies WHERE state='confirmed'") == 1
+    l.end_paired(move checked)
+    assert contents("${l.root}/other/requests") == requests && contents("${l.root}/other/accepted") == requests
+    assert l.traffic(start) == ["investigate outage east","investigate outage west","finish"]
+    l.done(Pipe { child: poller },0,3,true)
+    l.done(Pipe { child: sink },0,3,true)
+    std.sys.Stdio.eprintln("Private incident: duplicate, correction, withdrawal, two local interrupts, remote cessation unknown, original evidence retained. One unrelated confirmed reply including restart: $elapsed ns")
+}
