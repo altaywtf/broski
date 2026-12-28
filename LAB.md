@@ -180,6 +180,26 @@ kills the helper, collects updates and checks that the daemon queues an
 unrelated reminder automatically before restart. It counts requests at the
 synthetic provider through restart and a one-second idle window.
 
+### Idle summary comparison
+
+Run `lab/native/lab summaries` after `mise run lab-build`. Two fresh
+installations receive the same outage, correction and five decisions.
+Both use the installed intake and scoped reader. A second account has
+its own matching report. Its reader must see the marker and the first
+account must never receive it.
+
+The lab simulates two idle opportunities. When enabled, a deterministic
+provider extracts the region. The lab reuses that summary only while the
+entire retrieval response matches. The first query after correction must
+use fresh evidence before the next idle opportunity. A fixture token is
+one whitespace-delimited word, including the operation and response.
+
+CPU includes the harness, intake and reaped readers after the private
+control. Database growth counts allocated SQLite pages. Peak cache bytes
+count the retained serialized response and summary, excluding allocator
+overhead. One fixed-order run cannot establish a CPU advantage. This
+experiment leaves the runtime unchanged and measures no live model costs.
+
 ### Incident notifications
 
 The trusted offline launcher uses `watch_incident` on the unpaired control

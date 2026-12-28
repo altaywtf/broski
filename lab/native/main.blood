@@ -15,6 +15,7 @@ extern service Native {
     fn error(app: i32) -> i32 = "lab_error"
     fn chmod(path: [u8], mode: i32) = "lab_chmod"
     fn timer(ms: u64) = "lab_timer"
+    fn cpu_us() -> u64 = "lab_cpu_us"
     fn civil(t: u64, zone: [u8]) -> u64 = "lab_civil"
     fn spawn(root: [u8], program: [u8], a: [u8], b: [u8], flags: i32) -> i32 = "lab_spawn"
     fn input(app: i32) -> i32 = "lab_input"
@@ -83,6 +84,7 @@ pub fn main() {
             "automatic-host" => automatic_host()
             "integrated" => integrated()
             "retrieval" => retrieval()
+            "summaries" => compare_summaries()
             "preferences" => preferences()
             "recovery" => recovery()
             "workers" => workers()

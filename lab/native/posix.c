@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/file.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
@@ -45,6 +46,16 @@ static void stop_children(void) {
 static void expired(int sig) {
     stop_children();
     _exit(128 + sig);
+}
+
+uint64_t lab_cpu_us(void) {
+    struct rusage self, children;
+    OK(getrusage(RUSAGE_SELF, &self));
+    OK(getrusage(RUSAGE_CHILDREN, &children));
+    return (self.ru_utime.tv_sec + self.ru_stime.tv_sec +
+            children.ru_utime.tv_sec + children.ru_stime.tv_sec) * 1000000ULL +
+           self.ru_utime.tv_usec + self.ru_stime.tv_usec +
+           children.ru_utime.tv_usec + children.ru_stime.tv_usec;
 }
 
 void lab_timer(uint64_t ms) {
