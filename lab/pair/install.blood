@@ -134,7 +134,8 @@ fn Lab.unavailable(mut l: Lab) needs { Linux, std.os.Libc, std.sys.Clock } {
     l.done(pipe, 0, 6, true)
 }
 
-fn installation(move suite: Suite, binary: str, receiver: str, sandbox: str, private: bool, automatic: bool = false, chosen: bool = false) -> Lab needs { TerminalLab, std.sys.Process } fails { std.sys.IoError } {
+fn installation(move suite: Suite, binary: str, receiver: str, sandbox: str, host: str) -> Lab needs { TerminalLab, std.sys.Process } fails { std.sys.IoError } {
+    let private = host != "ledger"
     let root = run("mktemp", ["-d", "$sandbox/install.XXXXXXXX"])
     assert root.starts_with("$sandbox/install.")
     let _ = run("chmod", ["755", root.clone()])
@@ -148,7 +149,7 @@ fn installation(move suite: Suite, binary: str, receiver: str, sandbox: str, pri
     let cmd = std.sys.command(receiver)
     cmd.cwd = if private { sandbox.clone() } else { root.clone() }
     cmd.env = .Some([])
-    std.sys.arg(mut cmd, if chosen { "chosen-host" } else if automatic { "automatic-host" } else if private { "follow-host" } else { "ledger" })
+    std.sys.arg(mut cmd,host)
     let stats = Meter {}
     stats.start()
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
@@ -162,7 +163,7 @@ fn installation(move suite: Suite, binary: str, receiver: str, sandbox: str, pri
         }
         assert (data.to_str() ?? "") == "ready\n"
         for file in ["poll.json", "poll-ca.pem"] {
-            if automatic && file == "poll.json" {
+            if host == "automatic-host" && file == "poll.json" {
                 l.port = integer(parse(contents("$sandbox/$file")), "port")
                 continue
             }
