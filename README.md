@@ -160,11 +160,19 @@ Run `mise run recovery` for the [restart fixtures](lab/due.py).
 ## Run the installed pair
 
 Use `broski --pair BINDING` only in the [isolated Linux lab](lab/pair/run.py).
-Install the [packaged helper](helper/README.md) at `/broski-helper`. Reserve
+Install the [launcher and helper](helper/README.md) at `/broski-launcher`
+and `/broski-helper` in the disposable root. Reserve
 `/state` for it, owned by the service user with mode `0700`. Keep the daemon
 database in a separate private working directory. Mount procfs in a fresh
 PID namespace and expose only loopback. Use synthetic data and the
 `synthetic/fixture` provider. Keep using paired mode for that database.
+
+The [launcher](helper/launcher.c) requires Linux x86-64, Landlock ABI 3
+or newer and seccomp filters. Policy setup failure reports `unavailable`
+before the SDK starts. Only `/state` permits file writes. Keep authority
+files, receiver evidence and all aliases to them outside the helper state
+and runtime paths. See the [boundary and limits](helper/README.md#supervised-storage).
+Track macOS verification in [#36](https://github.com/altaywtf/broski/issues/36).
 
 - After `claim`, send `think` with the same attempt and empty destination
   and text. `queued` means the daemon saved the request. Use `turn` with
