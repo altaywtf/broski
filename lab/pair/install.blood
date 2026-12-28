@@ -174,8 +174,9 @@ fn installation(move suite: Suite, binary: str, receiver: str, sandbox: str, hos
             check((l.receiver.read_stdout_within(mut data, 10000000000) ?? 0) > 0, "private TLS host unavailable")
         }
         assert (data.to_str() ?? "") == "ready\n"
+        let loopback = host == "automatic-host" || host == "chain-host" || host == "mismatch-host"
         for file in ["poll.json", "poll-ca.pem"] {
-            if host == "automatic-host" && file == "poll.json" {
+            if loopback && file == "poll.json" {
                 l.port = integer(parse(contents("$sandbox/$file")), "port")
                 continue
             }

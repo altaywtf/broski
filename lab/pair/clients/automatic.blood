@@ -1,8 +1,6 @@
 namespace fixture
 
-fn Lab.automatic_cases(mut l: Lab) needs { TerminalLab } {
-    l.reset()
-    let start = l.p.requests.len()
+fn Lab.consent_loopback(mut l: Lab) -> Child needs { TerminalLab } {
     assert !exists("${l.root}/other/poll.json")
     let pairing = terminal_spawn(l.root, "pair --loopback ${l.port}", "", true)
     let data = std.bytes.Bytes.new()
@@ -15,7 +13,37 @@ fn Lab.automatic_cases(mut l: Lab) needs { TerminalLab } {
     l.receiver.write_all("$phrase\n") catch { _ => { assert false } }
     single_write(pairing.input, "share progress and preferences\n")
     close_fd(pairing.input)
+    pairing
+}
+
+fn Lab.pairing_state(l: Lab, expected: u64) needs { Sql } {
+    assert l.db.num("SELECT count(*) FROM grants WHERE binding='terminal' AND enabled=1") == 1
+    assert l.db.num("SELECT count(*) FROM grants WHERE binding='private'") == expected
+    assert l.db.num("SELECT count(*) FROM grant_versions WHERE binding='private'") == expected
+    assert l.db.num("SELECT count(*) FROM grant_accounts WHERE source='telegram'") == expected
+    for table in ["client_registrations", "preference_owners"] {
+        assert l.db.num("SELECT count(*) FROM $table") == expected * 2
+    }
+    for table in ["private_consent", "progress_shares", "loopback_endpoint", "setup_messages", "poll_baseline"] {
+        assert l.db.num("SELECT count(*) FROM $table") == expected
+    }
+    assert l.db.num("SELECT count(*) FROM poll_coverage") == 0
+    assert l.db.num("SELECT count(*) FROM deliveries") == 0
+}
+
+fn Lab.rejected_pairing(mut l: Lab) needs { TerminalLab } {
+    let pairing = l.consent_loopback()
+    assert l.terminal_output(pairing, 2, 5) == "Private conversation unverified. No update acknowledged.\n"
+    l.pairing_state(0)
+}
+
+fn Lab.automatic_cases(mut l: Lab) needs { TerminalLab } {
+    l.reset()
+    let start = l.p.requests.len()
+    let pairing = l.consent_loopback()
     assert l.terminal_output(pairing, 0, 5).starts_with("Paired.")
+    l.pairing_state(1)
+    assert l.db.num("SELECT port FROM loopback_endpoint WHERE binding='private'") == l.port
     l.instance = l.db.num("SELECT instance FROM identity")
     let sink = terminal_spawn(l.root, "reply-sink", "", true)
     terminal_line(sink.output, 3, "ready\n")

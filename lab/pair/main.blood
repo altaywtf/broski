@@ -36,6 +36,7 @@ fn Lab.exercise(mut l: Lab, scenario: str) needs { TerminalLab } {
         "chosen" => l.chosen()
         "incident" => l.private_incident()
         "complete" => l.complete_replies()
+        "chain" | "mismatch" => l.rejected_pairing()
         "automatic" => l.automatic_cases()
         "context" => l.context_changes()
         "ordering" => l.context_order()
@@ -106,8 +107,8 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, s
             "due" => ["due", "incidents", "incident"]
             "complete" => ["complete"]
             "answers" => ["answers", "history", "context", "ordering", "transport", "gate", "bypass", "replies"]
-            "terminal" => ["terminal", "terminal-proposals", "terminal-pending", "terminal-workload", "follow", "automatic", "chosen"]
-            "automatic" => ["automatic"]
+            "terminal" => ["terminal", "terminal-proposals", "terminal-pending", "terminal-workload", "follow", "chain", "mismatch", "automatic", "chosen"]
+            "automatic" => ["chain", "mismatch", "automatic"]
             "follow" => ["follow"]
             _ => { check(false, "unknown pair suite"); return }
         }
@@ -118,7 +119,7 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, s
         for scenario in scenarios {
             std.sys.Stdio.eprintln("Starting $scenario")
             let host = match scenario {
-                "follow" | "automatic" | "chosen" | "incident" | "complete" => "$scenario-host"
+                "follow" | "chain" | "mismatch" | "automatic" | "chosen" | "incident" | "complete" => "$scenario-host"
                 _ => "ledger"
             }
             let l = installation(move suite, "/tmp/broski", receiver, args[1], host, scenario == "clean")?
