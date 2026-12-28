@@ -78,7 +78,7 @@ fn entries(path: str) -> Vec<std.sys.DirEntry> needs { Harness } {
     }
 }
 
-fn probe_install(injection: str) -> str needs { Harness } {
+fn probe_install(injection: str, fixed_owners: bool = false) -> str needs { Harness } {
     let base = std.sys.Fs.resolve(".") catch {
         std.sys.IoError { kind, path: target } => { check(false, "checkout: ${kind.message()} ($target)"); return "" }
     }
@@ -100,10 +100,19 @@ fn probe_install(injection: str) -> str needs { Harness } {
         copy_file("native/sqlite/$file", "$stage/native/sqlite/$file", 384)
     }
     copy_file("native/peer.c", "$stage/native/peer.c", 384)
-    let source = read_file("native/store.c")
-    let anchor = "    int rc = sqlite3_finalize(s);"
-    check(source.split(anchor).len() == 2, "probe anchor")
-    save_file("$stage/native/store.c", source.replace(anchor, injection).replace("#include <errno.h>", "#include <errno.h>\n#include <stdio.h>"))
+    if fixed_owners {
+        let source = read_file("control.blood")
+        let anchor = "(random() & 4503599627370495)+1,binding"
+        check(source.split(anchor).len() == 2, "owner probe anchor")
+        save_file("$stage/control.blood", source.replace(anchor,
+            "CASE WHEN EXISTS(SELECT 1 FROM owners) THEN 4503599627370496 ELSE 1 END,binding"))
+        copy_file("native/store.c", "$stage/native/store.c", 384)
+    } else {
+        let source = read_file("native/store.c")
+        let anchor = "    int rc = sqlite3_finalize(s);"
+        check(source.split(anchor).len() == 2, "probe anchor")
+        save_file("$stage/native/store.c", source.replace(anchor, injection).replace("#include <errno.h>", "#include <errno.h>\n#include <stdio.h>"))
+    }
     let cmd = std.sys.command("blood")
     cmd.cwd = stage.clone()
     std.sys.arg(mut cmd, "build")

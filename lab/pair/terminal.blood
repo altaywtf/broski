@@ -207,9 +207,24 @@ fn Lab.terminal_cases(mut l: Lab) needs { TerminalLab } {
     let _ = l.terminal_stop(4, true)
     assert l.db.num("SELECT count(*) FROM attempts WHERE sent IS NOT NULL") == 0
     assert l.db.num("SELECT count(*) FROM stops WHERE ended IS NULL") == 2
+    l.p.clear("stalled")
+    l.p.clear("disconnected")
+    let _ = l.invoke("chat 8 81 --think", "stall", "queued")
+    assert l.p.wait("stalled", 8)
+    l.await_status(8, 1, r#"{"turn":"running"}"#)
+    assert text(l.terminal_status(1, 2), "answer") == "done"
+    assert !l.p.seen("disconnected")
     l.end_paired(move app)
-    assert std.json.encode(l.traffic(start)) == r#"["stall","finish","finish"]"#
+    assert l.p.wait("disconnected", 5)
+    assert std.json.encode(l.traffic(start)) == r#"["stall","finish","finish","stall"]"#
     let restarted = l.paired()
+    let _ = l.invoke("chat 8 81 --think", "stall", "duplicate")
+    l.await_status(8, 1, idle)
+    l.p.clear("stalled")
+    l.p.clear("disconnected")
+    let _ = l.invoke("chat 9 91 --think", "stall", "queued")
+    assert l.p.wait("stalled", 8)
+    l.await_status(9, 1, r#"{"turn":"running"}"#)
     l.await_status(1, 1, idle)
     l.await_status(1, 2, r#"{"answer":"done"}"#)
     l.retry_correction()
@@ -217,6 +232,10 @@ fn Lab.terminal_cases(mut l: Lab) needs { TerminalLab } {
     let _ = l.invoke("correct 2 1 15 --think", "finish", "queued")
     l.await_status(2, 2, r#"{"answer":"done"}"#)
     assert !present(l.terminal_status(2, 1), "answer")
+    assert !l.p.seen("disconnected")
+    let _ = l.terminal_stop(9)
+    assert l.p.wait("disconnected", 5)
+    l.await_status(9, 1, idle)
     assert Kernel.signal(l.pid, 9) == 0
     l.await_status(2, 2, r#"{"helper":"lost"}"#)
     let _ = l.invoke("chat 3 16 --think", "finish", "no_helper", 2)
@@ -228,7 +247,7 @@ fn Lab.terminal_cases(mut l: Lab) needs { TerminalLab } {
     l.end_paired(move restarted)
     let fresh = l.paired()
     assert !present(l.terminal_status(2, 2), "answer")
-    assert std.json.encode(l.traffic(start)) == r#"["stall","finish","finish","finish"]"#
+    assert std.json.encode(l.traffic(start)) == r#"["stall","finish","finish","stall","stall","finish"]"#
     l.p.set("escaped_dispatch")
     let escaped = std.text.repeat("\"", 1730)
     let _ = l.invoke("chat 6 61 --think", escaped, "queued")
@@ -237,7 +256,7 @@ fn Lab.terminal_cases(mut l: Lab) needs { TerminalLab } {
     l.await_status(7, 1, r#"{"answer":"done"}"#)
     l.end_paired(move fresh)
     l.p.clear("escaped_dispatch")
-    assert l.traffic(start + 4) == [escaped, boundary]
+    assert l.traffic(start + 6) == [escaped, boundary]
     assert !exists("${l.root}/sink")
 }
 

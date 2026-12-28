@@ -266,19 +266,25 @@ fn case_revocation(s: Scenario, restore: bool) needs { Harness } {
     sql(s.db, "UPDATE grants SET enabled=1")
 }
 
-fn case_boundary() needs { Harness } {
-    let root = case_setup()
+fn case_boundary(fixed_owners: bool) needs { Harness } {
+    timeout_ms(0)
+    let root = if fixed_owners { probe_install("", true) } else { install() }
     defer cleanup(root)
+    let _ = local_setup(root)
+    timeout_ms(30000)
     let app = local_daemon(root)
     let pin = case_pin(root)
+    if fixed_owners { check(pin.owner == 1, "short owner") }
     let maximum = CasePin { instance: pin.instance, owner: 4503599627370496 }
     let room = 4097u64 - case_frame(maximum, "chat", 1, 0, 1).len()
     let text = std.text.repeat("\"", room / 2)
     if room % 2 != 0 { text.push("x") }
     check(case_frame(maximum, "chat", 1, 0, 1, text).len() == 4097, "escaped frame boundary")
     let _ = case_reply(root, ["chat", "1", "1"], text, "queued")
+    case_invalid(root, "1", "${text}x")
     case_close(app)
     let fresh = local_daemon(root)
+    if fixed_owners { check(case_pin(root).owner == maximum.owner, "full-width owner") }
     let _ = case_reply(root, ["chat", "1", "1"], text, "duplicate")
     case_close(fresh)
     save_file("$root/broski.local", std.json.encode(CasePin { instance: pin.instance, owner: 1 }))
@@ -326,7 +332,8 @@ fn cases() needs { Harness } {
     case_revocation(s, true)
     s.rows("SELECT count(*) FROM deliveries", "[[6]]")
     s.finish()
-    case_boundary()
+    case_boundary(false)
+    case_boundary(true)
     retry_after_approval()
     timeout_ms(0)
     log("PASS terminal: lost acknowledgement, competing revisions, disconnect, contention, crash and revocation")
