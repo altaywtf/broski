@@ -209,6 +209,17 @@ delivery, check the original conversation before taking further action.
 Repeating a request could send the same answer twice. The lab receiver
 cannot reconcile a missing receipt.
 
+If the private receiver is offline, the daemon tries to connect up to
+three times. `follow` shows `retrying` between attempts. The daemon
+rechecks permission and evidence before writing. After
+three failed connections, `follow` shows `paused` with delivery
+`cancelled`. A crash during a retry leaves delivery `held`.
+
+`approval_required` means the private investigation stopped at a tool
+proposal. Editing that request cannot clear the proposal. The private
+client cannot approve tools. Send a new `/think`
+request for an answer that does not require the action.
+
 Edit the original private message to correct its case. The newest edit
 wins, with the update ID breaking ties within a second. An edit can
 request a replacement only when both the original and the newest text

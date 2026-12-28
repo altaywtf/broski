@@ -93,7 +93,59 @@ priv fn legacy_attempts(s: Scenario) needs { Harness } {
     s.rows("PRAGMA foreign_key_check", "[]")
 }
 
+priv fn private_retry_fence(change: str) needs { Harness } {
+    let root = poll_transport("")
+    local_command(root, "init", 0, "Initialized")
+    let f = PollLab { root: root.clone(), db: db_open(root) }
+    defer f.close()
+    let setup = setup_daemon(root, poll_update(1, 99), true)
+    confirm_pair(root, "share progress\n", "Paired. Progress sharing confirmed.", 0)
+    kill(setup)
+    f.start()
+    f.poll(telegram([poll_update(2, 1).replace("body-1", "/think review agenda")]), 101)
+    let c = connected(child(root, "broski", "--replies-test", "terminal"))
+    let s = Scenario { root: root.clone(), db: f.db }
+    step_investigation(c)
+    sql(f.db, "INSERT INTO input_context(attempt,steering,token,binding,generation,epoch,since,until,body)
+        SELECT 1,0,'prompt','private',1,coalesce((SELECT epoch FROM context_versions JOIN deliveries USING(source,account)
+            WHERE run=1),0),0,unixepoch()+600,'fixture';
+        UPDATE turns SET stage='answered',prompt='prompt',answered_input='prompt',answer='done' WHERE attempt=1;
+        INSERT INTO final_replies(run,attempt,audience,revision,generation,prompt,answered_input,body,state)
+        VALUES(1,1,'22',1,1,'prompt','prompt','done','queued')")
+    step_investigation(c, "advance")
+    step_investigation(c, "advance")
+    write(c.app, "retrying\n")
+    let _ = c.read("retrying", 1)
+    s.rows("SELECT state FROM final_replies", "[[\"held\"]]")
+    match change {
+        "unchanged" => (),
+        "stop" => sql(f.db, "INSERT INTO stops(run,saved,reason) VALUES(1,1,'owner')"),
+        "withdraw" => sql(f.db, "DELETE FROM private_consent"),
+        "evidence" => sql(f.db, "UPDATE input_context SET invalid=1 WHERE attempt=1"),
+        "correct" => f.poll(telegram([poll_update(3, 1).replace("\"message\":{",
+            "\"edited_message\":{\"edit_date\":141,").replace("body-1", "forget agenda")]), 142),
+        _ => assert false,
+    }
+    let listener = Native.unix("$root/reply.sock", true)
+    sleep_ms(300)
+    step_investigation(c, "advance")
+    if change == "unchanged" {
+        check(drain_replies(root, listener) == 1, "unchanged private reply did not reach receiver")
+        check(read_file("$root/requests") ==
+            "{\"instance\":${c.instance},\"attempt\":1,\"revision\":1,\"audience\":\"22\",\"text\":\"done\"}\n",
+            "retry changed the private answer or destination")
+        step_investigation(c, "advance")
+        s.rows("SELECT state FROM final_replies", "[[\"held\"]]")
+    } else {
+        s.rows("SELECT state FROM final_replies", "[[\"cancelled\"]]")
+    }
+    clean_exit(c.app)
+    check(drain_replies(root, listener) == 0, "unexpected private reply after $change")
+    Native.close(listener)
+}
+
 priv fn investigation_recovery() needs { Harness } {
+    for change in ["unchanged","stop","correct","withdraw","evidence"] { private_retry_fence(change) }
     retired_investigations()
     let root = poll_transport("")
     local_command(root, "init", 0, "Initialized")

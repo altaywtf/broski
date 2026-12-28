@@ -387,16 +387,42 @@ fn client_setup(stale: str) needs { Harness } {
         let _ = sender.choice(last+6, "Reply length for this agent: short. You chose this length for this agent.", false, 2)
         check(query(f.db, "SELECT case_id FROM preference_events WHERE source='telegram' AND op='withdraw'") ==
             "[[68]]", "private withdrawal targeted wrong feedback")
+        remove_path("$root/reply.sock")
         f.poll(telegram([poll_update(71).replace("body-71", PREF_WHY)]), 158)
-        let before_withdrawal = sender.requests
+        let offline = "SELECT state FROM choice_replies WHERE id=${last+7}"
         for _ in 0..4 {
-            if query(f.db, "SELECT state FROM choice_replies WHERE id=${last+7}") == "[[\"held\"]]" { break }
+            if query(f.db, offline) == "[[\"held\"]]" { break }
             sender.advance()
         }
-        check(query(f.db, "SELECT state FROM choice_replies WHERE id=${last+7}") == "[[\"held\"]]", "missing reserved explanation")
+        sender.advance()
+        check(query(f.db, offline) == "[[\"held\"]]", "first failed connection cancelled the private reply")
+        sleep_ms(300)
+        sender.advance()
+        check(query(f.db, offline) == "[[\"held\"]]", "second failed connection cancelled the private reply")
+        sleep_ms(800)
+        sender.advance()
+        check(query(f.db, offline) == "[[\"cancelled\"]]", "connection attempts were not bounded")
+        f.poll(telegram([poll_update(72).replace("body-72", PREF_WHY)]), 159)
+        for _ in 0..4 {
+            if query(f.db, "SELECT state FROM choice_replies WHERE id=${last+8}") == "[[\"held\"]]" { break }
+            sender.advance()
+        }
+        sender.advance()
+        check(query(f.db, "SELECT state FROM choice_replies WHERE id=${last+8}") == "[[\"held\"]]", "lost retry reservation")
+        Native.close(listener)
+        listener = Native.unix("$root/reply.sock", true)
+        sender.listener = listener
+        let _ = sender.choice(last+8, "Reply length for this agent: short. You chose this length for this agent. Reference: ", true)
+        f.poll(telegram([poll_update(73).replace("body-73", PREF_WHY)]), 160)
+        let before_withdrawal = sender.requests
+        for _ in 0..4 {
+            if query(f.db, "SELECT state FROM choice_replies WHERE id=${last+9}") == "[[\"held\"]]" { break }
+            sender.advance()
+        }
+        check(query(f.db, "SELECT state FROM choice_replies WHERE id=${last+9}") == "[[\"held\"]]", "missing reserved explanation")
         sql(f.db, "DELETE FROM private_consent")
         sender.advance()
-        check(sender.requests == before_withdrawal && query(f.db, "SELECT state FROM choice_replies WHERE id=${last+7}") ==
+        check(sender.requests == before_withdrawal && query(f.db, "SELECT state FROM choice_replies WHERE id=${last+9}") ==
             "[[\"cancelled\"]]", "private reply survived consent withdrawal")
         clean_exit(f.app)
         f.app = 0

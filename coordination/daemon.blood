@@ -223,6 +223,10 @@ fn Daemon.receive(mut d: Daemon, line: std.bytes.Bytes) -> bool needs { Storage,
         if text == "advance" {
             return d.advance_reply() && emit(Answer { kind: "advanced" })
         }
+        if d.replies.choices && text == "retrying" {
+            let waiting = d.replies.phase is .Reserved && d.replies.reconnect_at > 0
+            return emit(Answer { kind: if waiting { "retrying" } else { "inactive" }, id: d.replies.retries.to_i64() })
+        }
         if text.starts_with("frame ") {
             return pair_reply(text[6..text.len()].clone(), d.owner) && emit(Answer { kind: "frame" })
         }
