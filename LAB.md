@@ -98,6 +98,12 @@ model output stay out of the chat. A saved stop can still report unknown
 remote cessation after restart. Removing the link ends access through the
 adapter and retains the case, stop and evidence.
 
+After restarting the dispatcher and reopening the SDK session, the lab
+starts a fresh private poller. The first batch repeats the last stop and
+asks for status. Only the new status request gets a reply. Both clients
+must see the same reference, revision and uncertainty about remote
+cessation. A status request after unlinking must produce no reply.
+
 ### Advisory notes between sessions
 
 The owner can opt an independent session into comparisons with one linked
