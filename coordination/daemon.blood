@@ -48,6 +48,8 @@ fn parse_control(line: std.bytes.Bytes) -> Option<Control> {
         c.v != 1 || c.id == 0 || c.id == std.i64.MIN || c.revision == 0 ||
         c.revision > max || c.attempt > max || c.owner > max { return .None }
     let valid = match c.op {
+        "explore_on" => c.attempt == 0 && c.destination.is_empty() && valid_field(c.text)
+        "explore_off" => c.attempt == 0 && c.destination.is_empty() && c.text.is_empty()
         "watch_incident" | "quiet_incident" | "notice" => c.attempt == 0 && valid_field(c.destination) && c.text.is_empty()
         "confirm_notice" => c.attempt > 0 && valid_field(c.destination) && c.text.is_empty()
         "pull" | "report" | "verify" => c.attempt > 0 && valid_field(c.destination) && valid_field(c.text)
@@ -165,6 +167,9 @@ fn control_locked(c: Control, paired: bool) -> Answer needs { Storage } {
     let run = scoped_run(c)
     if run < 0 { c.answer("unavailable") }
         else if run == 0 { c.answer("denied") }
+        else if c.op == "explore_on" || c.op == "explore_off" {
+            if paired { c.answer("denied") } else { exploration_control(c,run) }
+        }
         else if c.op == "watch_incident" || c.op == "quiet_incident" || c.op == "notice" || c.op == "confirm_notice" {
             if paired { c.answer("denied") } else { incident_control(c,run) }
         }
@@ -241,6 +246,12 @@ fn Daemon.transport(d: Daemon, c: Control, request: Answer) -> bool needs { Stor
 }
 
 fn Daemon.receive(mut d: Daemon, line: std.bytes.Bytes) -> bool needs { Storage, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sim.ClockCtrl } {
+    if d.controlled && !d.paired && line.len() == 4 {
+        let token = line.to_str() catch { std.Malformed { .. } => return false }
+        if token == "idle" {
+            return !d.stops_pending() && d.explore(d.seconds()) && emit(Answer { kind: "advanced" })
+        }
+    }
     if line.len() <= 4096 && d.controlled && d.replies.enabled {
         let text = line.to_str() catch { std.Malformed { .. } => return false }
         if d.replies.choices && text == "investigate" {
@@ -434,7 +445,12 @@ fn Daemon.read_pipe(mut d: Daemon, wait: i32) -> bool needs { Storage, std.os.Li
     let ready = std.os.Libc.poll(mut fds, std.ffi.CNfds.from_u64(1), wait) catch {
         std.os.Errno { .. } => return false
     }
-    if ready == 0 { return true }
+    if ready == 0 {
+        if !d.paired && !d.controlled && wait == 1000 && d.line.len() == 0 && !d.oversized {
+            return d.explore(d.seconds())
+        }
+        return true
+    }
     let chunk = std.bytes.Bytes.new()
     if std.sys.Stdio.read_in_max(mut chunk, 4096)? == 0 {
         d.eof = true
