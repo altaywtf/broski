@@ -56,16 +56,35 @@ fn Lab.update_order(mut l: Lab, base: str) needs { TerminalLab, std.sys.Process 
         if id == 3 { select_root(base,old) }
         l.reset()
         l.single(id,"finish")
+        let traffic = l.p.requests.len()
+        let expected = if id == 2 { new } else { old }
         l.app = Pipe { child: spawn(current,"/broski","--pair","first","pair") }
         l.ready()
-        let expected = if id == 2 { new.clone() } else { old.clone() }
         assert l.instance == instance && same_executable(l.app.child.pid,"$expected/broski")
         assert same_executable(l.pid,"$expected/broski-helper")
+        if id == 2 {
+            // Interrupt the first dispatcher on the selected root after claim,
+            // before it can submit the request to the helper.
+            let owner = l.owner
+            let attempt = l.claim(id,"finish",1)
+            l.crash()
+            assert link_target(current) == new
+            l.app = Pipe { child: spawn(current,"/broski","--pair","first","pair") }
+            l.ready()
+            assert l.owner != owner && l.instance == instance
+            assert same_executable(l.app.child.pid,"$new/broski") && same_executable(l.pid,"$new/broski-helper")
+            let _ = l.exchange(command(owner,"think",id,attempt,"",1),"stale")
+            l.expect("think","stale",id,attempt,"")
+            assert l.db.num("SELECT count(*) FROM turns WHERE attempt=$attempt") == 0
+        }
         let _ = l.finish(id,1)
         l.shutdown()
+        l.p.finish()
+        assert l.traffic(traffic) == ["finish"]
     }
     assert names("$new/tmp","marker-").is_empty()
     for path in ["proc","state","ambient"] { let _ = run("umount",["$new/$path"]) }
     l.root = old.clone()
     std.sys.Stdio.eprintln("Update: partial stage ignored, delayed helper pinned, restart and rollback shared one instance")
+    std.sys.Stdio.eprintln("Interrupted first launch: stale claim rejected, one fresh request after recovery and one after rollback")
 }
