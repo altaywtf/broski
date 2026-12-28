@@ -94,6 +94,29 @@ model output stay out of the chat. A saved stop can still report unknown
 remote cessation after restart. Removing the link ends access through the
 adapter and retains the case, stop and evidence.
 
+### Advisory notes between sessions
+
+The owner can opt an independent session into comparisons with one linked
+source. The offline launcher supplies task keys. `watch TARGET SOURCE`
+takes the target's task and one prerequisite separated by a space (`-`
+for none). `offer SOURCE TARGET` supplies the source task. These are
+`--session-test` operations. An exact task match indicates duplicate work.
+A match with the prerequisite indicates a dependency. An unrelated offer
+ends after the comparison.
+
+For a match the SDK client requests `note TARGET SOURCE`. Blood checks
+the watch, linked grants and original revision under the writer lock.
+The authorized handoff is the daemon's socket write to the trusted client.
+`unwatch TARGET SOURCE`, correction and removal block later reads.
+They cannot recall an already handed-off note, including one the SDK is
+still storing. The client admits the source reference, revision and
+relationship with a stable message ID. No conversation text crosses
+sessions. Notes grant no authority over either task.
+
+The installed `chosen` scenario counts comparisons and note reads per
+event, excluding opt-in and deliberate replay. It checks the SDK inbox
+and message history, forks after admission and checks provider traffic.
+
 This exercise trusts the local launcher to identify the SDK session.
 It covers one investigation per link and uses synthetic accounts only.
 
