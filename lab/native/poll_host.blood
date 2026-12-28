@@ -32,6 +32,16 @@ fn automatic_host() needs { Harness } {
         else { tls_reply(telegram([first, poll_update(3, 2).replace("body-2", "/think finish")])) }
         check(tls_request("getUpdates") == "offset=${id+2}&limit=100&timeout=5", "wrong automatic acknowledgment")
         log("blocked")
+        if id == 2 {
+            check(line(0) == "outage\n", "missing outage")
+            for _ in 0..2 {
+                tls_reply(r#"{"ok":false}"#)
+                check(tls_request("getUpdates") == "limit=100&timeout=5", "retained offset after failure")
+            }
+            tls_reply(r#"{"ok":false}"#)
+            check(line(0) == "stopped\n", "worker not stopped")
+            continue
+        }
         check(line(0) == "stopped\n", "worker not stopped")
         Native.tls_close(0)
     }

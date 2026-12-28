@@ -48,7 +48,11 @@ fn Lab.automatic_cases(mut l: Lab) needs { TerminalLab } {
             let fd = Kernel.pidfd(worker)
             assert fd >= 0 && Kernel.signal(worker, 9) == 0 && ready(fd, 3000)
             close_fd(fd)
-            let paused = deadline(3)
+        } else if id == 2 {
+            l.receiver.write_all("outage\n") catch { _ => { assert false } }
+        }
+        if id <= 2 {
+            let paused = deadline(5)
             while !l.terminal_output(terminal_spawn(l.root, "status"), 0, 2).contains("Private polling paused.") {
                 l.pause(paused, "poller exit")
             }
@@ -75,8 +79,12 @@ fn Lab.automatic_cases(mut l: Lab) needs { TerminalLab } {
     while !l.terminal_output(terminal_spawn(l.root, "status"), 0, 2).contains("Private polling paused.") {
         l.pause(cutoff, "polling after withdrawal")
     }
+    assert l.terminal_output(terminal_spawn(l.root, "status"), 0, 2).contains("run broski daemon --synthetic.")
     l.end_paired(move retiring)
     assert l.terminal_output(terminal_spawn(l.root, "daemon --synthetic-private"), 2, 5) == "Private registration unavailable.\n"
+    let local = l.paired("--synthetic")
+    assert l.terminal_output(terminal_spawn(l.root, "status"), 0, 2).starts_with("Online")
+    l.end_paired(move local)
     l.done(Pipe { child: sink }, 0, 3, true)
     assert contents("${l.root}/other/accepted") == requests
     assert l.db.num("SELECT count(*) FROM deliveries") == 3

@@ -301,6 +301,7 @@ fn polling(binding: str, automatic: bool = false) needs { Storage, Poll, std.sys
     if !verify_bot(cfg) || !poll_allowed(binding, cfg, automatic) { return }
     let state = PollState { previous: PollTick { start: 0, elapsed: 0, awake: 0 } }
     if automatic {
+        let failures: u64 = 0
         loop {
             let wall = std.sys.Clock.wall().ns / 1000000000
             let elapsed = Poll.elapsed()
@@ -309,6 +310,8 @@ fn polling(binding: str, automatic: bool = false) needs { Storage, Poll, std.sys
             // The transport checks all three live clocks in milliseconds before writing an offset.
             let report = poll_once(binding, cfg, tick, mut state, true)
             if report.kind == "retired" { return }
+            if report.kind == "committed" { failures = 0 } else { failures += 1 }
+            if failures >= 3 { return }
             if report.kind != "committed" || state.next == 0 { std.sys.Clock.sleep(std.time.millis(500)) }
         }
     }

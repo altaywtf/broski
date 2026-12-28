@@ -121,9 +121,12 @@ and grants together. It needs no configuration file or setup daemon.
 
 Run `broski daemon --synthetic-private` to start polling. The daemon runs
 the blocking HTTPS client in a separate process. `broski status` reports
-when that process exits or reasoning stops. Restart the daemon to resume
+when that process exits or reasoning stops. Three consecutive polling
+failures pause the worker. Restart the daemon with current consent to resume
 from the pending queue. If status warns about missing messages, check
 the original chat. A successful poll cannot recover expired updates.
+After consent withdrawal, use `broski daemon --synthetic` for local
+commands. Pairing by phrase requires a new instance.
 The [installed test](lab/pair/automatic.blood) keeps the HTTPS
 fixture and recording receiver outside the daemon.
 

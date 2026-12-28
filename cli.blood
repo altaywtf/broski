@@ -65,7 +65,7 @@ fn inspect_local(pin: LocalIdentity) -> u8 needs { std.os.Libc, std.sys.Stdio, s
     if snapshot.observed_ms <= 0 || snapshot.observed_ms > now || snapshot.opened <= 0 || snapshot.opened > now / 1000 {
         return report("Invalid snapshot time.", 2)?
     }
-    let warning = if paused { " Private polling paused. Check the endpoint and restart the private daemon." } else { "" }
+    let warning = if paused { " Private polling paused. Check the endpoint and consent before restarting. For local commands only, run broski daemon --synthetic." } else { "" }
     if lost { warning.push(" Reasoning paused. Restart the paired daemon.") }
     if snapshot.coverage_loss == 1 { warning.push(" Private messages may be missing. Check the original chat.") }
     report("Online for ${now / 1000 - snapshot.opened}s. Committed snapshot age: ${now - snapshot.observed_ms}ms.$warning", 0)?
