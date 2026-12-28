@@ -14,6 +14,7 @@ fn Lab.survival(mut l: Lab) needs { Kernel, Linux, Sql, std.os.Libc, std.sys.Fs,
     assert l.p.wait("stalled", 8)
     let prompt = text(l.wait(1, a, "running", 1, "{}"), "prompt")
     let b = l.proposal(2, 5)
+    l.authorize_record(2, b)
     let request = l.call("send", "request", 2, b, "record")
     let before = l.p.requests.clone()
     assert Kernel.signal(l.pid, 9) == 0

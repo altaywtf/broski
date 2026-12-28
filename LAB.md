@@ -219,9 +219,27 @@ Track macOS verification in [#36](https://github.com/altaywtf/broski/issues/36).
   correction still requires a new intake revision. Stop superseded work.
   A pending model request can return `busy` before reservation. Check the
   turn and retry the same nudge only if it is still running.
-- `proposed` permits the launcher to request `send` with the original
-  approval. Verify the receiver record before `confirm` or `failed`.
-  The daemon reconciles the helper call against that decision.
+- `proposed` requires a second decision on the trusted control pipe.
+  Send `review_tool` with the attempt and empty destination and text.
+  Review the returned `proposal.text`: it names the instance, principal,
+  grant generation, revision, tool call, exact arguments and destination.
+  Only the synthetic `record({})` proposal is supported.
+- To authorize the recording, send `approve_tool` with that exact string
+  in `text` and an empty destination. `authorized` allows one `send` for
+  60 seconds. A repeated decision returns `duplicate` and cannot extend
+  the deadline. Leave the proposal pending if the approver is unavailable.
+  The receiver hold survives expiry and restart. Verify the receiver
+  record before `confirm` or `failed`.
+- A trusted launcher handling a helper callback can submit `tool_callback`
+  with the observed call ID in `text` and an empty destination. Blood reads
+  the arguments from the decision. This path competes with `send` for the
+  same approval. The helper has no access to the control pipe. The test
+  ledger returns the original instance, owner, attempt, event and revision
+  alongside its proof. The launcher verifies those fields and submits
+  `recorded-INSTANCE-OWNER-ATTEMPT-EVENT-REVISION-HEX` or `absent-...`
+  with the original 32 hex digits, including for older ledger entries.
+  The daemon checks for misrouting. The launcher remains responsible for
+  obtaining authentic evidence.
 - `idle` records local SDK clearance. Supply independent cessation evidence
   through `ended`. A live helper holds an exclusive lock. If restart returns
   `unavailable`, check the old process before retrying. Restart inspects

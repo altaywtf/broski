@@ -136,7 +136,13 @@ fn Lab.evidence(mut l: Lab, frame: std.json.Value, kind: str) -> str needs { std
     let keys = ["instance", "owner", "attempt", "id", "revision"]
     assert identity.len() == keys.len()
     for i in 0..keys.len() { assert at(identity, i) == field(frame, keys[i]) }
-    text(proof, "proof")
+    // Bind the original ledger proof to its verified identity for the daemon.
+    let token = text(proof, "proof")
+    assert token.starts_with("$kind-") && token.len() == kind.len()+33
+    let bound = kind.clone()
+    for key in keys { bound.push("-${integer(frame, key)}") }
+    bound.push(token[kind.len()..])
+    bound
 }
 
 fn Lab.seal(mut l: Lab, owner: u64, id: u64, attempt: u64) -> str needs { std.os.Libc, std.sys.Clock } {
@@ -199,6 +205,15 @@ fn Lab.call(mut l: Lab, op: str, kind: str, id: u64, attempt: u64, body: str) ->
 
 fn Lab.expect(mut l: Lab, op: str, kind: str, id: u64, attempt: u64, body: str) needs { std.os.Libc, std.sys.Clock } {
     let _ = l.call(op, kind, id, attempt, body)
+}
+
+fn Lab.authorize_record(mut l: Lab, id: u64, attempt: u64) needs { std.os.Libc, std.sys.Clock } {
+    let decision = text(l.call("review_tool", "proposal", id, attempt, ""), "text")
+    let scope = parse(decision)
+    assert text(scope, "tool") == "record" && text(scope, "arguments") == "record"
+    assert integer(scope, "attempt") == attempt && integer(scope, "event") == id
+    assert text(scope, "destination") == "private" && integer(scope, "revision") == 1
+    l.expect("approve_tool", "authorized", id, attempt, decision)
 }
 
 fn Lab.claim(mut l: Lab, id: u64, body: str, revision: u64) -> u64 needs { std.os.Libc, std.sys.Clock } {
