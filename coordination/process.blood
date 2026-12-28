@@ -26,7 +26,7 @@ priv fn spawn_child(role: Child) -> std.sys.IoChild needs { std.sys.Fs, std.os.L
     match role {
         .Helper { instance, extensions } => {
             cmd.args = ["/state", "i$instance", "--supervised"]
-            if extensions != "00" { cmd.args.push(extensions.clone()) }
+            if extensions != "[]" { cmd.args.push(extensions.clone()) }
         }
         .Reader { binding, private } => cmd.args = [if private { "--context-private" } else { "--context" }, binding.clone()]
         .Poller { parent } => cmd.args = ["--loopback-poller", "$parent"]

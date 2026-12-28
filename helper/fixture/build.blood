@@ -7,7 +7,11 @@ pub struct Edit {
 }
 
 pub fn build(name: str, edits: [Edit]) needs { std.sys.Process, std.sys.Fs, std.os.Libc } {
-    let stage = run("mktemp", ["-d"])
+    let root = run("mktemp", ["-d"])
+    let stage = "$root/helper"
+    let _ = run("mkdir", ["-p", "$stage/fixture", "$root/integrations"])
+    let _ = run("cp", ["fixture/future.ts", "$stage/fixture/"])
+    let _ = run("cp", ["../integrations/catalog.blood", "$root/integrations/"])
     let cwd = run("pwd", [])
     let _ = run("mkdir", ["-p", "controls"])
     let files = std.sys.Fs.list(".") catch { std.sys.IoError { .. } => { check(false, "list helper"); return } }
@@ -23,19 +27,19 @@ pub fn build(name: str, edits: [Edit]) needs { std.sys.Process, std.sys.Fs, std.
         check(std.text.split(source, edit.before).len() == 2, "update $name control: ${edit.before}")
         write_file(path, std.text.replace(source, edit.before, edit.after))
     }
-    if name == "changed-checklist" || name == "changed-brief" {
+    if name.starts_with("changed-") {
         let cmd = std.sys.command("bun")
         cmd.cwd = stage.clone()
         cmd.args = ["build.ts"]
         let result = std.sys.Process.run_status(cmd) catch {
-            std.sys.IoError { .. } => { check(false, "build changed checklist"); return }
+            std.sys.IoError { .. } => { check(false, "build $name"); return }
         }
         check(!(result.status is .Code(0)) && result.stderr.contains("Extension changed"),
-            "unreviewed checklist was packaged or failed for the wrong reason")
-        let _ = run("rm", ["-r", stage])
+            "$name was packaged or failed for the wrong reason")
+        let _ = run("rm", ["-r", root])
         return
     }
     let _ = run_in(stage, "bun", ["build.ts"])
     let _ = run("cp", ["$stage/broski-helper", "controls/$name"])
-    let _ = run("rm", ["-r", stage])
+    let _ = run("rm", ["-r", root])
 }

@@ -55,7 +55,7 @@ fn Lab.extensions(mut l: Lab) needs { TerminalLab } {
     let _ = l.invoke("chat 2 12 --think", "checklist_record", "queued")
     l.await_status(2, 1, r#"{"turn":"proposed"}"#)
     assert l.p.wait("received", 5)
-    assert l.db.num("SELECT count(DISTINCT checklist_revision) FROM turns") == 2
+    assert l.db.num("SELECT count(DISTINCT proposal_scope) FROM turns") == 2
     configure(mut l, "checklist 2", "enabled", "disable checklist")
     configure(mut l, "brief 1", "enabled", "disable brief")
     l.p.set("release")
@@ -72,7 +72,9 @@ fn Lab.extensions(mut l: Lab) needs { TerminalLab } {
     configure(mut l, "checklist 3", "disabled", "enable checklist 3 with none")
     l.end_paired(move disabled)
 
+    assert l.db.num("SELECT count(*) FROM incompatible_extensions") == 0
     let incompatible = l.paired()
+    assert l.db.num("SELECT count(*) FROM incompatible_extensions WHERE manifest->>'name'='checklist' AND manifest->>'version'=3") == 1
     let _ = l.invoke("chat 4 14 --think", "finish", "queued")
     l.await_status(4, 1, r#"{"answer":"done"}"#)
     configure(mut l, "checklist 3", "incompatible", "roll back checklist")

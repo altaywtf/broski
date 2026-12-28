@@ -99,9 +99,7 @@ static int protect_metadata(void) {
 
 int main(int argc, char **argv) {
     if ((argc != 4 && argc != 5) || strcmp(argv[1], "/state") || strcmp(argv[3], "--supervised") ||
-        (argc == 5 && (strlen(argv[4]) < 2 || !strchr("012", argv[4][0]) || !strchr("01", argv[4][1]) ||
-            strlen(argv[4]) != 2u + 64u * ((argv[4][0] != '0') + (argv[4][1] != '0')) ||
-            strspn(argv[4]+2, "0123456789abcdef") != strlen(argv[4]+2))) ||
+        (argc == 5 && (argv[4][0] != '[' || strlen(argv[4]) > 4096)) ||
         getuid() == 0 || getuid() != geteuid() || close_range(3, ~0U, 0)) return 125;
     for (int fd = 0; fd < 3; ++fd) {
         struct stat st;

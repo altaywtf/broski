@@ -1,9 +1,7 @@
-import { Plugin, Skill } from "@opencode/plugin/effect"
+import { Plugin } from "@opencode/plugin/effect"
 import { AbsolutePath, Model, Provider, type Session } from "@opencode/sdk/effect"
 import { Effect, Schema } from "effect"
-import { brief } from "./brief"
-
-export const briefID = Skill.ID.make("broski-brief")
+import type { Extensions } from "./registry"
 
 const catalog = [
   { provider: "synthetic", endpoint: "http://127.0.0.1:18473", models: ["fixture", "mini"] },
@@ -45,11 +43,8 @@ export const inputHeader = "x-broski-synthetic-input"
 export function synthetic(
   current: (session: string) => ReturnType<typeof select>,
   record: (session: Session.ID, call: string) => Effect.Effect<string>,
-  extensions: { checklistVersion: number; brief: boolean },
+  { allowed, skills }: Extensions,
 ) {
-  const allowed = new Set(["record"])
-  if (extensions.checklistVersion) allowed.add("checklist")
-  if (extensions.checklistVersion === 2) allowed.add("checklist_record")
   return Plugin.define({
     id: "broski.synthetic",
     effect: ctx => Effect.gen(function* () {
@@ -85,10 +80,9 @@ export function synthetic(
         else inputs.delete(context.sessionID)
         for (const name of Object.keys(context.tools)) if (!allowed.has(name)) delete context.tools[name]
       }))
-      if (extensions.brief) yield* ctx.skill.transform(skills => {
-        skills.add({
-          id: briefID, name: Skill.Name.make("brief"), description: "Summarize the outcome first.",
-          path: AbsolutePath.make(`skill://${briefID}`), content: brief,
+      if (skills.length) yield* ctx.skill.transform(registry => {
+        for (const skill of skills) registry.add({
+          ...skill, description: skill.name, path: AbsolutePath.make(`skill://${skill.id}`),
         })
       })
       yield* ctx.tool.hook("execute.before", event =>

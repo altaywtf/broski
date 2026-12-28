@@ -87,7 +87,7 @@ printf '%s\n' 'enable checklist 2 with checklist and checklist_record' | broski 
 Replace `REFERENCE` with the value from inspection. Inspect again after
 a change, restart or lost reply. The response shows the requested version
 and its access alongside the selected version and its state. The
-[catalog](integrations/extensions.blood) lists the bundled choices.
+[catalog](helper/catalog.ts) lists the bundled choices.
 Chat cannot install code from a path or URL.
 
 Run `daemon --synthetic` in the installed Linux lab to load the selection.
@@ -96,11 +96,20 @@ selection. Private polling runs without these terminal extensions.
 
 The brief skill adds instructions to a prompt. Checklist 1 lists fields to
 review. Version 2 can also propose a recording. The trusted launcher must
-approve each recording separately. Version 3 exercises the incompatible
-API check. Inspect it and send `roll back checklist` with the new reference
+approve each recording separately. Version 3 is a lab plugin that exports
+a newer API. On startup the helper reads its API version, skips activation
+and reports the rejection to Blood. Inspect it and send `roll back checklist` with the new reference
 to select the previous compatible version with access disabled.
 `disable checklist` keeps the selection. `remove checklist` clears it.
 Neither operation clears unresolved transport evidence.
+
+To add a bundled extension, review its self-contained source and register
+the loader, version, SHA-256 and requested tools in `helper/catalog.ts`.
+Run `bun build.ts --catalog` in `helper` to regenerate Blood's catalog.
+Packaging checks the source bytes and rejects a stale catalog. Blood
+pins the reviewed entry and terminal grant generation. A plugin may
+propose the existing recording action for separate approval. A different
+external action needs its own authority and receiver contract.
 
 ## Accept synthetic events
 

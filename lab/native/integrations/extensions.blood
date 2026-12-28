@@ -36,8 +36,8 @@ fn extensions() needs { Harness } {
     change(root, three, "enable checklist 3 with none")
     let _ = kill_output(first)
     let second = local_daemon(root)
-    let failed = inspect(root, "checklist 3", "incompatible")
-    change(root, failed, "roll back checklist")
+    let pending = inspect(root, "checklist 3", "enabled")
+    change(root, pending, "roll back checklist")
     let rolled = inspect(root, "checklist 2", "disabled")
     change(root, rolled, "enable checklist 2 with checklist and checklist_record")
     let current = inspect(root, "checklist 2", "enabled")
@@ -46,5 +46,5 @@ fn extensions() needs { Harness } {
     let _ = inspect(root, "brief 1", "absent")
     let _ = inspect(root, "checklist 2", "disabled")
     let _ = kill_output(second)
-    log("PASS extensions: separate access, stale request, incompatible restart, rollback without grants")
+    log("PASS extensions: separate access, stale request, selection before helper startup, rollback without grants")
 }
