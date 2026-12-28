@@ -41,4 +41,5 @@ jobs:
           env -i HOME="$HOME" PATH="$PATH" BLOOD_CC="$BLOOD_CC" blood run lab/setup_sqlite.blood
           env -i HOME="$HOME" PATH="$PATH" BLOOD_CC="$BLOOD_CC" sh lab/storage/build.sh "$RUNNER_TEMP/src"
           cd lab/storage
+          env -i HOME="$HOME" PATH="$PATH" BLOOD_CC="$BLOOD_CC" blood test
           env -i HOME="$HOME" PATH="$PATH" BLOOD_CC="$BLOOD_CC" blood run -- "$RUNNER_TEMP/src/storage-probe"

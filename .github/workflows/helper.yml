@@ -1,7 +1,7 @@
 name: Helper
 on:
   push:
-    branches: [main, lab/blood-helper]
+    branches: [main]
     paths: ["helper/**", ".github/workflows/helper.yml", "mise.toml"]
   pull_request:
     paths: ["helper/**", ".github/workflows/helper.yml", "mise.toml"]

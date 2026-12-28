@@ -51,7 +51,7 @@ The upstream worker checks the linked SQLite version before opening the database
 
 ## Linux observations
 
-The original Python harness ran both trials in the same order on Debian 12 x86-64: SQLite first, then
+The [original harness](https://github.com/altaywtf/broski/tree/018871b/lab/storage) ran both trials in the same order on Debian 12 x86-64: SQLite first, then
 Blood. Each sample starts with another
 writer holding the lock. Wait for one busy response (50 ms budget), release
 the lock, retry once and wait for commit. Times include pipe round trips.
@@ -71,7 +71,7 @@ Both passed the claim, recovery and restore checks.
 ## macOS observations
 
 The [lab at dce0bbc](https://github.com/altaywtf/broski/tree/dce0bbcdf997b4ee6716a2cf7ec451667aa379bb/lab/storage)
-also ran twice on macOS arm64 with Apple Clang 21, Python's SQLite
+also ran twice on macOS arm64 with Apple Clang 21, SQLite
 3.55.0 and Blood 0.0.25.
 Both engines read back WAL, FULL, foreign keys and `fullfsync=1`. They
 reported one successful claim and zero changes on retry, recovered after

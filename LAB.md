@@ -29,7 +29,6 @@ the compiler, SQLite pin or replay lockfile.
 
 ## Verify the build
 
-The test harness requires Python 3.11+ with SQLite 3.38+ for `unixepoch()`.
 Run `mise run verify` offline. It checks the Blood package, lint, unit tests,
 isolated processes, SQLite recovery, work counts and receipt replay.
 
@@ -161,7 +160,7 @@ Run `mise run recovery` for the [restart fixtures](lab/native/due.blood).
 
 ## Run the installed pair
 
-Use `broski --pair BINDING` only in the [isolated Linux lab](lab/pair/run.py).
+Use `broski --pair BINDING` only in the [isolated Linux lab](lab/pair/).
 Install the [launcher and helper](helper/README.md) at `/broski-launcher`
 and `/broski-helper` in the disposable root. Reserve
 `/state` for it, owned by the service user with mode `0700`. Keep the daemon
