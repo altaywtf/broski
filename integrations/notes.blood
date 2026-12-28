@@ -43,12 +43,16 @@ fn session_note(q: SessionCommand) -> SessionView needs { Storage } {
         return if saved == 1 { SessionView { kind: "watching" } } else { denied }
     }
     if q.op == "offer" {
+        // A previous non-match delivered nothing. Only a fresh watch can
+        // reconsider it; an actual note keeps its replay protection.
         let relation = Storage.step(r#"INSERT INTO session_notes(run,target,watch,relation)
             SELECT s.run,w.target,w.id,CASE WHEN w.task=?2 THEN 'duplicate'
                 WHEN w.needs=?2 THEN 'dependency' ELSE 'unrelated' END
             FROM note_sources s JOIN note_watch w ON w.source=s.session
             WHERE s.session=(?1->>'session') AND w.target=(?1->>'message')
-            ON CONFLICT DO NOTHING RETURNING CASE WHEN relation='unrelated' THEN 2 ELSE 1 END"#,
+            ON CONFLICT(run,target) DO UPDATE SET watch=excluded.watch,relation=excluded.relation
+            WHERE session_notes.relation='unrelated' AND session_notes.watch<>excluded.watch
+            RETURNING CASE WHEN relation='unrelated' THEN 2 ELSE 1 END"#,
             std.json.encode(q),q.text)
         return match relation {
             1 => SessionView { kind: "offered" }
