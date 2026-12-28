@@ -32,7 +32,7 @@ priv fn ProgressServer.respond(mut s: ProgressServer, raw: str, frame: Option<Re
         let uri = s.uri
         for listener in s.listeners { if listener.id == id { return false } }
         match f.request {
-            .Cancel => false
+            .Cancel | .Ignore => false
             .Error(code) => pipe_frame(resource_error(id, code))
             .Discover => pipe_frame(resource_result(id,
                 r#""supportedVersions":["2026-07-28"],"capabilities":{"resources":{"subscribe":true}}"#))
@@ -86,6 +86,7 @@ priv fn ProgressServer.present(mut s: ProgressServer, frame: Option<ResourceFram
 priv fn ProgressServer.receive(mut s: ProgressServer, bytes: [u8]) -> bool needs { Storage, std.os.Libc, std.sys.Clock, TerminalPeer } {
     let frame = resource_frame(bytes, s.uri) catch { std.json.Bad { .. } => return pipe_frame(resource_error("null", -32700)) }
     let .Some(f) = frame else { return pipe_frame(resource_error("null", -32600)) }
+    if f.request is .Ignore { return true }
     if f.request is .Cancel {
         s.listeners.retain { item => item.id != f.id }
         return true

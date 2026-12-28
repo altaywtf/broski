@@ -117,16 +117,10 @@ fn resource_cases(subscriber: str = "") needs { Harness } {
         return
     }
     let app = child(root, "broski", "--mcp-test", "$reference")
-    rpc(app, "\"empty\"", "subscriptions/listen", "\"notifications\":{\"resourceSubscriptions\":[\"test://denied\"]}")
-    let empty = received_json(line(app))
-    let params = member(empty, "params")
-    check(string_field(empty, "method") == "notifications/subscriptions/acknowledged" &&
-        string_field(member(params, "_meta"), "io.modelcontextprotocol/subscriptionId") == "empty" &&
-        member(params, "notifications").encode() == "{}", "denied subscription")
-    let end = received_json(line(app))
-    let result = member(end, "result")
-    check(string_field(end, "id") == "empty" && string_field(result, "resultType") == "complete" &&
-        string_field(member(result, "_meta"), "io.modelcontextprotocol/subscriptionId") == "empty", "missing completion")
+    write(app, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/roots/list_changed\",\"params\":{}}\n")
+    write(app, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n")
+    empty_subscription(app, "{}")
+    empty_subscription(app, "{\"resourceSubscriptions\":[\"test://denied\"]}")
     subscribe(app, "1", uri)
     subscribe(app, "\"1\"", uri)
     progress_read(app, uri, reference, 1)
@@ -142,6 +136,26 @@ fn resource_cases(subscriber: str = "") needs { Harness } {
     progress_update(app, "\"1\"", uri)
     check(silent(app, 250), "duplicate update")
     clean_exit(app)
+    resume_resource(mut f, reference, uri)
+    kill(daemon)
+    log("PASS progress: two streams, one reconnect read, two fallback reads, zero attempts")
+}
+
+priv fn empty_subscription(app: i32, filters: str) needs { Harness } {
+    rpc(app, "\"empty\"", "subscriptions/listen", "\"notifications\":$filters")
+    let empty = received_json(line(app))
+    let params = member(empty, "params")
+    check(string_field(empty, "method") == "notifications/subscriptions/acknowledged" &&
+        string_field(member(params, "_meta"), "io.modelcontextprotocol/subscriptionId") == "empty" &&
+        member(params, "notifications").encode() == "{}", "denied subscription")
+    let end = received_json(line(app))
+    let result = member(end, "result")
+    check(string_field(end, "id") == "empty" && string_field(result, "resultType") == "complete" &&
+        string_field(member(result, "_meta"), "io.modelcontextprotocol/subscriptionId") == "empty", "missing completion")
+}
+
+priv fn resume_resource(mut f: PollLab, reference: i64, uri: str) needs { Harness } {
+    let root = f.root
     edit_resource(mut f, 4)
     let resumed = child(root, "broski", "--mcp-test", "$reference")
     subscribe(resumed, "4", uri)
@@ -161,6 +175,4 @@ fn resource_cases(subscriber: str = "") needs { Harness } {
     sql(f.db, "INSERT INTO progress_shares SELECT * FROM saved")
     for change in ["edit", "share", "grant"] { delayed_read(mut f, reference, change) }
     check(query(f.db, "SELECT count(*) FROM attempts") == "[[0]]", "catch-up triggered inference")
-    kill(daemon)
-    log("PASS progress: two streams, one reconnect read, two fallback reads, zero attempts")
 }
