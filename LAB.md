@@ -271,6 +271,21 @@ receipt from the frame's `attempt` field and empty `text`. Only the original wat
 can accept it. Retry the recovery check after confirmation. Without a
 complete frame, leave the hold unresolved and never replay the warning.
 
+### Upgrade and roll back an incident database
+
+Build the earlier daemon in a separate trusted checkout of
+`472d06e0c6698dab3acb730e0fb837bf7f1115a3` with `mise run setup` and
+`blood build -o broski`. In the current checkout, run `mise run setup`,
+`mise run lab-build` and `lab/native/lab upgrade-notices /path/to/earlier/broski`.
+The lab executes that binary with your permissions. Use only a build you trust.
+
+The earlier daemon hands off a warning. The current daemon adds incident
+history tables and spends one authorized start. After rollback the earlier
+daemon hands off the recovery. On upgrade again, the original daily limit
+still applies until the operator increases it. Each launch uses the same
+instance after all previous connections close. This checks one native
+database upgrade path. It does not switch helper versions or simulate power loss.
+
 ### Optional incident history
 
 The unpaired dispatcher defaults to off. Use `explore_on` with the current

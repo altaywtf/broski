@@ -74,6 +74,16 @@ priv fn lost_handoff(audience: str, legacy: bool = false) needs { Harness } {
     clean_exit(feed)
 }
 
+fn Client.private_notice(c: Client, id: i64) -> str needs { Harness } {
+    c.send_frame("notice",id,id,0,"",0,"private")
+    let frame = c.read("notice",id)
+    let body = received_json(string_field(frame,"text"))
+    check(string_field(frame,"destination") == "private" && number(body,"instance") == c.instance &&
+        number(body,"case_id") == 73 && number(body,"revision") == id &&
+        string_field(body,"audience") == "private" && body.len() == 5,"notice scope")
+    string_field(body,"level")
+}
+
 priv fn notice_orders() needs { Harness } {
     lost_handoff("private")
     lost_handoff("private",true)
@@ -102,13 +112,7 @@ priv fn notice_orders() needs { Harness } {
         }
         c.call("notice","silent",id,id,0,"",0,"group")
         if n == 2 || n == 6 || n == 8 {
-            c.send_frame("notice",id,id,0,"",0,"private")
-            let frame = c.read("notice",id)
-            let body = received_json(string_field(frame,"text"))
-            check(string_field(frame,"destination") == "private" && number(body,"instance") == c.instance &&
-                number(body,"case_id") == 73 && number(body,"revision") == id &&
-                string_field(body,"audience") == "private" && body.len() == 5,"notice scope")
-            delivered.push(string_field(body,"level"))
+            delivered.push(c.private_notice(id))
         }
         c.call("notice","silent",id,id,0,"",0,"private")
         deliver(feed,event,"duplicate",n)
