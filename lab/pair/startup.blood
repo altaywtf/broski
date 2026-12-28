@@ -1,13 +1,27 @@
 namespace fixture
 
-priv fn only_reader(rss: Residents, receiver: i32, daemon: i32, helper: i32) -> i32 {
+priv fn only_reader(rss: Residents, known: Vec<i32>) -> i32 {
     let reader = 0i32
     for pid in rss.bytes.keys_view() {
-        if pid == receiver || pid == daemon || pid == helper { continue }
+        if known.contains(pid) { continue }
         if reader != 0 { return 0 }
         reader = pid
     }
     reader
+}
+
+fn Residents.bytes_for(rss: Residents, pid: i32) -> i64 {
+    let bytes = rss.bytes.get(pid) ?? 0
+    assert bytes > 0
+    bytes
+}
+
+fn Residents.context_bytes(rss: Residents, daemon: i32, known: Vec<i32>, command: str) -> i64 needs { std.sys.Fs } {
+    assert rss.bytes.len() == known.len() + 1
+    let pid = only_reader(rss, known)
+    assert pid > 1 && contents("/proc/$pid/status").contains("\nPPid:\t$daemon\n")
+    assert contents("/proc/$pid/cmdline") == command
+    rss.bytes_for(pid)
 }
 
 fn Lab.startup(mut l: Lab) needs { TerminalLab } {
@@ -26,20 +40,17 @@ fn Lab.startup(mut l: Lab) needs { TerminalLab } {
 
         let daemon = l.app.child.pid
         let rss = residents()
-        let fixture = rss.bytes.get(receiver) ?? 0
-        let writer = rss.bytes.get(daemon) ?? 0
-        let helper = rss.bytes.get(l.pid) ?? 0
-        assert fixture > 0 && writer > 0 && helper > 0
-        let pid = only_reader(rss, receiver, daemon, l.pid)
-        assert pid > 1 && contents("/proc/$pid/status").contains("\nPPid:\t$daemon\n")
-        assert contents("/proc/$pid/cmdline") == "/proc/self/exe\0--context\0first\0"
-        let reader = rss.bytes.get(pid) ?? 0
+        let fixture = rss.bytes_for(receiver)
+        let writer = rss.bytes_for(daemon)
+        let helper = rss.bytes_for(l.pid)
+        let known: Vec<i32> = [receiver, daemon, l.pid]
+        let reader = rss.context_bytes(daemon, known, "/proc/self/exe\0--context\0first\0")
         let total = writer + helper + reader
-        assert reader > 0 && total == rss.total - fixture
+        assert total == rss.total - fixture
         // A second reader would still balance the namespace byte sum.
         rss.bytes.insert(2147483647i32, reader)
         rss.total += reader
-        assert only_reader(rss, receiver, daemon, l.pid) == 0
+        assert only_reader(rss, known) == 0
         std.sys.Stdio.eprintln("$phase ready RSS bytes: daemon $writer helper $helper context $reader total $total")
         l.shutdown()
     }
