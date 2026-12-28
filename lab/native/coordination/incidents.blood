@@ -1,0 +1,94 @@
+namespace lab
+
+priv fn observation(id: u64, prior: u64, level: str) -> Event {
+    Event { source: "incident", id, case_id: 73, expected: prior,
+        text: "{\"level\":\"$level\",\"detail\":\"synthetic outage\"}" }
+}
+
+// The independent synthetic monitor records required alarms before it
+// forwards events. Its journal and lifetime are separate from the assistant.
+fn monitor() needs { Harness } {
+    let db = db_open(".")
+    defer db_close(db)
+    sql(db,"CREATE TABLE IF NOT EXISTS alarms(event INTEGER PRIMARY KEY)")
+    loop {
+        let raw = line(0)
+        if raw.is_empty() { return }
+        let event = received_json(raw)
+        let body = received_json(string_field(event,"text"))
+        if string_field(body,"level") == "critical" {
+            sql(db,"INSERT OR IGNORE INTO alarms VALUES(${number(event,"id")})")
+        }
+        log(event.encode())
+    }
+}
+
+priv fn monitored(source: i32, event: Event) -> Event needs { Harness } {
+    write(source,"${std.json.encode(event)}\n")
+    let raw = line(source)
+    check(received_json(raw) == received_json(std.json.encode(event)),"monitor changed event")
+    std.json.decode<Event>(raw) catch { std.json.Bad { .. } => { check(false,"monitor frame"); return Event {} } }
+}
+
+fn incidents() needs { Harness } {
+    timeout_ms(15000)
+    let root = install()
+    clean_exit(writer(root,"first"))
+    let s = Scenario { root: root.clone(), db: db_open(root) }
+    defer s.finish()
+    sql(s.db,"INSERT INTO grants VALUES('first','incident','a','owner','private',1)")
+    let feed = writer(root,"first")
+    let alarm = install()
+    defer cleanup(alarm)
+    let source = child(alarm,"lab","monitor","")
+    let c = s.reply_daemon()
+    c.clock(1800000000)
+    c.schedule(9,1800000010,0,1,"Etc/UTC","scheduled","unrelated reminder")
+    deliver(feed,monitored(source,observation(10,0,"warning")),"queued",1)
+    deliver(feed,observation(10,0,"warning"),"duplicate",1)
+    deliver(feed,observation(10,0,"critical"),"conflict",0)
+    deliver(feed,observation(11,1,"invalid"),"invalid",0)
+    deliver(feed,observation(12,1,"warning"),"queued",2)
+    deliver(feed,observation(11,2,"recovered"),"stale",0)
+    s.rows("SELECT count(*) FROM deliveries","[[2]]")
+    kill(c.app)
+    // The monitor records its own required alarm while Broski is offline.
+    clean_exit(feed)
+    let critical = monitored(source,observation(15,2,"critical"))
+    clean_exit(source)
+    let journal = db_open(alarm)
+    defer db_close(journal)
+    check(query(journal,"SELECT event FROM alarms") == "[[15]]","required alarm missing")
+    let resumed = child(alarm,"lab","monitor","")
+    let retry = writer(root,"first")
+    deliver(retry,critical,"queued",3)
+    deliver(retry,monitored(resumed,critical),"duplicate",3)
+    deliver(retry,monitored(resumed,observation(18,3,"recovered")),"queued",4)
+    clean_exit(resumed)
+    check(query(journal,"SELECT event FROM alarms") == "[[15]]","duplicate required alarm")
+    deliver(retry,observation(14,4,"critical"),"stale",0)
+    deliver(retry,observation(12,1,"warning"),"duplicate",2)
+    let after = s.reply_daemon()
+    after.clock(1800000040)
+    let reminder = after.wake(9)
+    fields_are(after.status(reminder),"pending","proposed")
+    check(number(after.status(18,4),"case_id") == 73,"split incident")
+    check(number(after.status(15,3),"superseded") == 1,"stale escalation")
+    s.rows("SELECT count(DISTINCT case_id),max(revision),count(*) FROM deliveries WHERE event>0","[[1,4,4]]")
+    s.rows("SELECT body FROM deliveries WHERE event<0",r#"[["unrelated reminder"]]"#)
+    s.rows("SELECT count(*) FROM attempts","[[0]]")
+    after.clock(1800086440)
+    write(after.app,"advance\n")
+    let _ = after.read("advanced",0)
+    s.rows("SELECT count(*) FROM turns","[[0]]")
+    s.rows("SELECT count(*) FROM attempts","[[0]]")
+    s.rows("SELECT count(*) FROM final_replies","[[0]]")
+    clean_exit(after.app)
+    sql(s.db,"UPDATE grants SET enabled=0; UPDATE grants SET enabled=1")
+    deliver(retry,observation(19,4,"routine"),"denied",0)
+    clean_exit(retry)
+    let fresh = writer(root,"first")
+    deliver(fresh,observation(18,3,"recovered"),"conflict",0)
+    clean_exit(fresh)
+    log("PASS incidents: one case, four revisions, one independent alarm, reminder retained, zero idle model starts")
+}

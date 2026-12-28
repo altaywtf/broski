@@ -1,0 +1,39 @@
+namespace fixture
+
+fn Lab.incidents(mut l: Lab) needs { Kernel, Linux, Sql, std.os.Libc, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    l.reset()
+    let start = l.p.requests.len()
+    l.db.exec("INSERT INTO grants VALUES('monitor','incident','a','owner','private',1)")
+    l.daemon("","monitor")
+    assert Kernel.signal(l.pid,9) == 0
+    l.child_exit("eof","signal:9")
+    let timer = "{\"v\":1,\"op\":\"schedule\",\"owner\":${l.owner},\"id\":9,\"revision\":1"
+    single_write(l.app.child.input,"$timer,\"zone\":\"Etc/UTC\",\"local\":${overdue()},\"period\":0,\"text\":\"unrelated reminder\"}\n")
+    let _ = l.read("scheduled",false)
+    l.begin("monitor")
+    let critical = Delivery { source: "incident", id: 21, case_id: 7, deadline: overdue(),
+        text: r#"{"level":"critical","detail":"synthetic outage"}"# }
+    l.feed(critical,"queued")
+    l.feed(critical,"duplicate")
+    let _ = l.status(21,1,r#"{"case_id":7,"state":"pending","attempt":0}"#)
+    l.feed(Delivery { source: "incident", id: 25, case_id: 7, expected: 1, deadline: overdue(),
+        text: r#"{"level":"recovered","detail":"healthy"}"# },"queued")
+    l.end()
+    let end = deadline(5)
+    let count = "SELECT count(*) FROM occurrences o JOIN deliveries d USING(run) WHERE d.body='unrelated reminder'"
+    while l.db.num(count) == 0 { l.pause(end,"automatic reminder during helper outage") }
+    assert l.db.num(count) == 1 && !exists("/proc/${l.pid}")
+    l.shutdown()
+    l.daemon("","monitor")
+    let _ = l.status(21,1,r#"{"superseded":1}"#)
+    let _ = l.status(25,2,r#"{"case_id":7,"state":"pending","attempt":0}"#)
+    let until = now()+1000000000
+    while now() < until {
+        l.p.pump()
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    l.shutdown()
+    l.p.pump()
+    assert l.db.num(count) == 1 && l.traffic(start).is_empty() && l.db.num("SELECT count(*) FROM attempts") == 0
+    std.sys.Stdio.eprintln("Incidents: helper killed, recovery retained, zero provider calls through restart and one idle second")
+}

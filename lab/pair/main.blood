@@ -29,6 +29,7 @@ fn Lab.exercise(mut l: Lab, scenario: str) needs { TerminalLab } {
             l.backpressure()
         }
         "due" => l.due()
+        "incidents" => l.incidents()
         "answers" => l.answers()
         "replies" => l.final_replies()
         "follow" => l.private_cases()
@@ -98,7 +99,7 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, s
         let scenarios: Vec<str> = match args[0] {
             "storage" => ["boundary", "installed"]
             "run" => ["priority", "lost", "missing", "fenced", "survival", "recovery", "backlog"]
-            "due" => ["due"]
+            "due" => ["due", "incidents"]
             "answers" => ["answers", "history", "context", "ordering", "transport", "gate", "bypass", "replies"]
             "terminal" => ["terminal", "terminal-proposals", "terminal-pending", "terminal-workload", "follow", "automatic", "extensions", "chosen"]
             "automatic" => ["automatic"]
@@ -114,6 +115,11 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, s
             let private = scenario == "follow" || scenario == "automatic" || scenario == "chosen"
             let l = installation(move suite, "/tmp/broski", receiver, args[1], private, scenario == "automatic", scenario == "chosen")?
             if scenario == "chosen" { copy_binary("helper/broski-chosen", "${l.root}/broski-chosen") }
+            if scenario == "incidents" {
+                let zone = "${l.root}/usr/share/zoneinfo/Etc"
+                let _ = run("mkdir",["-p",zone.clone()])
+                let _ = run("cp",["/usr/share/zoneinfo/Etc/UTC","$zone/UTC"])
+            }
             if scenario == "replies" || private {
                 copy_binary(receiver, "${l.root}/reply-sink")
                 libraries(l.root, receiver)
