@@ -11,6 +11,29 @@ blood run lab/setup_sqlite.blood
 mise run replay-setup
 """
 
+[tasks.bundle-setup]
+description = "Fetch locked helper packages and pinned notices for the offline bundle"
+dir = "helper"
+run = """
+bun install --frozen-lockfile --ignore-scripts
+(cd ../lab/package && blood build -o bundle)
+../lab/package/bundle --fetch
+"""
+
+[tasks.bundle]
+description = "Assemble the offline Linux x86-64 lab archive"
+run = """
+blood build -o broski
+(cd lab/package && blood test && blood build -o bundle)
+(
+  cd helper
+  bun build.ts --inventory
+  bun run launcher
+  ../lab/package/bundle > NOTICES
+)
+lab/package/bundle --archive
+"""
+
 [tasks.lab-build]
 description = "Build Broski and the native fixture driver"
 run = """

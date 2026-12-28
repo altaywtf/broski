@@ -5,7 +5,10 @@ const disabled = new Map([
   ["#persistent-pty-binary", "persistent-pty/binary.workerd.js"],
   ["#pty", "pty/pty.workerd.js"],
 ])
-await Bun.build({
+const inventory = process.argv[2] === "--inventory"
+if (inventory && Bun.version !== "1.5.0") throw Error("Review the bundled runtime notices before changing Bun")
+const result = await Bun.build({
+  metafile: inventory,
   entrypoints: [process.argv[2] === "--chosen" ? "chosen.ts" : "main.ts"],
   target: "bun",
   compile: {
@@ -25,3 +28,7 @@ await Bun.build({
     },
   }],
 })
+if (inventory) {
+  if (!result.success || !result.metafile) throw Error("Missing helper build metadata")
+  await Bun.write("broski-inputs.json", JSON.stringify(Object.keys(result.metafile.inputs).sort()))
+}
