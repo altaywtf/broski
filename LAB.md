@@ -642,8 +642,13 @@ both executables together, keep the same instance and finish a fresh request.
 On the first launch from the newly selected root, the test kills the
 dispatcher after it claims work and before inference. It waits for the
 helper to exit. The restarted dispatcher must reject the old owner's
-command and the same claim under the new owner. Fresh approval permits
-one provider request. Rollback must finish one further request.
+command and the same claim under the new owner. The lab reads the first
+request's answer through the daemon with the original attempt and checks
+that the helper journal ties the answer to the same session, attempt and
+original prompt. Replaying the first delivery through intake must return
+`duplicate`, preserve the answer in both places, leave the attempt count
+unchanged and make no provider request. Fresh approval for the second
+request permits one inference. Rollback must finish one further request.
 
 The lab keeps the staged copy while selected and while an intake still
 runs from it across rollback. After rollback and shutdown, the supervisor
