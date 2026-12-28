@@ -22,6 +22,9 @@ fn attach_private() -> bool needs { Storage } {
         AND NOT p.pending AND (p.observed IS NULL OR p.observed<=unixepoch())
         AND (p.expires IS NULL OR p.expires>unixepoch())
         AND i.attempt IS NULL AND i.refused IS NULL
+        AND NOT EXISTS(SELECT 1 FROM blocked_approvals WHERE target=d.run)
+        AND NOT EXISTS(SELECT 1 FROM stop_scope x JOIN effects previous ON previous.run=x.member
+            WHERE x.target=d.run AND previous.state='uncertain')
         AND NOT EXISTS(SELECT 1 FROM attempts a WHERE a.run=d.run)
         AND NOT EXISTS(SELECT 1 FROM deliveries n WHERE n.source=d.source AND n.account=d.account
             AND n.case_id=d.case_id AND n.revision>d.revision)"#)

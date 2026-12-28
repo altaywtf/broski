@@ -8,7 +8,7 @@ fn poll_preferences(binding: str) -> bool needs { Storage } {
     }
     installed == 1 && client_schema() && initialize_preferences(binding, true) && choice_schema() &&
         execute(r#"CREATE TEMP VIEW prior_choices AS SELECT c.account,m.message FROM choice_messages m
-            JOIN preference_owners c USING(binding,generation) WHERE c.source='telegram'"#)
+            JOIN preference_owners c USING(binding,generation) WHERE c.source='telegram' AND m.edited=0"#)
 }
 
 fn choice_schema() -> bool needs { Storage } {

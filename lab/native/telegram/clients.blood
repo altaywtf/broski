@@ -277,13 +277,21 @@ fn client_setup(stale: str) needs { Harness } {
         let updated = case_reply(root, ["preference"], "Why this reply length?", "preference")
         check(string_field(updated, "length") == "short", "stale undo displaced private edit")
         f.poll(telegram([correction.replace("\"update_id\":17", "\"update_id\":18").replace("body-7", "Use detailed replies for this agent.")]), 109)
+        check(query(f.db, "SELECT message FROM private_edits WHERE message=7") == "[]", "retained private preference text")
+        let replacement = poll_update(19, 1).replace("\"message\":{", "\"edited_message\":{\"edit_date\":141,").replace("body-1", "new instruction")
+        for cut in ["during", "after"] {
+            let _ = f.request(110, cut)
+            tls_reply(telegram([replacement.clone()]))
+            f.cut(cut)
+            let count = query(f.db, "SELECT count(*) FROM deliveries WHERE source='telegram' AND case_id=1")
+            check(count == (if cut == "during" { "[[1]]" } else { "[[2]]" }), "non-atomic private edit")
+        }
+        f.poll(telegram([replacement.clone(), replacement.replace("\"update_id\":19", "\"update_id\":20"),
+            replacement.replace("\"update_id\":19", "\"update_id\":21").replace("141", "140").replace("new instruction", "obsolete")]), 111)
+        check(query(f.db, "SELECT revision,body FROM deliveries WHERE source='telegram' AND case_id=1 ORDER BY revision") ==
+            "[[1,\"body-1\"],[2,\"new instruction\"]]", "duplicate or reordered private edit")
         clean_exit(f.app)
         f.app = 0
-        let intake = writer(root, "private")
-        let edit = "{\"source\":\"telegram\",\"account\":\"9\",\"id\":2,\"case_id\":1,\"expected\":1,\"deadline\":101,\"text\":\"new instruction\"}"
-        write(intake, "$edit\n")
-        check(string_field(received_json(line(intake)), "kind") == "queued", "private correction refused")
-        clean_exit(intake)
         let changed = case_reply(root, ["follow", "$reference"], "", "progress")
         check(number(changed, "revision") == 2 && changed.len() == 5, "old revision returned")
         f.start()
@@ -404,6 +412,35 @@ fn client_setup(stale: str) needs { Harness } {
         f.start()
         f.poll(telegram([command.clone()]), 120)
         check(query(f.db, "SELECT event FROM deliveries JOIN investigations USING(run)") == "[[40]]", "re-pairing dropped pending command")
+        let edit = poll_update(41, 22).replace("\"message\":{", "\"edited_message\":{\"edit_date\":230,")
+        f.poll(telegram([edit.replace("body-22", "/think corrected")]), 120)
+        check(query(f.db, "SELECT body FROM deliveries WHERE case_id=22") == "[]", "edit created a case before original")
+        f.poll(telegram([poll_update(42, 22).replace("body-22", "/think obsolete"),
+            poll_update(44, 23), poll_update(45, 23).replace("\"message\":{", "\"edited_message\":{\"edit_date\":231,")
+                .replace("body-23", "/think unauthorized")]), 120)
+        check(query(f.db, "SELECT case_id,revision,body,i.run IS NOT NULL FROM deliveries LEFT JOIN investigations i USING(run) WHERE case_id IN (22,23) ORDER BY run") ==
+            "[[22,1,\"obsolete\",1],[22,2,\"corrected\",1],[23,1,\"body-23\",0],[23,2,\"/think unauthorized\",0]]", "edit changed investigation authority")
+        let pause = poll_update(47, 24).replace("\"message\":{", "\"edited_message\":{\"edit_date\":232,")
+        let resume = pause.replace("\"update_id\":47", "\"update_id\":48").replace("body-24", "/think body-24")
+        f.poll(telegram([poll_update(46, 24).replace("body-24", "/think first"), pause, resume,
+            poll_update(49, 25).replace("\"message\":{", "\"edited_message\":{\"edit_date\":232,"),
+            poll_update(50, 25).replace("\"message\":{", "\"edited_message\":{\"edit_date\":232,").replace("body-25", "/think body-25"),
+            poll_update(51, 25).replace("body-25", "/think first")]), 120)
+        check(query(f.db, "SELECT case_id,revision,body FROM deliveries JOIN investigations USING(run) WHERE case_id IN (24,25) AND revision>1 ORDER BY run") ==
+            "[[24,3,\"body-24\"],[25,2,\"body-25\"]]", "edit arrival order changed authority")
+        f.poll(telegram([poll_update(52, 24).replace("\"message\":{", "\"edited_message\":{\"edit_date\":233,")
+            .replace("body-24", "Undo my short setting. Reference: $stale_token")]), 120)
+        check(query(f.db, "SELECT body,i.run IS NOT NULL FROM deliveries LEFT JOIN investigations i USING(run) WHERE case_id=24 AND revision=4") ==
+            "[[\"[redacted]\",0]]", "edited reversal preserved investigation or exposed reference")
+        check(query(f.db, "SELECT id FROM choice_messages WHERE message=24") == "[]", "edited reversal changed preferences")
+        let consent = query(f.db, "SELECT confirmed FROM preference_owners WHERE binding='private'")
+        sql(f.db, "UPDATE preference_owners SET confirmed=4102444800 WHERE binding='private'")
+        f.poll(telegram([poll_update(53, 25).replace("\"message\":{", "\"edited_message\":{\"edit_date\":4102444801,")
+            .replace("body-25", "Use short replies for this agent.")]), 120)
+        check(query(f.db, "SELECT revision,i.run IS NOT NULL FROM deliveries LEFT JOIN investigations i USING(run)
+            WHERE case_id=25 ORDER BY revision DESC LIMIT 1") == "[[3,0]]", "later preference consent hid a correction")
+        check(query(f.db, "SELECT id FROM choice_messages WHERE message=25") == "[]", "edit crossed preference consent")
+        sql(f.db, "UPDATE preference_owners SET confirmed=${consent[2..consent.len()-2]} WHERE binding='private'")
         clean_exit(f.app)
         f.app = 0
     }
@@ -442,10 +479,12 @@ fn client_setup(stale: str) needs { Harness } {
         f.start()
         f.poll(telegram([command, poll_update(41).replace("body-41", "/think finish"),
             poll_update(42, 17).replace("body-17", "Use short replies for this agent."),
-            poll_update(43).replace("4102444800", "1"), update.replace("\"update_id\":1", "\"update_id\":44")]), 121)
+            poll_update(43).replace("4102444800", "1"), update.replace("\"update_id\":1", "\"update_id\":44"),
+            poll_update(45, 22).replace("\"message\":{", "\"edited_message\":{\"edit_date\":240,").replace("body-22", "/think revived")]), 121)
+        check(query(f.db, "SELECT max(revision) FROM deliveries WHERE case_id=22") == "[[2]]", "rotated edit replaced evidence")
         check(query(f.db, "SELECT run FROM deliveries WHERE source='telegram' AND event=17") == "[]",
             "rotated preference replay created a case")
-        check(query(f.db, "SELECT event,body,i.run IS NOT NULL FROM deliveries LEFT JOIN investigations i USING(run) WHERE event>=40 ORDER BY event") ==
+        check(query(f.db, "SELECT event,body,i.run IS NOT NULL FROM deliveries LEFT JOIN investigations i USING(run) WHERE case_id>=40 ORDER BY event") ==
             "[[40,\"finish\",1],[41,\"/think finish\",0]]", "rotated grant started work")
         clean_exit(f.app)
         f.app = 0

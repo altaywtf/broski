@@ -209,6 +209,13 @@ delivery, check the original conversation before taking further action.
 Repeating a request could send the same answer twice. The lab receiver
 cannot reconcile a missing receipt.
 
+Edit the original private message to correct its case. The newest edit
+wins, with the update ID breaking ties within a second. An edit can
+request a replacement only when both the original and the newest text
+start with `/think ` under the same grant. Removing the prefix retires
+the investigation. Restoring it on an originally authorized investigation
+requests a new turn. Receipts stay with the revision that sent the reply.
+
 The fixture runs a separate poller with injected clock ticks and a recording
 receiver. Restarting the daemon alone does not restart these processes.
 

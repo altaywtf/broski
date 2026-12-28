@@ -19,18 +19,22 @@ fn automatic_host() needs { Harness } {
         }
         check(tls_request("getUpdates") == "limit=100&timeout=5", "automatic offset survived restart")
         if id == 4 {
-            tls_reply(telegram([poll_update(5, 4).replace("body-4", "/think stall")]))
-            check(tls_request("getUpdates") == "offset=6&limit=100&timeout=5", "missing active investigation")
+            tls_reply(telegram([poll_update(6, 4).replace("body-4", "/think stall")]))
+            check(tls_request("getUpdates") == "offset=7&limit=100&timeout=5", "missing active investigation")
             log("blocked")
             check(line(0) == "withdrawn\n", "missing withdrawal")
-            tls_reply(telegram([poll_update(6, 5).replace("body-5", "/think finish")]))
+            tls_reply(telegram([poll_update(7, 5).replace("body-5", "/think finish")]))
             break
         }
         let first = poll_update(2, 1).replace("body-1", "/think finish")
         if id == 1 { tls_reply(telegram([pending.clone(), first])) }
-        else if id == 3 { tls_reply(telegram([poll_update(4, 3).replace("body-3", "Use short replies for this agent.")])) }
-        else { tls_reply(telegram([first, poll_update(3, 2).replace("body-2", "/think finish")])) }
-        check(tls_request("getUpdates") == "offset=${id+2}&limit=100&timeout=5", "wrong automatic acknowledgment")
+        else if id == 3 { tls_reply(telegram([poll_update(5, 3).replace("body-3", "Use short replies for this agent.")])) }
+        else {
+            let edit = poll_update(3, 2).replace("\"message\":{", "\"edited_message\":{\"edit_date\":232,")
+            tls_reply(telegram([first, edit.replace("body-2", "/think finish"), poll_update(4, 2).replace("body-2", "/think stall")]))
+        }
+        let next = if id == 1 { 3u64 } else { id+3 }
+        check(tls_request("getUpdates") == "offset=$next&limit=100&timeout=5", "wrong automatic acknowledgment")
         log("blocked")
         if id == 2 {
             check(line(0) == "outage\n", "missing outage")
@@ -53,20 +57,21 @@ fn follow_host() needs { Harness } {
     serve_poll(".", "")
     defer Native.tls_close(1)
     log("ready")
-    for id in 0u64..12 {
+    for id in 0u64..15 {
         if id <= 1 {
             check(Native.ready(Native.tls_fd(), -1, 15000), "missing private identity request")
             check(tls_request("getMe").is_empty(), "unexpected identity parameters")
             tls_reply(r#"{"ok":true,"result":{"id":9,"is_bot":true}}"#)
         }
-        let message = if id >= 10 { id+3 } else { std.num.max(id, 1) }
-        let prompt = if message == 1 || message == 13 { "stall" } else { "finish" }
-        let update = poll_update(if id >= 2 { id+3 } else { 2 }, message).replace("body-$message", "/think $prompt")
+        let message = if id >= 13 { id+1 } else if id >= 10 { 13u64 } else { std.num.max(id, 1) }
+        let prompt = if id == 1 || id == 10 || id == 13 { "stall" } else { "finish" }
+        let seq = if id >= 8 { id+5 } else if id >= 5 { id+4 } else if id >= 2 { id+3 } else { 2 }
+        let update = poll_update(seq, message).replace("body-$message", "/think $prompt")
         let form = match id {
             0 => "limit=1&timeout=5"
             1 => "limit=100&timeout=5"
             2 => "offset=3&limit=100&timeout=5"
-            _ => "offset=${id+3}&limit=100&timeout=5"
+            _ => "offset=$seq&limit=100&timeout=5"
         }
         check(Native.ready(Native.tls_fd(), -1, 30000), "missing private poll")
         check(tls_request("getUpdates") == form, "unexpected private offset")
@@ -87,7 +92,16 @@ fn follow_host() needs { Harness } {
                 _ => "Show a reply."
             }
             let original = if id == 6 { 4u64 } else { id }
-            tls_reply(telegram([poll_update(id+3, original).replace("body-$original", text)]))
+            let feedback = poll_update(seq, original).replace("body-$original", text)
+            if id == 4 {
+                tls_reply(telegram([feedback, poll_update(8, 16).replace("body-16", "draft status awaiting review")]))
+            } else if id == 7 {
+                let edit = poll_update(12, 16).replace("\"message\":{", "\"edited_message\":{\"edit_date\":230,")
+                tls_reply(telegram([feedback, edit.replace("body-16", "draft status revised")]))
+            } else { tls_reply(telegram([feedback])) }
+        } else if id == 11 || id == 12 {
+            let edit = update.replace("\"message\":{", "\"edited_message\":{\"edit_date\":$id,")
+            tls_reply(telegram([if id == 12 { edit.replace("/think finish", "/think ") } else { edit }]))
         } else { tls_reply(telegram([update])) }
     }
     check(line(0).is_empty() && !Native.ready(Native.tls_fd(), -1, 0), "extra private traffic")

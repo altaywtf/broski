@@ -213,9 +213,18 @@ fn Provider.turn(mut p: Provider, mut c: Connection, body: std.json.Value) needs
     let last = last_message(body)
     let content = field(last, "content")
     let prompt = content.as_str().unwrap_or(content.encode())
+    let draft = ""
     if p.seen("context") {
         p.messages.push(body.encode())
-        if prompt.starts_with("{\"constraints\":") { prompt = text(parse(prompt), "input") }
+        if prompt.starts_with("{\"constraints\":") {
+            let bundle = parse(prompt)
+            prompt = text(bundle, "input")
+            if prompt == "draft status" {
+                let evidence = field(bundle, "evidence")
+                check(evidence.len() == 1, "unexpected private draft evidence")
+                draft = at(evidence, 0).as_str() ?? ""
+            }
+        }
     }
     p.requests.push(prompt.clone())
     let answer = "done"
@@ -224,6 +233,8 @@ fn Provider.turn(mut p: Provider, mut c: Connection, body: std.json.Value) needs
         c.hold("answer", 30)
     } else if prompt == "draft status" {
         answer = r#"broski.reply.v1:{"summary":"Draft ready.","context":"Nothing sent.","detail":"The recipient list is unchanged.","required":"Review required."}"#
+        if draft == "draft status awaiting review" { answer = answer.replace("Draft ready.", "Draft awaiting review.") }
+        if draft == "draft status revised" { answer = answer.replace("Draft ready.", "Draft revised.") }
     } else if prompt == "backup status" {
         answer = r#"broski.reply.v1:{"summary":"Backup finished.","context":"One archive saved.","detail":"The next backup is tomorrow.","required":"Restore untested."}"#
     } else if prompt == "stall" {
