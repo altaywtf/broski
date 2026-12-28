@@ -30,6 +30,11 @@ run = "python3 lab/coordination.py"
 description = "Check private evidence, rebuilds and installed lookup costs"
 run = "python3 lab/retrieval.py"
 
+[tasks.preferences]
+description = "Exercise private owner choices, corrections and replay"
+usage = 'arg "[token]"'
+run = 'python3 lab/preferences.py "${usage_token:-}"'
+
 [tasks.recovery]
 description = "Interrupt and reconcile the installed daemon with a recording receiver"
 run = """
@@ -69,6 +74,7 @@ mise run local
 mise run integrated
 mise run coordination
 mise run retrieval
+mise run preferences
 mise run recovery
 mise run deadlines
 python3 lab/bench/run.py --verify

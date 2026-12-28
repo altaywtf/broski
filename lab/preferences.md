@@ -1,0 +1,74 @@
+# Private reply preferences
+
+Run `mise run preferences` after setup. The [offline fixture](preferences.py)
+installs two independent agents and opens two private clients for one owner.
+The [Blood service](../preferences.blood) handles one preference: reply
+length. It renders a synthetic draft status. Required review text stays
+visible at every length. No model, tool, approval or dispatch runs.
+
+## Conversation
+
+Use `broski --preferences BINDING` only with a trusted synthetic launcher.
+The pipe belongs to one authorized private client. The launcher authenticates
+the owner, distinguishes original feedback from quotes and assistant output,
+and supplies stable original event and case identifiers. Never forward a
+user-supplied envelope or treat a binding name as authentication.
+
+Send one UTF-8 JSON object per line, up to 4,096 bytes before LF:
+
+```json
+{"id":1,"case_id":1,"expected":0,"origin":"owner","text":"Use short replies for this agent."}
+{"id":0,"case_id":0,"expected":0,"origin":"owner","text":"Why this reply length?"}
+{"id":2,"case_id":2,"expected":0,"origin":"owner","text":"Undo my short setting."}
+```
+
+The fixture uses exact phrases. See `preference_intent` for the grammar.
+Use zero IDs for inspection and single-reply overrides. They write no
+preference. An ambiguous request asks about scope. For a durable change,
+use positive IDs. Give each independent conversation item its own case.
+For a correction, keep its case, use a fresh event and supply the previous
+revision in `expected`. After a lost reply, reopen the pipe and resend the
+same event. `duplicate` reports the original revision and current behavior.
+
+The latest active explicit choice wins. Undo names its length and removes
+that choice. Setting another length in a new case leaves the previous choice
+available for undo. Correcting the original case supersedes that revision.
+Two current, independent owner reports with the same feedback can select a
+length. Conflicting feedback asks for a choice. Reject an inference with
+`Reject inferred short replies.` or its detailed equivalent. This blocks
+future inference of that length for this owner, including corrected and
+replayed evidence. An explicit choice still works.
+
+## Storage and trust
+
+The launcher provisions `preference_clients` in SQLite for each approved
+owner-only binding and grant generation. Provisioning is outside the
+conversation. Rotate the underlying grant to revoke a client. A restored
+grant needs fresh registration and a new pipe. The service rechecks
+the generation, principal, audience and latest revision on each request.
+
+`preference_events` holds normalized actions and original scope in the
+instance database. It never stores message bodies. Only the source client
+receives its evidence references. Another authorized client of the same
+principal gets the effective choice and reason. Undo and rejection records
+remain effective after a source disappears. They cannot authorize behavior.
+The preference journal is separate from work intake and the search index.
+
+The [Tear model](replay/preferences.tear.ts) reopens the executable between
+actions and observations. Its control deletes a committed rejection.
+Use `mise run preferences TOKEN` with the printed token to replay it.
+
+## Before closing [memory](https://github.com/altaywtf/broski/issues/19)
+
+1. Connect the [terminal](https://github.com/altaywtf/broski/issues/69)
+   after operator authentication. Route recognized owner messages through
+   the same decision service before queuing work. Preserve the original
+   event identity on retries. Keep the lab pipe private.
+2. Connect [Telegram](https://github.com/altaywtf/broski/issues/17)
+   after verifying sender and private chat. Apply the normalized action in
+   the batch transaction before advancing the offset. Preserve the original
+   case across edits and forwards. Never count a relay as new feedback.
+3. Run both installed clients against one synthetic agent. Change, explain,
+   restart and undo across clients. Check a second agent and a revoked
+   source. [Revalidate](https://github.com/altaywtf/broski/issues/22)
+   before using a choice in a queued prompt or delivering a reply.
