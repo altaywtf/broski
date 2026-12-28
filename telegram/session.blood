@@ -11,12 +11,14 @@ fn private_control(input: PrivateInput, update: i64) -> bool needs { Storage } {
     if parts.len() != 4 || parts[3] != "1" || (parts[1] != "status" && parts[1] != "stop") { return true }
     let reference = number(parts[2])
     if reference == 0 || reference > 4503599627370496 || parts[2] != "$reference" { return true }
+    // The reference is unique to this consent. Telegram and the host do
+    // not share a clock; order commands by admission in this transaction.
     let run = Storage.step(r#"SELECT coalesce(max(l.run),0) FROM chosen_sessions l
         JOIN deliveries d ON d.run=l.run JOIN provenance p ON p.run=l.run
-        WHERE l.reference=?1 AND l.linked<CAST(?2 AS INTEGER)
+        WHERE l.reference=?1 AND d.revision=?2
         AND p.binding='terminal' AND p.generation=l.viewer_generation AND d.case_id=l.reference
         AND NOT EXISTS(SELECT 1 FROM deliveries n WHERE n.source=d.source AND n.account=d.account
-            AND n.case_id=d.case_id AND n.revision>d.revision)"#, "$reference", "${input.date}")
+            AND n.case_id=d.case_id AND n.revision>d.revision)"#, "$reference", parts[3])
     if run <= 0 { return run == 0 }
     let fields: Vec<str> = ["$update", parts[1].clone(), "$reference"]
     let key = Storage.step(r#"INSERT INTO choice_messages(binding,generation,message,edited,update_id,op,value)

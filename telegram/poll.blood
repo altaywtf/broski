@@ -83,7 +83,6 @@ fn consent_schema() -> bool needs { Storage } {
 }
 
 struct PrivateInput {
-    date: i64
     event: Delivery
     edit: i64
     choice: PreferenceIntent
@@ -131,7 +130,7 @@ fn private_message(message: std.json.Cursor, edited: bool, cfg: PollConfig, star
         if !edited && text.starts_with("/think ") && text[7..].trim().is_empty() { return .None }
     }
     report.decoded += 1
-    .Some(PrivateInput { date, edit, choice, reference, event: Delivery { source: "telegram", account: "${cfg.bot}",
+    .Some(PrivateInput { edit, choice, reference, event: Delivery { source: "telegram", account: "${cfg.bot}",
         id, case_id: id, expected: 0, deadline: start.to_u64(),
         text: if edited && (reversal || text.starts_with("/case ")) { "[redacted]" } else { text } } })
 }

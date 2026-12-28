@@ -550,7 +550,8 @@ priv fn chosen_session() needs { Harness } {
     let _ = case_reply(root, ["--session-test","answer","ses_chosen","msg_two"], "stall", "unavailable", 2)
     check(query(f.db, "SELECT count(*) FROM deliveries") == "[[0]]", "failed dispatch committed")
     let _ = case_reply(root, ["chat","$ref","17"], "local evidence", "queued")
-    sql(f.db, "UPDATE session_links SET run=(SELECT run FROM deliveries)")
+    // Status has the same timestamp as the link. Stop arrives with clock skew.
+    sql(f.db, "UPDATE session_links SET linked=4102444800,run=(SELECT run FROM deliveries)")
     f.start()
     let stop = "/case stop $ref 1"
     f.poll(telegram([poll_update(2, 2, 12).replace("body-2", stop),
@@ -565,7 +566,7 @@ priv fn chosen_session() needs { Harness } {
     let next = number(other, "reference")
     let _ = case_reply(root, ["chat","$next","18"], "independent", "queued")
     f.poll(telegram([poll_update(6,9).replace("body-9", "/case stop $next 1")]), 102)
-    sql(f.db, "UPDATE session_links SET run=(SELECT run FROM deliveries WHERE event=18) WHERE reference=$next")
+    sql(f.db, "UPDATE session_links SET linked=4102444860,run=(SELECT run FROM deliveries WHERE event=18) WHERE reference=$next")
     f.poll(telegram([poll_update(7,9).replace("body-9", "/case stop $next 1")]), 103)
     check(query(f.db, "SELECT count(*) FROM stops") == "[[0]]", "early stop executed on replay")
     kill(restart)
