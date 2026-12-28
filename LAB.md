@@ -26,9 +26,9 @@ mise run setup
 
 [SQLite setup](lab/setup_sqlite.blood) checks the SQLite 3.55.0 archive against its
 published SHA3-256 and builds a static library with FTS5 and mutexes.
-`mise run setup` also fetches Blood's locked `time` package and installs
-the locked replay tools. Install system `tzdata` for named zones. Repeat setup after changing
-the compiler, SQLite pin or replay lockfile.
+`mise run setup` also fetches Blood's locked `time` package, the lab subscriber's
+dependencies and the replay tools. Install system `tzdata` for named zones.
+Repeat setup after changing the compiler, SQLite pin or a lockfile.
 
 ## Verify the build
 
@@ -49,6 +49,31 @@ isolated processes, SQLite recovery, work counts and receipt replay.
 - `mise run recovery` runs the [daemon crash tests](lab/native/coordination/recovery.blood) with
   a separate recording receiver. It times admission, persistence and
   confirmed cessation from the same stop command.
+
+## Follow one synthetic case over MCP
+
+After `mise run verify`, repeat the wire checks with `lab/native/lab resources`
+and the [SDK client](lab/subscriber/main.blood) with
+`lab/native/lab subscriber lab/native/subscriber`. The fixture installs Broski
+in a temporary directory and pairs two synthetic clients. The SDK runs offline
+with caching disabled. Only the lab client depends on the SDK.
+
+`--mcp-test REFERENCE` exposes one `broski://progress/REFERENCE` over stdio.
+It uses the terminal's local authority and explicit progress share. It is a
+test interface for a trusted local client. It grants no separate session
+identity. Each read requests the five `follow` fields from the daemon and
+checks both grant generations again before writing. A changed grant ends
+the connection. A slow reader can lose the connection and must refresh.
+
+The fixture uses MCP 2026-07-28. It acknowledges the allowed URI, samples
+current progress about every 100 ms while listening and sends URI-only
+notifications. Intermediate changes can coalesce. The [wire fixture](lab/native/integrations/subscriber.blood)
+counts the SDK's requests. It holds a read while the case changes, repeats a
+notification and sends one for a different stream. The subscriber refreshes
+after acknowledgement and counts distinct revisions separately from callbacks.
+The driver edits the case between processes. A separate client reads before
+and after an edit without subscribing. These are client reads; internal
+daemon checks are separate. Neither path starts inference.
 
 ## Accept synthetic events
 
