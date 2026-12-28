@@ -212,6 +212,31 @@ kills the helper, collects updates and checks that the daemon queues an
 unrelated reminder automatically before restart. It counts requests at the
 synthetic provider through restart and a one-second idle window.
 
+### Incident notifications
+
+The trusted offline launcher uses `watch_incident` on the unpaired control
+pipe for one case. Specify its event ID, revision, original audience in
+`destination`, attempt zero and empty `text`. `quiet_incident` withdraws
+that permission. An intake grant alone cannot enable notifications.
+
+For each observation the launcher requests `notice` with the same fields.
+The dispatcher returns an initial warning and one escalation per incident
+until recovery. A downgrade stays quiet. Recovery requires a complete
+alert handoff under the current watch. Routine observations, unrelated cases
+and repeated stages stay silent. Only the case, revision, instance, audience
+and level are handed off. The monitor still records every required alarm.
+
+Before writing to the launcher, the dispatcher commits a hold and rechecks
+the watch, grant, case revision and stop state. An uncertain write keeps
+the hold across restart. The lab counts received frames, not end-user reads.
+
+If the dispatcher exits after writing a complete notice but before saving
+the handoff, the trusted launcher can return `confirm_notice` after restart.
+Use the new owner, original event, revision and destination, the opaque
+receipt from the frame's `attempt` field and empty `text`. Only the original watch
+can accept it. Retry the recovery check after confirmation. Without a
+complete frame, leave the hold unresolved and never replay the warning.
+
 ## Poll a synthetic private conversation
 
 Use the [fixture](lab/native/telegram/fixture.blood) in a fresh private directory. Assign one
@@ -258,6 +283,8 @@ transport boundary.
 Read `ready` and use its `owner` for this connection only. Send one JSON
 object per line, at most 4096 bytes before LF. Paired `approve_tool` and
 unpaired `report` permit 16384 bytes because they wrap JSON as a string.
+Unpaired `confirm_notice` also permits 16384 bytes so adding the receipt
+to a maximum-size notice request cannot overflow the line.
 Serialize writes from the launcher, including partial
 writes. Drain stdout continuously.
 The daemon allows five seconds for startup lock contention. It gives
