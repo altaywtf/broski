@@ -578,13 +578,22 @@ separate sampled peak includes the receiver and other storage scenarios.
 
 ## Check the installation switch
 
-The Linux `storage` suite stages two copies of the same archive in
-different roots. A partial stage and an uncommitted `next` link leave the
-original installation selected. With the database writer held, the test
-waits for the original daemon to execute, switches `current` by rename,
-then releases the writer. It compares the running helper's device and
-inode with the original file. Restart and rollback must select both
-executables together, keep the same instance and finish a fresh request.
+The Linux `storage` suite uses the archive just built by this checkout.
+It cuts the archive after the first 512 bytes of the helper. GNU tar must
+report failure. The lab compares the complete daemon and partial helper
+with the originals and checks that `current` still selects the original
+root. It leaves the interrupted extraction in place for the first launch.
+This simulates a truncated transfer. It does not simulate a power failure.
+
+The suite stages two copies of the same build in different roots.
+A partial stage and an uncommitted `next` link leave the original
+installation selected. With the database writer held, the test starts
+the first daemon through `current`, verifies the original executable,
+switches `current` by rename, then releases the writer. It compares the
+delayed helper's device and inode with the original file. After the pair
+finishes the first request and shuts down, the lab removes the four files
+in `interrupted` and the empty directory. Restart and rollback must select
+both executables together, keep the same instance and finish a fresh request.
 
 On the first launch from the newly selected root, the test kills the
 dispatcher after it claims work and before inference. It waits for the
