@@ -32,10 +32,20 @@ fn upstream(name: str, source: str, expected: str, fetch: bool) -> str
     needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed } {
     let path = "notices/$name"
     let data = if fetch {
+        std.sys.Stdio.eprintln("Fetching $path from $source")
+        // curl can truncate a regular output file between transient retries.
+        // Keep partial downloads away from the last verified notice.
+        let dir = run("mktemp",["-d","notices/download.XXXXXXXX"])?
+        defer {
+            std.sys.Fs.remove_tree(dir) catch { _ => std.sys.Stdio.eprintln("Could not clean $dir") }
+        }
         let cmd = std.sys.command("curl")
-        cmd.args = ["-q","-fsS","--max-time","30","https://raw.githubusercontent.com/$source"]
+        cmd.args = ["-q","-fsS","--retry","2","--retry-max-time","20","--max-time","12",
+            "-o","$dir/notice","https://raw.githubusercontent.com/$source"]
+        cmd.stderr = .Inherit
         cmd.timeout_ns = 35000000000
-        std.sys.Process.run(cmd)?.stdout
+        let _ = std.sys.Process.run(cmd)?
+        std.sys.Fs.read_text("$dir/notice")?
     } else { std.sys.Fs.read_text(path)? }
     let digest = std.crypto.sha3_256(data)
     let actual = ""
