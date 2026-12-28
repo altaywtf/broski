@@ -38,11 +38,11 @@ isolated processes, SQLite recovery, work counts and receipt replay.
   killing the worker, then verifies late answers stay stale after restart.
   It also checks malformed input and the frame limit.
 - `mise run integrated` exercises [crash cuts and revocation](lab/integrated.md).
-  The installed executable uses stdio and its own `broski.db`. Python
+  The installed executable uses stdio and its own `broski.db`. Blood
   supplies synthetic input and recording workers. Bun runs Tear separately.
-- `mise run coordination` checks [multi-case intake](lab/coordination.py),
+- `mise run coordination` checks [multi-case intake](lab/native/coordination.blood),
   including concurrent redelivery, a failed commit and a lost acknowledgment.
-- `mise run recovery` runs the [daemon crash tests](lab/recovery.py) with
+- `mise run recovery` runs the [daemon crash tests](lab/native/recovery.blood) with
   a separate recording receiver. It times admission, persistence and
   confirmed cessation from the same stop command.
 
@@ -54,7 +54,7 @@ pipe. Possession of the pipe authenticates that source. Keep the launcher,
 arguments and database under operator control. A binding name is public.
 Never share the pipe between accounts or expose it as a network endpoint.
 
-The first launch creates an empty `grants` table. The [offline fixture](lab/coordination.py)
+The first launch creates an empty `grants` table. The [offline fixture](lab/native/coordination.blood)
 provisions a synthetic source, account, principal and audience. Use a new
 binding for each identity. The launcher may provision an enabled grant on
 an open pipe only when both the binding and the source/account pair are
@@ -105,7 +105,7 @@ check `status` before issuing any commands that change work.
 ```
 
 All fields are required. Use the intake event ID and returned revision.
-The [controller](lab/recovery.py) shows each exchange.
+The [controller](lab/native/recovery.blood) shows each exchange.
 
 - `status` includes up to 64 pending entries in revision order. If the page
   is full, add `after` with the last listed revision to get the next page.
@@ -157,7 +157,7 @@ observation time and completing owner.
 `next` names the daemon while queued, the receiver for an uncertain
 transport, or the operator to review the completed refresh.
 No model, notification or external write starts on a deadline.
-Run `mise run recovery` for the [restart fixtures](lab/due.py).
+Run `mise run recovery` for the [restart fixtures](lab/native/due.blood).
 
 ## Run the installed pair
 
@@ -241,7 +241,7 @@ the database and submit a new revision if a wake entered that state.
   defers wakes while saving stops. It rechecks persisted deadlines at
   least once per second when idle. `--daemon-test` disables automatic
   wakes and accepts a test `clock` frame with Unix seconds in `now`.
-  See [the clock fixtures](lab/deadlines.py) and run `mise run deadlines`.
+  See [the clock fixtures](lab/native/deadlines.blood) and run `mise run deadlines`.
 
 ## Replay a receipt
 
@@ -281,7 +281,7 @@ Exit codes: `0` passed, `1` failed, `2` unavailable (including invalid tokens).
 
 ## Benchmark the installed binary
 
-`mise run verify` checks [work budgets](lab/bench/run.py) and exact stdio
+`mise run verify` checks [work budgets](lab/bench/main.blood) and exact stdio
 responses in CI. Empty startup reads EOF. Intake accepts one synthetic message,
 completes it and checks idle status. Restart includes intake, then reopens the
 same directory, reads the receipt, repeats the message and checks idle status.

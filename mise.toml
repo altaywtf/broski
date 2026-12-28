@@ -10,36 +10,51 @@ blood run lab/setup_sqlite.blood
 mise run replay-setup
 """
 
+[tasks.lab-build]
+description = "Build Broski and the native fixture driver"
+run = """
+blood build -o broski
+cd lab/native
+blood build -o lab
+"""
+
 [tasks.lab]
 description = "Build and exercise two isolated copies of Broski"
-run = "python3 lab/run.py"
+depends = ["lab-build"]
+run = "lab/native/lab run"
 
 [tasks.integrated]
 description = "Check native SQLite recovery and stalled workers"
-run = "python3 lab/integrated.py"
+depends = ["lab-build"]
+run = "lab/native/lab integrated"
 
 [tasks.local]
 description = "Check the installed offline terminal and private daemon"
-run = "python3 lab/local.py"
+depends = ["lab-build"]
+run = "lab/native/lab local"
 
 [tasks.coordination]
 description = "Exercise durable multi-case intake and commit failures"
-run = "python3 lab/coordination.py"
+depends = ["lab-build"]
+run = "lab/native/lab coordination"
 
 [tasks.retrieval]
 description = "Check private evidence, rebuilds and installed lookup costs"
-run = "python3 lab/retrieval.py"
+depends = ["lab-build"]
+run = "lab/native/lab retrieval"
 
 [tasks.recovery]
 description = "Interrupt and reconcile the installed daemon with a recording receiver"
+depends = ["lab-build"]
 run = """
-python3 lab/recovery.py
-python3 lab/due.py
+lab/native/lab recovery
+lab/native/lab due
 """
 
 [tasks.deadlines]
 description = "Verify zoned deadlines and the daemon wake loop"
-run = "python3 lab/deadlines.py"
+depends = ["lab-build"]
+run = "lab/native/lab deadlines"
 
 [tasks.replay-setup]
 dir = "lab/replay"
@@ -48,7 +63,8 @@ run = "bun install --frozen-lockfile --ignore-scripts"
 [tasks.replay]
 description = "Run receipt checks or replay a Tear token"
 usage = 'arg "[token]"'
-run = 'python3 lab/replay/run.py "${usage_token:-}"'
+depends = ["lab-build"]
+run = 'blood run lab/replay/run.blood -- "$PWD" "${usage_token:-}"'
 
 [tasks.bench]
 description = "Calibrate locally or compare two Broski executables"
@@ -56,7 +72,10 @@ usage = '''
 arg "[baseline]"
 arg "[candidate]"
 '''
-run = 'python3 lab/bench/run.py ${usage_baseline:+"$usage_baseline"} ${usage_candidate:+"$usage_candidate"}'
+run = '''
+(cd lab/bench && blood build -o bench)
+lab/bench/bench ${usage_baseline:+"$usage_baseline"} ${usage_candidate:+"$usage_candidate"}
+'''
 
 [tasks.verify]
 description = "Check the Blood package and run the offline lab"
@@ -64,14 +83,12 @@ run = """
 blood check
 blood lint
 blood test
-mise run lab
-mise run local
-mise run integrated
-mise run coordination
-mise run retrieval
-mise run recovery
-mise run deadlines
-python3 lab/bench/run.py --verify
-mise run replay
+mise run lab-build
+for scenario in run local integrated coordination retrieval recovery due deadlines; do
+  lab/native/lab "$scenario"
+done
+(cd lab/bench && blood build -o bench)
+lab/bench/bench --verify
+blood run lab/replay/run.blood -- "$PWD" ""
 bun run --cwd lab/replay check
 """

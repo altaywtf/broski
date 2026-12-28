@@ -1,6 +1,6 @@
 # Retrieve synthetic evidence
 
-Run `mise run retrieval` after setup. The [fixture](retrieval.py) installs
+Run `mise run retrieval` after setup. The [fixture](native/retrieval.blood) installs
 the binary in disposable directories. Use only private lab pipes and
 synthetic intake events. Run `broski --retrieve BINDING` in the same
 instance directory after provisioning intake. The reader opens an existing
