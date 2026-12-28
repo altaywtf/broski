@@ -20,7 +20,11 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev libssl-dev openssl
       - run: mise run setup
-      - run: blood build -o /tmp/broski
+      - run: mise run bundle-setup
+      - run: sudo unshare -n -- sudo -u "$(id -un)" env PATH="$PATH" HOME="$HOME" mise run bundle
+      - run: |
+          umask 027
+          lab/package/bundle --check
       - run: blood build -o lab
         working-directory: lab/native
       - run: |
@@ -29,13 +33,7 @@ jobs:
           blood check
           blood build -o /tmp/installed-pair
         working-directory: lab/pair
-      - run: bun install --frozen-lockfile --ignore-scripts
-        working-directory: helper
-      - run: bun run build
-        working-directory: helper
       - run: bun build.ts --chosen
-        working-directory: helper
-      - run: bun run launcher
         working-directory: helper
       - run: /tmp/installed-pair controls
         id: controls
