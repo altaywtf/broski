@@ -3,6 +3,7 @@
 from contextlib import closing, contextmanager, ExitStack
 import fcntl
 import json
+import os
 from pathlib import Path
 import select
 import shutil
@@ -19,6 +20,23 @@ from run import ROOT
 def command(root, op, code, message):
     result = subprocess.run([root / "broski", op], cwd=root, env={}, capture_output=True, timeout=5)
     assert result.returncode == code and message in result.stdout.decode() and not result.stderr, result
+
+
+def invocation(root, binary):
+    root.mkdir(mode=0o700)
+    master, slave = os.openpty()
+    try:
+        result = subprocess.run([binary], cwd=root, env={}, stdin=slave, capture_output=True, timeout=3)
+        assert result.returncode == 0 and b"Usage:" in result.stdout and not result.stderr, result
+    finally:
+        os.close(slave)
+        os.close(master)
+    result = subprocess.run([binary], cwd=root, env={}, input=b"", capture_output=True, timeout=3)
+    assert result.returncode == 0 and not result.stdout and not result.stderr, result
+    result = subprocess.run([binary, "typo"], cwd=root, env={}, capture_output=True, timeout=3)
+    assert result.returncode == 2 and b"Usage:" in result.stdout, result
+    assert not list(root.iterdir())
+    subprocess.run([binary, "init"], cwd=root, env={}, check=True, capture_output=True, timeout=5)
 
 
 @contextmanager
@@ -77,6 +95,44 @@ def setup(root, binary):
     return json.loads(marker)["instance"]
 
 
+def mismatch(root, other):
+    path = root / "broski.db"
+    saved = root / "original.db"
+    path.rename(saved)
+    shutil.copy2(other / "broski.db", path)
+    with closing(sqlite3.connect(path, isolation_level=None)) as db:
+        assert db.execute("PRAGMA journal_mode=DELETE").fetchone() == ("delete",)
+        db.execute("DELETE FROM grant_versions")
+    before = path.read_bytes()
+    for op in ("init", "daemon"):
+        command(root, op, 2, "Instance mismatch")
+        assert path.read_bytes() == before, f"{op} changed a foreign database"
+        with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as db:
+            assert db.execute("PRAGMA journal_mode").fetchone() == ("delete",)
+            assert db.execute("SELECT * FROM grant_versions").fetchall() == []
+        assert not list(root.glob("broski.db-*"))
+    path.replace(other / "broski.db")
+    saved.rename(path)
+    command(other, "init", 0, "Already initialized")
+    with closing(sqlite3.connect(other / "broski.db")) as db:
+        assert db.execute("SELECT * FROM grant_versions").fetchall() == [("terminal", 1)]
+
+    with closing(sqlite3.connect(path, isolation_level=None)) as db:
+        original = json.loads((root / "broski.local").read_bytes())["instance"]
+        foreign = json.loads((other / "broski.local").read_bytes())["instance"]
+        db.execute("UPDATE identity SET instance=?", (foreign,))
+        db.execute("DELETE FROM grant_versions")
+        with closing(sqlite3.connect(f"file:{path}?immutable=1", uri=True)) as base:
+            assert base.execute("SELECT instance FROM identity").fetchone() == (original,)
+        for op in ("init", "daemon"):
+            command(root, op, 2, "Instance mismatch")
+            assert db.execute("SELECT * FROM grant_versions").fetchall() == []
+        db.execute("UPDATE identity SET instance=?", (original,))
+    command(root, "init", 0, "Already initialized")
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("SELECT * FROM grant_versions").fetchall() == [("terminal", 1)]
+
+
 def exchange(root, request):
     with connect(root) as client:
         assert line(client).startswith(b"hello 1 ")
@@ -88,6 +144,48 @@ def status(pin):
     return b"status 1 " + json.dumps(pin, separators=(",", ":")).encode() + b"\n"
 
 
+def timer(root):
+    with closing(sqlite3.connect(root / "broski.db", isolation_level=None)) as db:
+        db.execute("""INSERT INTO schedules(source,account,principal,audience,schedule,revision,zone,
+                    origin,period,body,local,due,serial,state)
+                    SELECT source,account,principal,audience,1,1,'UTC',unixepoch(),0,'fixture',
+                    unixepoch(),unixepoch(),0,'active' FROM grants WHERE binding='terminal'""")
+        deadline = monotonic() + 1.9
+        while not db.execute("SELECT count(*) FROM occurrences").fetchone()[0]:
+            assert monotonic() < deadline, "stalled I/O blocked timer"
+            sleep(.01)
+
+
+def stalled_stdout(root, binary):
+    setup(root, binary)
+    read, write = os.pipe()
+    try:
+        os.set_blocking(write, False)
+        for size in (4096, 1):
+            try:
+                while os.write(write, b"x"*size):
+                    pass
+            except BlockingIOError:
+                pass
+        os.set_blocking(write, True)
+        with subprocess.Popen([root / "broski", "daemon"], cwd=root, env={}, stdin=subprocess.DEVNULL,
+                              stdout=write, stderr=subprocess.PIPE) as app:
+            try:
+                deadline = monotonic() + 5
+                while not json.loads((root / "broski.local").read_bytes())["owner"]:
+                    assert app.poll() is None and monotonic() < deadline
+                    sleep(.01)
+                command(root, "status", 0, "Online")
+                timer(root)
+                assert os.get_blocking(write)
+            finally:
+                app.kill()
+                app.wait(3)
+    finally:
+        os.close(write)
+        os.close(read)
+
+
 def stalled(root, pin):
     with ExitStack() as stack:
         reader = stack.enter_context(connect(root))
@@ -96,15 +194,7 @@ def stalled(root, pin):
         assert line(partial).startswith(b"hello 1 ")
         partial.sendall(b"status ")
         command(root, "status", 0, "snapshot age:")
-        with closing(sqlite3.connect(root / "broski.db", isolation_level=None)) as db:
-            db.execute("""INSERT INTO schedules(source,account,principal,audience,schedule,revision,zone,
-                        origin,period,body,local,due,serial,state)
-                        SELECT source,account,principal,audience,1,1,'UTC',unixepoch(),0,'fixture',
-                        unixepoch(),unixepoch(),0,'active' FROM grants WHERE binding='terminal'""")
-            deadline = monotonic() + 1.9
-            while not db.execute("SELECT count(*) FROM occurrences").fetchone()[0]:
-                assert monotonic() < deadline, "stalled client blocked timer"
-                sleep(.01)
+        timer(root)
         assert line(reader).startswith(b"hello 1 ")
         assert json.loads(line(reader))["observed_ms"] <= time()*1000
         assert not partial.recv(1)
@@ -143,9 +233,12 @@ def fake_server(root, pin):
 
 def exercise(binary):
     with tempfile.TemporaryDirectory() as tmp:
+        invocation(Path(tmp) / "tty", binary)
+        stalled_stdout(Path(tmp) / "stdout", binary)
         a, b = Path(tmp) / "a", Path(tmp) / "b"
         first, second = setup(a, binary), setup(b, binary)
         assert first != second
+        mismatch(a, b)
         with daemon(a) as pin, daemon(b) as other:
             assert pin["instance"] == first and other["instance"] == second
             path = a / "broski.sock"

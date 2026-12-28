@@ -36,6 +36,13 @@ fn clear_stale() -> bool needs { std.os.Libc } {
     false
 }
 
+fn announce_ready() needs { std.os.Libc } {
+    let flags = std.os.Libc.fcntl(1, std.os.F_GETFL, 0) catch { std.os.Errno { .. } => return }
+    let _ = std.os.Libc.fcntl(1, std.os.F_SETFL, flags | std.os.O_NONBLOCK) catch { std.os.Errno { .. } => return }
+    defer { let _ = std.os.Libc.fcntl(1, std.os.F_SETFL, flags) catch { std.os.Errno { .. } => -1i32 } }
+    let _ = std.os.Libc.write(1, "Ready.\n") catch { std.os.Errno { .. } => return }
+}
+
 fn serve_local(instance: i64) -> u8 needs { Storage, std.os.Libc, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sim.ClockCtrl } fails { std.sys.IoError } {
     if !clear_stale() { return report("Socket already in use or unsafe.", 2)? }
     let socket = std.os.unix_listen_with_mode("broski.sock", 16, 0o600) catch {
@@ -48,7 +55,7 @@ fn serve_local(instance: i64) -> u8 needs { Storage, std.os.Libc, std.sys.Stdio,
         !publish(LocalIdentity { instance, owner: owner.to_u64() }) { return report("Startup failed.", 2)? }
     let writer = Daemon { owner: owner.to_u64(), controlled: false, paired: false,
         local: LocalServer { listener: socket.borrow().raw_fd(), instance } }
-    std.sys.Stdio.write_out("Ready.\n")?
+    announce_ready()
     while writer.tick()? {}
     while writer.local.clients.pop_front() is .Some(client) {
         std.os.close_quiet(std.os.from_raw(client.raw))

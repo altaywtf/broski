@@ -211,23 +211,15 @@ fn Daemon.flush(mut d: Daemon) -> bool needs { Storage, std.os.Libc, std.sys.Clo
     true
 }
 
-@derive(Copy)
-enum WriterMode {
-    Pipe
-    Paired
-    Terminal
-}
-
-fn open_writer(mode: WriterMode) -> bool needs { Storage } {
-    Storage.exclusive(if mode is .Terminal { 1 } else { 0 }) == 1 &&
-        !(reopen(5000).state is .Unavailable) && initialize_intake() == 0 &&
-        (mode is .Paired || Storage.step("SELECT count(*) FROM sqlite_schema WHERE name='turns'", "", "") == 0)
+fn open_locked_writer(paired: bool) -> bool needs { Storage } {
+    !(reopen(5000).state is .Unavailable) && initialize_intake() == 0 &&
+        (paired || Storage.step("SELECT count(*) FROM sqlite_schema WHERE name='turns'", "", "") == 0)
 }
 
 fn daemon(binding: str, mode: str) needs { Storage, std.os.Libc, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sim.ClockCtrl, std.sys.Process } fails { std.sys.IoError } {
     let paired = mode == "--pair"
     defer Storage.close()
-    if !open_writer(if paired { .Paired } else { .Pipe }) {
+    if Storage.exclusive(0) != 1 || !open_locked_writer(paired) {
         let _ = emit(Answer { kind: "unavailable" })
         return
     }

@@ -4,6 +4,9 @@ Use synthetic data only. The terminal starts without a provider or helper.
 It can check the daemon and its access to committed state. Chat and case
 controls are outside this offline test.
 
+Run `broski` in a terminal for usage. Empty stdin exits without creating
+state. Nonempty piped input with no arguments selects the legacy lab.
+
 Follow the [lab setup](README.md#run-the-lab). From the checkout:
 
 ```sh
@@ -22,7 +25,8 @@ in the foreground:
 "$binary" daemon
 ```
 
-Wait for `Ready.` In a second terminal, enter the same `offline` directory:
+The daemon prints `Ready.` if stdout can accept it immediately.
+Check readiness with `status` in a second terminal from the same `offline` directory:
 
 ```sh
 ../broski status

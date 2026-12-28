@@ -72,7 +72,8 @@ fn terminal(op: str) -> u8 needs { Storage, std.os.Libc, std.sys.Stdio, std.sys.
     let exists = owned("broski.db", 0o100000, false)
     if op == "init" && !exists && !owned("broski.local", 0o100000, false) {
         defer Storage.close()
-        if !open_writer(.Terminal) || !initialize_local() { return report("Initialization failed.", 2)? }
+        if Storage.exclusive(1) != 1 || Storage.identity() != 0 || !open_locked_writer(false) ||
+            !initialize_local() { return report("Initialization failed.", 2)? }
         return report("Initialized offline.", 0)?
     }
     if !exists { return report("Missing database. Check the instance directory.", 2)? }
@@ -82,10 +83,11 @@ fn terminal(op: str) -> u8 needs { Storage, std.os.Libc, std.sys.Stdio, std.sys.
         return inspect_local(pin)?
     }
     defer Storage.close()
-    if !open_writer(.Terminal) { return report("Writer busy or database unavailable.", 2)? }
-    if Storage.step("SELECT instance FROM identity WHERE slot=1", "", "") != pin.instance {
+    if Storage.exclusive(1) != 1 { return report("Writer busy or unavailable.", 2)? }
+    if Storage.identity() != pin.instance {
         return report("Instance mismatch.", 2)?
     }
+    if !open_locked_writer(false) { return report("Database unavailable.", 2)? }
     if !local_grant() { return report("Terminal grant unavailable.", 2)? }
     if op == "init" { return report("Already initialized.", 0)? }
     serve_local(pin.instance)?
