@@ -27,12 +27,17 @@ fn cli(root: str, op: str, flags: i32 = 0) -> i32 needs { Harness } {
     Native.spawn(root, "$root/broski", op, "", 4 + 32 + flags)
 }
 
-fn local_command(root: str, op: str, code: i32, message: str) needs { Harness } {
+fn local_output(root: str, op: str, code: i32) -> str needs { Harness } {
     let app = cli(root, op)
     close_input(app)
     timeout_ms(5000)
     let output = finish(app, false, code)
     timeout_ms(0)
+    output
+}
+
+fn local_command(root: str, op: str, code: i32, message: str) needs { Harness } {
+    let output = local_output(root,op,code)
     check(output.contains(message), "$op: expected $message, got $output")
 }
 

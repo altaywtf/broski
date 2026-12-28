@@ -105,7 +105,17 @@ fn terminal(args: Vec<str>) -> u8 needs { Storage, Poll, TerminalPeer, std.os.Li
     }
     if command { return case_cli(args, pin)? }
     if op == "doctor" || op == "status" {
-        if op == "doctor" { std.sys.Stdio.write_out("Private directory and instance record present.\n")? }
+        if op == "doctor" {
+            std.sys.Stdio.write_out("Private directory and instance record present.\n")?
+            let bytes = std.bytes.Bytes.zeroed(512)
+            let n = Poll.transport(mut bytes.slice_mut(0,512))
+            let library = if n > 0 { bytes.to_str_range(0,n.to_u64()) ?? "" } else { "" }
+            if library.is_empty() {
+                std.sys.Stdio.write_out("Private polling unavailable. Check libcurl 7.80+ with HTTPS and pre-request callbacks.\n")?
+            } else {
+                std.sys.Stdio.write_out("$library: HTTPS and pre-request callbacks available.\n")?
+            }
+        }
         return inspect_local(pin)?
     }
     defer Storage.close()
