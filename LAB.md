@@ -573,6 +573,11 @@ the helper. The packager verifies the complete source and includes its
 opening comment (lines 1–29), including the linking exception, in `NOTICES`.
 Redistribution of the embedded source remains unresolved.
 
+The packager also verifies three complete JavaScriptCore `runtime` sources
+and includes their opening notices: `VM.cpp` (lines 1–27),
+`JSGlobalObject.cpp` (1–30) and `JSONObject.cpp` (1–25). It preserves
+contributor lines, trailing spaces and the final line feed.
+
 After extraction, the lab checks each text against its pinned SHA3-256
 digest. Review of individual file headers,
 relinking requirements and Bun's other native dependencies remains open.

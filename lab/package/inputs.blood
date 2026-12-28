@@ -89,10 +89,25 @@ fn native_notices(jsc: str, tinycc: str) -> str {
     "\n## JavaScriptCore (COPYING.LIB)\n\n$jsc\n\n## TinyCC (COPYING)\n\n$tinycc\n"
 }
 
+const JSC_ROOT: str = "oven-sh/WebKit/98ba5155977261a0fdb17431816ab17b7fff031b/Source/JavaScriptCore"
+
+struct OpeningComment {
+    source_digest: str
+    start: str
+    end: str
+    lines: u64
+}
+
+enum Extraction {
+    Whole
+    Opening(OpeningComment)
+}
+
 struct NativeNotice {
     name: str
     title: str
     source: str
+    extraction: Extraction
     digest: str
 }
 
@@ -102,14 +117,16 @@ fn http3_notices() -> Vec<NativeNotice> {
     let quic = "litespeedtech/lsquic/f52c00172e04f9b889ab9e28d21e5d1805133cfb"
     let qpack = "litespeedtech/ls-qpack/91567706c41c0d97ab8dc576873ecd472d7869fa"
     let pins: Vec<NativeNotice> = [
-        NativeNotice { name: "lsquic", title: "lsquic (LICENSE)", source: "$quic/LICENSE",
+        NativeNotice { name: "lsquic", title: "lsquic (LICENSE)", source: "$quic/LICENSE", extraction: .Whole,
             digest: "c2e37f3b7f89a934f2c29fba096c68b845ada47ed9e470a8a28133977ac7df4b" },
-        NativeNotice { name: "lsquic-chrome", title: "lsquic (LICENSE.chrome)", source: "$quic/LICENSE.chrome",
+        NativeNotice { name: "lsquic-chrome", title: "lsquic (LICENSE.chrome)", source: "$quic/LICENSE.chrome", extraction: .Whole,
             digest: "e90cac85bef22a83455809809fb6b491d2eef63f8b0c67f16ab83aec37d88824" },
-        NativeNotice { name: "ls-qpack", title: "ls-qpack (LICENSE)", source: "$qpack/LICENSE",
+        NativeNotice { name: "ls-qpack", title: "ls-qpack (LICENSE)", source: "$qpack/LICENSE", extraction: .Whole,
             digest: "152c5f430adf08cdb6613b46db9212e215e882818be9feb5f5c722214f16ac90" },
         NativeNotice { name: "xxhash.c", title: "xxHash (ls-qpack deps/xxhash/xxhash.c, lines 1-32)",
             source: "$qpack/deps/xxhash/xxhash.c",
+            extraction: .Opening(OpeningComment { start: "/*\n", end: "\n*/\n", lines: 32,
+                source_digest: "df54654a03144001c2719084b23bc54418919b175b280476cd3e0ab563221fca" }),
             digest: "4f0d6fa1a933443edab632fd61946a7d05d46e1fb94aaa49a900da9ecc805cf7" }
     ]
     pins
@@ -118,27 +135,44 @@ fn http3_notices() -> Vec<NativeNotice> {
 fn native_notice_pins() -> Vec<NativeNotice> {
     let pins = http3_notices()
     let ssl = "oven-sh/boringssl/3b0ec9f1c48faf732ff266a876053a503da3cb2d"
-    pins.push(NativeNotice { name: "boringssl", title: "BoringSSL (LICENSE)", source: "$ssl/LICENSE",
+    pins.push(NativeNotice { name: "boringssl", title: "BoringSSL (LICENSE)", source: "$ssl/LICENSE", extraction: .Whole,
         digest: "428395faa33cfc2f9c295fd16371d7d4dba1c3c443f4e62c1b6c80505a317f46" })
     pins.push(NativeNotice { name: "fiat-license", title: "BoringSSL (third_party/fiat/LICENSE)",
-        source: "$ssl/third_party/fiat/LICENSE",
+        source: "$ssl/third_party/fiat/LICENSE", extraction: .Whole,
         digest: "96b36647c611e3cd45dfaf40e70fce1d17b33714d4828bcf3a772f543a47c06b" })
     pins.push(NativeNotice { name: "fiat-authors", title: "BoringSSL (third_party/fiat/AUTHORS)",
-        source: "$ssl/third_party/fiat/AUTHORS",
+        source: "$ssl/third_party/fiat/AUTHORS", extraction: .Whole,
         digest: "cda33e2b618db9bb5bdc7b42cc15539159bccc66c4ce875338e8c84b9ba87d95" })
     pins.push(NativeNotice { name: "icu", title: "ICU 79.1 (LICENSE)",
-        source: "unicode-org/icu/ddc6b66926bfac6036144ca9902992a0d6d50af9/LICENSE",
+        source: "unicode-org/icu/ddc6b66926bfac6036144ca9902992a0d6d50af9/LICENSE", extraction: .Whole,
         digest: "014a19655973d0ea6af08ee4b03957649c90e1f7cca595d7e8f9bfc648159ff5" })
     // Bun's scripts/build/deps/lolhtml.ts uses the Rust crate directly, without c-api.
     pins.push(NativeNotice { name: "lol-html", title: "lol-html (LICENSE)",
-        source: "oven-sh/lol-html/725ce499aa9b71e38b7a2d0a9fbb6d7294a4079e/LICENSE",
+        source: "oven-sh/lol-html/725ce499aa9b71e38b7a2d0a9fbb6d7294a4079e/LICENSE", extraction: .Whole,
         digest: "dda8a2a0ea0ffc04b61b6d613099ca9f2eff3685c1ac6f8f67e920be65b9de6c" })
     pins.push(NativeNotice { name: "highway", title: "Highway (LICENSE)",
-        source: "google/highway/2607d3b5b0113992fe84d3848859eae13b3b52c1/LICENSE",
+        source: "google/highway/2607d3b5b0113992fe84d3848859eae13b3b52c1/LICENSE", extraction: .Whole,
         digest: "34d444c49b9e4772ba4dcb23f574d77443fa19ee4d68b9863400d57baab9b6db" })
     pins.push(NativeNotice { name: "libtcc1.c", title: "TinyCC (Bun src/runtime/ffi/libtcc1.c, lines 1-29)",
         source: "oven-sh/bun/9749a871ac9f4fec0bc51eea60116890314e5e37/src/runtime/ffi/libtcc1.c",
+        extraction: .Opening(OpeningComment { start: "/* TCC runtime library.", end: "\n*/\n", lines: 29,
+            source_digest: "c5e251a949288023a4a749436c0d412954328d82f6da78dfdbce8134bf427606" }),
         digest: "5e4fb71ee0d2f76519a515eb9b436d043c60d2e614587385bede9f3d907e2d9c" })
+    pins.push(NativeNotice { name: "VM.cpp", title: "JavaScriptCore (runtime/VM.cpp, lines 1-27)",
+        source: "$JSC_ROOT/runtime/VM.cpp",
+        extraction: .Opening(OpeningComment { start: "/*\n", end: "\n */\n", lines: 27,
+            source_digest: "aaafa88fc968304cd3b7ed41f6e4e1c2f2b6cc219d3707d28a8d17d19ec2d5ca" }),
+        digest: "af45ac9402e0f310ffdd296a741ce7a7c5de59c61a0b9b954266c70e87edcccd" })
+    pins.push(NativeNotice { name: "JSGlobalObject.cpp", title: "JavaScriptCore (runtime/JSGlobalObject.cpp, lines 1-30)",
+        source: "$JSC_ROOT/runtime/JSGlobalObject.cpp",
+        extraction: .Opening(OpeningComment { start: "/*\n", end: "\n */\n", lines: 30,
+            source_digest: "5a2426fd20a9410e12aa575e51eb54b60af2398d7ea01dd7fc3ca52434793d66" }),
+        digest: "61f7b730f95b5e8e9f11eaa49571994399f0e473751820a5892a099c1af76d57" })
+    pins.push(NativeNotice { name: "JSONObject.cpp", title: "JavaScriptCore (runtime/JSONObject.cpp, lines 1-25)",
+        source: "$JSC_ROOT/runtime/JSONObject.cpp",
+        extraction: .Opening(OpeningComment { start: "/*\n", end: "\n */\n", lines: 25,
+            source_digest: "b2d9eabd8964a143ddac5f5f383ca75d78507a406292a09d5d897fd0661c5202" }),
+        digest: "0755cd91660e0744a74d3d11a680c124341b98d3286429de396d1dfeb0045403" })
     pins
 }
 
@@ -146,21 +180,35 @@ fn native_section(title: str, body: str) -> str {
     "\n## $title\n\n$body\n"
 }
 
-const XXHASH_SOURCE_SHA3: str = "df54654a03144001c2719084b23bc54418919b175b280476cd3e0ab563221fca"
-const LIBTCC1_SOURCE_SHA3: str = "c5e251a949288023a4a749436c0d412954328d82f6da78dfdbce8134bf427606"
-
-fn opening_notice(source: str, name: str, start: str, lines: u64) -> str fails { std.sys.IoError } {
-    let comment = std.text.split_once(source,"\n*/\n") catch { std.NotFound { .. } => fail invalid(name) }
-    if !source.starts_with(start) || comment.before.split("\n").len()+1 != lines { fail invalid(name) }
-    "${comment.before}\n*/\n"
+fn extract_notice(pin: NativeNotice, source: str) -> str fails { std.sys.IoError } {
+    match pin.extraction {
+        .Whole => source.clone()
+        .Opening(rule) => {
+            let comment = std.text.split_once(source,rule.end) catch { std.NotFound { .. } => fail invalid(pin.name) }
+            if !source.starts_with(rule.start) || comment.before.split("\n").len()+1 != rule.lines { fail invalid(pin.name) }
+            "${comment.before}${rule.end}"
+        }
+    }
 }
 
-fn xxhash_header(source: str) -> str fails { std.sys.IoError } {
-    opening_notice(source,"xxhash.c","/*\n",32)?
+priv fn fixture_notice(name: str, source: str) -> str fails { std.sys.IoError } {
+    for pin in native_notice_pins() {
+        if pin.name == name { return extract_notice(pin,source)? }
+    }
+    fail invalid(name)
 }
 
-fn libtcc1_header(source: str) -> str fails { std.sys.IoError } {
-    opening_notice(source,"libtcc1.c","/* TCC runtime library.",29)?
+test "JavaScriptCore opening notices preserve contributor lines, spaces and the closing LF" {
+    for name in ["VM.cpp","JSGlobalObject.cpp","JSONObject.cpp"] {
+        let lines = if name == "VM.cpp" { 27u64 } else if name == "JSGlobalObject.cpp" { 30u64 } else { 25u64 }
+        let header = "/*\n * Contributor\n"
+        for i in 3..lines { header.push(" * line $i \n") }
+        header.push(" */\n")
+        assert fixture_notice(name,"${header}\n#include \"config.h\"\n")? == header
+        for bad in [header.replace(" * Contributor\n",""),header.replace(" */","*/"),header.trim().clone()] {
+            assert (fixture_notice(name,bad) ?? "rejected") == "rejected"
+        }
+    }
 }
 
 test "libtcc1 preserves the linking exception and ends at line 29" {
@@ -171,9 +219,9 @@ test "libtcc1 preserves the linking exception and ends at line 29" {
     header.push(exception)
     for i in 0..10 { header.push("remaining $i\n") }
     header.push("*/\n")
-    assert libtcc1_header("${header}\n#define W_TYPE_SIZE 32\n")? == header
+    assert fixture_notice("libtcc1.c","${header}\n#define W_TYPE_SIZE 32\n")? == header
     for bad in [header.replace(exception,""),header.trim().clone(),header.replace("*/",""),header.replace("/*","//")] {
-        assert (libtcc1_header(bad) ?? "rejected") == "rejected"
+        assert (fixture_notice("libtcc1.c",bad) ?? "rejected") == "rejected"
     }
 }
 
@@ -181,9 +229,9 @@ test "xxHash notice ends at the closing comment on line 32" {
     let header = "/*\n"
     for i in 0..30 { header.push("line $i\n") }
     header.push("*/\n")
-    assert xxhash_header("${header}int code;\n")? == header
+    assert fixture_notice("xxhash.c","${header}int code;\n")? == header
     for bad in [header.trim().clone(),header.replace("line 0\n",""),header.replace("*/",""),header.replace("/*","//")] {
-        assert (xxhash_header(bad) ?? "rejected") == "rejected"
+        assert (fixture_notice("xxhash.c",bad) ?? "rejected") == "rejected"
     }
 }
 
@@ -258,17 +306,17 @@ pub fn main() fails { std.sys.IoError, std.sys.Nonzero, std.Malformed } {
             "5a70960c0b5e6a932a72ba4ba4f34e582442d2b3b7b2f72dd74a59c19da7130d",fetch)?
         let bun = upstream("bun","oven-sh/bun/9749a871ac9f4fec0bc51eea60116890314e5e37/LICENSE.md",
             "49f2e81f4198d1619f03f1c04272c278c2fedb809d5ca1df694551d6239f9bdd",fetch)?
-        let jsc = upstream("javascriptcore",
-            "oven-sh/WebKit/98ba5155977261a0fdb17431816ab17b7fff031b/Source/JavaScriptCore/COPYING.LIB",JSC_SHA3,fetch)?
+        let jsc = upstream("javascriptcore","$JSC_ROOT/COPYING.LIB",JSC_SHA3,fetch)?
         let tinycc = upstream("tinycc","oven-sh/tinycc/05f0fafaa3be31e31d7b4b5c17dc60f62c991171/COPYING",
             TINYCC_SHA3,fetch)?
         let sections = ""
         for pin in native_notice_pins() {
-            let xxhash = pin.name == "xxhash.c"
-            let libtcc1 = pin.name == "libtcc1.c"
-            let expected = if xxhash { XXHASH_SOURCE_SHA3 } else if libtcc1 { LIBTCC1_SOURCE_SHA3 } else { pin.digest.clone() }
+            let expected = match pin.extraction {
+                .Whole => pin.digest.clone()
+                .Opening(rule) => rule.source_digest.clone()
+            }
             let source = upstream(pin.name,pin.source,expected,fetch)?
-            let body = if xxhash { xxhash_header(source)? } else if libtcc1 { libtcc1_header(source)? } else { source }
+            let body = extract_notice(pin,source)?
             if notice_digest(body) != pin.digest { fail invalid(pin.name) }
             sections.push(native_section(pin.title,body))
         }
