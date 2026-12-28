@@ -1,6 +1,6 @@
 namespace fixture
 
-fn Lab.exercise(mut l: Lab, scenario: str) needs { Kernel, Linux, Sql, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+fn Lab.exercise(mut l: Lab, scenario: str) needs { TerminalLab } {
     match scenario {
         "priority" => l.priority("")
         "lost" | "missing" => l.priority(scenario)
@@ -33,6 +33,7 @@ fn Lab.exercise(mut l: Lab, scenario: str) needs { Kernel, Linux, Sql, std.os.Li
         "history" => l.history()
         "boundary" => l.boundary("/tmp/storage-probe")
         "installed" => l.installed("/tmp/storage-probe")
+        "terminal" | "terminal-proposals" | "terminal-pending" | "terminal-workload" => l.terminal(scenario)
         _ => check(false, "unknown scenario $scenario")
     }
 }
@@ -68,7 +69,7 @@ fn supervise(mode: str) needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.
 }
 
 pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
-    provide { Kernel, Linux, Sql, std.os.Libc } {
+    provide { Terminal, Kernel, Linux, Sql, std.os.Libc } {
         let args = std.os.args()
         assert args.len() >= 1
         if args[0] == "controls" { faults(); return }
@@ -91,6 +92,7 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, s
             "run" => ["priority", "lost", "missing", "fenced", "survival", "recovery", "backlog"]
             "due" => ["due"]
             "answers" => ["answers", "history"]
+            "terminal" => ["terminal", "terminal-proposals", "terminal-pending", "terminal-workload"]
             _ => { check(false, "unknown pair suite"); return }
         }
         let cwd = run("pwd", [])

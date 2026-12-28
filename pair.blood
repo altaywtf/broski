@@ -22,6 +22,10 @@ fn pair_schema() -> bool needs { Storage } {
     execute(r#"CREATE INDEX IF NOT EXISTS pending_turns ON turns(attempt)
         WHERE stage NOT IN ('answered','abandoned','reconciled') AND (idle IS NULL OR call IS NOT NULL)"#) &&
     execute(r#"CREATE TEMP TABLE pair_principal AS SELECT source,account,principal,audience FROM owners WHERE active=1"#) &&
+    execute(r#"CREATE TEMP VIEW pair_headers AS SELECT d.run,
+        json_object('v',1,'instance','i'||i.instance,'case',NULL,'revision',d.revision,
+            'attempt',NULL,'audience',NULL,'evidence',d.revision,'provider','synthetic','model','fixture') AS header
+        FROM deliveries d CROSS JOIN identity i"#) &&
     execute(r#"CREATE TEMP VIEW pair_context AS
         SELECT t.*,a.owner,a.run,a.arguments,a.evidence,a.destination,d.event,d.case_id,d.revision,
         CASE WHEN t.correction IS NULL THEN t.prompt ELSE t.input END AS intent,
@@ -39,14 +43,19 @@ fn pair_schema() -> bool needs { Storage } {
             AND (d.event>0 OR EXISTS(SELECT 1 FROM occurrences f JOIN schedules s USING(slot)
                 WHERE f.run=a.run AND f.revision=s.revision AND s.latest=a.run AND s.state IN ('active','complete')))
         ) AS eligible,
-        json_object('v',1,'instance','i'||i.instance,'case','c'||t.scope,'revision',d.revision,
-            'attempt','a'||t.attempt,'audience','u'||t.scope,'evidence',a.evidence_version,
-            'provider','synthetic','model','fixture') AS base
+        json_set(h.header,'$.case','c'||t.scope,'$.attempt','a'||t.attempt,
+            '$.audience','u'||t.scope,'$.evidence',a.evidence_version) AS base
         FROM turns t JOIN attempts a USING(attempt) JOIN deliveries d USING(run)
         JOIN pair_principal p ON (p.source,p.account,p.principal,p.audience)=(d.source,d.account,d.principal,d.audience)
-        CROSS JOIN identity i"#) &&
+        JOIN pair_headers h ON h.run=d.run"#) &&
+    execute(r#"CREATE TEMP VIEW visible_turns AS SELECT *,
+        CASE WHEN stage='answered' AND eligible AND answered_input=intent THEN answer END AS visible_answer
+        FROM pair_context"#) &&
     execute(r#"CREATE TEMP VIEW active_pair AS SELECT * FROM pair_context
         WHERE stage NOT IN ('answered','reconciled','abandoned','idle')"#) &&
+    execute(r#"CREATE TEMP VIEW blocked_approvals AS SELECT x.target FROM stop_scope x
+        JOIN pair_context t ON t.run=x.member WHERE t.stage NOT IN ('answered','abandoned','reconciled')
+        AND (t.idle IS NULL OR t.call IS NOT NULL)"#) &&
     execute(r#"CREATE TEMP VIEW pair_frames AS
         SELECT *,json_patch(json_set(base,'$.op',CASE WHEN stage='recover' THEN 'prepare' ELSE stage END,'$.request',stage||attempt),
           json_object('session',session,'prompt',prompt,
@@ -85,6 +94,24 @@ fn pair_allowed(attempt: i64, owner: u64) -> bool needs { Storage } {
         AND a.claimed IS NOT NULL AND a.sent IS NULL"#, "$attempt", "$owner") == 1
 }
 
+fn pair_frame_fits(run: i64, attempt: i64) -> i64 needs { Storage } {
+    // Until approval assigns an attempt, reserve its full width in both identifiers.
+    let .Some(body) = read_record(r#"WITH candidate AS (
+        SELECT base,attempt,coalesce(correction,arguments) AS body,
+            CASE WHEN correction IS NULL THEN 'dispatch' ELSE 'steer' END AS op
+        FROM pair_context WHERE attempt=?2 AND run=?1
+        UNION ALL
+        SELECT json_set(header,'$.case','c'||scope,'$.attempt','a9223372036854775807','$.audience','u'||scope),
+            9223372036854775807,d.body,'dispatch' FROM deliveries d JOIN pair_headers USING(run)
+        JOIN (SELECT min(member) AS scope FROM stop_scope WHERE target=?1) ON scope IS NOT NULL
+        WHERE d.run=?1 AND ?2=0)
+        SELECT CASE WHEN length(CAST(json_patch(json_set(base,'$.request',op||attempt,'$.op',op,'$.session',hex(zeroblob(64)),
+        '$.prompt',hex(zeroblob(64)),'$.text',body),
+        json_object('input',CASE WHEN op='steer' THEN hex(zeroblob(64)) END)) AS BLOB))<4096
+        THEN body ELSE '' END FROM candidate"#, run, attempt) else { return -1 }
+    if !body.is_empty() && std.utf16.utf8_to_utf16(body).len() <= 2048 { 1 } else { 0 }
+}
+
 fn pair_control(c: Control, run: i64) -> Answer needs { Storage } {
     let token = "${c.attempt}"
     let stale = c.answer("stale")
@@ -105,8 +132,8 @@ fn pair_control(c: Control, run: i64) -> Answer needs { Storage } {
               WHEN stage IN ('stop','stop_sent','reconcile','reconcile_sent','status','status_sent') THEN 'helper'
               ELSE 'none' END,
             'interrupted',interrupted,'idle',idle,'cancelled',cancelled,'reconciled',reconciled,
-            'answer',CASE WHEN stage='answered' AND eligible AND answered_input=intent THEN answer END)
-            FROM pair_context WHERE run=?1 AND attempt=?2"#, run, c.attempt.to_i64()) else { return stale }
+            'answer',visible_answer)
+            FROM visible_turns WHERE run=?1 AND attempt=?2"#, run, c.attempt.to_i64()) else { return stale }
         let result = c.answer("turn")
         result.text = record
         return result
@@ -126,10 +153,7 @@ fn pair_control(c: Control, run: i64) -> Answer needs { Storage } {
         if Storage.step(r#"UPDATE turns SET stage='reserve',correction=?2,updated=unixepoch()
             WHERE attempt=?1 AND stage='running' AND input IS NULL RETURNING 1"#, token, c.text) != 1 { return stale }
     }
-    let fits = Storage.step(r#"SELECT count(*) FROM pair_context WHERE attempt=?1
-        AND length(coalesce(correction,arguments))<=2048
-        AND length(CAST(json_set(base,'$.request','dispatch'||attempt,'$.op','dispatch','$.session',hex(zeroblob(64)),
-        '$.prompt',hex(zeroblob(64)),'$.input',hex(zeroblob(64)),'$.text',coalesce(correction,arguments)) AS BLOB))<4096"#, token, "")
+    let fits = pair_frame_fits(run, c.attempt.to_i64())
     if fits != 1 {
         if c.op == "think" {
             if Storage.step("DELETE FROM turns WHERE attempt=?1", token, "") != 0 { return c.answer("unavailable") }

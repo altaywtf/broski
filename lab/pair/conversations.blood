@@ -62,6 +62,8 @@ fn Lab.conversations(mut l: Lab) needs { Kernel, Linux, Sql, std.os.Libc, std.sy
     assert text(first, "session") != text(second, "session")
     l.expect("turn", "stale", BIG, b, "")
     l.expect("send", "stale", BIG, a, "stall")
+    l.expect("nudge", "invalid", BIG, a, "${std.text.repeat("x", 2047)}🩸")
+    l.expect("nudge", "invalid", BIG, a, std.text.repeat("\"", 1800))
     l.expect("nudge", "queued", BIG, a, "superseded")
     let _ = l.until(db, "SELECT input FROM turns WHERE attempt=$a", "", "", 5)
     let _ = l.wait(BIG, a, "running", 1, "{}")

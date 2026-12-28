@@ -130,6 +130,25 @@ int lab_spawn(STR(root), STR(program), STR(a), STR(b), int flags) {
 }
 
 int lab_input(int app) { return app ? children[app].in : 1; }
+int lab_pid(int app) { return children[app].pid; }
+void lab_shutdown_write(int fd) { OK(shutdown(fd, SHUT_WR)); }
+void lab_proof(int fd, STR(path)) {
+    COPY(path);
+    int marker = open(path_z, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    OK(marker);
+    char byte = '!';
+    struct iovec data = { &byte, 1 };
+    union { struct cmsghdr align; char bytes[CMSG_SPACE(sizeof(int))]; } control = {0};
+    struct msghdr msg = { .msg_iov = &data, .msg_iovlen = 1,
+                          .msg_control = control.bytes, .msg_controllen = sizeof control.bytes };
+    struct cmsghdr *header = CMSG_FIRSTHDR(&msg);
+    header->cmsg_level = SOL_SOCKET;
+    header->cmsg_type = SCM_RIGHTS;
+    header->cmsg_len = CMSG_LEN(sizeof marker);
+    memcpy(CMSG_DATA(header), &marker, sizeof marker);
+    if (sendmsg(fd, &msg, 0) != 1) { perror("send terminal marker"); exit(1); }
+    OK(close(marker));
+}
 int lab_output(int app) { return app ? children[app].out : 0; }
 void lab_close(int fd) { OK(close(fd)); }
 void lab_close_input(int app) {

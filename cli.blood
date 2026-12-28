@@ -12,7 +12,7 @@ fn receive_line(fd: std.os.Fd, deadline: u64) -> str needs { std.os.Libc, std.sy
         let fds = std.os.poll_batch_fd(fd.borrow(), std.os.POLLIN)
         let n = std.os.Libc.poll(mut fds, std.ffi.CNfds.from_u64(1), 50) catch { std.os.Errno { .. } => return "" }
         if n == 0 { continue }
-        let state = read_line(fd, mut line)
+        let state = read_line(fd, mut line, 8192)
         if state < 0 { return "" }
         if state == 1 { return line.to_str() catch { std.Malformed { .. } => return "invalid encoding" } }
     }
@@ -28,22 +28,33 @@ fn writer_locked() -> bool needs { std.os.Libc } {
     false
 }
 
-fn inspect_local(pin: LocalIdentity) -> u8 needs { std.os.Libc, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+fn exchange(pin: LocalIdentity, request: str) -> str needs { std.os.Libc, std.sys.Clock, TerminalPeer } {
     let fd = std.os.unix_connect_nonblocking("broski.sock") catch {
         std.os.Errno { code } => {
-            if code == std.os.ENOENT || code == std.os.ECONNREFUSED { return report("Offline. Start broski daemon.", 1)? }
-            return report("Cannot connect.", 2)?
+            if code == std.os.ENOENT || code == std.os.ECONNREFUSED { return "offline" }
+            return "connection"
         }
     }
     defer std.os.close_quiet(move fd)
-    if !same_user(fd) { return report("Unverified peer.", 2)? }
+    if !same_user(fd) { return "peer" }
     let deadline = std.sys.Clock.now() + 2000000000
     let hello = receive_line(fd, deadline)
     if pin.owner == 0 || hello != "hello 1 ${std.json.encode(pin)}" || !writer_locked() {
-        return report("Unverified instance or daemon owner.", 2)?
+        return "identity"
     }
-    if !send_line(fd, "status 1 ${std.json.encode(pin)}") { return report("Disconnected.", 2)? }
-    let reply = receive_line(fd, deadline)
+    if std.os.linux() {
+        let sent = TerminalPeer.proof(fd.borrow().raw_fd(), 1)
+        if sent != 1 { return "connection" }
+    }
+    if !send_line(fd, request) { return "connection" }
+    receive_line(fd, deadline)
+}
+
+fn inspect_local(pin: LocalIdentity) -> u8 needs { std.os.Libc, std.sys.Stdio, std.sys.Clock, TerminalPeer } fails { std.sys.IoError } {
+    let reply = exchange(pin, "status 1 ${std.json.encode(pin)}")
+    if reply == "peer" { return report("Unverified peer.", 2)? }
+    if reply == "identity" { return report("Unverified instance or daemon owner.", 2)? }
+    if reply == "offline" { return report("Offline. Start broski daemon.", 1)? }
     if reply == "denied" { return report("Terminal grant unavailable.", 2)? }
     let snapshot = std.json.decode<LocalSnapshot>(reply) catch { std.json.Bad { .. } => return report("Status unavailable.", 2)? }
     let now = std.sys.Clock.wall().ns / 1000000
@@ -51,4 +62,61 @@ fn inspect_local(pin: LocalIdentity) -> u8 needs { std.os.Libc, std.sys.Stdio, s
         return report("Invalid snapshot time.", 2)?
     }
     report("Online for ${now / 1000 - snapshot.opened}s. Committed snapshot age: ${now - snapshot.observed_ms}ms.", 0)?
+}
+
+fn number(value: str) -> u64 {
+    let id = std.json.decode<u64>(value) catch { std.json.Bad { .. } => return 0 }
+    if "$id" == value { id } else { 0 }
+}
+
+fn message() -> str needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let bytes = std.bytes.Bytes.new()
+    while bytes.len() < 2050 {
+        let n = std.sys.Stdio.read_in_max(mut bytes, 2050 - bytes.len())?
+        if n == 0 { break }
+        if std.sys.Stdio.is_tty(0) && bytes.view_of()[bytes.len()-1] == 10 { break }
+    }
+    if bytes.len() > 0 && bytes.view_of()[bytes.len()-1] == 10 { bytes.truncate(bytes.len()-1) }
+    bytes.to_str() catch { std.Malformed { .. } => return "" }
+}
+
+fn case_cli(args: Vec<str>, pin: LocalIdentity) -> u8 needs { std.os.Libc, std.sys.Stdio, std.sys.Clock, TerminalPeer } fails { std.sys.IoError } {
+    let op = args[0]
+    let writing = op == "chat" || op == "correct"
+    let count: u64 = if op == "correct" { 4 } else { 3 }
+    let think = writing && args.len() == count + 1 && args[count] == "--think"
+    if args.len() != count && !think { return report("Expected case, revision and/or event ID.", 2)? }
+    let q = CaseCommand { pin, op: op.clone(), case_id: number(args[1]),
+        revision: if op == "chat" { 0 } else { number(args[2]) },
+        event: if writing { number(args[count-1]) } else { 0 }, think,
+        text: if writing { message()? } else { "" } }
+    if !q.valid(pin) { return report("Invalid case request.", 2)? }
+    let deadline = std.sys.Clock.now() + 6000000000
+    while true {
+        let reply = exchange(pin, std.json.encode(q))
+        if reply == "offline" { return report("Offline. Check status before retrying.", 1)? }
+        let result = std.json.decode<CaseReply>(reply) catch {
+            std.json.Bad { .. } => return report("Unverified response. Check status before retrying.", 2)?
+        }
+        if result.case_id != q.case_id || (writing && result.event != q.event) ||
+            (!writing && result.revision != q.revision) { return report("Unexpected receipt.", 2)? }
+        if result.kind == "status" {
+            let now = std.sys.Clock.wall().ns / 1000000
+            if result.observed_ms <= 0 || result.observed_ms > now { return report("Invalid snapshot time.", 2)? }
+            result.age_ms = now - result.observed_ms
+        }
+        if op != "stop" {
+            let ok = result.kind == "queued" || result.kind == "duplicate" || result.kind == "status"
+            if result.kind == "status" { return report(std.json.encode(result), 0)? }
+            return report(std.json.encode(Receipt { kind: result.kind, id: result.event, revision: result.revision }), if ok { 0 } else { 2 })?
+        }
+        if q.op == "stop" && (result.kind == "admitted" || result.kind == "stopping") {
+            std.sys.Stdio.write_err_bytes("Stopping. Waiting for storage.\n")?
+            q.op = "status"
+        } else if result.kind != "status" { return report(reply, 2)? }
+        else if result.saved > 0 { return report(std.json.encode(result), 0)? }
+        if std.sys.Clock.now() >= deadline { return report("Stop unconfirmed. Check status.", 2)? }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    2
 }

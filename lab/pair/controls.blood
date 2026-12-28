@@ -134,10 +134,12 @@ fn Lab.backpressure(mut l: Lab) needs { Kernel, Linux, Sql, std.os.Libc, std.sys
     l.reset()
     let long = std.text.repeat("x", 2049)
     let quotes = std.text.repeat("\"", 1900)
+    let supplementary = "${std.text.repeat("x", 2047)}🩸"
     l.begin("first")
     for i in 100..142 { l.deliver(i, "finish") }
     l.deliver(200, long)
     l.deliver(202, quotes)
+    l.deliver(203, supplementary)
     l.deliver(201, "finish")
     l.end()
     let db = l.db
@@ -146,7 +148,7 @@ fn Lab.backpressure(mut l: Lab) needs { Kernel, Linux, Sql, std.os.Libc, std.sys
     assert Kernel.signal(l.pid, 19) == 0
     assert Kernel.pipe("/proc/${l.pid}/fd/0\0", 4096) == 4096
     let owner = l.owner
-    let bodies = [long, "finish", quotes]
+    let bodies = [long, "finish", quotes, supplementary]
     for i in 0..bodies.len() {
         let rev = if i == 1 { BIG } else { 1 }
         let token = l.claim(i+200, bodies[i], rev)

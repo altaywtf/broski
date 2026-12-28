@@ -33,6 +33,11 @@ description = "Check the installed offline terminal and private daemon"
 depends = ["lab-build"]
 run = "lab/native/lab local"
 
+[tasks.cases]
+description = "Check installed case commands and retries"
+depends = ["lab-build"]
+run = "lab/native/lab cases"
+
 [tasks.coordination]
 description = "Exercise durable multi-case intake and commit failures"
 depends = ["lab-build"]
@@ -85,7 +90,7 @@ blood check
 blood lint
 blood test
 mise run lab-build
-for scenario in run local integrated coordination retrieval recovery due deadlines; do
+for scenario in run local cases integrated coordination retrieval recovery due deadlines; do
   lab/native/lab "$scenario"
 done
 (cd lab/bench && blood build -o bench)
