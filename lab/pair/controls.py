@@ -15,6 +15,15 @@ build("split", "main.ts", [
 build("answered", "turns.ts", [
     ('send(frame, { event: "answer", text, input: input.id })', 'return'),
 ])
+build("history", "host.ts", [
+    ('import { join }', 'import { appendFileSync } from "node:fs"\nimport { join }'),
+    ('const frame = next.value', '''const frame = next.value
+      appendFileSync("/state/frames", `${frame.attempt} ${frame.op}\\n`)
+      if (frame.op === "status") {
+        if (!(yield* Effect.promise(() => Bun.file("/state/restarted").exists()))) continue
+        while (!(yield* Effect.promise(() => Bun.file("/state/resume").exists()))) yield* Effect.sleep(5)
+      }'''),
+])
 build("buffered", "turns.ts", [
     ('import { writeSync }', 'import { writeFileSync, writeSync }'),
     ('send(frame, { event: "answer", text, input: input.id })', '''for (let i = 0; i < 5; i++)

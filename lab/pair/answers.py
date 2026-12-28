@@ -66,6 +66,74 @@ def retry(root, db):
     print("PASS answers: late correction, normal recovery and replacement at approval")
 
 
+def stopped_answer(d, event, attempt, revision=1):
+    d.wait(event, attempt, "answered", revision, answer=None, next="none",
+           idle=None, interrupted=None, cancelled=None)
+    d.check(event, revision, state="stopping", ended=None, proof=None)
+
+
+def history(root, db):
+    reset()
+    start = len(Provider.requests)
+    frames = root / "state/frames"
+
+    def answers():
+        return db.execute("SELECT * FROM turns WHERE stage='answered' ORDER BY attempt").fetchall()
+
+    def stages():
+        return dict(db.execute("SELECT stage,count(*) FROM turns GROUP BY stage"))
+
+    with daemon(root, db, "history") as d:
+        with process(root, "--intake", "first") as app:
+            for revision in range(1, 34):
+                deliver(app, revision, "finish", 1, revision - 1)
+                last = d.think(revision, "finish", revision)
+                d.wait(revision, last, "answered", revision, answer="done")
+            deliver(app, 34, "finish")
+            settled = d.think(34, "finish")
+            d.wait(34, settled, "answered", answer="done")
+            deliver(app, 35, "stall", 34, 1)
+            deliver(app, 36, "finish")
+        live = d.think(35, "stall", 2)
+        d.wait(35, live, "running", 2)
+        assert Provider.stalled.wait(5)
+        saved = answers()
+        assert len(saved) == 34
+        offset = frames.stat().st_size
+        d.stop(35, 2)
+        assert Provider.disconnected.wait(4)
+        assert d.wait(35, live, "status_sent", 2, idle=None)["interrupted"]
+        d.stop(33, 33)
+        d.stop(33, 33)
+        before = stages()
+        print("History after repeated stop:", before)
+        stopped_answer(d, 33, last, 33)
+        assert answers() == saved
+        d.crash()
+    (root / "state/restarted").touch()
+    with daemon(root, db, "history") as fresh:
+        print("History on restart:", stages())
+        assert before == {"answered": 34, "status_sent": 1}
+        fresh.wait(35, live, "status_sent", 2)
+        assert stages() == before
+        assert answers() == saved
+        stopped_answer(fresh, 33, last, 33)
+        stopped_answer(fresh, 34, settled)
+        fresh.stop(35, 2)
+        other = fresh.think(36, "finish")
+        fresh.wait(35, live, "status_sent", 2)
+        assert answers() == saved
+        (root / "state/resume").touch()
+        fresh.wait(35, live, "idle", 2, answer=None)
+        fresh.check(35, 2, state="stopping", ended=None, proof=None)
+        fresh.wait(36, other, "answered", answer="done")
+    traffic = frames.read_bytes()[offset:].decode().splitlines()
+    assert {line.split()[0] for line in traffic} == {f"a{live}", f"a{other}"}, traffic
+    assert Provider.requests[start:] == ["finish"] * 34 + ["stall", "finish"]
+    assert not (root / "sink").exists() and not Provider.errors
+    print("PASS history: unrelated admission during recovery, live disconnect, no settled frames or replay", traffic)
+
+
 def steer(root, db, event, correction):
     reset()
     start = len(Provider.requests)
@@ -90,11 +158,14 @@ def steer(root, db, event, correction):
         if correction == "finish":
             fresh.wait(event, attempt, "answered", answer="done")
             fresh.stop(event)
-            fresh.wait(event, attempt, "idle", answer=None)
+            stopped_answer(fresh, event, attempt)
         else:
             fresh.call("approve", "stale", event, text="concurrent")
             proof = seal(d, event, attempt)
             fresh.call("absent", "absent", event, attempt, proof)
+            fresh.wait(event, attempt, "reconciled", evidence=proof)
+            fresh.stop(event)
+            fresh.stop(event)
             fresh.wait(event, attempt, "reconciled", evidence=proof)
     print("PASS answers: applied steering", correction)
 
@@ -235,6 +306,8 @@ if __name__ == "__main__":
         try:
             with installation(Path(sys.argv[1]).resolve()) as (root, db):
                 exercise(root, db)
+            with installation(Path(sys.argv[1]).resolve()) as (root, db):
+                history(root, db)
         finally:
             GatedProvider.proceed.set()
             Provider.admit.set()
