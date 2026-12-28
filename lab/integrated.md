@@ -1,16 +1,7 @@
 # Native SQLite lab
 
-Use macOS or Linux, Clang, `ar`, Python 3.11+ with SQLite 3.37+ and
-[mise](https://mise.jdx.dev/). Review the checkout before trusting it.
-From the repository root:
-
-```sh
-mise trust
-mise install
-mise run setup
-```
-
-[Setup](setup_sqlite.py) verifies the SHA3-256 of the
+Follow the [lab setup](../LAB.md#run-the-lab) first.
+The [build script](setup_sqlite.blood) verifies the SHA3-256 of the
 [SQLite 3.55.0 amalgamation](https://www.sqlite.org/2026/sqlite-amalgamation-3550000.zip)
 before extraction. It builds a static library with FTS5 and serialized
 mutexes. Repeat setup on each host or after changing compilers.
