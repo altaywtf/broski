@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/resource.h>
+#include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/times.h>
@@ -15,6 +16,17 @@
 #include <unistd.h>
 
 int32_t pair_pidfd(int32_t pid) { return syscall(SYS_pidfd_open, pid, 0); }
+
+int32_t pair_pending(int32_t fd) {
+    int bytes;
+    return ioctl(fd, FIONREAD, &bytes) == 0 ? bytes : -1;
+}
+
+int32_t pair_output(int32_t pid) {
+    char path[64];
+    snprintf(path, sizeof path, "/proc/%d/fd/1", pid);
+    return open(path, O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+}
 
 int32_t pair_stopped(int32_t pid) {
     int status;

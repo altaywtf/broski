@@ -17,6 +17,7 @@ const row = Schema.Struct({
 const decode = Schema.decodeUnknownSync(row)
 type Running = {
   frame: Dispatch
+  intent: string
   pending: Set<Deferred.Deferred<void>>
   transport: AbortController
   titleSent?: boolean
@@ -248,7 +249,7 @@ export function control(host: OpenCode.Interface, journal: Journal, frame: Contr
     })
     if (frame.op === "dispatch") {
       if (turn.phase !== "prepared") return reject()
-      const running: Running = { frame, pending: new Set(), failed: false, transport: new AbortController() }
+      const running: Running = { frame, intent: frame.prompt, pending: new Set(), failed: false, transport: new AbortController() }
       live.set(session, running)
       transition(db, session, "running")
       return yield* start(frame, running)
@@ -262,6 +263,7 @@ export function control(host: OpenCode.Interface, journal: Journal, frame: Contr
     if (frame.op === "steer") {
       const claimed = db.run("UPDATE inputs SET submitted=1 WHERE session=? AND id=? AND submitted=0", [session, frame.input])
       if (!claimed.changes) return reject()
+      active.intent = frame.input
       yield* start(frame, active)
     }
   })

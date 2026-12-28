@@ -60,7 +60,7 @@ fn parse_control(line: std.bytes.Bytes) -> Option<Control> {
 }
 
 fn write_frame(bytes: [u8], transport: bool) -> bool needs { std.os.Libc, std.sys.Clock } {
-    let offset: u64 = 0
+    let offset = 0u64
     let deadline = std.sys.Clock.now() + 1000000000
     while offset < bytes.len() {
         let n = std.os.Libc.write(1, bytes[offset..bytes.len()]) catch {
@@ -82,6 +82,55 @@ fn write_frame(bytes: [u8], transport: bool) -> bool needs { std.os.Libc, std.sy
 
 fn emit(answer: Answer) -> bool needs { std.os.Libc, std.sys.Clock } {
     write_frame("${std.json.encode(answer)}\n", answer.kind == "request")
+}
+
+fn presentation_snapshot() -> i64 needs { Storage } {
+    let begin = Storage.step("BEGIN IMMEDIATE", "", "")
+    if begin != -2 { return begin }
+    let gate = Storage.gate(1)
+    if gate != 1 { return if gate == 0 { -2 } else { -1 } }
+    if execute("BEGIN") { return 0 }
+    Storage.ungate()
+    -1
+}
+
+fn finish_presentation() -> bool needs { Storage } {
+    defer Storage.ungate()
+    execute("ROLLBACK")
+}
+
+fn Daemon.present(d: Daemon, c: Control) -> bool needs { Storage, std.os.Libc, std.sys.Clock } {
+    let end = std.sys.Clock.now() + 1000000000
+    let partial = ""
+    let offset = 0u64
+    loop {
+        if std.sys.Clock.now() >= end { return false }
+        let fds = std.os.poll_batch(1, std.os.POLLOUT)
+        let ready = std.os.Libc.poll(mut fds, std.ffi.CNfds.from_u64(1), 10) catch {
+            std.os.Errno { .. } => return false
+        }
+        if ready == 0 { continue }
+        let begin = presentation_snapshot()
+        if begin == -2 { return offset == 0 && emit(c.answer("busy")) }
+        if begin != 0 { return false }
+        let answer = if d.local.listener < 0 ||
+            terminal_authorized(LocalIdentity { instance: d.local.instance, owner: d.owner }) == 1 {
+            control_locked(c, true)
+        } else { c.answer("denied") }
+        let frame = "${std.json.encode(answer)}\n"
+        if offset > 0 && frame != partial {
+            let _ = finish_presentation()
+            return false
+        }
+        let bytes: [u8] = frame
+        let sent = std.os.Libc.write(1, bytes[offset..bytes.len()]) catch {
+            std.os.Errno { code } => if code == std.os.EAGAIN || code == std.os.EINTR { 0 } else { -1 }
+        }
+        if !finish_presentation() || sent < 0 { return false }
+        offset += sent.to_u64()
+        if offset == frame.len() { return answer.kind != "unavailable" }
+        if sent > 0 { partial = frame.clone() }
+    }
 }
 
 fn Daemon.transact(d: Daemon, c: Control) -> Answer needs { Storage } {
@@ -112,7 +161,7 @@ fn control_locked(c: Control, paired: bool) -> Answer needs { Storage } {
         else if paired && c.op == "approve" && Storage.step(
             "SELECT count(*) FROM blocked_approvals WHERE target=?1", "$run", "") != 0 { c.answer("stale") }
         else if paired && c.op == "send" && Storage.step(
-            "SELECT count(*) FROM pair_context WHERE attempt=?1 AND run=?2 AND stage='proposed' AND call IS NOT NULL",
+            "SELECT count(*) FROM pair_context WHERE attempt=?1 AND run=?2 AND stage='proposed' AND eligible AND fresh AND call IS NOT NULL",
             "${c.attempt}", "$run") != 1 { c.answer("stale") }
         else if paired && c.op == "ended" && Storage.step(
             "SELECT count(*) FROM pair_context WHERE run=?1 AND idle IS NULL AND stage NOT IN ('abandoned','answered')",
@@ -139,7 +188,9 @@ fn Daemon.transport(d: Daemon, c: Control, request: Answer) -> bool needs { Stor
             AND arguments=body AND destination=audience AND attempts.action=effects.action
             AND evidence_version=revision AND revision=(?2->>'revision')"#,
             "$run", std.json.encode(c)) == 1
-    let dispatch = allowed && d.helper_available()
+    let dispatch = allowed && (!d.paired || Storage.step(r#"SELECT count(*) FROM pair_context
+        WHERE run=?1 AND attempt=?2 AND fresh AND stage='proposed' AND call IS NOT NULL"#,
+        "$run", "${c.attempt}") == 1) && d.helper_available()
     let sent = dispatch && emit(request)
     if !execute("ROLLBACK") { return false }
     if !dispatch { return emit(c.answer("uncertain")) }
@@ -173,6 +224,7 @@ fn Daemon.receive(mut d: Daemon, line: std.bytes.Bytes) -> bool needs { Storage,
         if run == 0 { return emit(c.answer("denied")) }
         return emit(c.answer(if run > 0 && c.op == "send" { "stale" } else { "unavailable" }))
     }
+    if d.paired && (c.op == "status" || c.op == "turn") { return d.present(c) }
     let result = d.transact(c)
     if result.kind == "request" { return d.transport(c, result) }
     emit(result) && result.kind != "unavailable"

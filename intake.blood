@@ -18,7 +18,15 @@ struct Receipt {
     revision: u64 = 0
 }
 
+fn commit_write() -> i64 needs { Storage } {
+    let gate = Storage.gate(0)
+    if gate != 1 { return if gate == 0 { -2 } else { -1 } }
+    defer Storage.ungate()
+    Storage.step("COMMIT", "", "")
+}
+
 fn execute(sql: str) -> bool needs { Storage } {
+    if sql == "COMMIT" { return commit_write() == 0 }
     Storage.step(sql, "", "") == 0
 }
 
@@ -119,8 +127,13 @@ fn intake(mut session: Session, binding: str, text: str) -> Receipt needs { Stor
     if begin == -2 { return Receipt { kind: "busy", id } }
     if begin != 0 { return unavailable }
     let result = record(binding, data, event)
-    if result.kind == "queued" && execute("COMMIT") { return result }
-    if !execute("ROLLBACK") || result.kind == "queued" { return unavailable }
+    if result.kind == "queued" {
+        let committed = commit_write()
+        if committed == 0 { return result }
+        if execute("ROLLBACK") && committed == -2 { return Receipt { kind: "busy", id } }
+        return unavailable
+    }
+    if !execute("ROLLBACK") { return unavailable }
     result
 }
 

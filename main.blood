@@ -23,9 +23,12 @@ struct Snapshot {
 }
 
 extern service Storage {
+    fn gate(presenting: i32) -> i32 = "store_gate"
+    fn ungate() = "store_ungate"
     fn exclusive(local: i32) -> i32 = "store_exclusive"
     fn identity() -> i64 = "store_identity"
     fn reader() -> i32 = "store_reader"
+    fn observer() -> i32 = "store_observer"
     fn read(sql: [u8], key: i64, after: i64, mut bytes: [u8]) -> i32 = "store_read"
     fn step(sql: [u8], binding: [u8], payload: [u8]) -> i64 = "store_step"
     fn open(mut snapshot: Snapshot, mut body: [u8], busy_ms: i32) -> i32 = "lab_open"
@@ -224,6 +227,12 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process } 
     if args.len() == 2 && args[0] == "--preferences" && !args[1].is_empty() {
         provide { Storage } {
             preference_pipe(args[1])?
+        }
+        return
+    }
+    if args.len() == 2 && args[0] == "--context" && !args[1].is_empty() {
+        provide { Storage } {
+            context_pipe(args[1])?
         }
         return
     }

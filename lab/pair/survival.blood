@@ -20,6 +20,7 @@ fn Lab.survival(mut l: Lab) needs { Kernel, Linux, Sql, std.os.Libc, std.sys.Fs,
     assert l.p.wait("disconnected", 4)
     l.p.set("release")
     l.child_exit("eof", "signal:9")
+    l.expect("reply", "received", 2, b, "summary")
     let _ = l.status(1, 1, "{\"owner\":$owner,\"effect\":\"claimed\",\"saved\":null,\"ended\":null}")
     let _ = l.status(2, 1, r#"{"effect":"uncertain","evidence":null,"next":"receiver","resolved":null}"#)
     l.expect("nudge", "unavailable", 1, a, "late")
@@ -63,6 +64,9 @@ fn Lab.survival(mut l: Lab) needs { Kernel, Linux, Sql, std.os.Libc, std.sys.Fs,
     let proof = l.inspect(request)
     l.expect("confirm", "confirmed", 2, b, proof)
     let _ = l.wait(2, b, "reconciled", 1, "{}")
+    let end = deadline(5)
+    while !present(l.status(2, 1, r#"{"effect":"confirmed"}"#), "reply") { l.pause(end, "summary revalidation") }
+    let _ = l.status(2, 1, r#"{"reply":"summary"}"#)
     l.shutdown()
     assert l.p.requests == before
     l.sink(request)
@@ -89,11 +93,13 @@ fn Lab.queued_after_death(mut l: Lab) needs { Kernel, Linux, Sql, std.os.Libc, s
     let pid = l.app.child.pid
     assert fd >= 0 && Kernel.signal(pid, 19) == 0 && Kernel.stopped(pid) == 1
     assert Kernel.signal(l.pid, 9) == 0 && ready(fd, 3000)
-    assert l.p.wait("disconnected", 3)
+    l.p.pump()
+    assert !l.p.seen("disconnected")
     single_write(l.app.child.input, raw)
     event("request 3")
     assert Kernel.signal(pid, 18) == 0
     close_fd(fd)
+    assert l.p.wait("disconnected", 3)
     l.p.set("release")
     for id in [6u64, 8, 7] {
         assert integer(l.read(if id == 6 { "stale" } else { "unavailable" }, false), "id") == id
@@ -180,8 +186,7 @@ fn Lab.orphan(mut l: Lab) needs { Kernel, Linux, Sql, std.os.Libc, std.sys.Fs, s
     assert l.stats.contender >= 0 && original > 0
     assert contents("$state/active-home") == marker && Kernel.stat("$home\0", 0) == original
     assert saved == journal(state)
-    l.p.pump()
-    assert !l.p.seen("disconnected")
+    assert l.p.wait("disconnected", 4)
     let rss = residents()
     assert (rss.bytes.get(l.pid) ?? 0) > 0 && rss.bytes.contains(l.receiver.pid().to_i32()) && !rss.bytes.contains(1)
     let rest = 0i64
@@ -191,7 +196,7 @@ fn Lab.orphan(mut l: Lab) needs { Kernel, Linux, Sql, std.os.Libc, std.sys.Fs, s
     assert rss.total > rest && l.db.one("SELECT idle FROM turns WHERE attempt=$a") == "<null>"
     assert Kernel.signal(l.pid, 9) == 0
     let child = Child { pid: l.pid }
-    assert l.reap(child, 4) == -9 && l.p.wait("disconnected", 4)
+    assert l.reap(child, 4) == -9 && l.db.one("SELECT idle FROM turns WHERE attempt=$a") == "<null>"
     l.daemon("", "first")
     let _ = l.wait(9, a, "idle", 1, "{}")
     assert !exists(home)

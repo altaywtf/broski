@@ -80,7 +80,45 @@ fn message() -> str needs { std.sys.Stdio } fails { std.sys.IoError } {
     bytes.to_str() catch { std.Malformed { .. } => return "" }
 }
 
-fn case_cli(args: Vec<str>, pin: LocalIdentity) -> u8 needs { std.os.Libc, std.sys.Stdio, std.sys.Clock, TerminalPeer } fails { std.sys.IoError } {
+fn display_current(pin: LocalIdentity, q: CaseCommand) -> u8 needs { Storage, std.os.Libc, std.sys.Clock, TerminalPeer } {
+    defer Storage.close()
+    if Storage.observer() != 1 { return 2 }
+    let flags = std.os.Libc.fcntl(1, std.os.F_GETFL, 0) catch { std.os.Errno { .. } => return 2 }
+    let _ = std.os.Libc.fcntl(1, std.os.F_SETFL, flags | std.os.O_NONBLOCK) catch { std.os.Errno { .. } => return 2 }
+    defer { let _ = std.os.Libc.fcntl(1, std.os.F_SETFL, flags) catch { std.os.Errno { .. } => -1i32 } }
+    let end = std.sys.Clock.now() + 2000000000
+    while std.sys.Clock.now() < end {
+        let fds = std.os.poll_batch(1, std.os.POLLOUT)
+        let ready = std.os.Libc.poll(mut fds, std.ffi.CNfds.from_u64(1), 50) catch { std.os.Errno { .. } => return 2 }
+        if ready == 0 { continue }
+        let version = Storage.step("PRAGMA data_version", "", "")
+        let second = Storage.step("SELECT unixepoch()", "", "")
+        if version < 0 || second < 0 { return 2 }
+        let line = exchange(pin, std.json.encode(q))
+        let reply = std.json.decode<CaseReply>(line) catch { std.json.Bad { .. } => return 2 }
+        let now = std.sys.Clock.wall().ns / 1000000
+        if reply.kind != "status" || reply.case_id != q.case_id || reply.revision != q.revision ||
+            reply.observed_ms <= 0 || reply.observed_ms > now { return 2 }
+        reply.age_ms = now - reply.observed_ms
+        let frame = "${std.json.encode(reply)}\n"
+        let begin = presentation_snapshot()
+        if begin == -2 { continue }
+        if begin != 0 { return 2 }
+        let current = Storage.step("PRAGMA data_version", "", "") == version &&
+            Storage.step("SELECT unixepoch()", "", "") == second
+        let sent = if current {
+            std.os.Libc.write(1, frame) catch {
+                std.os.Errno { code } => if code == std.os.EAGAIN || code == std.os.EINTR { 0 } else { -1 }
+            }
+        } else { 0 }
+        if !finish_presentation() { return 2 }
+        if sent == 0 { continue }
+        return if sent == frame.len().to_i64() { 0 } else { 2 }
+    }
+    2
+}
+
+fn case_cli(args: Vec<str>, pin: LocalIdentity) -> u8 needs { Storage, std.os.Libc, std.sys.Stdio, std.sys.Clock, TerminalPeer } fails { std.sys.IoError } {
     let op = args[0]
     let writing = op == "chat" || op == "correct"
     let count: u64 = if op == "correct" { 4 } else { 3 }
@@ -104,6 +142,10 @@ fn case_cli(args: Vec<str>, pin: LocalIdentity) -> u8 needs { std.os.Libc, std.s
             let now = std.sys.Clock.wall().ns / 1000000
             if result.observed_ms <= 0 || result.observed_ms > now { return report("Invalid snapshot time.", 2)? }
             result.age_ms = now - result.observed_ms
+            if !result.answer.is_empty() {
+                if op != "status" { return 2 }
+                return display_current(pin, q)
+            }
         }
         if op != "stop" {
             let ok = result.kind == "queued" || result.kind == "duplicate" || result.kind == "status"

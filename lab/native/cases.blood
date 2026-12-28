@@ -306,7 +306,7 @@ fn retry_after_approval() needs { Harness } {
     case_close(fresh)
 }
 
-fn cases() needs { Harness } {
+fn cases() needs { Harness, std.os.Libc } {
     timeout_ms(30000)
     let root = case_setup()
     let s = Scenario { root: root.clone(), db: db_open(root) }
@@ -325,6 +325,15 @@ fn cases() needs { Harness } {
     case_rejected(root, case_frame(pin, "stop", 4, 1))
     check(number(case_status(root, 4), "saved") == 0, "admission persisted across crash")
     check(number(case_status(root, 1, 2), "saved") > 0, "lost committed stop on restart")
+    let display = std.os.open(root, std.os.O_RDONLY | std.os.O_CLOEXEC, 0) catch {
+        std.os.Errno { .. } => { check(false, "open display gate"); return }
+    }
+    std.os.flock(display, .SharedNonBlocking) catch {
+        std.os.Errno { .. } => { std.os.close_quiet(move display); check(false, "acquire display gate"); return }
+    }
+    let _ = case_reply(root, ["correct", "2", "1", "31"], "revision", "busy", 2)
+    check(number(case_status(root, 2), "superseded") == 0, "correction crossed display gate")
+    std.os.close_quiet(move display)
     let next = case_reply(root, ["correct", "2", "1", "31"], "revision", "queued")
     check(number(next, "revision") == 2, "wrong revision after restart")
     case_close(fresh)

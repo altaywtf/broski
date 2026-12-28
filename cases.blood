@@ -228,6 +228,17 @@ fn Daemon.local_request(mut d: Daemon, fd: std.os.Fd, line: std.bytes.Bytes, pin
     }
     let q = std.json.decode<CaseCommand>(text) catch { std.json.Bad { .. } => return true }
     if !q.valid(pin) || text != std.json.encode(q) { return true }
+    if d.paired && q.op == "status" {
+        let begin = presentation_snapshot()
+        if begin == -2 {
+            let _ = send_line(fd, std.json.encode(q.reply("busy")))
+            return true
+        }
+        if begin != 0 { return false }
+        let snapshot = d.case_locked(q)
+        if snapshot.kind != "unavailable" { let _ = send_line(fd, std.json.encode(snapshot)) }
+        return finish_presentation() && snapshot.kind != "unavailable"
+    }
     let writing = q.op == "chat" || q.op == "correct"
     let begin = Storage.step(if writing { "BEGIN IMMEDIATE" } else { "BEGIN" }, "", "")
     if begin == -2 {

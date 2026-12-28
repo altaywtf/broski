@@ -46,8 +46,31 @@ Each nonempty lookup rebuilds a private in-memory index. The reader compares all
 eligible versions again after assembling the response. A concurrent
 change can return `unavailable`. The last check precedes the pipe write.
 For [active sessions](https://github.com/altaywtf/broski/issues/22),
-revalidate the returned scope, generation, revisions and expiry before
-reuse or dispatch. This lab has no model or prompt cache.
+the [paired reader](../context.blood) uses each input as a phrase query.
+It excludes the current delivery and exact copies of the input from the
+optional corpus. Mandatory items always apply. A pending replacement or
+an oversized context blocks handoff. Use a new intake after restoring a
+grant. A new approval cannot revive an earlier generation's input.
+
+The daemon starts a private read-only worker with the same binding.
+It keeps one snapshot per helper input. Changes in that account and time
+boundaries hide answers until the worker checks the selection again.
+The daemon compares the ordered evidence, constraints and prompt text.
+Scores can change without invalidating a session. A changed selection
+requires a fresh turn. The receiver still uses the exact approved arguments
+and case revision. Reconcile uncertain deliveries even after invalidation.
+
+The daemon checks visibility before each nonblocking write. If the pipe
+is full, it releases the snapshot and checks again before retrying.
+If a partially written response changes, the daemon closes the pipe.
+Discard the incomplete line. Bytes already written cannot be recalled.
+Reconciliation keeps a current summary visible. Changes to the evidence
+can hide the summary without deleting the receipt.
+During SQLite writer contention, presentation takes a shared lock on the
+instance directory. Other Broski processes need an exclusive lock there
+to commit a write. A conflict rolls back the write. Read-only status can
+still show an unrelated answer while the writer waits. External SQL
+writers bypass this rule. Stop the instance before editing its database.
 
 The fixture prints seven warm pipe round trips at each corpus size,
 including rebuild, authorization, ranking, recheck and JSON decoding.
@@ -63,3 +86,6 @@ Run `mise run replay` for generated corrections, expiry, grant restoration
 and restart on a pinned pipe. Only restart kills and replaces the reader.
 Keep the `retrieval:` prefix when replaying a token. The
 negative control rewrites old provenance to the restored generation.
+The `context:` replay checks both inputs and plants reuse of obsolete
+evidence. The installed pair's `answers` suite also runs the
+[handoff, restart and receiver scenarios](pair/context.blood).

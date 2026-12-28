@@ -15,6 +15,7 @@ pub struct Provider {
     pending: Vec<Connection> = Vec.new()
     events: Vec<str> = Vec.new()
     pub requests: Vec<str> = Vec.new()
+    pub messages: Vec<str> = Vec.new()
     pub traffic: Vec<str> = Vec.new()
     pub held_prompt: str = ""
     pub quota: str = ""
@@ -212,6 +213,10 @@ fn Provider.turn(mut p: Provider, mut c: Connection, body: std.json.Value) needs
     let last = last_message(body)
     let content = field(last, "content")
     let prompt = content.as_str().unwrap_or(content.encode())
+    if p.seen("context") {
+        p.messages.push(body.encode())
+        if prompt.starts_with("{\"constraints\":") { prompt = text(parse(prompt), "input") }
+    }
     p.requests.push(prompt.clone())
     let answer = "done"
     if prompt == "concurrent" {
@@ -229,7 +234,8 @@ fn Provider.turn(mut p: Provider, mut c: Connection, body: std.json.Value) needs
     } else {
         let escaped = p.seen("escaped_dispatch") &&
             (prompt == std.text.repeat("\"", 1730) || prompt == std.text.repeat("\"", 1800))
-        check(prompt == "finish" || prompt == "record" || escaped, "unexpected prompt $prompt")
+        check(prompt == "finish" || prompt == "record" || escaped ||
+            (p.seen("context") && prompt == "report"), "unexpected prompt $prompt")
     }
     c.response = completion("fixture", answer, true, prompt == "record")
 }

@@ -1,0 +1,97 @@
+namespace fixture
+
+fn Lab.model_gate(mut l: Lab, fault: str) needs { TerminalLab } {
+    let db = l.db
+    let state = "${l.root}/state"
+    for id in 1u64..3 {
+        l.reset()
+        let initial = id == 1
+        let body = if initial { "stall" } else { "record" }
+        let start = l.p.requests.len()
+        l.single(id, body)
+        l.daemon(fault, "first")
+        let attempt = l.think(id, body, 1)
+        let held = l.marker("held", 6)
+        let turn = l.wait(id, attempt, if initial { "running" } else { "proposed" }, 1, HIDDEN)
+        assert held == text(turn, "prompt")
+        let writer = l.app.child.pid
+        db.exec("BEGIN IMMEDIATE")
+        assert Kernel.signal(writer, 19) == 0 && Kernel.stopped(writer) == 1
+        db.exec("ROLLBACK")
+        if initial {
+            l.revise(3, id)
+        } else {
+            revoke(db)
+        }
+        write_file("$state/fetch", "")
+        if fault == "gate" {
+            assert l.marker("asked", 4) == held
+        } else {
+            assert l.p.wait(if initial { "stalled" } else { "received" }, 5)
+        }
+        assert Kernel.signal(writer, 18) == 0
+        let _ = l.until(db, "SELECT idle FROM turns WHERE attempt=$attempt", "", "", 6)
+        l.p.set("release")
+        l.shutdown()
+        let expected: u64 = (if initial { 0 } else { 1 }) + (if fault == "gate" { 0 } else { 1 })
+        assert l.traffic(start).len() == expected
+        assert no_obsolete(db, attempt) && !exists("${l.root}/sink")
+        if !initial {
+            assert db.num("SELECT call IS NOT NULL AND reconciled IS NULL FROM turns WHERE attempt=$attempt") == 1
+        }
+        for marker in ["held", "fetch", "asked"] {
+            if exists("$state/$marker") { remove_file("$state/$marker") }
+        }
+    }
+    for id in 4u64..7 { l.handoff(id, fault == "bypass") }
+}
+
+fn Lab.handoff(mut l: Lab, id: u64, unsafe: bool) needs { TerminalLab } {
+    l.reset()
+    let db = l.db
+    let state = "${l.root}/state"
+    let followup = id == 5
+    let expiry = id == 6
+    let body = if followup { "record" } else { "stall" }
+    let start = l.p.requests.len()
+    l.single(id, body)
+    l.daemon(if unsafe { "unsafe" } else { "handoff" }, "first")
+    if expiry {
+        db.exec("UPDATE provenance SET observed=1,expires=unixepoch()+7 WHERE run=(SELECT run FROM deliveries WHERE event=$id)")
+    }
+    let attempt = l.think(id, body, 1)
+    let held = l.marker("permitted", 6)
+    let turn = l.wait(id, attempt, if followup { "proposed" } else { "running" }, 1, HIDDEN)
+    assert held == text(turn, "prompt")
+    let writer = l.app.child.pid
+    db.exec("BEGIN IMMEDIATE")
+    assert Kernel.signal(writer, 19) == 0 && Kernel.stopped(writer) == 1
+    db.exec("ROLLBACK")
+    if expiry {
+        let boundary = "SELECT unixepoch()>=until FROM input_context WHERE attempt=$attempt"
+        assert db.num(boundary) == 0
+        let _ = l.until(db, boundary, "", "", 9)
+    } else {
+        revoke(db)
+    }
+    db.exec("BEGIN IMMEDIATE")
+    write_file("$state/post", "")
+    if unsafe { assert l.p.wait(if followup { "received" } else { "stalled" }, 5) }
+    assert Kernel.signal(writer, 18) == 0
+    if !unsafe {
+        let end = deadline(4)
+        while l.p.pending.is_empty() { l.pause(end, "waiting for relay connect") }
+        assert l.p.pending.len() == 1 && l.p.pending[0].data.len() == 0
+    }
+    db.exec("ROLLBACK")
+    let _ = l.until(db, "SELECT idle FROM turns WHERE attempt=$attempt", "", "", 6)
+    l.p.set("release")
+    l.shutdown()
+    let expected: u64 = (if followup { 1 } else { 0 }) + (if unsafe { 1 } else { 0 })
+    assert l.traffic(start).len() == expected
+    assert no_obsolete(db, attempt) && !exists("${l.root}/sink")
+    if followup {
+        assert db.num("SELECT call IS NOT NULL AND reconciled IS NULL FROM turns WHERE attempt=$attempt") == 1
+    }
+    for marker in ["permitted", "post"] { remove_file("$state/$marker") }
+}

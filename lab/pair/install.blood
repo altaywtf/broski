@@ -89,13 +89,36 @@ fn Lab.shutdown(mut l: Lab) needs { Linux, Sql, std.os.Libc, std.sys.Fs, std.sys
     assert !exists("/proc/${l.pid}")
 }
 
-fn Lab.kill_app(mut l: Lab) needs { Kernel, Linux, std.os.Libc, std.sys.Clock } {
-    let pipe = std.mem.replace(mut l.app, Pipe {})
-    assert Kernel.signal(pipe.child.pid, 9) == 0
-    l.done(pipe, -9, 4, true)
+fn Lab.kill_writer(l: Lab, pid: i32) -> i32 needs { Kernel, std.sys.Fs } {
+    let reader = 0i32
+    for id in std.text.split_whitespace(contents("/proc/$pid/task/$pid/children")) {
+        let child = number(id).to_i32()
+        if child != l.pid {
+            assert reader == 0 && contents("/proc/$child/cmdline").contains("--context")
+            reader = child
+        }
+    }
+    assert Kernel.signal(pid, 9) == 0
+    reader
 }
 
-fn Lab.crash(mut l: Lab) needs { Kernel, Linux, std.os.Libc, std.sys.Clock } {
+fn reap_reader(reader: i32) needs { Kernel, Linux, std.os.Libc } {
+    if reader == 0 { return }
+    let fd = Kernel.pidfd(reader)
+    assert fd >= 0 && ready(fd, 5000)
+    let status = Linux.wait(reader)
+    assert status != -256 && status != 256
+    close_fd(fd)
+}
+
+fn Lab.kill_app(mut l: Lab) needs { Kernel, Linux, std.os.Libc, std.sys.Clock, std.sys.Fs } {
+    let pipe = std.mem.replace(mut l.app, Pipe {})
+    let reader = l.kill_writer(pipe.child.pid)
+    l.done(pipe, -9, 4, true)
+    reap_reader(reader)
+}
+
+fn Lab.crash(mut l: Lab) needs { Kernel, Linux, std.os.Libc, std.sys.Clock, std.sys.Fs } {
     l.kill_app()
     let fd = Kernel.pidfd(l.pid)
     assert fd >= 0 && ready(fd, 6000)
@@ -170,7 +193,10 @@ fn Lab.child_exit(mut l: Lab, reason: str, outcome: str) needs { Sql, Linux, std
 fn Lab.marker(mut l: Lab, name: str, seconds: u64) -> str needs { Kernel, std.os.Libc, std.sys.Fs, std.sys.Clock } {
     let path = "${l.root}/state/$name"
     let end = deadline(seconds)
-    while Kernel.stat("$path\0", 2) <= 0 { l.pause(end) }
+    while Kernel.stat("$path\0", 2) <= 0 {
+        if now() >= end { timeout("waiting for marker $name") }
+        l.pause(end)
+    }
     contents(path)
 }
 

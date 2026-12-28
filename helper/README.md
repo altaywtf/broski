@@ -121,6 +121,17 @@ answer intact. The helper never selects a fallback.
    correction. Every submission enters the SDK with `resume: false`. Only
    the first prompt can start a turn, after a fresh phase check. The helper
    checks the session again before each model request leaves the process.
+   In supervised mode every fetch, including a tool follow-up, first sends
+   an `admit` event with the dispatch binding, SDK input ID, request kind
+   and a one-use ticket. Blood rechecks the turn and both input snapshots
+   before writing `permit` under the authority lock. The helper matches the
+   binding, input and ticket, checks for cancellation and posts to the
+   one-use route on [Blood's relay](../relay.blood) at `127.0.0.1:18475`.
+   Reserve this port for the supervised pair. The relay only serves
+   `synthetic/fixture`. It rechecks authority and context under
+   `BEGIN IMMEDIATE` at the first nonblocking write to the provider. After that
+   write, interruption cannot prove non-delivery. A stop cancels pending
+   admissions. A missing permit times out after 10 seconds.
 3. After the daemon saves a stop, send `stop`. `stopping` fences the turn.
    `interrupt` reports the first SDK receipt. `cancelled` identifies each
    removed input. `idle` requires settled admissions, an empty inbox and

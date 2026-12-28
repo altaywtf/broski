@@ -21,7 +21,27 @@ fn pair_schema() -> bool needs { Storage } {
         WHERE stage NOT IN ('answered','reconciled','abandoned','idle')"#) &&
     execute(r#"CREATE INDEX IF NOT EXISTS pending_turns ON turns(attempt)
         WHERE stage NOT IN ('answered','abandoned','reconciled') AND (idle IS NULL OR call IS NOT NULL)"#) &&
+    context_schema() &&
+    execute(r#"CREATE TEMP TABLE admissions(ticket INTEGER PRIMARY KEY, attempt INTEGER NOT NULL,
+        session TEXT NOT NULL, prompt TEXT NOT NULL, input TEXT NOT NULL, generation INTEGER NOT NULL,
+        route TEXT UNIQUE NOT NULL, permitted INTEGER) STRICT"#) &&
+    execute(r#"CREATE TEMP TRIGGER cancel_admission AFTER UPDATE OF stage ON turns
+        WHEN new.stage NOT IN ('dispatch_sent','running','reserve','reserve_sent','steer','steer_sent','proposed') BEGIN
+        DELETE FROM admissions WHERE attempt=new.attempt; END"#) &&
     execute(r#"CREATE TEMP TABLE pair_principal AS SELECT source,account,principal,audience FROM owners WHERE active=1"#) &&
+    execute(r#"CREATE TEMP VIEW context_authority AS SELECT o.binding,v.generation,coalesce(c.epoch,0) AS epoch
+        FROM schedule_owners o JOIN grant_versions v USING(binding)
+        LEFT JOIN context_versions c USING(source,account)"#) &&
+    execute(r#"CREATE TEMP VIEW pending_context AS
+        SELECT c.* FROM context_authority g CROSS JOIN input_context c USING(binding,generation)
+            WHERE invalid=0 AND c.epoch<g.epoch
+        UNION ALL SELECT c.* FROM context_authority g CROSS JOIN input_context c USING(binding,generation)
+            WHERE invalid=0 AND c.until<=unixepoch()
+        UNION ALL SELECT c.* FROM context_authority g CROSS JOIN input_context c USING(binding,generation)
+            WHERE invalid=0 AND c.since>unixepoch()"#) &&
+    execute(r#"CREATE TEMP VIEW fresh_context AS SELECT c.* FROM input_context c
+        JOIN context_authority g USING(binding,generation,epoch)
+        WHERE invalid=0 AND since<=unixepoch() AND until>unixepoch() AND body IS NOT NULL"#) &&
     execute(r#"CREATE TEMP VIEW pair_headers AS SELECT d.run,
         json_object('v',1,'instance','i'||i.instance,'case',NULL,'revision',d.revision,
             'attempt',NULL,'audience',NULL,'evidence',d.revision,'provider','synthetic','model','fixture') AS header
@@ -29,6 +49,10 @@ fn pair_schema() -> bool needs { Storage } {
     execute(r#"CREATE TEMP VIEW pair_context AS
         SELECT t.*,a.owner,a.run,a.arguments,a.evidence,a.destination,d.event,d.case_id,d.revision,
         CASE WHEN t.correction IS NULL THEN t.prompt ELSE t.input END AS intent,
+        (EXISTS(SELECT 1 FROM fresh_context c WHERE c.attempt=t.attempt AND c.steering=0
+            AND c.token=t.prompt AND c.generation=t.generation)
+        AND (t.correction IS NULL OR EXISTS(SELECT 1 FROM fresh_context c WHERE c.attempt=t.attempt
+            AND c.steering=1 AND c.token=t.input AND c.generation=t.generation))) AS fresh,
         EXISTS(SELECT 1 FROM owners original JOIN schedule_owners o USING(binding,source,account,principal,audience)
             JOIN grant_versions v USING(binding) JOIN runs r ON r.run=a.run
             WHERE original.owner=a.owner AND v.generation=t.generation
@@ -49,7 +73,7 @@ fn pair_schema() -> bool needs { Storage } {
         JOIN pair_principal p ON (p.source,p.account,p.principal,p.audience)=(d.source,d.account,d.principal,d.audience)
         JOIN pair_headers h ON h.run=d.run"#) &&
     execute(r#"CREATE TEMP VIEW visible_turns AS SELECT *,
-        CASE WHEN stage='answered' AND eligible AND answered_input=intent THEN answer END AS visible_answer
+        CASE WHEN stage='answered' AND eligible AND fresh AND answered_input=intent THEN answer END AS visible_answer
         FROM pair_context"#) &&
     execute(r#"CREATE TEMP VIEW active_pair AS SELECT * FROM pair_context
         WHERE stage NOT IN ('answered','reconciled','abandoned','idle')"#) &&
@@ -60,7 +84,8 @@ fn pair_schema() -> bool needs { Storage } {
         SELECT *,json_patch(json_set(base,'$.op',CASE WHEN stage='recover' THEN 'prepare' ELSE stage END,'$.request',stage||attempt),
           json_object('session',session,'prompt',prompt,
             'input',CASE WHEN stage='steer' THEN input END,
-            'text',CASE stage WHEN 'dispatch' THEN arguments WHEN 'steer' THEN correction END,
+            'text',CASE WHEN stage IN ('dispatch','steer') AND fresh THEN
+                (SELECT body FROM fresh_context c WHERE c.attempt=pair_context.attempt AND c.steering=(stage='steer')) END,
             'call',CASE WHEN stage='reconcile' THEN call END,
             'receipt',CASE WHEN stage='reconcile' THEN 'r'||attempt END)) AS frame
         FROM pair_context"#) &&
@@ -68,11 +93,11 @@ fn pair_schema() -> bool needs { Storage } {
         UPDATE turns SET stage=CASE WHEN stage IN ('prepare_sent','recover','recover_sent') THEN 'recover'
             WHEN prompt IS NULL THEN 'abandoned' ELSE 'stop' END,updated=unixepoch()
         WHERE attempt IN (SELECT attempt FROM attempts WHERE run=new.run)
-          AND stage NOT IN ('answered','reconciled','abandoned','idle') AND idle IS NULL;
+          AND stage NOT IN ('answered','reconciled','abandoned','idle','stop_sent') AND idle IS NULL;
         END"#) &&
     execute(r#"CREATE TEMP TRIGGER receipt_turn AFTER UPDATE OF resolved ON attempts WHEN new.resolved IS NOT NULL BEGIN
         UPDATE turns SET stage=CASE WHEN idle IS NULL THEN 'stop' ELSE 'reconcile' END,updated=unixepoch()
-        WHERE attempt=new.attempt AND call IS NOT NULL AND reconciled IS NULL;
+        WHERE attempt=new.attempt AND call IS NOT NULL AND reconciled IS NULL AND stage<>'stop_sent';
         END"#)
 }
 
@@ -150,8 +175,14 @@ fn pair_control(c: Control, run: i64) -> Answer needs { Storage } {
         if added < 0 { return c.answer("unavailable") }
         if added == 0 { return stale }
     } else {
-        if Storage.step(r#"UPDATE turns SET stage='reserve',correction=?2,updated=unixepoch()
-            WHERE attempt=?1 AND stage='running' AND input IS NULL RETURNING 1"#, token, c.text) != 1 { return stale }
+        let reserved = Storage.step(r#"UPDATE turns SET stage='reserve',correction=?2,updated=unixepoch()
+            WHERE attempt=?1 AND stage='running' AND input IS NULL
+            AND NOT EXISTS(SELECT 1 FROM admissions WHERE attempt=?1) RETURNING 1"#, token, c.text)
+        if reserved < 0 { return c.answer("unavailable") }
+        if reserved == 0 {
+            let waiting = Storage.step("SELECT count(*) FROM turns WHERE attempt=?1 AND stage='running' AND input IS NULL", token, "")
+            return if waiting == 1 { c.answer("busy") } else { stale }
+        }
     }
     let fits = pair_frame_fits(run, c.attempt.to_i64())
     if fits != 1 {
@@ -166,6 +197,20 @@ fn pair_control(c: Control, run: i64) -> Answer needs { Storage } {
 }
 
 fn pair_reply(text: str, owner: u64) -> bool needs { Storage } {
+    if Storage.step("SELECT coalesce((?1->>'event')='admit',0)", text, "") == 1 {
+        return Storage.step(r#"INSERT INTO admissions
+            SELECT ?1->>'ticket',attempt,session,prompt,?1->>'input',generation,
+                (?1->>'ticket')||'_'||hex(randomblob(16)),NULL FROM active_pair
+            WHERE attempt=CAST(substr(?1->>'attempt',2) AS INTEGER) AND owner=?2
+            AND stage IN ('dispatch_sent','reserve','reserve_sent','steer','steer_sent','running','proposed')
+            AND json_type(?1,'$.ticket')='integer' AND (?1->>'ticket') BETWEEN 1 AND 9007199254740991
+            AND (?1->>'kind') IN ('primary','title','generate','compaction')
+            AND 'dispatch'||attempt=(?1->>'request') AND session IS (?1->>'session')
+            AND prompt IS (?1->>'prompt') AND json_type(?1,'$.input')='text'
+            AND NOT EXISTS(SELECT 1 FROM json_each(?1) GROUP BY key HAVING count(*)>1)
+            AND NOT EXISTS(SELECT 1 FROM json_each(base) b WHERE json_extract(?1,'$.'||b.key) IS NOT b.value)
+            AND (SELECT count(*) FROM admissions)<64"#, text, "$owner") == 0
+    }
     let attempt = Storage.step(r#"SELECT coalesce((SELECT attempt FROM active_pair
         WHERE ?1->>'v'=1 AND json_type(?1,'$.request')='text'
         AND NOT EXISTS(SELECT 1 FROM json_each(?1) GROUP BY key HAVING count(*)>1)
@@ -200,7 +245,7 @@ fn pair_reply(text: str, owner: u64) -> bool needs { Storage } {
           WHEN stage='dispatch_sent' AND kind='accepted' AND item=prompt THEN 'running'
           WHEN ((stage='running' AND kind='answer') OR (stage='status_sent' AND kind='status'
                 AND (?2->>'phase')='completed' AND (?2->>'pending')=0))
-            AND eligible AND typeof(item)='text' AND item=intent AND call IS NULL AND tool IS NULL
+            AND eligible AND fresh AND typeof(item)='text' AND item=intent AND call IS NULL AND tool IS NULL
             AND typeof(reply)='text' AND length(reply)>0 THEN 'answered'
           WHEN stage='running' AND kind='answer' THEN 'status'
           WHEN stage IN ('reserve','reserve_sent','steer','steer_sent') AND kind='proposal' THEN 'stop'
@@ -216,6 +261,8 @@ fn pair_reply(text: str, owner: u64) -> bool needs { Storage } {
           WHEN stage IN ('reserve_sent','steer_sent') AND kind='rejected' THEN 'status'
           WHEN stage='status_sent' AND kind='status' AND (?2->>'phase')='idle'
             AND (?2->>'receipt')='r'||attempt AND evidence IS NOT NULL AND call=tool THEN 'reconciled'
+          WHEN stage='status_sent' AND kind='status' AND (?2->>'phase')='completed' AND eligible AND NOT fresh
+            AND EXISTS(SELECT 1 FROM pending_context c WHERE c.attempt=pair_context.attempt) THEN 'status'
           WHEN stage='status_sent' AND kind='status' AND (?2->>'phase') IN ('completed','idle')
             AND (?2->>'pending')=0 THEN 'idle'
           WHEN stage='status_sent' AND kind='status' AND (?2->>'phase') IN ('unknown','running','prepared') THEN 'stop'

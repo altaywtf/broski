@@ -17,8 +17,35 @@ typedef struct {
 
 static sqlite3 *db;
 static int writer = -1;
+static int gate = -1;
+static int terminal_writer;
+static int mutation = -1;
+
+static int directory_lock(int *held, int presenting) {
+    if (*held >= 0) return -1;
+    int fd = open(".", O_RDONLY | O_CLOEXEC | O_DIRECTORY);
+    if (fd < 0) return -1;
+    if (flock(fd, (presenting ? LOCK_SH : LOCK_EX) | LOCK_NB) != 0) {
+        int busy = errno == EWOULDBLOCK;
+        close(fd);
+        return busy ? 0 : -1;
+    }
+    *held = fd;
+    return 1;
+}
+
+int32_t store_gate(int32_t presenting) {
+    if (!presenting && (writer >= 0 || sqlite3_txn_state(db, "main") != SQLITE_TXN_WRITE)) return 1;
+    return directory_lock(&gate, presenting);
+}
+
+void store_ungate(void) {
+    if (gate >= 0) close(gate);
+    gate = -1;
+}
 
 int32_t store_exclusive(int32_t local) {
+    terminal_writer = local;
     if (local) umask(0077);
     writer = open("broski.writer", O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0600);
     return writer >= 0 && flock(writer, LOCK_EX | LOCK_NB) == 0;
@@ -47,6 +74,13 @@ int64_t store_step(const char *sql, size_t len, const char *binding, size_t n,
     int prepared = sqlite3_prepare_v2(db, sql, (int)len, &s, NULL);
     if (prepared == SQLITE_BUSY) return -2;
     if (prepared == SQLITE_OK && s) {
+        if (terminal_writer && mutation < 0 && !sqlite3_stmt_readonly(s)) {
+            int locked = directory_lock(&mutation, 0);
+            if (locked != 1) {
+                sqlite3_finalize(s);
+                return locked == 0 ? -2 : -1;
+            }
+        }
         int count = sqlite3_bind_parameter_count(s);
         if ((!count || sqlite3_bind_text64(s, 1, binding, n, SQLITE_STATIC, SQLITE_UTF8) == SQLITE_OK)
             && (count < 2 || sqlite3_bind_text64(s, 2, payload, bytes, SQLITE_STATIC, SQLITE_UTF8) == SQLITE_OK)) {
@@ -59,8 +93,16 @@ int64_t store_step(const char *sql, size_t len, const char *binding, size_t n,
         }
     }
     int rc = sqlite3_finalize(s);
+    if (mutation >= 0 && sqlite3_get_autocommit(db)) {
+        close(mutation);
+        mutation = -1;
+    }
     if (rc == SQLITE_BUSY) return -2;
     return rc == SQLITE_OK ? result : -1;
+}
+
+int32_t store_observer(void) {
+    return sqlite3_open_v2("broski.db", &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOFOLLOW, NULL) == SQLITE_OK;
 }
 
 int32_t store_reader(void) {
@@ -103,7 +145,11 @@ static int check(const char *sql, const char *expected) {
 }
 
 void lab_close(void) {
+    store_ungate();
     sqlite3_close(db);
+    if (mutation >= 0) close(mutation);
+    mutation = -1;
+    terminal_writer = 0;
     db = NULL;
     if (writer >= 0) close(writer);
     writer = -1;

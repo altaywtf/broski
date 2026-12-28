@@ -64,7 +64,7 @@ pub fn main() {
             "drop" => drop()
             "storage-errors" => storage_errors()
             "local" => local()
-            "cases" => cases()
+            "cases" => { provide { std.os.Libc } { cases() } }
             "spill" => spill()
             "peer" => local_peer()
             "peer-server" => peer_server()

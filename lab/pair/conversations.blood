@@ -74,7 +74,8 @@ fn Lab.conversations(mut l: Lab) needs { Kernel, Linux, Sql, std.os.Libc, std.sy
     assert l.p.wait("disconnected", 4)
     record("provider disconnected", t)
     let idle = l.wait(BIG, a, "idle", 1, "{}")
-    assert present(idle, "cancelled") && present(idle, "interrupted") && field(idle, "answer") is .Null
+    check(present(idle, "cancelled") && present(idle, "interrupted") && field(idle, "answer") is .Null,
+        "missing cancellation evidence or visible answer: ${idle.encode()}")
     let _ = l.status(BIG, 1, r#"{"state":"stopping","effect":"cancelled","ended":null,"superseded":1}"#)
     l.expect("ended", "stopped", BIG, 0, "loopback disconnected")
     let owner = l.owner
@@ -247,9 +248,7 @@ fn Lab.lost_replies(mut l: Lab) needs { Kernel, Linux, Sql, std.os.Libc, std.sys
     l.daemon("answered", "first")
     let b = l.think(34, "finish", 1)
     let turn = l.wait(34, b, "running", 1, HIDDEN)
-    let turns = l.sdk("turns")
-    let _ = l.until(turns, "SELECT 1 FROM turns WHERE session=? AND answer='done'", text(turn, "session"), "", 5)
-    turns.close()
+    l.saved_answer(turn)
     l.crash()
     l.second(34)
     l.daemon("", "second")

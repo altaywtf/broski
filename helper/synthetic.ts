@@ -37,6 +37,7 @@ export function wireModel(body: unknown) {
 
 export const sessionHeader = "x-broski-synthetic-session"
 export const kindHeader = "x-broski-synthetic-kind"
+export const inputHeader = "x-broski-synthetic-input"
 
 export function synthetic(
   current: (session: string) => ReturnType<typeof select>,
@@ -45,6 +46,7 @@ export function synthetic(
   return Plugin.define({
     id: "broski.synthetic",
     effect: ctx => Effect.gen(function* () {
+      const inputs = new Map<string, string>()
       yield* ctx.session.hook("prompt", event => Effect.promise(async () => {
         const selected = current(event.sessionID)
         if (!selected) throw Error()
@@ -61,11 +63,19 @@ export function synthetic(
         }
         event.headers[sessionHeader] = event.sessionID
         event.headers[kindHeader] = event.kind
+        if (event.kind === "primary") {
+          const input = inputs.get(event.sessionID)
+          inputs.delete(event.sessionID)
+          if (input) event.headers[inputHeader] = input
+        }
       }))
       yield* ctx.session.hook("retry", event => Effect.sync(() => {
         event.decision = { retry: false }
       }))
       yield* ctx.session.hook("context", context => Effect.sync(() => {
+        const input = context.messages.findLast(message => message.role === "user")?.id
+        if (input) inputs.set(context.sessionID, input)
+        else inputs.delete(context.sessionID)
         for (const name of Object.keys(context.tools)) if (name !== "record") delete context.tools[name]
       }))
       yield* ctx.tool.hook("execute.before", event =>
