@@ -6,6 +6,7 @@ bun = "1.5.0"
 description = "Build pinned SQLite and install the replay tools once per checkout"
 run = """
 blood pkg fetch
+(cd lab/subscriber && blood --frozen pkg fetch)
 blood run lab/setup_sqlite.blood
 mise run replay-setup
 """
@@ -101,9 +102,11 @@ blood check
 blood lint
 blood test
 mise run lab-build
-for scenario in run local cases integrated coordination poll retrieval preferences recovery replies due deadlines; do
+for scenario in run local cases integrated coordination poll resources retrieval preferences recovery replies due deadlines; do
   lab/native/lab "$scenario"
 done
+(cd lab/subscriber && blood --frozen build -o ../native/subscriber)
+lab/native/lab subscriber lab/native/subscriber
 (cd lab/bench && blood build -o bench)
 lab/bench/bench --verify
 blood run lab/replay/run.blood -- "$PWD" ""

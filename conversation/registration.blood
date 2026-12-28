@@ -10,6 +10,11 @@ fn client_schema() -> bool needs { Storage } {
     execute(r#"CREATE TABLE IF NOT EXISTS progress_shares(
         origin TEXT PRIMARY KEY, origin_generation INTEGER NOT NULL,
         viewer TEXT NOT NULL, viewer_generation INTEGER NOT NULL, instance INTEGER NOT NULL) STRICT"#) &&
+    execute("CREATE TABLE IF NOT EXISTS share_epoch(slot INTEGER PRIMARY KEY CHECK(slot=1),generation INTEGER NOT NULL) STRICT") &&
+    execute("INSERT OR IGNORE INTO share_epoch VALUES(1,1)") &&
+    execute("CREATE TRIGGER IF NOT EXISTS share_added AFTER INSERT ON progress_shares BEGIN UPDATE share_epoch SET generation=generation+1; END") &&
+    execute("CREATE TRIGGER IF NOT EXISTS share_changed AFTER UPDATE ON progress_shares BEGIN UPDATE share_epoch SET generation=generation+1; END") &&
+    execute("CREATE TRIGGER IF NOT EXISTS share_removed AFTER DELETE ON progress_shares BEGIN UPDATE share_epoch SET generation=generation+1; END") &&
     execute(r#"CREATE TABLE IF NOT EXISTS preference_owners(
         binding TEXT PRIMARY KEY, source TEXT NOT NULL, account TEXT NOT NULL,
         principal TEXT NOT NULL, audience TEXT NOT NULL, generation INTEGER NOT NULL,
