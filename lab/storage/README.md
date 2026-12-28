@@ -10,25 +10,27 @@ links upstream SQLite through a [native binding](../../native/store.c).
 
 ## Reproduce
 
-Use Python 3.11+ with SQLite and FTS5, Clang 18.1.3 or newer and the repo's Blood toolchain.
+Use Clang 18.1.3 or newer and the repo's Blood toolchain.
 From the repository root, after reviewing and trusting `mise.toml`:
 
 ```sh
 mise install
+mise exec -- blood run lab/setup_sqlite.blood
 work=$(mktemp -d)
 curl -fLsS https://codeload.github.com/anomalyco/blood/tar.gz/427981f4d5a53da52eaa1f70b75170bd23c2de46 -o "$work/source.tgz"
 mkdir "$work/src"
 tar xzf "$work/source.tgz" -C "$work/src" --strip-components=1
 mise exec -- sh lab/storage/build.sh "$work/src"
-python3 -I lab/storage/run.py "$work/src/storage-probe"
+(cd lab/storage && mise exec -- blood run -- "$work/src/storage-probe")
 ```
 
 Set `BLOOD_CC` to the Clang executable if needed. The build adds the driver
 to a fresh v0.0.25 workspace for its `sql`, `sql.sqlite` and `bsqlite`
-packages. Keep the executable for offline runs. Delete the temporary workspace
-when finished. Each trial uses a fresh temporary directory per engine.
-The workers receive only `HOME` and synthetic commands over pipes. The SQLite
-worker uses Python's linked library and prints its version through the harness.
+packages. It copies the pinned SQLite header and archive from `native/sqlite`
+into the comparison package. Keep the executable for offline runs. Delete the
+temporary workspace when finished. Each trial uses a fresh temporary directory
+per engine. The workers receive only `HOME` and synthetic commands over pipes.
+The upstream worker checks the linked SQLite version before opening the database.
 
 ## What the run checks
 
@@ -49,7 +51,7 @@ worker uses Python's linked library and prints its version through the harness.
 
 ## Linux observations
 
-Both trials ran in the same order on Debian 12 x86-64: SQLite first, then
+The original Python harness ran both trials in the same order on Debian 12 x86-64: SQLite first, then
 Blood. Each sample starts with another
 writer holding the lock. Wait for one busy response (50 ms budget), release
 the lock, retry once and wait for commit. Times include pipe round trips.
