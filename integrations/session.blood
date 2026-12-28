@@ -13,7 +13,8 @@ fn session_schema() -> bool needs { Storage } {
         JOIN shared_progress s USING(instance,origin_generation,viewer_generation)
         JOIN share_epoch e ON e.slot=1 AND e.generation=l.epoch
         JOIN private_consent p ON p.binding=s.origin AND p.generation=s.origin_generation
-        WHERE l.removed IS NULL AND s.origin='private' AND s.viewer='terminal' AND p.confirmed>0"#)
+        WHERE l.removed IS NULL AND s.origin='private' AND s.viewer='terminal' AND p.confirmed>0"#) &&
+    note_schema()
 }
 
 @derive(std.Json)
@@ -47,9 +48,11 @@ priv fn sdk_id(value: str, prefix: str) -> bool {
 fn SessionCommand.valid(q: SessionCommand) -> bool {
     if !sdk_id(q.session, "ses_") { return false }
     match q.op {
+        "watch" | "unwatch" | "offer" | "note" => valid_note(q)
         "link" => q.message.is_empty() && q.text == "share status and allow private stop"
         "remove" | "status" => q.message.is_empty() && q.text.is_empty()
-        "investigate" | "answer" => sdk_id(q.message, "msg_") && valid_field(q.text) && q.text.len() <= 512
+        "investigate" | "answer" => sdk_id(q.message, "msg_") && !q.message.starts_with("msg_broski_note_") &&
+            valid_field(q.text) && q.text.len() <= 512
         _ => false
     }
 }
@@ -100,6 +103,7 @@ priv fn answer_session(d: Daemon, q: SessionCommand, reference: i64) -> SessionV
 priv fn session_locked(d: Daemon, q: SessionCommand) -> SessionView needs { Storage, std.sys.Fs } {
     let denied = SessionView { kind: "denied" }
     if terminal_authorized(q.pin) != 1 { return denied }
+    if q.op == "watch" || q.op == "unwatch" || q.op == "offer" || q.op == "note" { return session_note(q) }
     if q.op == "remove" {
         let removed = Storage.step("UPDATE session_links SET removed=unixepoch() WHERE session=?1
             AND instance=?2 AND removed IS NULL RETURNING 1", q.session, "${q.pin.instance}")
@@ -129,11 +133,12 @@ fn session_request(d: Daemon, fd: std.os.Fd, q: SessionCommand) -> bool needs { 
         return true
     }
     let result = session_locked(d, q)
-    if result.kind == "progress" || (q.op == "status" && result.kind == "question") {
+    if result.kind == "progress" || result.kind == "note" || (q.op == "status" && result.kind == "question") {
         let _ = send_line(fd, std.json.encode(result))
         return execute("ROLLBACK")
     }
-    let success = result.kind == "question" || result.kind == "queued" || result.kind == "linked" || result.kind == "removed"
+    let success = result.kind == "question" || result.kind == "queued" || result.kind == "linked" || result.kind == "removed" ||
+        result.kind == "watching" || result.kind == "offered" || result.kind == "unrelated"
     if !execute(if success { "COMMIT" } else { "ROLLBACK" }) {
         let _ = execute("ROLLBACK")
         return false
@@ -151,6 +156,7 @@ fn session_cli(args: Vec<str>, pin: LocalIdentity) -> u8
     let line = exchange(pin, "session 1 ${std.json.encode(q)}")
     let reply = std.json.decode<SessionView>(line) catch { std.json.Bad { .. } => return report("Unavailable.", 2)? }
     let ok = reply.kind == "linked" || reply.kind == "removed" || reply.kind == "question" ||
-        reply.kind == "queued" || reply.kind == "progress"
+        reply.kind == "queued" || reply.kind == "progress" || reply.kind == "watching" ||
+        reply.kind == "offered" || reply.kind == "unrelated" || reply.kind == "note"
     report(std.json.encode(reply), if ok { 0 } else { 2 })?
 }
