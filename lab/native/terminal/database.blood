@@ -34,7 +34,14 @@ fn local_setup(root: str) -> i64 needs { Harness } {
     local_command(root, "init", 0, "Already initialized")
     check(read_file("$root/broski.local") == pin, "init changed marker")
     let before = local_times(root)
-    local_command(root, "doctor", 1, "Offline")
+    let diagnostic = local_output(root,"doctor",1)
+    check(diagnostic.contains("Offline"),diagnostic)
+    let lines = diagnostic.split("\n")
+    check(lines.len() >= 3 && lines[1].starts_with("libcurl ") &&
+        lines[1].ends_with(": HTTPS and pre-request callbacks available."),diagnostic)
+    let detail = lines[1].split(", ")
+    check(detail.len() == 2 && detail[0].split(".").len() >= 3 &&
+        detail[1].split(": ")[0].len() > 0,diagnostic)
     local_command(root, "status", 1, "Offline")
     check(local_times(root) == before, "offline commands changed installation")
     number(received_json(pin), "instance")

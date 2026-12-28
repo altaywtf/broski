@@ -1,6 +1,7 @@
 namespace broski
 
 extern service Poll {
+    fn transport(mut bytes: [u8]) -> i32 = "poll_transport_info"
     fn pid() -> i32 = "poll_pid"
     fn parent(pid: i32) -> i32 = "poll_parent"
     fn elapsed() -> i64 = "poll_elapsed"

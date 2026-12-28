@@ -8,7 +8,11 @@ session, follow the [terminal guide](CLI.md).
 Install [mise](https://mise.jdx.dev/), `curl`, `unzip`, `ar`, OpenSSL 3+ and
 libcurl 7.80+ with HTTPS. Install development headers for both libraries.
 On Apple Silicon use Homebrew's default prefix. Put OpenSSL 3+ on `PATH`
-for test certificate generation. Include libcurl in runtime package checks.
+for test certificate generation. After initialization, `broski doctor` checks
+the loaded libcurl version, TLS backend, HTTPS support and registration of
+the pre-request callback without connecting or taking the polling lock.
+Its exit status still describes the local instance. The loopback polling
+tests separately reject a mismatched hostname and an untrusted chain.
 The lab targets these [Blood 0.0.25 platforms](https://github.com/anomalyco/blood/blob/v0.0.25/README.md):
 
 - macOS 15+ on Apple Silicon with Xcode Command Line Tools.

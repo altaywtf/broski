@@ -455,6 +455,12 @@ fn Lab.terminal(mut l: Lab, scenario: str) needs { TerminalLab } {
     l.reset()
     let init = terminal_spawn(l.root, "init")
     let _ = l.terminal_output(init, 0, 5)
+    if scenario == "terminal" {
+        let diagnostic = l.terminal_output(terminal_spawn(l.root,"doctor"),1,5)
+        check(diagnostic.contains("libcurl ") && diagnostic.contains(", OpenSSL/") &&
+            diagnostic.contains("HTTPS and pre-request callbacks available"),diagnostic)
+        std.sys.Stdio.eprintln(diagnostic)
+    }
     l.db.close()
     l.db = database("${l.root}/other/broski.db", if scenario == "terminal" { 2 } else { 1 })
     match scenario {
