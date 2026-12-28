@@ -518,6 +518,20 @@ components and relinking requirements. `@npmcli/agent` 4.0.2 declares ISC
 but omits a copyright notice in the package and release tree. The inventory
 flags that gap. Keep this archive in the lab.
 
+## Start with empty Linux state
+
+The `storage` suite also runs the extracted programs in an empty Linux
+root. The lab supplies their shared libraries, a service account entry,
+procfs, a temporary directory and two empty private directories. No shell,
+JS runtime command, SDK client or lab receiver is installed inside.
+The service runs with an empty environment and loopback only.
+
+The `clean` scenario runs `init`, `doctor` and one synthetic terminal
+request. After killing the dispatcher and reopening the same instance,
+the lab repeats the event and checks the saved answer and provider count.
+This exercises a minimal filesystem on the CI kernel. A fresh operating
+system installation and a production installer remain untested.
+
 ## Measure installed startup
 
 The Linux `storage` suite times the first paired launch and a restart of
