@@ -7,6 +7,11 @@ const progress = Schema.fromJsonString(Schema.Struct({
   state: Schema.Literal("stopping"), remote: Schema.Literal("unknown"), receiver: Schema.Literal("none"),
 }))
 
+const advisory = Schema.fromJsonString(Schema.Struct({
+  kind: Schema.Literal("note"), reference: Schema.Int, revision: Schema.Literal(1),
+  state: Schema.Literals(["duplicate", "dependency"]),
+}))
+
 const skill = Skill.ID.make("offline-investigation")
 const plugin = Plugin.define({
   id: "broski.offline",
@@ -40,10 +45,20 @@ const run = Effect.gen(function* () {
   }
   const sessionID = Session.ID.make(id)
   const current = yield* host.sessions.get({ sessionID })
+  if (mode === "note" && current.fork) return { kind: "fork denied" }
   if (current.fork || current.parentID || current.location.directory !== root) throw Error()
-  // This fixture has one question, answer and stop per chosen session.
-  const admit = (role: "question" | "answer" | "stop", text: string) => Effect.gen(function* () {
-    const id = SessionMessage.ID.make(`msg_${sessionID}_${role}`)
+  if (mode === "fork") {
+    const fork = yield* host.sessions.fork({ sessionID })
+    const inbox = yield* host.sessions.inbox.list({ sessionID: fork.id })
+    const { messages } = yield* host.experimental.session.export({ sessionID: fork.id })
+    if (!fork.fork ||
+      inbox.some(item => item.type === "synthetic" && item.payload.text.startsWith("Advisory:")) ||
+      messages.some(item => item.type === "synthetic" && item.text.startsWith("Advisory:"))) throw Error()
+    return { fork: fork.id }
+  }
+  const admit = (role: "question" | "answer" | "stop" | `note_${number}_${number}`, text: string) => Effect.gen(function* () {
+    const id = SessionMessage.ID.make(role.startsWith("note_")
+      ? `msg_broski_${role}_${sessionID}` : `msg_${sessionID}_${role}`)
     const entry = yield* host.sessions.synthetic({ sessionID, id, text, resume: false })
     if (entry.id !== id || entry.payload.text !== text) throw Error()
     const inbox = yield* host.sessions.inbox.list({ sessionID })
@@ -53,12 +68,20 @@ const run = Effect.gen(function* () {
     if (pending.length + promoted.length !== 1 || (pending[0] ?? promoted[0]).id !== id) throw Error()
     return id
   })
-  if (mode === "reopen") {
-    const result = Bun.spawnSync(["/broski", "--session-test", "status", current.id], {
+  if (mode === "reopen" || mode === "note") {
+    const command = mode === "note" ? ["note", current.id, Session.ID.make(process.argv[5])] : ["status", current.id]
+    const result = Bun.spawnSync(["/broski", "--session-test", ...command], {
       // The installed lab has a closed input pipe and no /dev/null.
       cwd: "/other", env: {}, stdin: "inherit",
     })
     if (result.exitCode !== 0) throw Error()
+    if (mode === "note") {
+      const view = yield* Schema.decodeUnknownEffect(advisory)(result.stdout.toString())
+      const relation = view.state === "duplicate" ? "covers the same task" : "is a dependency"
+      const text = `Advisory: case ${view.reference}, revision ${view.revision} ${relation}. Ownership is unchanged.`
+      const message = yield* admit(`note_${view.reference}_${view.revision}`, text)
+      return { session: current.id, message, text }
+    }
     const view = yield* Schema.decodeUnknownEffect(progress)(result.stdout.toString())
     const summary = `Case ${view.reference}, revision ${view.revision}: ${view.state}. Remote cessation ${view.remote}.`
     yield* admit("stop", summary)
