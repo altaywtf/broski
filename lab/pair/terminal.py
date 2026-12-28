@@ -64,8 +64,9 @@ def paired(root):
             with closing(sqlite3.connect(f"file:{root}/other/broski.db?mode=ro", uri=True)) as db:
                 pid, = db.execute("SELECT pid FROM children JOIN owners USING(owner) WHERE active=1").fetchone()
             inherited = {os.readlink(f"/proc/self/fd/{client.fileno()}") for client in (a, b)}
-            assert inherited.issubset(descriptors(app.pid))
-            assert inherited.isdisjoint(descriptors(pid))
+            sockets = {target for target in descriptors(app.pid) if target.startswith("socket:")}
+            assert inherited < sockets
+            assert sockets.isdisjoint(descriptors(pid))
             yield pid
             assert app.poll() is None
         finally:
@@ -103,10 +104,6 @@ def descriptors(pid):
 
 def boundary(root, pid, binary):
     assert all(os.readlink(f"/proc/{pid}/fd/{n}").startswith("pipe:") for n in range(3))
-    table = Path(f"/proc/{pid}/net/unix").read_text().splitlines()
-    listeners = {row.split()[6] for row in table if row.endswith("broski.sock")}
-    assert listeners
-    assert not {f"socket:[{inode}]" for inode in listeners}.intersection(descriptors(pid))
     helper = root / "broski-helper"
     saved = root / "installed-helper"
     helper.rename(saved)

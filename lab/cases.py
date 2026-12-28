@@ -37,6 +37,10 @@ def frame(pin, op, case, revision, event=0, text="", think=False):
 
 
 def deliveries(root, db, pin):
+    for text in (b"", b"\xff", b"x"*2049, b"x"*2048 + b"\nextra", b"\x00", b'"'*2048):
+        invalid = subprocess.run(["./broski", "chat", "1", "11"], cwd=root, env={}, input=text,
+                                 capture_output=True, timeout=4)
+        assert invalid.returncode == 2 and invalid.stdout == b"Invalid case request.\n"
     for op in ("send", "approve", "think", "nudge", "claim", "confirm", "ended", "clock", "schedule"):
         assert not exchange(root, frame(pin, op, 1, 1))
     assert not exchange(root, frame(pin | {"owner": pin["owner"]+1}, "chat", 1, 0, 11, "wrong"))

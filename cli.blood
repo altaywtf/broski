@@ -71,8 +71,8 @@ fn number(value: str) -> u64 {
 
 fn message() -> str needs { std.sys.Stdio } fails { std.sys.IoError } {
     let bytes = std.bytes.Bytes.new()
-    while bytes.len() <= 2048 {
-        let n = std.sys.Stdio.read_in_max(mut bytes, 2049 - bytes.len())?
+    while bytes.len() < 2050 {
+        let n = std.sys.Stdio.read_in_max(mut bytes, 2050 - bytes.len())?
         if n == 0 { break }
         if std.sys.Stdio.is_tty(0) && bytes.view_of()[bytes.len()-1] == 10 { break }
     }
