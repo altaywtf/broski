@@ -1,5 +1,5 @@
 import {
-  lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync,
+  closeSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync,
   renameSync, rmSync, writeFileSync, writeSync,
 } from "node:fs"
 import { join } from "node:path"
@@ -14,7 +14,8 @@ function start() {
   if ((!synthetic && process.argv.length !== 4) || !/^[A-Za-z0-9_-]{1,64}$/.test(instance)) throw Error()
   if (process.platform !== "linux" || lstatSync("/etc/opencode", { throwIfNoEntry: false })) throw Error()
   if (synthetic) {
-    const interfaces = readFileSync("/proc/net/dev", "utf8").trimEnd().split("\n").slice(2)
+    const interfaces = readFileSync(supervised ? 3 : "/proc/net/dev", "utf8").trimEnd().split("\n").slice(2)
+    if (supervised) closeSync(3)
     if (interfaces.length !== 1 || !interfaces[0].trimStart().startsWith("lo:")) throw Error()
   }
   if (![0, 1].every(fd => /^pipe:\[\d+\]$/.test(readlinkSync(`/proc/self/fd/${fd}`)))) throw Error()
