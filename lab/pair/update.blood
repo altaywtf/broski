@@ -67,6 +67,7 @@ fn Lab.update_order(mut l: Lab, base: str) needs { TerminalLab, std.sys.Process 
     let _ = l.finish(1,1)
     l.shutdown()
     let staged_attempt = 0u64
+    let staged_session = ""
     for id in [2u64,3,4] {
         if id == 3 {
             // Even idle, the selected copy must stay. Pin it across rollback
@@ -108,12 +109,17 @@ fn Lab.update_order(mut l: Lab, base: str) needs { TerminalLab, std.sys.Process 
         }
         if id == 4 {
             let saved = l.wait(2,staged_attempt,"answered",1,DONE)
+            assert text(saved,"session") == staged_session
             let sdk = l.sdk("turns")
             assert sdk.bind("SELECT answer FROM turns WHERE session=? AND phase='completed'",text(saved,"session"),"") == "done"
             sdk.close()
         }
         let turn = l.finish(id,1)
-        if id == 2 { staged_attempt = integer(turn,"attempt") }
+        if id == 2 {
+            staged_attempt = integer(turn,"attempt")
+            staged_session = text(turn,"session")
+            assert !staged_session.is_empty()
+        }
         l.shutdown()
         l.p.finish()
         assert l.traffic(traffic) == ["finish"]
