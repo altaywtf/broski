@@ -1,7 +1,9 @@
 namespace lab
 
 fn random_hex() -> str needs { Harness } {
-    let bytes = std.sys.Random.bytes(16) catch { std.os.Errno { .. } => { check(false, "entropy"); return "" } }
+    let bytes = std.sys.Random.bytes(16) catch {
+        std.os.Errno { code } => { check(false, "entropy: errno $code"); return "" }
+    }
     let hex = "0123456789abcdef"
     let result = ""
     for b in bytes {
@@ -14,27 +16,42 @@ fn random_hex() -> str needs { Harness } {
 }
 
 fn read_file(path: str) -> str needs { Harness } {
-    std.sys.Fs.read_text(path) catch { _ => { check(false, "read $path"); return "" } }
+    std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind, path: target } => { check(false, "read $path: ${kind.message()} ($target)"); return "" }
+        std.Malformed { at } => { check(false, "read $path: invalid UTF-8 at byte $at"); return "" }
+    }
 }
 
 fn save_file(path: str, data: str) needs { Harness } {
-    std.sys.write_text(path, data) catch { _ => check(false, "write $path") }
+    std.sys.write_text(path, data) catch {
+        std.sys.IoError { kind, path: target } => check(false, "write $path: ${kind.message()} ($target)")
+    }
 }
 
 fn append_sync(path: str, data: str) needs { Harness } {
-    let fd = std.sys.Fs.open(path, .Append) catch { _ => { check(false, "open $path"); return } }
+    let fd = std.sys.Fs.open(path, .Append) catch {
+        std.sys.IoError { kind, path: target } => { check(false, "open $path: ${kind.message()} ($target)"); return }
+    }
     defer std.sys.Fs.close_quiet(move fd)
-    std.sys.Fs.write_all(fd, data) catch { _ => check(false, "append $path") }
-    std.sys.Fs.sync(fd, .Ordered) catch { _ => check(false, "sync $path") }
+    std.sys.Fs.write_all(fd, data) catch {
+        std.sys.IoError { kind, path: target } => check(false, "append $path: ${kind.message()} ($target)")
+    }
+    std.sys.Fs.sync(fd, .Ordered) catch {
+        std.sys.IoError { kind, path: target } => check(false, "sync $path: ${kind.message()} ($target)")
+    }
 }
 
 fn copy_file(src: str, dst: str, mode: i32) needs { Harness } {
-    let _ = std.sys.Fs.copy_file(src, dst) catch { _ => { check(false, "copy $src to $dst"); return } }
+    let _ = std.sys.Fs.copy_file(src, dst) catch {
+        std.sys.IoError { kind, path: target } => { check(false, "copy $src to $dst: ${kind.message()} ($target)"); return }
+    }
     Native.chmod(dst, mode)
 }
 
 fn temp_root() -> str needs { Harness } {
-    let tmp = std.r#test.TempDir.new_in("/tmp", "broski-") catch { _ => { check(false, "temporary directory"); return "" } }
+    let tmp = std.r#test.TempDir.new_in("/tmp", "broski-") catch {
+        std.sys.IoError { kind, path: target } => { check(false, "temporary directory: ${kind.message()} ($target)"); return "" }
+    }
     let path = std.r#test.TempDir.keep(move tmp)
     Native.chmod(path, 448)
     path
@@ -50,20 +67,30 @@ fn cleanup(root: str) needs { Harness } {
     let name = root.split("/")
     check((root.starts_with("/tmp/") || root.starts_with("/private/tmp/")) &&
         name[name.len()-1].starts_with(".broski-.blood-tmp-") && !root.contains(".."), "unsafe cleanup $root")
-    std.sys.Fs.remove_tree(root) catch { _ => check(false, "cleanup $root") }
+    std.sys.Fs.remove_tree(root) catch {
+        std.sys.IoError { kind, path: target } => check(false, "cleanup $root: ${kind.message()} ($target)")
+    }
 }
 
 fn entries(path: str) -> Vec<std.sys.DirEntry> needs { Harness } {
-    std.sys.Fs.list(path) catch { _ => { check(false, "list $path"); return [] } }
+    std.sys.Fs.list(path) catch {
+        std.sys.IoError { kind, path: target } => { check(false, "list $path: ${kind.message()} ($target)"); return [] }
+    }
 }
 
 fn probe_install(injection: str) -> str needs { Harness } {
-    let base = std.sys.Fs.resolve(".") catch { _ => { check(false, "checkout"); return "" } }
-    let tmp = std.r#test.TempDir.new_in(base, "probe-") catch { _ => { check(false, "probe directory"); return "" } }
+    let base = std.sys.Fs.resolve(".") catch {
+        std.sys.IoError { kind, path: target } => { check(false, "checkout: ${kind.message()} ($target)"); return "" }
+    }
+    let tmp = std.r#test.TempDir.new_in(base, "probe-") catch {
+        std.sys.IoError { kind, path: target } => { check(false, "probe directory: ${kind.message()} ($target)"); return "" }
+    }
     defer std.r#test.TempDir.close_quiet(move tmp)
     let stage = tmp.path()
     let root = temp_root()
-    std.sys.Fs.make_dir_all("$stage/native/sqlite") catch { _ => check(false, "stage SQLite") }
+    std.sys.Fs.make_dir_all("$stage/native/sqlite") catch {
+        std.sys.IoError { kind, path: target } => check(false, "stage SQLite: ${kind.message()} ($target)")
+    }
     for file in entries(".") {
         if file.name.ends_with(".blood") || file.name == "package.lock" {
             copy_file(file.name, "$stage/${file.name}", 384)
@@ -83,7 +110,7 @@ fn probe_install(injection: str) -> str needs { Harness } {
     std.sys.arg(mut cmd, "$root/broski")
     let _ = std.sys.Process.run(cmd) catch {
         std.sys.Nonzero { output } => { check(false, "probe: ${output.stderr}"); return "" }
-        _ => { check(false, "build probe at $stage"); return "" }
+        std.sys.IoError { kind, path } => { check(false, "build probe at $stage: ${kind.message()} ($path)"); return "" }
     }
     root
 }

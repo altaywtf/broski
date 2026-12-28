@@ -4,7 +4,9 @@ fn local_times(root: str) -> Vec<str> needs { Harness } {
     let times: Vec<str> = []
     for file in entries(root) {
         let path = "$root/${file.name}"
-        let stat = std.sys.Fs.stat(path) catch { _ => { check(false, "stat $path"); return [] } }
+        let stat = std.sys.Fs.stat(path) catch {
+            std.sys.IoError { kind, path: target } => { check(false, "stat $path: ${kind.message()} ($target)"); return [] }
+        }
         times.push("${file.name}:${stat.modified.ns}")
     }
     times.sort()
@@ -19,7 +21,9 @@ fn local_setup(root: str) -> i64 needs { Harness } {
     local_command(root, "init", 2, "Unsafe")
     Native.chmod(root, 448)
     let path = "$root/broski.db"
-    std.sys.Fs.symlink("missing", path) catch { _ => check(false, "symlink $path") }
+    std.sys.Fs.symlink("missing", path) catch {
+        std.sys.IoError { kind, path: target } => check(false, "symlink $path: ${kind.message()} ($target)")
+    }
     local_command(root, "init", 2, "Unsafe")
     remove_path(path)
     local_command(root, "init", 0, "Initialized")
@@ -37,7 +41,9 @@ fn local_setup(root: str) -> i64 needs { Harness } {
 }
 
 fn local_bytes(path: str) -> Vec<u8> needs { Harness } {
-    std.sys.Fs.read(path) catch { _ => { check(false, "read $path"); return [] } }
+    std.sys.Fs.read(path) catch {
+        std.sys.IoError { kind, path: target } => { check(false, "read $path: ${kind.message()} ($target)"); return [] }
+    }
 }
 
 fn check_reinit(root: str) needs { Harness } {

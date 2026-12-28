@@ -36,7 +36,9 @@ fn query(db: i32, script: str) -> str needs { Harness } {
             check(kind != 4, "BLOB in $script")
             let bytes = Vec.filled<u8>(Sqlite.bytes(stmt, i).to_u64(), 0)
             Sqlite.value(stmt, i, mut bytes)
-            let value = std.text.from_utf8(bytes) catch { _ => { check(false, "SQLite text"); return "" } }
+            let value = std.text.from_utf8(bytes) catch {
+                std.Malformed { at } => { check(false, "SQLite text: invalid UTF-8 at byte $at"); return "" }
+            }
             result.push(if kind == 3 { std.json.encode(value) } else { value.clone() })
         }
         result.push("]")

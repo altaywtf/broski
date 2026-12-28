@@ -231,8 +231,14 @@ fn Client.observation(c: Client, label: str) -> Observation needs { Harness } {
     check(now_ns() - start < 4000000000, "$label timeout")
     let parts = std.text.split_whitespace(raw)
     check(parts.len() == 3 && parts[0] == label, raw)
-    let value = std.num.parse_u64(parts[1]) catch { _ => { check(false, raw); 0u64 } }
-    let steps = std.num.parse_u64(parts[2]) catch { _ => { check(false, raw); 0u64 } }
+    let value = std.num.parse_u64(parts[1]) catch {
+        std.Malformed { at } => { check(false, "invalid integer at byte $at: $raw"); 0u64 }
+        std.Overflow { .. } => { check(false, "integer overflow: $raw"); 0u64 }
+    }
+    let steps = std.num.parse_u64(parts[2]) catch {
+        std.Malformed { at } => { check(false, "invalid integer at byte $at: $raw"); 0u64 }
+        std.Overflow { .. } => { check(false, "integer overflow: $raw"); 0u64 }
+    }
     Observation { value: value, steps: steps }
 }
 

@@ -32,7 +32,9 @@ fn local_peer() needs { Harness } {
     let service_root = "$base/service"
     let client = "$base/client"
     for root in [service_root.clone(), client.clone()] {
-        std.sys.Fs.create_dir(root) catch { _ => check(false, root) }
+        std.sys.Fs.create_dir(root) catch {
+            std.sys.IoError { kind, path: target } => check(false, "$root: ${kind.message()} ($target)")
+        }
         Native.chmod(root, 448)
         copy_file("./broski", "$root/broski", 493)
         let flags: i32 = if root == service_root { 16 } else { 0 }

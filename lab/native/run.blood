@@ -8,9 +8,15 @@ fn worker(mode: str) needs { Harness } {
     check(mode == "fast" || mode == "slow", mode)
     let request = line(0)
     check(received_json(request).encode() == frame("request", 1, mode).trim(), "worker request: $request")
-    let fd = std.sys.Fs.open("requests", .CreateNew) catch { _ => { check(false, "worker log"); return } }
-    std.sys.Fs.write_all(fd, request) catch { _ => check(false, "record request") }
-    std.sys.Fs.close(move fd) catch { _ => check(false, "close requests") }
+    let fd = std.sys.Fs.open("requests", .CreateNew) catch {
+        std.sys.IoError { kind, path: target } => { check(false, "worker log: ${kind.message()} ($target)"); return }
+    }
+    std.sys.Fs.write_all(fd, request) catch {
+        std.sys.IoError { kind, path: target } => check(false, "record request: ${kind.message()} ($target)")
+    }
+    std.sys.Fs.close(move fd) catch {
+        std.sys.IoError { kind, path: target } => check(false, "close requests: ${kind.message()} ($target)")
+    }
     write(0, "{\"kind\":\"received\",\"id\":1}\n")
     if mode == "fast" { write(0, frame("completed", 1, "ready")) }
     check(line(0).is_empty(), "unexpected second request")

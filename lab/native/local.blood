@@ -1,15 +1,21 @@
 namespace lab
 
 fn remove_path(path: str) needs { Harness } {
-    std.sys.Fs.remove(path) catch { _ => check(false, "remove $path") }
+    std.sys.Fs.remove(path) catch {
+        std.sys.IoError { kind, path: target } => check(false, "remove $path: ${kind.message()} ($target)")
+    }
 }
 
 fn rename_path(from_path: str, to_path: str) needs { Harness } {
-    std.sys.Fs.rename(from_path, to_path) catch { _ => check(false, "rename $from_path to $to_path") }
+    std.sys.Fs.rename(from_path, to_path) catch {
+        std.sys.IoError { kind, path: target } => check(false, "rename $from_path to $to_path: ${kind.message()} ($target)")
+    }
 }
 
 fn private_mode(path: str) needs { Harness } {
-    let info = std.sys.Fs.stat(path) catch { _ => { check(false, "stat $path"); return } }
+    let info = std.sys.Fs.stat(path) catch {
+        std.sys.IoError { kind, path: target } => { check(false, "stat $path: ${kind.message()} ($target)"); return }
+    }
     check(info.mode % 512 == 384, "expected mode 0600: $path")
 }
 
@@ -92,12 +98,14 @@ fn refused(root: str, data: [u8]) needs { Harness } {
 }
 
 fn stalled(root: str, pin: str) needs { Harness } {
+    timeout_ms(4000)
     let reader_fd = connect_local(root)
     send_bytes(reader_fd, "status 1 $pin\n")
     let partial = connect_local(root)
     greeting(partial)
     send_bytes(partial, "status ")
     local_command(root, "status", 0, "snapshot age:")
+    timeout_ms(4000)
     local_timer(root)
     timeout_ms(4000)
     greeting(reader_fd)
@@ -124,9 +132,13 @@ fn stale_listener(root: str, pin: str) needs { Harness } {
     remove_path(path)
     let listener = Native.unix(path, true)
     Native.chmod(path, 384)
-    let before = std.sys.Fs.stat(path) catch { _ => { check(false, path); return } }
+    let before = std.sys.Fs.stat(path) catch {
+        std.sys.IoError { kind, path: target } => { check(false, "$path: ${kind.message()} ($target)"); return }
+    }
     local_command(root, "daemon", 2, "already in use")
-    let after = std.sys.Fs.stat(path) catch { _ => { check(false, path); return } }
+    let after = std.sys.Fs.stat(path) catch {
+        std.sys.IoError { kind, path: target } => { check(false, "$path: ${kind.message()} ($target)"); return }
+    }
     check(before.inode == after.inode, "replaced occupied socket")
     timeout_ms(4000)
     let probe = Native.accept(listener)

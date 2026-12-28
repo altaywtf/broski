@@ -178,7 +178,9 @@ fn damaged(fault: str) needs { Harness } {
         sql(db, fault)
         db_close(db)
         if empty {
-            let bytes = std.sys.Fs.read(path) catch { _ => { check(false, path); return } }
+            let bytes = std.sys.Fs.read(path) catch {
+                std.sys.IoError { kind, path: target } => { check(false, "$path: ${kind.message()} ($target)"); return }
+            }
             check(!bytes.is_empty(), "missing SQLite header")
         }
     }

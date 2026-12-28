@@ -22,9 +22,16 @@ fn read_bytes(fd: i32, until_lf: bool) -> str needs { Harness } {
         let n = Native.read(fd, mut buf, until_lf)
         if n == 0 { break }
         bytes.push_bytes(buf[0..n])
-        if until_lf && buf[n-1] == 10 { break }
+        if until_lf {
+            let lf = buf[n-1] == 10
+            let payload = if lf { bytes.len() - 1 } else { bytes.len() }
+            check(payload <= 65536, "line exceeds 65536 bytes on $fd")
+            if lf { break }
+        }
     }
-    bytes.to_str() catch { _ => { check(false, "non-UTF8 output from $fd"); return "" } }
+    bytes.to_str() catch {
+        std.Malformed { at } => { check(false, "invalid UTF-8 from $fd at byte $at"); return "" }
+    }
 }
 
 fn line(app: i32) -> str needs { Harness } { read_bytes(Native.output(app), true) }

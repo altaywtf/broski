@@ -281,7 +281,9 @@ fn measure(root: str, db: i32) needs { Harness } {
 
 fn retrieval() needs { Harness } {
     timeout_ms(30000)
-    let installed = std.sys.Fs.stat("broski") catch { _ => { check(false, "stat broski"); return } }
+    let installed = std.sys.Fs.stat("broski") catch {
+        std.sys.IoError { kind, path: target } => { check(false, "stat broski: ${kind.message()} ($target)"); return }
+    }
     log("installed_bytes=${installed.len}")
     let pristine = temp_root()
     let app = Native.spawn(pristine, "./broski", "--retrieve", "first", 0)
