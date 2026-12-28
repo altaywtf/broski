@@ -451,14 +451,26 @@ fn Lab.terminal_workload(mut l: Lab) needs { TerminalLab } {
     std.sys.Stdio.eprintln("Observed from stalled stop, ms: provider disconnect by $disconnected, local idle by $idle, remote cessation unknown; pending CLI replies 0; failures 0")
 }
 
+priv fn polling_available(diagnostic: str) -> bool {
+    let lines = diagnostic.split("\n")
+    if lines.len() < 3 || !lines[1].starts_with("libcurl ") { return false }
+    let library = std.text.split_once(lines[1],", ") catch { std.NotFound { .. } => return false }
+    let tls = std.text.split_once(library.after,": ") catch { std.NotFound { .. } => return false }
+    library.before.split(".").len() >= 3 && !tls.before.trim().is_empty() &&
+        tls.after == "HTTPS and pre-request callbacks available."
+}
+
 fn Lab.terminal(mut l: Lab, scenario: str) needs { TerminalLab } {
     l.reset()
     let init = terminal_spawn(l.root, "init")
     let _ = l.terminal_output(init, 0, 5)
     if scenario == "terminal" {
         let diagnostic = l.terminal_output(terminal_spawn(l.root,"doctor"),1,5)
-        check(diagnostic.contains("libcurl ") && diagnostic.contains(", OpenSSL/") &&
-            diagnostic.contains("HTTPS and pre-request callbacks available"),diagnostic)
+        let available = ": HTTPS and pre-request callbacks available."
+        assert polling_available("Offline\nlibcurl 8.5.0, GnuTLS/3.8.3$available\n")
+        assert !polling_available("Offline\nlibcurl 8.5.0, $available\n")
+        assert !polling_available("Offline\nlibcurl 8.5.0, OpenSSL/3.0.0: HTTPS unavailable.\n")
+        check(polling_available(diagnostic),diagnostic)
         std.sys.Stdio.eprintln(diagnostic)
     }
     l.db.close()
