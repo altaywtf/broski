@@ -84,6 +84,8 @@ fn sqlite_notice() -> str {
 
 const JSC_SHA3: str = "bd1fcf74582edc06a6afd1258d8ce4c411257700da0dcf7459fcee66906ded0a"
 const TINYCC_SHA3: str = "8344ff0d9a51a1d72592470c3333fa1ed6d943d478d8eb4ba9ee50fe35cb3e2d"
+const RUST_SCOPE_TITLE: str = "Rust build input scope"
+const RUST_SCOPE: str = "The reconstructed Linux x86-64 target identifies candidate inputs only. Inclusion in the helper and source availability remain unverified. Do not redistribute this archive."
 
 fn native_notices(jsc: str, tinycc: str) -> str {
     "\n## JavaScriptCore (COPYING.LIB)\n\n$jsc\n\n## TinyCC (COPYING)\n\n$tinycc\n"
@@ -220,6 +222,34 @@ fn native_notice_pins() -> Vec<NativeNotice> {
         extraction: .Opening(OpeningComment { start: "/*\n", end: "\n */\n", lines: 25,
             source_digest: "b2d9eabd8964a143ddac5f5f383ca75d78507a406292a09d5d897fd0661c5202" }),
         digest: "0755cd91660e0744a74d3d11a680c124341b98d3286429de396d1dfeb0045403" })
+    // Candidate inputs from the reconstructed Linux x86-64 target. The MPL
+    // copies differ by one trailing space on line 38 of cssparser's LICENSE.
+    let encoding = "hsivonen/encoding_rs/2fa58aecf537cc76ff52c0eb3d5e9f8fda466844"
+    pins.push(NativeNotice { name: "encoding-copyright", title: "Candidate Rust build input: encoding_rs 0.8.35 (COPYRIGHT)",
+        source: "$encoding/COPYRIGHT", extraction: .Whole,
+        digest: "d87a93db51001e808033b8cee3ccb15fd484b21d71aed145196988d5f8ce10df" })
+    pins.push(NativeNotice { name: "encoding-apache", title: "Candidate Rust build input: encoding_rs 0.8.35 (LICENSE-APACHE)",
+        source: "$encoding/LICENSE-APACHE", extraction: .Whole,
+        digest: "8a0a8fb6c73ef27e4322391c7b28e5b38639e64e58c40a2c7a51cec6e7915a6a" })
+    pins.push(NativeNotice { name: "encoding-mit", title: "Candidate Rust build input: encoding_rs 0.8.35 (LICENSE-MIT)",
+        source: "$encoding/LICENSE-MIT", extraction: .Whole,
+        digest: "02d01944be2091ef6f2618a1b98326100395c0acd45d265780adf48ebd82043a" })
+    pins.push(NativeNotice { name: "encoding-whatwg", title: "Candidate Rust build input: encoding_rs 0.8.35 (LICENSE-WHATWG)",
+        source: "$encoding/LICENSE-WHATWG", extraction: .Whole,
+        digest: "a5985b898d8850497288f6fe30244652c86de23f32d6357ee86ad35121ed11b0" })
+    pins.push(NativeNotice { name: "cssparser", title: "Candidate Rust build input: cssparser 0.36.0 (LICENSE)",
+        source: "servo/rust-cssparser/9339ddd71443463dfb85d1185ad50cd98b34bc8f/LICENSE", extraction: .Whole,
+        digest: "d0c0cc7a97d7a835d6fee3fdd83010e680fc26281965ab77d8aca75f95222c96" })
+    pins.push(NativeNotice { name: "dtoa-short", title: "Candidate Rust build input: dtoa-short 0.3.5 (LICENSE)",
+        source: "upsuper/dtoa-short/2d905cdb8b2e08163dc0d015f529877fe657b4ef/LICENSE", extraction: .Whole,
+        digest: "64b65b469fa3f9248e4b2d82c251c76dc9a89ebfc34728b85a8b682e97c325b2" })
+    pins.push(NativeNotice { name: "selectors-lib.rs",
+        title: "Candidate Rust build input: selectors 0.33.0 (selectors/lib.rs, lines 1-3)",
+        source: "servo/stylo/f319793c6989dba83994fbd10d560b21ad4a0c85/selectors/lib.rs",
+        extraction: .Opening(OpeningComment { start: "/* This Source Code Form is subject to the terms of the Mozilla Public\n",
+            end: "\n * file, You can obtain one at https://mozilla.org/MPL/2.0/. */\n", lines: 3,
+            source_digest: "74e88f032449a3315a9fb98aa768eb8325558f8e093c9e24f030aff5356bb65c" }),
+        digest: "22c254c43167f2c097ed5a758ef7100f70cf0d95e98d90c22f22b5b3aa24bf3a" })
     pins
 }
 
@@ -243,6 +273,14 @@ priv fn fixture_notice(name: str, source: str) -> str fails { std.sys.IoError } 
         if pin.name == name { return extract_notice(pin,source)? }
     }
     fail invalid(name)
+}
+
+test "selectors keeps just the three MPL lines including the last LF" {
+    let header = "/* This Source Code Form is subject to the terms of the Mozilla Public\n * License, v. 2.0. If a copy of the MPL was not distributed with this\n * file, You can obtain one at https://mozilla.org/MPL/2.0/. */\n"
+    assert fixture_notice("selectors-lib.rs","${header}\npub mod attr;\n")? == header
+    for bad in [header.trim().clone(),header.replace("MPL/2.0/",""),header.replace(" * License","\n * License")] {
+        assert (fixture_notice("selectors-lib.rs",bad) ?? "rejected") == "rejected"
+    }
 }
 
 test "JavaScriptCore opening notices preserve contributor lines, spaces and the closing LF" {
@@ -433,6 +471,7 @@ pub fn main() fails { std.sys.IoError, std.sys.Nonzero, std.Malformed } {
         let output = "Blood 0.0.25\n$blood\n${sqlite_notice()}\nBun 1.5.0\n$bun\n"
         output.push(native_notices(jsc,tinycc))
         output.push(sections)
+        output.push(native_section(RUST_SCOPE_TITLE,RUST_SCOPE))
         output.push("\n## OpenCode\n\nOpenCode core includes the local private-mode patch in helper/patches/opencode-core-2.6.7.patch.\n")
         for dir in dirs {
             let path = "$dir/package.json"

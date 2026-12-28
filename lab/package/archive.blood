@@ -240,6 +240,47 @@ test "HTTP/3 sections require their own exact text and exclude xxHash code" {
     }
 }
 
+priv fn has_rust_scope(text: str) -> bool {
+    has_native_notice(text,RUST_SCOPE_TITLE,notice_digest(RUST_SCOPE))
+}
+
+test "Rust scope requires the exact heading, source caveat and redistribution warning" {
+    let heading = "\n## Rust build input scope\n\n"
+    let scope = "The reconstructed Linux x86-64 target identifies candidate inputs only. "
+    let caveat = "Inclusion in the helper and source availability remain unverified. "
+    let warning = "Do not redistribute this archive."
+    let section = "$heading$scope$caveat$warning\n"
+    let next = "\n## OpenCode\n"
+    assert has_rust_scope("$section$next")
+    for bad in ["",section.replace(heading,""),section.replace("input scope","input list"),
+        section.replace(scope,""),section.replace(caveat,""),section.replace(warning,""),
+        section.replace("unverified","verified"),section.replace("Do not","Do"),"$section\n"] {
+        assert !has_rust_scope("$bad$next")
+    }
+}
+
+test "candidate Rust inputs retain distinct MPL copies and the leading Apache newline" {
+    let css = "Candidate Rust build input: cssparser 0.36.0 (LICENSE)"
+    let dtoa = "Candidate Rust build input: dtoa-short 0.3.5 (LICENSE)"
+    let apache = "Candidate Rust build input: encoding_rs 0.8.35 (LICENSE-APACHE)"
+    let text = ""
+    for pin in native_notice_pins() {
+        if pin.title.starts_with("Candidate Rust build input: ") {
+            if pin.name == "cssparser" { text.push(native_section(pin.title,"material, in \n")) }
+            else if pin.name == "dtoa-short" { text.push(native_section(pin.title,"material, in\n")) }
+            else { text.push(native_section(pin.title,"\n${pin.name}\n")) }
+        }
+    }
+    assert text.split("\n## Candidate Rust build input: ").len() == 8
+    text.push("\n## OpenCode\n")
+    assert has_native_notice(text,css,notice_digest("material, in \n"))
+    assert has_native_notice(text,dtoa,notice_digest("material, in\n"))
+    assert !has_native_notice(text,css,notice_digest("material, in\n"))
+    assert !has_native_notice(text,dtoa,notice_digest("material, in \n"))
+    assert has_native_notice(text,apache,notice_digest("\nencoding-apache\n"))
+    assert !has_native_notice(text,apache,notice_digest("encoding-apache\n"))
+}
+
 test "JavaScriptCore runtime sections retain their own contributors and whitespace" {
     let text = ""
     for pin in native_notice_pins() {
@@ -367,6 +408,7 @@ fn check_archive() needs { std.sys.Process, std.sys.Fs, std.sys.Stdio }
     }
     let text = std.sys.Fs.read_text("$dir/NOTICES")?
     if !has_native_notices(text,JSC_SHA3,TINYCC_SHA3) { fail invalid("JavaScriptCore or TinyCC in NOTICES") }
+    if !has_rust_scope(text) { fail invalid("$RUST_SCOPE_TITLE in NOTICES") }
     for pin in native_notice_pins() {
         if !has_native_notice(text,pin.title,pin.digest) { fail invalid("${pin.title} in NOTICES") }
     }

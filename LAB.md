@@ -593,6 +593,15 @@ and includes their opening notices: `VM.cpp` (lines 1–27),
 `JSGlobalObject.cpp` (1–30) and `JSONObject.cpp` (1–25). It preserves
 contributor lines, trailing spaces and the final line feed.
 
+The reconstructed Linux x86-64 target identifies four candidate Rust build
+inputs. Inclusion in the helper and source availability remain unverified.
+`NOTICES` includes `encoding_rs` 0.8.35 `COPYRIGHT`, `LICENSE-APACHE`,
+`LICENSE-MIT` and `LICENSE-WHATWG` in full. It keeps separate `LICENSE`
+files for `cssparser` 0.36.0 and `dtoa-short` 0.3.5 because only the former
+has a trailing space on line 38. For `selectors` 0.33.0 the packager checks
+all of `selectors/lib.rs` and copies the MPL notice on lines 1–3, including
+the final line feed.
+
 After extraction, the lab checks each text against its pinned SHA3-256
 digest. Review of individual file headers,
 relinking requirements and Bun's other native dependencies remains open.
