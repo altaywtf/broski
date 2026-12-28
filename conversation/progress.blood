@@ -49,7 +49,7 @@ fn follow_schema(paired: bool) -> bool needs { Storage } {
         JOIN runs r ON r.run=d.run
         LEFT JOIN investigations i ON i.run=d.run
         LEFT JOIN progress_turns t ON t.attempt=(SELECT max(attempt) FROM attempts WHERE run=d.run)
-        LEFT JOIN reply_status f ON f.run=d.run
+        LEFT JOIN reply_status f ON f.run=d.run AND (f.state<>'cancelled' OR f.attempt=i.attempt)
         WHERE s.viewer='terminal' AND s.origin='private' AND NOT q.pending
         AND (q.observed IS NULL OR q.observed<=unixepoch()) AND (q.expires IS NULL OR q.expires>unixepoch())
         AND NOT EXISTS(SELECT 1 FROM deliveries n WHERE n.source=d.source AND n.account=d.account

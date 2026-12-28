@@ -65,7 +65,19 @@ fn follow_host() needs { Harness } {
         }
         let message = if id >= 13 { id+4 } else if id >= 10 { 13u64 } else { std.num.max(id, 1) }
         let prompt = if id == 1 || id == 10 || id == 20 { "stall" } else if id == 18 { "record" } else { "finish" }
-        let seq = if id >= 8 { id+5 } else if id >= 5 { id+4 } else if id >= 2 { id+3 } else { 2 }
+        if id == 18 {
+            for n in 23u64..26 {
+                check(Native.ready(Native.tls_fd(), -1, 30000), "missing replacement poll")
+                check(tls_request("getUpdates") == "offset=$n&limit=100&timeout=5", "wrong replacement offset")
+                let row = if n == 23 { poll_update(n, 30).replace("body-30", "/think budget meeting") }
+                    else { poll_update(n, 31).replace("body-31", "budget meeting at nine") }
+                if n == 25 {
+                    row = row.replace("\"message\":{", "\"edited_message\":{\"edit_date\":250,").replace("at nine", "at ten")
+                }
+                tls_reply(telegram([row]))
+            }
+        }
+        let seq = if id >= 18 { id+8 } else if id >= 8 { id+5 } else if id >= 5 { id+4 } else if id >= 2 { id+3 } else { 2 }
         let update = poll_update(seq, message).replace("body-$message", "/think $prompt")
         let form = match id {
             0 => "limit=1&timeout=5"

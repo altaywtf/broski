@@ -225,7 +225,7 @@ fn Provider.turn(mut p: Provider, mut c: Connection, body: std.json.Value) needs
                 check(evidence.len() == 1, "unexpected private draft evidence")
                 draft = at(evidence, 0).as_str() ?? ""
             }
-            if prompt == "review agenda" || prompt == "watch agenda" {
+            if prompt == "review agenda" || prompt == "watch agenda" || prompt == "budget meeting" {
                 let evidence = field(bundle, "evidence")
                 check(evidence.len() == 1, "unexpected agenda evidence")
                 agenda = at(evidence, 0).as_str() ?? ""
@@ -243,6 +243,9 @@ fn Provider.turn(mut p: Provider, mut c: Connection, body: std.json.Value) needs
         if draft == "draft status revised" { answer = answer.replace("Draft ready.", "Draft revised.") }
     } else if prompt == "backup status" {
         answer = r#"broski.reply.v1:{"summary":"Backup finished.","context":"One archive saved.","detail":"The next backup is tomorrow.","required":"Restore untested."}"#
+    } else if prompt == "budget meeting" {
+        check(agenda == "" || agenda == "budget meeting at ten", "intermediate budget evidence")
+        answer = if agenda == "" { "Time unknown." } else { "Meeting at ten." }
     } else if prompt == "review agenda" && agenda == "review agenda moved to noon" {
         answer = "Review at noon."
     } else if prompt == "stall" || prompt == "review agenda" || prompt == "watch agenda" {

@@ -234,6 +234,12 @@ and no delivery or tool outcome is in doubt. Restarting the daemon does
 not reset this limit. If the evidence changes again, `follow` shows
 `paused`. Check the original conversation before requesting more work.
 
+If evidence changes after generation, the same limit applies once the
+worker cancels an unsent answer. A held or confirmed reply blocks another
+attempt. A restart can continue a replacement claim until the daemon
+starts opening its helper session. Once session creation may have begun,
+the daemon leaves an interrupted creation paused.
+
 The fixture runs a separate poller with injected clock ticks and a recording
 receiver. Restarting the daemon alone does not restart these processes.
 

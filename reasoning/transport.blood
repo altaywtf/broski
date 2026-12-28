@@ -122,7 +122,7 @@ fn pair_write(mut child: std.sys.IoChild, owner: u64, fenced: bool) -> bool need
             ORDER BY stage='stop' DESC,attempt LIMIT 1),0)"#, "", "")
     } else {
         Storage.step(r#"SELECT coalesce((SELECT attempt FROM pair_context t
-            WHERE stage IN ('create','prepare','recover','dispatch','reserve','steer','stop','reconcile','status')
+            WHERE stage IN ('replacement_claimed','create','prepare','recover','dispatch','reserve','steer','stop','reconcile','status')
             AND (stage NOT IN ('dispatch','steer') OR fresh)
             AND (stage<>'status' OR NOT eligible OR fresh OR NOT EXISTS(
                 SELECT 1 FROM pending_context c WHERE c.attempt=t.attempt))
@@ -151,10 +151,16 @@ fn pair_write_locked(mut child: std.sys.IoChild, owner: u64, attempt: i64) -> bo
         return Storage.step(r#"UPDATE turns SET stage=CASE WHEN prompt IS NULL THEN 'abandoned' ELSE 'stop' END
             WHERE attempt=?1 RETURNING 1"#, "$attempt", "") == 1
     }
-    let ready = Storage.step(r#"SELECT CASE WHEN stage IN ('dispatch','steer') THEN
+    let ready = Storage.step(r#"SELECT CASE WHEN stage='replacement_claimed' THEN 3
+        WHEN stage IN ('dispatch','steer') THEN
         CASE WHEN NOT eligible THEN 2 WHEN NOT fresh THEN 0 ELSE 1 END ELSE 1 END
         FROM pair_context WHERE attempt=?1"#, "$attempt", "")
     if ready <= 0 { return ready == 0 }
+    if ready == 3 {
+        // A crash after a pipe write can roll SQLite back to create. Never replay it.
+        return Storage.step("UPDATE turns SET stage='create',updated=unixepoch() WHERE attempt=?1 RETURNING 1",
+            "$attempt", "") == 1
+    }
     let .Some(frame) = read_record("SELECT frame FROM pair_frames WHERE attempt=?1 AND ?2=0 AND (stage NOT IN ('dispatch','steer') OR fresh)", attempt, 0) else {
         return Storage.step("UPDATE turns SET stage='stop' WHERE attempt=?1 AND stage IN ('dispatch','steer') RETURNING 1", "$attempt", "") == 1
     }
