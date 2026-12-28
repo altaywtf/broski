@@ -64,7 +64,6 @@ fn Lab.chosen(mut l: Lab) needs { TerminalLab } {
     let task = text(chosen, "text")
     let link = l.invoke("--session-test link $session", "share status and allow private stop", "linked")
     let ref = integer(link, "reference")
-    l.receiver.write_all("$ref\n") catch { _ => { assert false } }
     let _ = l.invoke("--session-test investigate $fork $message", task, "denied", 2)
     let _ = l.invoke("--session-test investigate $session $message", task, "question")
     let question = l.invoke("--session-test status $session", "", "question")
@@ -84,6 +83,8 @@ fn Lab.chosen(mut l: Lab) needs { TerminalLab } {
     l.advisory(session,ref,"task_review task_fix","is a dependency")
     l.advisory(session,ref,"task_fix -","covers the same task")
     assert l.db.num("SELECT count(*) FROM session_notes WHERE relation<>'unrelated'") == 2
+    // Sending the reference starts the TLS host's four-second request deadline.
+    l.receiver.write_all("$ref\n") catch { _ => { assert false } }
     l.private_poll(poller)
     l.control_reply(sink, 1, "Case $ref, revision 1: running.")
     l.private_poll(poller)
