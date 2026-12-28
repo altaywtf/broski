@@ -36,8 +36,10 @@ fn trial(root: str, model: str, fault: bool, token: str) -> std.json.Value
     } else {
         for arg in ["--replay", token.clone(), "--twice"] { std.sys.arg(mut cmd, arg) }
     }
-    let output = if model == "terminal" {
-        let timings = std.r#test.TempDir.new_in(std.sys.temp_dir(), "terminal-")?
+    let directory: Option<std.r#test.TempDir> = if model == "terminal" {
+        try std.r#test.TempDir.new_in(std.sys.temp_dir(), "terminal-")
+    } else { .None }
+    let output = if move directory is .Some(timings) {
         defer std.r#test.TempDir.close_quiet(move timings)
         env.push("BROSKI_TERMINAL_TIMINGS=${timings.path()}")
         cmd.env = .Some(move env)

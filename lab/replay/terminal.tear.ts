@@ -52,17 +52,30 @@ async function priorExit(phase: string, kill: () => Promise<void>) {
   }
 }
 
-async function launch(cwd: string, phase: "initial daemon readiness" | "restart daemon readiness" | "stop receipt") {
+class CleanupError extends AggregateError {
+  constructor(cause: unknown, cleanup: unknown) {
+    super([cleanup], "terminal setup cleanup failed", { cause })
+    this.stack = ""
+  }
+}
+
+type Trial = { root: string; exitUnconfirmed: boolean }
+
+function removeRoot(trial: Trial) {
+  if (!trial.exitUnconfirmed) rmSync(trial.root, { recursive: true, force: true })
+}
+
+async function launch(trial: Trial, phase: "initial daemon readiness" | "restart daemon readiness" | "stop receipt") {
   const stop = phase === "stop receipt"
-  const child = spawn(binary, stop ? ["stop", "1", "1"] : ["daemon"], { cwd, env: {}, stdio: "pipe" })
+  const child = spawn(binary, stop ? ["stop", "1", "1"] : ["daemon"], { cwd: trial.root, env: {}, stdio: "pipe" })
   const exit = once(child, "exit")
-  const lines = createInterface({ input: stop ? child.stderr : child.stdout })[Symbol.asyncIterator]()
   const kill = async () => {
     child.kill("SIGKILL")
     await exit
   }
   const started = performance.now()
   try {
+    const lines = createInterface({ input: stop ? child.stderr : child.stdout })[Symbol.asyncIterator]()
     const line = await Effect.runPromise(Effect.promise(() => lines.next()).pipe(
       Effect.timeout("4 seconds"),
       Effect.mapError(cause => diagnostic(phase, started, "timed out after 4 seconds", cause)),
@@ -71,30 +84,48 @@ async function launch(cwd: string, phase: "initial daemon readiness" | "restart 
       throw diagnostic(phase, started, line.done ? "unexpected EOF" : "unexpected startup line")
     }
     return kill
-  } catch (error) {
-    await kill()
-    throw error
+  } catch (cause) {
+    try {
+      await kill()
+    } catch (cleanup) {
+      // The caller never received this child's kill handle, so close cannot confirm its exit.
+      trial.exitUnconfirmed = true
+      throw new CleanupError(cause, cleanup)
+    }
+    throw cause
   }
 }
 
 type Action = "admit" | "disconnect" | "other" | "release" | "restart" | "retry" | "correct"
-type App = { root: string; db: Database; kill: () => Promise<void>; client?: () => Promise<void> }
+type App = Trial & { db: Database; kill: () => Promise<void>; client?: () => Promise<void> }
 type Seen = { a: number; b: number; saved: boolean; otherSaved: boolean; waiting: boolean; replacement: number }
 const terminal = host<App, Action, string, Seen>({
   async open() {
     const root = mkdtempSync(join(tmpdir(), "broski-terminal-"))
-    cli(root, "init")
-    const kill = await launch(root, "initial daemon readiness")
-    for (const id of ["1", "2"]) {
-      if (receipt(cli(root, "chat", id, id)).kind !== "queued") throw new Error("missing delivery")
+    const trial = { root, exitUnconfirmed: false }
+    let kill: App["kill"] | undefined
+    try {
+      cli(root, "init")
+      kill = await launch(trial, "initial daemon readiness")
+      for (const id of ["1", "2"]) {
+        if (receipt(cli(root, "chat", id, id)).kind !== "queued") throw new Error("missing delivery")
+      }
+      return { ...trial, db: new Database(join(root, "broski.db"), { readwrite: true }), kill }
+    } catch (cause) {
+      try {
+        await kill?.()
+        removeRoot(trial)
+      } catch (cleanup) {
+        throw new CleanupError(cause, cleanup)
+      }
+      throw cause
     }
-    return { root, db: new Database(join(root, "broski.db"), { readwrite: true }), kill }
   },
   async act(app, op, ctx) {
     const { db, root } = app
     if (op === "admit") {
       db.exec("BEGIN IMMEDIATE")
-      app.client = await launch(root, "stop receipt")
+      app.client = await launch(app, "stop receipt")
     } else if (op === "disconnect") {
       await app.client?.()
       delete app.client
@@ -111,7 +142,7 @@ const terminal = host<App, Action, string, Seen>({
       if (app.client) await priorExit("prior stop client exit", app.client)
       delete app.client
       if (db.inTransaction) db.exec("ROLLBACK")
-      app.kill = await launch(root, "restart daemon readiness")
+      app.kill = await launch(app, "restart daemon readiness")
     } else if (op === "retry") {
       return receipt(cli(root, "chat", "1", "1")).kind
     } else if (op === "correct") {
@@ -130,11 +161,13 @@ const terminal = host<App, Action, string, Seen>({
     return { a: a.case_id, b: b.case_id, saved: !!a.saved, otherSaved: !!b.saved,
       waiting: a.state === "waiting_for_storage", replacement: next?.event ?? 0 }
   },
-  async close(app) {
+  async close(app: App | undefined) {
+    // Tear can close a host whose open failed.
+    if (!app) return
     await app.client?.()
     await app.kill()
     app.db.close()
-    rmSync(app.root, { recursive: true, force: true })
+    removeRoot(app)
   },
 })
 
