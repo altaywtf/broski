@@ -543,8 +543,10 @@ They do not authenticate downloaded archives. No package is published.
 `helper/broski-inputs.json` lists the helper compiler's inputs. The Blood
 packager collects notices from those package directories, including nested
 dependencies, and verifies pinned upstream notices for missing files.
-`NOTICES` includes the complete, unmodified JavaScriptCore `COPYING.LIB`
-and TinyCC `COPYING` texts. After extraction, the lab checks each text
+`NOTICES` includes JavaScriptCore `COPYING.LIB`, TinyCC `COPYING`, lsquic
+`LICENSE` and `LICENSE.chrome`, and ls-qpack `LICENSE` in full. The packager
+verifies ls-qpack's complete `deps/xxhash/xxhash.c` and includes only its
+32-line license header. After extraction, the lab checks each text
 against its pinned SHA3-256 digest. Review of individual file headers,
 relinking requirements and Bun's other native dependencies remains open.
 `@npmcli/agent` 4.0.2 declares ISC but omits a copyright notice in the
