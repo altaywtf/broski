@@ -28,6 +28,13 @@ fn dependency(path: str) -> str fails { std.sys.IoError } {
     dir
 }
 
+fn notice_digest(data: str) -> str {
+    let digest = std.crypto.sha3_256(data)
+    let actual = ""
+    std.enc.push_hex(mut actual,digest,32)
+    actual
+}
+
 fn upstream(name: str, source: str, expected: str, fetch: bool) -> str
     needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed } {
     let path = "notices/$name"
@@ -47,10 +54,7 @@ fn upstream(name: str, source: str, expected: str, fetch: bool) -> str
         let _ = std.sys.Process.run(cmd)?
         std.sys.Fs.read_text("$dir/notice")?
     } else { std.sys.Fs.read_text(path)? }
-    let digest = std.crypto.sha3_256(data)
-    let actual = ""
-    std.enc.push_hex(mut actual,digest,32)
-    if actual != expected {
+    if notice_digest(data) != expected {
         std.sys.Stdio.eprintln("Notice digest mismatch: $path")
         fail invalid(path)
     }
@@ -76,6 +80,13 @@ const SQLITE_VERSIONS: str = "SQLite 3.55.0 (broski daemon)\nSQLite 3.54.1 (bund
 
 fn sqlite_notice() -> str {
     "${SQLITE_VERSIONS}Both versions of SQLite are in the public domain.\nhttps://sqlite.org/copyright.html\n"
+}
+
+const JSC_SHA3: str = "bd1fcf74582edc06a6afd1258d8ce4c411257700da0dcf7459fcee66906ded0a"
+const TINYCC_SHA3: str = "8344ff0d9a51a1d72592470c3333fa1ed6d943d478d8eb4ba9ee50fe35cb3e2d"
+
+fn native_notices(jsc: str, tinycc: str) -> str {
+    "\n## JavaScriptCore (COPYING.LIB)\n\n$jsc\n\n## TinyCC (COPYING)\n\n$tinycc\n"
 }
 
 fn notice(dir: str, p: Component, pinned: Notices) -> str
@@ -149,6 +160,10 @@ pub fn main() fails { std.sys.IoError, std.sys.Nonzero, std.Malformed } {
             "5a70960c0b5e6a932a72ba4ba4f34e582442d2b3b7b2f72dd74a59c19da7130d",fetch)?
         let bun = upstream("bun","oven-sh/bun/9749a871ac9f4fec0bc51eea60116890314e5e37/LICENSE.md",
             "49f2e81f4198d1619f03f1c04272c278c2fedb809d5ca1df694551d6239f9bdd",fetch)?
+        let jsc = upstream("javascriptcore",
+            "oven-sh/WebKit/98ba5155977261a0fdb17431816ab17b7fff031b/Source/JavaScriptCore/COPYING.LIB",JSC_SHA3,fetch)?
+        let tinycc = upstream("tinycc","oven-sh/tinycc/05f0fafaa3be31e31d7b4b5c17dc60f62c991171/COPYING",
+            TINYCC_SHA3,fetch)?
         let opencode = upstream("opencode","anomalyco/opencode/v2.6.7/LICENSE",
             "452e1d071d2e07d34a08eba9fd23a886e156c3ad77d58172ba7149a5b61fc158",fetch)?
         let fff = upstream("fff","dmtrKovalenko/fff/v0.10.5/LICENSE",
@@ -174,7 +189,8 @@ pub fn main() fails { std.sys.IoError, std.sys.Nonzero, std.Malformed } {
             fail invalid("missing helper dependencies")
         }
         let output = "Blood 0.0.25\n$blood\n${sqlite_notice()}\nBun 1.5.0\n$bun\n"
-        output.push("\nOpenCode core includes the local private-mode patch in helper/patches/opencode-core-2.6.7.patch.\n")
+        output.push(native_notices(jsc,tinycc))
+        output.push("\n## OpenCode\n\nOpenCode core includes the local private-mode patch in helper/patches/opencode-core-2.6.7.patch.\n")
         for dir in dirs {
             let path = "$dir/package.json"
             let manifest = std.sys.Fs.read_text(path)?
