@@ -1,0 +1,177 @@
+namespace bundle
+
+// Run from helper/ against the inputs of the actual compiled executable.
+@derive(std.Json)
+struct Component {
+    name: str
+    version: str
+    license: str
+}
+
+fn invalid(path: str) -> std.sys.IoError {
+    std.sys.IoError { kind: .Invalid, path: path.clone() }
+}
+
+fn dependency(path: str) -> str fails { std.sys.IoError } {
+    if path.starts_with("/") || path.contains("\\") || path.split("/").contains("..") { fail invalid(path) }
+    let parts = path.split("/")
+    let end = 0u64
+    for i in 0..parts.len() {
+        if parts[i] != "node_modules" { continue }
+        if i+1 >= parts.len() { fail invalid(path) }
+        end = if parts[i+1].starts_with("@") { i+3 } else { i+2 }
+        if end >= parts.len() { fail invalid(path) }
+    }
+    if end == 0 { return "" }
+    let dir = parts[0].clone()
+    for i in 1..end { dir.push("/${parts[i]}") }
+    dir
+}
+
+fn upstream(name: str, source: str, expected: str, fetch: bool) -> str
+    needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed } {
+    let path = "notices/$name"
+    let data = if fetch {
+        let cmd = std.sys.command("curl")
+        cmd.args = ["-q","-fsS","--max-time","30","https://raw.githubusercontent.com/$source"]
+        cmd.timeout_ns = 35000000000
+        std.sys.Process.run(cmd)?.stdout
+    } else { std.sys.Fs.read_text(path)? }
+    let digest = std.crypto.sha3_256(data)
+    let actual = ""
+    std.enc.push_hex(mut actual,digest,32)
+    if actual != expected {
+        std.sys.Stdio.eprintln("Notice digest mismatch: $path")
+        fail invalid(path)
+    }
+    if fetch {
+        let file = std.sys.AtomicFile.create(path,0o600)?
+        file.write_all(data) catch { std.sys.IoError { kind, path: target } => {
+            file.abort()
+            fail std.sys.IoError { kind, path: target }
+        } }
+        file.commit_durable(.Stable)?
+    }
+    data
+}
+
+struct Notices {
+    opencode: str
+    fff: str
+    sigstore: str
+    drizzle: str
+}
+
+fn notice(dir: str, p: Component, pinned: Notices) -> str
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let files: Vec<str> = []
+    for file in std.sys.Fs.list(dir)? {
+        let name = std.text.ascii_lower_str(file.name)
+        if name.starts_with("license") || name.starts_with("licence") ||
+            name.starts_with("notice") || name.starts_with("copying") { files.push(file.name.clone()) }
+    }
+    files.sort()
+    let text = ""
+    for file in files {
+        let body = std.sys.Fs.read_text("$dir/$file")?
+        if body.trim().is_empty() { fail invalid("$dir/$file") }
+        text.push("$body\n")
+    }
+    if !text.is_empty() { return text }
+    if p.name.starts_with("@opencode/") && p.version == "2.6.7" && p.license == "MIT" { return pinned.opencode.clone() }
+    if p.name.starts_with("@ff-labs/fff-") && p.version == "0.10.5" && p.license == "MIT" { return pinned.fff.clone() }
+    if p.license == "Apache-2.0" {
+        if p.name == "@sigstore/verify" && p.version == "3.1.1" { return pinned.sigstore.clone() }
+        if p.name == "drizzle-orm" && p.version == "1.0.0-rc.5-169397b" { return pinned.drizzle.clone() }
+        if p.name.starts_with("@aws-sdk/") {
+            return std.sys.Fs.read_text("node_modules/@aws-sdk/core/LICENSE")?
+        }
+    }
+    if p.name == "@npmcli/agent" && p.version == "4.0.2" && p.license == "ISC" {
+        return "Author: GitHub Inc. (package metadata)\nhttps://github.com/npm/agent/tree/v4.0.2\nISC declared. Missing copyright notice: resolve before redistribution."
+    }
+    if p.name == "spdx-exceptions" && p.license == "CC-BY-3.0" {
+        return "${std.sys.Fs.read_text("$dir/README.md")?}\nhttps://creativecommons.org/licenses/by/3.0/"
+    }
+    if p.name == "spdx-license-ids" && p.license == "CC0-1.0" {
+        return "https://github.com/jslicense/spdx-license-ids\nhttps://creativecommons.org/publicdomain/zero/1.0/"
+    }
+    fail invalid("missing notice for $dir")
+}
+
+test "inventory preserves nested dependencies and rejects traversal" {
+    assert dependency("node_modules/a/node_modules/@b/c/index.js")? == "node_modules/a/node_modules/@b/c"
+    assert dependency("host.ts")? == ""
+    for path in ["/tmp/node_modules/a/main.js","node_modules/../file","node_modules/@b/c"] {
+        assert (dependency(path) ?? "rejected") == "rejected"
+    }
+}
+
+test "missing license files never borrow unrelated copyright notices" {
+    provide { std.sys.Host } {
+        let pinned = Notices { opencode: "", fff: "", sigstore: "sigstore", drizzle: "drizzle" }
+        let dir = std.r#test.TempDir.new_in(std.sys.Fs.resolve(".")?,"licenses-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let db = Component { name: "drizzle-orm", version: "1.0.0-rc.5-169397b", license: "Apache-2.0" }
+        let verify = Component { name: "@sigstore/verify", version: "3.1.1", license: "Apache-2.0" }
+        let agent = Component { name: "@npmcli/agent", version: "4.0.2", license: "ISC" }
+        assert notice(dir.path(),db,pinned)? == "drizzle"
+        assert notice(dir.path(),verify,pinned)? == "sigstore"
+        assert notice(dir.path(),agent,pinned)?.contains("Missing copyright notice")
+    }
+}
+
+pub fn main() fails { std.sys.IoError, std.sys.Nonzero, std.Malformed } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() == 1 && args[0] == "--archive" { archive()?; return }
+        if args.len() == 1 && args[0] == "--check" { check_archive()?; return }
+        let fetch = args.len() == 1 && args[0] == "--fetch"
+        if !fetch && args.len() != 0 { fail invalid("expected --fetch or no arguments") }
+        if fetch { std.sys.Fs.make_dir_all("notices")? }
+        let blood = upstream("blood","anomalyco/blood/v0.0.25/LICENSE",
+            "5a70960c0b5e6a932a72ba4ba4f34e582442d2b3b7b2f72dd74a59c19da7130d",fetch)?
+        let bun = upstream("bun","oven-sh/bun/9749a871ac9f4fec0bc51eea60116890314e5e37/LICENSE.md",
+            "49f2e81f4198d1619f03f1c04272c278c2fedb809d5ca1df694551d6239f9bdd",fetch)?
+        let opencode = upstream("opencode","anomalyco/opencode/v2.6.7/LICENSE",
+            "452e1d071d2e07d34a08eba9fd23a886e156c3ad77d58172ba7149a5b61fc158",fetch)?
+        let fff = upstream("fff","dmtrKovalenko/fff/v0.10.5/LICENSE",
+            "84c67d1e5dc31047ca71b9cb8a8fb3ed1a2c2a5915667118b0910ee4bbf9ea6a",fetch)?
+        let sigstore = upstream("sigstore","sigstore/sigstore-js/c1dc7d4778a450787fc72b083f2490ad02b714c6/LICENSE",
+            "8ce5bc820c9a1bc933a54287612973e7ef59ab7e6c81e6d65f49e0b1326f1c88",fetch)?
+        let drizzle = upstream("drizzle","drizzle-team/drizzle-orm/169397b7e4aa14bcaf91214b98c51648d874bb05/LICENSE",
+            "0432cce9e7148273cd7e0ddad02f1a0a2e1b90d7ff0c8113626721333c975685",fetch)?
+        if fetch { return }
+        let pinned = Notices { opencode, fff, sigstore, drizzle }
+        let data = std.sys.Fs.read_text("broski-inputs.json")?
+        let inputs = std.json.decode<Vec<str>>(data) catch {
+            std.json.Bad { .. } => fail invalid("broski-inputs.json")
+        }
+        let dirs: Vec<str> = []
+        for file in inputs {
+            let dir = dependency(file)?
+            if !dir.is_empty() && !dirs.contains(dir) { dirs.push(dir) }
+        }
+        dirs.sort()
+        if !inputs.contains("main.ts") || !dirs.contains("node_modules/@opencode/sdk") ||
+            !dirs.contains("node_modules/@opencode/core") || !dirs.contains("node_modules/effect") {
+            fail invalid("missing helper dependencies")
+        }
+        let output = "Blood 0.0.25\n$blood\nSQLite 3.55.0 (public domain)\nhttps://sqlite.org/copyright.html\n\nBun 1.5.0\n$bun\n"
+        output.push("\nOpenCode core includes the local private-mode patch in helper/patches/opencode-core-2.6.7.patch.\n")
+        for dir in dirs {
+            let path = "$dir/package.json"
+            let manifest = std.sys.Fs.read_text(path)?
+            let component = std.json.decode<Component>(manifest) catch {
+                std.json.Bad { .. } => fail invalid(path)
+            }
+            if !dir.ends_with("/node_modules/${component.name}") && dir != "node_modules/${component.name}" {
+                fail invalid(path)
+            }
+            if component.name.starts_with("@opencode/") && component.version != "2.6.7" { fail invalid(path) }
+            let body = notice(dir,component,pinned)?
+            output.push("\n## ${component.name}@${component.version} (${component.license})\n\n$body\n")
+        }
+        std.sys.Stdio.write_out(output)?
+    }
+}
