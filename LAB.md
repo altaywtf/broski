@@ -541,6 +541,13 @@ for the daemon and helper in `VERSIONS`. It checks those entries again after
 extraction. The launcher links statically. These entries cannot establish
 compatibility with every transitive dependency or kernel.
 
+At staging and after extraction, GNU `readelf` also checks the helper's
+embedded Bun revision independently of `bun` on `PATH`. For Bun 1.5.0 on
+Linux x86-64, the `.bun_aot` host record starts at section offset `0x28`
+and contains the full commit at `0x38`. The lab checks the record tags,
+size and pinned commit. Review this layout when changing Bun. This check
+detects revision mismatches but cannot authenticate the executable.
+
 On a minimal Ubuntu 24.04 system the daemon needs `libcurl4t64` even for
 `doctor`. The dynamic loader runs before the command. A daemon built on
 Ubuntu 26.04 required `GLIBC_2.42` and failed on 24.04 with glibc 2.39.
