@@ -1,7 +1,7 @@
 namespace lab
 
 fn drop() needs { Harness } {
-    let db = db_open(".")
+    let db = Sqlite.open("file:broski.db?mode=rw", false)
     sql(db, "BEGIN IMMEDIATE; DELETE FROM receipt WHERE id=1")
     check(query(db, "SELECT changes()") == "[[1]]", "missing receipt before injection")
     check(query(db, "SELECT id,body FROM work") == "[[1,\"fast\"]]", "lost work during injection")
