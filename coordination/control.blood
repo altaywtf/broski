@@ -63,7 +63,7 @@ fn start_owner(binding: str, paired: bool) -> i64 needs { Storage } {
         !execute(r#"CREATE TABLE IF NOT EXISTS owners(
         owner INTEGER PRIMARY KEY, binding TEXT NOT NULL, source TEXT NOT NULL, account TEXT NOT NULL,
         principal TEXT NOT NULL, audience TEXT NOT NULL, opened INTEGER NOT NULL, active INTEGER NOT NULL) STRICT"#) ||
-        !attempt_schema() || (!paired && !notice_schema()) ||
+        !attempt_schema() || (!paired && (!notice_schema() || !exploration_schema())) ||
         !execute(r#"CREATE TABLE IF NOT EXISTS assignments(
             attempt INTEGER PRIMARY KEY REFERENCES attempts,host TEXT NOT NULL,project TEXT NOT NULL,
             generation INTEGER NOT NULL,report TEXT) STRICT"#) ||
