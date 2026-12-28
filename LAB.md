@@ -96,6 +96,9 @@ poller independently of the dispatcher. The fixture creates a temporary CA,
 account, principal and audience respectively. Never supply a real token.
 
 `broski --poll-test BINDING` checks `getMe` before reporting `ready`.
+If a tick cannot verify the original grant, the poller reports `retired`
+and exits. Start a new poller to use a replacement grant. Its first
+request omits the offset.
 Each private stdin line supplies a simulated request start in Unix seconds
 (`start`), elapsed seconds including sleep (`elapsed`) and uptime excluding
 sleep (`awake`). An optional `cut` of `during` or `after` exits inside the

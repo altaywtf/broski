@@ -48,6 +48,11 @@ fn poll_mixed(mut f: PollLab) needs { Harness } {
     check(query(f.db, "SELECT bot,start,elapsed,loss,rejected FROM poll_coverage") == "[[\"9\",102,102,0,10]]", "batch coverage")
     f.poll(poll_batch([], []), 103)
     check(f.offsets == [0,0,0,10], "premature acknowledgment")
+    let _ = f.request(104)
+    tls_reply(poll_batch([poll_update(10).replace("\"body-10\"", "42"),
+        poll_update(11).replace("\"body-11\"", "\"\"")], [10,11]))
+    let invalid = f.outcome("committed")
+    check(invalid.decoded == 0 && invalid.rejected == 2 && f.work() == "[[3],[7]]", "invalid text counted as decoded")
     for file in entries(f.root) {
         if !file.name.starts_with("broski.db") { continue }
         let data = std.sys.Fs.read("${f.root}/${file.name}") catch { std.sys.IoError { .. } => { check(false, "database read"); return } }
@@ -130,9 +135,20 @@ fn poll_revoke(mut f: PollLab) needs { Harness } {
     let _ = f.request(100)
     sql(f.db, "UPDATE grants SET enabled=0; UPDATE grants SET enabled=1")
     tls_reply(poll_batch([poll_update(1)], [1]))
-    let report = f.outcome("error")
+    let report = f.outcome("retired")
     check(report.decoded == 0 && report.rejected == 0, "grant change allowed content decoding")
     check(f.work() == "[]" && query(f.db, "SELECT * FROM poll_coverage") == "[]", "grant change committed")
+    check(!silent(f.app, 2000) && finish(f.app, false, 0).is_empty(), "revoked poller retained ownership")
+    f.start()
+    f.poll(poll_batch([poll_update(1)], [1]), 101)
+    check(query(f.db, "SELECT event FROM deliveries JOIN provenance USING(run) JOIN grant_versions USING(binding,generation)") == "[[1]]", "replacement grant missing")
+    sql(f.db, "UPDATE grants SET enabled=0; UPDATE grants SET enabled=1")
+    write(f.app, "{\"start\":102,\"elapsed\":102,\"awake\":102}\n")
+    let _ = f.outcome("retired")
+    check(!silent(f.app, 2000) && finish(f.app, false, 0).is_empty(), "stale poller retained ownership")
+    f.start()
+    f.poll(poll_batch([], []), 103)
+    check(f.offsets == [0,0,0], "replacement inherited an offset")
 }
 
 fn poll_commit(mut f: PollLab) needs { Harness } {
