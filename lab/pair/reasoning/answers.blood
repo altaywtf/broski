@@ -160,36 +160,44 @@ fn Lab.steer(mut l: Lab, id: u64, correction: str) needs { Linux, Sql, std.os.Li
     l.shutdown()
 }
 
-fn Lab.before_acceptance(mut l: Lab) needs { Linux, Sql, std.os.Libc, std.sys.Clock, std.sys.Fs } {
+fn Lab.before_acceptance(mut l: Lab, id: u64, control: str) needs { Linux, Sql, std.os.Libc, std.sys.Clock, std.sys.Fs } {
     l.reset()
-    l.p.clear("admit")
-    l.p.clear("submitting")
+    for name in ["admit", "submitting", "waiting", "proceed"] { l.p.clear(name) }
     l.p.set("hold")
     let start = l.p.requests.len()
-    l.daemon("", "first")
+    l.daemon(control, "first")
     let owner = l.owner
-    let a = l.think(11, "record", 1)
+    let a = l.think(id, "record", 1)
     assert l.p.wait("waiting", 5)
-    let _ = l.wait(11, a, "running", 1, "{}")
-    l.expect("nudge", "queued", 11, a, "finish")
+    let _ = l.wait(id, a, "running", 1, "{}")
+    l.expect("nudge", "queued", id, a, "finish")
     assert l.p.wait("submitting", 5)
-    let turn = l.wait(11, a, "steer_sent", 1, "{}")
+    let turn = l.wait(id, a, "steer_sent", 1, "{}")
     l.p.set("proceed")
-    let _ = l.wait(11, a, "stop_sent", 1, HIDDEN)
+    let _ = l.wait(id, a, "stop_sent", 1, HIDDEN)
     let sdk = l.sdk("turns")
-    let call = sdk.bind("SELECT call FROM turns WHERE session=?", text(turn, "session"), "")
+    let session = text(turn, "session")
+    let call = sdk.bind("SELECT call FROM turns WHERE session=?", session, "")
     assert call != "" && call != "<none>" && call != "<null>"
     sdk.close()
+    let db = l.db
+    if control == "" {
+        let _ = l.until(db, "SELECT interrupted FROM turns WHERE attempt=$a", "", "", 4)
+    }
     l.p.set("admit")
     l.p.set("release")
-    let _ = l.wait(11, a, "idle", 1, "{\"answer\":null,\"call\":\"$call\",\"next\":\"receiver\"}")
-    l.expect("send", "stale", 11, a, "record")
+    let _ = l.wait(id, a, "idle", 1, "{\"answer\":null,\"call\":\"$call\",\"next\":\"receiver\"}")
+    if control != "" {
+        let path = "${l.root}/state/admitted-$session"
+        assert exists(path) && contents(path) == db.one("SELECT input FROM turns WHERE attempt=$a")
+    }
+    l.expect("send", "stale", id, a, "record")
     l.shutdown()
     l.daemon("", "first")
-    l.expect("approve", "stale", 11, 0, "record")
-    let proof = l.seal(owner, 11, a)
-    l.expect("absent", "absent", 11, a, proof)
-    let _ = l.wait(11, a, "reconciled", 1, "{\"call\":\"$call\",\"evidence\":\"$proof\"}")
+    l.expect("approve", "stale", id, 0, "record")
+    let proof = l.seal(owner, id, a)
+    l.expect("absent", "absent", id, a, proof)
+    let _ = l.wait(id, a, "reconciled", 1, "{\"call\":\"$call\",\"evidence\":\"$proof\"}")
     l.shutdown()
     let traffic = l.traffic(start)
     let records = traffic.filter { s => s == "record" }
@@ -299,11 +307,13 @@ fn Lab.answers(mut l: Lab) needs { Kernel, Linux, Sql, std.os.Libc, std.sys.Cloc
     l.deliver(10, "finish")
     l.deliver(11, "record")
     l.deliver(12, "finish")
+    l.deliver(14, "record")
     l.end()
     l.retry()
     l.steer(3, "finish")
     l.steer(4, "record")
-    l.before_acceptance()
+    l.before_acceptance(11, "")
+    l.before_acceptance(14, "admit-first")
     l.restored()
     l.upgrade()
 }
