@@ -25,6 +25,7 @@ struct Snapshot {
 extern service Storage {
     fn exclusive(local: i32) -> i32 = "store_exclusive"
     fn identity() -> i64 = "store_identity"
+    fn reader() -> i32 = "store_reader"
     fn read(sql: [u8], key: i64, after: i64, mut bytes: [u8]) -> i32 = "store_read"
     fn step(sql: [u8], binding: [u8], payload: [u8]) -> i64 = "store_step"
     fn open(mut snapshot: Snapshot, mut body: [u8], busy_ms: i32) -> i32 = "lab_open"
