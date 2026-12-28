@@ -103,7 +103,11 @@ priv fn answer_session(d: Daemon, q: SessionCommand, reference: i64) -> SessionV
 priv fn session_locked(d: Daemon, q: SessionCommand) -> SessionView needs { Storage, std.sys.Fs } {
     let denied = SessionView { kind: "denied" }
     if terminal_authorized(q.pin) != 1 { return denied }
-    if q.op == "watch" || q.op == "unwatch" || q.op == "offer" || q.op == "note" { return session_note(q) }
+    if q.op == "watch" || q.op == "unwatch" || q.op == "offer" || q.op == "note" {
+        let result = session_note(q)
+        if result.kind == "note" && d.blocked(result.reference,result.revision) { return denied }
+        return result
+    }
     if q.op == "remove" {
         let removed = Storage.step("UPDATE session_links SET removed=unixepoch() WHERE session=?1
             AND instance=?2 AND removed IS NULL RETURNING 1", q.session, "${q.pin.instance}")
