@@ -187,6 +187,12 @@ pipe for one case. Specify its event ID, revision, original audience in
 `destination`, attempt zero and empty `text`. `quiet_incident` withdraws
 that permission. An intake grant alone cannot enable notifications.
 
+An authorized local refresh can finish before the owner requests a notice.
+The latest warning or recovery remains eligible under the same watch until
+stop, supersession or loss of authority. Sending the notice leaves the
+refresh complete. Older plain-text observations remain in the journal
+without contributing a severity to alert cycles or history lookups.
+
 For each observation the launcher requests `notice` with the same fields.
 The dispatcher returns an initial warning and one escalation per incident
 until recovery. A downgrade stays quiet. Recovery requires a complete
