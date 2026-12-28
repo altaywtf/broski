@@ -114,7 +114,8 @@ fn display_current(pin: LocalIdentity, request: Display) -> u8 needs { Storage, 
                 let line = exchange(pin, "follow 1 ${std.json.encode(q)}")
                 let reply = std.json.decode<Progress>(line) catch { std.json.Bad { .. } => return 2 }
                 if reply.kind == "progress" {
-                    if reply.reference <= 0 || (q.reference != 0 && reply.reference != q.reference) { return 2 }
+                    if reply.reference <= 0 || (q.reference > 0 && reply.reference != q.reference) ||
+                        (q.reference < 0 && reply.reference == -q.reference) { return 2 }
                 } else { code = 2 }
                 if line.len() >= 512 || line != std.json.encode(reply) { return 2 }
                 "$line\n"

@@ -126,6 +126,7 @@ This synthetic check assumes synchronized clocks.
 Repeating confirmation cannot restore a revoked registration.
 
 Use `broski follow latest` to get the newest shared case. Use
+`broski follow before REFERENCE` for the preceding visible case and
 `broski follow REFERENCE` to check the same case again. The reference
 only works in this instance. Discard incomplete output lines.
 
@@ -134,8 +135,13 @@ after pairing. The registered sender requests one synthetic investigation
 with `/think TEXT` in the verified private chat. Ordinary messages create
 pending cases. Only an explicit investigation can queue a reply for the
 private recording receiver. A missing receipt leaves delivery `held`.
-The terminal can follow the case but cannot change it. Restart in the
-same mode to keep both clients available.
+The terminal can follow the case but cannot change it. For `uncertain`
+delivery, check the original conversation before taking further action.
+Repeating a request could send the same answer twice. The lab receiver
+cannot reconcile a missing receipt.
+
+The fixture runs a separate poller with injected clock ticks and a recording
+receiver. Restarting the daemon alone does not restart these processes.
 
 ## Synthetic Linux lab
 

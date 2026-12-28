@@ -25,7 +25,7 @@ fn Lab.progress(mut l: Lab, key: str, state: str, delivery: str) -> u64 needs { 
     loop {
         let result = l.invoke("follow $key", "", "progress")
         let reference = integer(result, "reference")
-        assert reference > 0 && (key == "latest" || key == "$reference")
+        assert reference > 0 && (key == "latest" || key.starts_with("before ") || key == "$reference")
         assert result.len() == 5 && integer(result, "revision") == 1
         if text(result, "state") == state && text(result, "delivery") == delivery { return reference }
         l.pause(end, "follow $key: expected $state $delivery, got ${result.encode()}")
@@ -79,10 +79,11 @@ fn Lab.private_cases(mut l: Lab) needs { TerminalLab } {
     assert l.progress("latest", "completed", "confirmed") == first
     l.private_poll(poller, 3)
     l.private_request(sink, 2, "done", mut requests)
-    for id in [10u64, 11] {
-        let reference = l.db.num("SELECT reference FROM progress_refs h JOIN deliveries d ON h.first_run=d.run WHERE event=$id AND source='telegram'")
-        let _ = l.progress("$reference", "refused", "none")
-    }
+    let current = l.progress("latest", "uncertain", "held")
+    let previous = l.progress("before $current", "refused", "none")
+    let earlier = l.progress("before $previous", "refused", "none")
+    assert previous != earlier && l.progress("before $earlier", "completed", "confirmed") == first
+    let _ = l.invoke("follow before $first", "", "missing", 2)
     assert l.db.num("SELECT count(*) FROM investigations WHERE refused IS NOT NULL AND attempt IS NULL") == 2
     accept_final(sink, "lose")
     assert contents("$dir/accepted") == requests

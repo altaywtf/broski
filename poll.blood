@@ -76,6 +76,7 @@ fn private_envelope(update: std.json.Cursor, cfg: PollConfig) -> Option<std.json
 }
 
 fn consent_schema() -> bool needs { Storage } {
+    execute("CREATE TABLE IF NOT EXISTS setup_messages(account TEXT,message INTEGER,PRIMARY KEY(account,message)) STRICT") &&
     execute("CREATE TABLE IF NOT EXISTS private_consent(binding TEXT PRIMARY KEY,generation INTEGER NOT NULL,confirmed INTEGER NOT NULL) STRICT")
 }
 
@@ -116,8 +117,9 @@ fn stage_updates(binding: str, cfg: PollConfig, bytes: [u8], tick: PollTick, off
     }
     let next: i64 = 0
     let count = 0i32
-    let confirmed = Storage.step("SELECT coalesce(max(confirmed),0) FROM private_consent JOIN grant_versions USING(binding,generation) WHERE binding=?1", binding, "")
-    if confirmed < 0 { return -1 }
+    let confirmed = Storage.step("SELECT coalesce(max(confirmed),0) FROM private_consent WHERE binding=?1", binding, "")
+    let paired = Storage.step("SELECT count(*) FROM private_consent JOIN grant_versions USING(binding,generation) WHERE binding=?1", binding, "")
+    if confirmed < 0 || paired < 0 { return -1 }
     while true {
         let .Some(update) = updates.next_elem()? else { break }
         count += 1
@@ -129,7 +131,14 @@ fn stage_updates(binding: str, cfg: PollConfig, bytes: [u8], tick: PollTick, off
         next = std.num.max(next, id + 1)
         let delivery = private_message(update, cfg, tick.start, confirmed, mut report) catch { std.json.Bad { .. } => .None }
         if delivery is .Some(event) {
-            let think = confirmed > 0 && event.text.starts_with("/think ") && event.text.len() > 7
+            let setup = Storage.step("SELECT EXISTS(SELECT 1 FROM setup_messages WHERE account=?1 AND message=?2)", event.account, "${event.id}")
+            if setup < 0 { return -1 }
+            if setup == 1 {
+                report.decoded -= 1
+                report.rejected += 1
+                continue
+            }
+            let think = paired == 1 && event.text.starts_with("/think ") && event.text.len() > 7
             if think { event.text = event.text[7..event.text.len()].clone() }
             let result = record(binding, std.json.encode(event), event)
             if result.kind == "duplicate" {

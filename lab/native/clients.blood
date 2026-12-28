@@ -81,11 +81,11 @@ fn client_setup(stale: str) needs { Harness } {
     local_command(root, "init", 0, "Initialized")
     let f = PollLab { root: root.clone(), db: db_open(root) }
     defer f.close()
-    let update = poll_update(1)
+    let update = poll_update(1, 99).replace("body-99", "/think finish")
     if stale == "private" {
         let _ = setup_daemon(root, update, false, 8)
         for foreign in [poll_update(1, 1, 12), poll_update(1, 1, 11, 23), poll_update(1, 1, 11, 22, "group"),
-            update.replace("\"is_bot\":false", "\"is_bot\":true"), update.replace("\"body-1\"", "\"share progress\"").replace("\"id\":11", "\"id\":12")] {
+            update.replace("\"is_bot\":false", "\"is_bot\":true"), update.replace("/think finish", "share progress").replace("\"id\":11", "\"id\":12")] {
             let _ = setup_daemon(root, foreign, false)
         }
     }
@@ -138,12 +138,12 @@ fn client_setup(stale: str) needs { Harness } {
     check(f.request(100) == 0, "setup left a polling offset")
     let boundary = query(f.db, "SELECT confirmed FROM private_consent")
     let same = poll_update(1, 12).replace("4102444800", boundary[2..boundary.len()-2]).replace("body-12", "/think finish")
-    tls_reply(telegram([same]))
+    tls_reply(telegram([same, update.replace("\"update_id\":1", "\"update_id\":2")]))
     check(f.outcome("committed").decoded == 0 && query(f.db, "SELECT run FROM deliveries WHERE source='telegram'") == "[]", "same-second command accepted")
     clean_exit(f.app)
     f.start()
     check(f.request(100) == 0, "restart retained offset")
-    tls_reply(telegram([update.clone()]))
+    tls_reply(telegram([poll_update(1)]))
     check(f.outcome("committed").decoded == 1 && f.work() == "[[1]]", "private update missing")
     if stale == "unshared" {
         let forwarded = poll_update(2, 10).replace("body-10", "/think finish")
@@ -184,7 +184,17 @@ fn client_setup(stale: str) needs { Harness } {
         clean_exit(intake)
         let changed = case_reply(root, ["follow", "$reference"], "", "progress")
         check(number(changed, "revision") == 2 && changed.len() == 5, "old revision returned")
+        f.start()
+        f.poll(telegram([poll_update(60), poll_update(61)]), 150)
+        clean_exit(f.app)
+        f.app = 0
+        let newest = number(case_reply(root, ["follow", "latest"], "", "progress"), "reference")
+        let previous_ref = number(case_reply(root, ["follow", "before", "$newest"], "", "progress"), "reference")
+        check(newest != previous_ref && previous_ref != reference &&
+            case_reply(root, ["follow", "before", "$previous_ref"], "", "progress").encode() == changed.encode(), "missing earlier case")
+        let _ = case_reply(root, ["follow", "before", "$reference"], "", "missing", 2)
         sql(f.db, "DELETE FROM progress_shares")
+        let _ = case_reply(root, ["follow", "before", "$newest"], "", "missing", 2)
         check(case_reply(root, ["follow", "$reference"], "", "missing", 2).encode() == absent.encode(), "unshared case visible")
         check(query(f.db, "SELECT count(*) FROM client_registrations") == "[[2]]", "registration disappeared")
         kill(resumed)
@@ -213,7 +223,8 @@ fn client_setup(stale: str) needs { Harness } {
     kill(resumed)
     if stale == "private" {
         f.start()
-        f.poll(telegram([command, poll_update(41).replace("body-41", "/think finish")]), 121)
+        f.poll(telegram([command, poll_update(41).replace("body-41", "/think finish"),
+            poll_update(42).replace("4102444800", "1"), update.replace("\"update_id\":1", "\"update_id\":43")]), 121)
         check(query(f.db, "SELECT event,body,i.run IS NOT NULL FROM deliveries LEFT JOIN investigations i USING(run) WHERE event>=40 ORDER BY event") ==
             "[[40,\"finish\",1],[41,\"/think finish\",0]]", "rotated grant started work")
         clean_exit(f.app)

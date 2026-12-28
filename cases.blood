@@ -228,7 +228,8 @@ fn Daemon.local_request(mut d: Daemon, fd: std.os.Fd, line: std.bytes.Bytes, pin
     }
     if text.starts_with("follow 1 ") {
         let request = std.json.decode<FollowRequest>(text[9..text.len()]) catch { std.json.Bad { .. } => return true }
-        if request.reference < 0 || request.pin.instance != pin.instance || request.pin.owner != pin.owner ||
+        if request.reference < -4503599627370496 || request.reference > 4503599627370496 ||
+            request.pin.instance != pin.instance || request.pin.owner != pin.owner ||
             text != "follow 1 ${std.json.encode(request)}" { return true }
         return follow(fd, request, d.paired && !d.helper_available())
     }

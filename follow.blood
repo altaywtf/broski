@@ -65,7 +65,9 @@ fn follow(fd: std.os.Fd, request: FollowRequest, lost: bool) -> bool needs { Sto
               WHEN delivery='cancelled' OR stage IN ('idle','abandoned','unknown') THEN 'paused'
               WHEN stage IS NULL THEN 'pending' WHEN ?2=1 THEN 'paused' ELSE 'working' END,
             'delivery',CASE WHEN delivery IN ('queued','held','confirmed','cancelled') THEN delivery ELSE 'none' END)
-            FROM followed_cases WHERE ?1=0 OR reference=?1 ORDER BY run DESC LIMIT 1),'')"#,
+            FROM followed_cases WHERE ?1=0 OR reference=?1 OR
+                (?1<0 AND run<(SELECT run FROM followed_cases WHERE reference=-?1))
+            ORDER BY run DESC LIMIT 1),'')"#,
             request.reference, if lost { 1 } else { 0 })
     } else { .Some("") }
     if result is .Some(value) {
@@ -74,9 +76,9 @@ fn follow(fd: std.os.Fd, request: FollowRequest, lost: bool) -> bool needs { Sto
     finish_presentation() && result.is_some()
 }
 
-fn follow_cli(pin: LocalIdentity, arg: str) -> u8 needs { Storage, std.os.Libc, std.sys.Stdio, std.sys.Clock, TerminalPeer } fails { std.sys.IoError } {
+fn follow_cli(pin: LocalIdentity, arg: str, before: bool) -> u8 needs { Storage, std.os.Libc, std.sys.Stdio, std.sys.Clock, TerminalPeer } fails { std.sys.IoError } {
     let id = number(arg)
-    if (id == 0 && arg != "latest") || id > 4503599627370496 { return report("Expected latest or a progress reference.", 2)? }
-    let request = FollowRequest { pin, reference: id.to_i64() }
+    if (id == 0 && (before || arg != "latest")) || id > 4503599627370496 { return report("Expected latest or a progress reference.", 2)? }
+    let request = FollowRequest { pin, reference: if before { -id.to_i64() } else { id.to_i64() } }
     display_current(pin, .Progress(request))
 }
