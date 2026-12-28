@@ -6,7 +6,7 @@ bun = "1.5.0"
 description = "Build pinned SQLite and install the replay tools once per checkout"
 run = """
 blood pkg fetch
-(cd lab/subscriber && blood --frozen pkg fetch)
+(cd lab/subscriber && blood pkg fetch)
 blood run lab/setup_sqlite.blood
 mise run replay-setup
 """
