@@ -4,6 +4,8 @@ A self-hosted personal assistant written in [Blood](https://github.com/anomalyco
 The [first milestone](https://github.com/altaywtf/broski/issues/2) is an offline lab.
 The assistant is not ready for personal data or live accounts.
 
+[Initialize an offline instance and check its status](CLI.md).
+
 ## Run the lab
 
 Install [mise](https://mise.jdx.dev/), `ar` and Python 3.11+ with SQLite

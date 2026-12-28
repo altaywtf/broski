@@ -18,7 +18,8 @@ typedef struct {
 static sqlite3 *db;
 static int writer = -1;
 
-int32_t store_exclusive(void) {
+int32_t store_exclusive(int32_t local) {
+    if (local) umask(0077);
     writer = open("broski.writer", O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0600);
     return writer >= 0 && flock(writer, LOCK_EX | LOCK_NB) == 0;
 }
@@ -60,6 +61,24 @@ int64_t store_step(const char *sql, size_t len, const char *binding, size_t n,
     int rc = sqlite3_finalize(s);
     if (rc == SQLITE_BUSY) return -2;
     return rc == SQLITE_OK ? result : -1;
+}
+
+int64_t store_identity(void) {
+    struct stat info;
+    if (lstat("broski.db", &info) != 0) return errno == ENOENT ? 0 : -1;
+    if (!S_ISREG(info.st_mode) || !info.st_size) return -1;
+    // Under the writer lock, avoid creating WAL sidecars on a clean database.
+    const int clean = lstat("broski.db-wal", &info) < 0 && errno == ENOENT
+        && lstat("broski.db-journal", &info) < 0 && errno == ENOENT;
+    const char *path = clean ? "file:broski.db?immutable=1" : "broski.db";
+    const int flags = SQLITE_OPEN_READONLY | SQLITE_OPEN_NOFOLLOW | SQLITE_OPEN_URI;
+    const char sql[] = "SELECT instance FROM identity WHERE slot=1";
+    int64_t instance = -1;
+    if (sqlite3_open_v2(path, &db, flags, NULL) == SQLITE_OK)
+        instance = store_step(sql, sizeof(sql)-1, "", 0, "", 0);
+    sqlite3_close(db);
+    db = NULL;
+    return instance > 0 ? instance : -1;
 }
 
 static int exec(const char *sql) {
