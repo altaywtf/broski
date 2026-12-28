@@ -92,10 +92,20 @@ fn steering(db: Db, lookup: str, update: str) needs { Sql } {
     for stage in ["running", "status_sent"] {
         db.exec("SAVEPOINT unproven")
         db.exec("UPDATE turns SET stage='$stage' WHERE attempt=$id")
+        db.exec("UPDATE input_context SET epoch=(SELECT epoch FROM context_authority g WHERE g.binding=input_context.binding)
+            WHERE attempt=$id")
+        assert db.one("SELECT eligible AND fresh FROM active_pair WHERE attempt=$id") == "1"
         let event = if stage == "running" { "answer" } else { "status" }
         let missing = "{\"event\":\"$event\",\"phase\":\"completed\",\"pending\":0,\"text\":\"obsolete\"}"
-        assert db.bind(update, id, missing) == "1"
+        let changed = db.bind(update, id, missing)
+        assert changed == (if stage == "running" { "1" } else { "<none>" })
         assert db.one("SELECT answer FROM turns WHERE attempt=$id") == "<null>"
+        if stage == "status_sent" {
+            assert db.one("SELECT stage FROM turns WHERE attempt=$id") == "status_sent"
+            let complete = db.bind("SELECT json_set(?1,'$.input',intent,'$.text','done') FROM active_pair WHERE attempt=?2", missing, id)
+            assert db.bind(update, id, complete) == "1"
+            assert db.one("SELECT visible_answer FROM visible_turns WHERE attempt=$id") == "done"
+        }
         db.exec("ROLLBACK TO unproven")
         db.exec("RELEASE unproven")
     }
