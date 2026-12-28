@@ -136,6 +136,9 @@ fn native_notice_pins() -> Vec<NativeNotice> {
     pins.push(NativeNotice { name: "highway", title: "Highway (LICENSE)",
         source: "google/highway/2607d3b5b0113992fe84d3848859eae13b3b52c1/LICENSE",
         digest: "34d444c49b9e4772ba4dcb23f574d77443fa19ee4d68b9863400d57baab9b6db" })
+    pins.push(NativeNotice { name: "libtcc1.c", title: "TinyCC (Bun src/runtime/ffi/libtcc1.c, lines 1-29)",
+        source: "oven-sh/bun/9749a871ac9f4fec0bc51eea60116890314e5e37/src/runtime/ffi/libtcc1.c",
+        digest: "5e4fb71ee0d2f76519a515eb9b436d043c60d2e614587385bede9f3d907e2d9c" })
     pins
 }
 
@@ -144,11 +147,34 @@ fn native_section(title: str, body: str) -> str {
 }
 
 const XXHASH_SOURCE_SHA3: str = "df54654a03144001c2719084b23bc54418919b175b280476cd3e0ab563221fca"
+const LIBTCC1_SOURCE_SHA3: str = "c5e251a949288023a4a749436c0d412954328d82f6da78dfdbce8134bf427606"
+
+fn opening_notice(source: str, name: str, start: str, lines: u64) -> str fails { std.sys.IoError } {
+    let comment = std.text.split_once(source,"\n*/\n") catch { std.NotFound { .. } => fail invalid(name) }
+    if !source.starts_with(start) || comment.before.split("\n").len()+1 != lines { fail invalid(name) }
+    "${comment.before}\n*/\n"
+}
 
 fn xxhash_header(source: str) -> str fails { std.sys.IoError } {
-    let comment = std.text.split_once(source,"\n*/\n") catch { std.NotFound { .. } => fail invalid("xxhash.c") }
-    if !source.starts_with("/*\n") || comment.before.split("\n").len() != 31 { fail invalid("xxhash.c") }
-    "${comment.before}\n*/\n"
+    opening_notice(source,"xxhash.c","/*\n",32)?
+}
+
+fn libtcc1_header(source: str) -> str fails { std.sys.IoError } {
+    opening_notice(source,"libtcc1.c","/* TCC runtime library.",29)?
+}
+
+test "libtcc1 preserves the linking exception and ends at line 29" {
+    let header = "/* TCC runtime library. \n"
+    for i in 0..9 { header.push("line $i\n") }
+    let exception = "In addition to the permissions in the GNU General Public License, the\n"
+    for i in 0..7 { exception.push("exception $i\n") }
+    header.push(exception)
+    for i in 0..10 { header.push("remaining $i\n") }
+    header.push("*/\n")
+    assert libtcc1_header("${header}\n#define W_TYPE_SIZE 32\n")? == header
+    for bad in [header.replace(exception,""),header.trim().clone(),header.replace("*/",""),header.replace("/*","//")] {
+        assert (libtcc1_header(bad) ?? "rejected") == "rejected"
+    }
 }
 
 test "xxHash notice ends at the closing comment on line 32" {
@@ -239,9 +265,10 @@ pub fn main() fails { std.sys.IoError, std.sys.Nonzero, std.Malformed } {
         let sections = ""
         for pin in native_notice_pins() {
             let xxhash = pin.name == "xxhash.c"
-            let expected = if xxhash { XXHASH_SOURCE_SHA3 } else { pin.digest.clone() }
+            let libtcc1 = pin.name == "libtcc1.c"
+            let expected = if xxhash { XXHASH_SOURCE_SHA3 } else if libtcc1 { LIBTCC1_SOURCE_SHA3 } else { pin.digest.clone() }
             let source = upstream(pin.name,pin.source,expected,fetch)?
-            let body = if xxhash { xxhash_header(source)? } else { source }
+            let body = if xxhash { xxhash_header(source)? } else if libtcc1 { libtcc1_header(source)? } else { source }
             if notice_digest(body) != pin.digest { fail invalid(pin.name) }
             sections.push(native_section(pin.title,body))
         }
