@@ -14,7 +14,11 @@ pub fn main() fails { std.sys.IoError, std.sys.Nonzero } {
         let dest = "native/sqlite"
         std.sys.Fs.make_dir_all(dest)?
         let work = run("mktemp", ["-d", "$dest/build.XXXXXXXX"], "")?.trim()
-        defer { std.sys.Fs.remove_tree(work) catch { std.sys.IoError { .. } => {} } }
+        defer {
+            std.sys.Fs.remove_tree(work) catch {
+                std.sys.IoError { .. } => std.sys.Stdio.eprintln("Could not remove SQLite build directory: $work")
+            }
+        }
         let _ = run("curl", ["-q", "-fsS", "--max-time", "60", "-o", "sqlite.zip", "https://www.sqlite.org/2026/$name.zip"], work)?
         let archive = std.sys.Fs.read("$work/sqlite.zip")?
         let digest = std.crypto.sha3_256(archive.view_of())
