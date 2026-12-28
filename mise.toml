@@ -29,6 +29,10 @@ python3 lab/cases.py
 description = "Exercise durable multi-case intake and commit failures"
 run = "python3 lab/coordination.py"
 
+[tasks.retrieval]
+description = "Check private evidence, rebuilds and installed lookup costs"
+run = "python3 lab/retrieval.py"
+
 [tasks.recovery]
 description = "Interrupt and reconcile the installed daemon with a recording receiver"
 run = """
@@ -67,6 +71,7 @@ mise run lab
 mise run local
 mise run integrated
 mise run coordination
+mise run retrieval
 mise run recovery
 mise run deadlines
 python3 lab/bench/run.py --verify

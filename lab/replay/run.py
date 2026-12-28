@@ -98,7 +98,7 @@ def run(binary, token=""):
         raise RuntimeError("Python interpreter unavailable for lab/worker.py")
     subprocess.run(["blood", "build", "-o", binary], cwd=HERE.parents[1], check=True)
     if token:
-        model = token.split(":")[0] if token.startswith(("intake:", "recovery:", "deadlines:", "due:", "terminal:")) else "receipt"
+        model = token.split(":")[0] if token.startswith(("intake:", "recovery:", "deadlines:", "due:", "terminal:", "retrieval:")) else "receipt"
         token = token.removeprefix(model + ":")
         raw = token.removeprefix("drop:")
         if not raw.startswith("tpbt1_"):
@@ -108,7 +108,7 @@ def run(binary, token=""):
         return 1
     for model, assertion in (("intake", "committed-effects"), ("recovery", "unresolved-transport"),
                              ("deadlines", "occurrence-history"), ("due", "authorized-results"),
-                             ("terminal", "scoped-stop")):
+                             ("terminal", "scoped-stop"), ("retrieval", "current-evidence")):
         if trial(binary, model=model):
             return 1
         fault = trial(binary, model=model, drop=True)
