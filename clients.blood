@@ -24,6 +24,7 @@ fn verify_conversation(cfg: PollConfig) -> bool needs { Poll, Storage } {
 
 fn client_schema() -> bool needs { Storage } {
     consent_schema() &&
+    execute("CREATE TABLE IF NOT EXISTS loopback_endpoint(binding TEXT PRIMARY KEY,generation INTEGER NOT NULL,port INTEGER NOT NULL) STRICT") &&
     execute(r#"CREATE TABLE IF NOT EXISTS client_registrations(
         binding TEXT PRIMARY KEY, source TEXT NOT NULL, account TEXT NOT NULL,
         principal TEXT NOT NULL, audience TEXT NOT NULL, generation INTEGER NOT NULL,
@@ -47,7 +48,7 @@ fn client_schema() -> bool needs { Storage } {
         WHERE a.source='telegram' AND b.source='terminal'"#)
 }
 
-fn register_clients(pin: LocalIdentity, cfg: PollConfig, preferences: bool) -> bool needs { Storage } {
+fn register_clients(pin: LocalIdentity, cfg: PollConfig, preferences: bool, automatic: bool = false) -> bool needs { Storage } {
     if !execute("BEGIN IMMEDIATE") { return false }
     let committed = false
     defer { if !committed { let _ = execute("ROLLBACK") } }
@@ -77,8 +78,98 @@ fn register_clients(pin: LocalIdentity, cfg: PollConfig, preferences: bool) -> b
     if preferences && (!execute("INSERT OR IGNORE INTO preference_owners SELECT *,unixepoch() FROM registered_clients") ||
         Storage.step("SELECT count(*) FROM registered_clients NATURAL JOIN preference_owners", "", "") != 2) { return false }
     if count == 0 && !execute("INSERT INTO setup_messages SELECT account,message FROM registered_clients CROSS JOIN verified_message WHERE binding='private'") { return false }
+    if automatic && Storage.step("INSERT INTO loopback_endpoint SELECT binding,generation,?1 FROM registered_clients WHERE binding='private' RETURNING 1",
+        "${cfg.port}", "") != 1 { return false }
+    if automatic && !execute(r#"INSERT OR IGNORE INTO poll_baseline(bot,start,elapsed,loss)
+        SELECT account,confirmed,-1,0 FROM registered_clients JOIN private_consent USING(binding,generation)
+        WHERE binding='private' AND NOT EXISTS(SELECT 1 FROM poll_coverage WHERE bot=account)"#) { return false }
     committed = execute("COMMIT")
     committed
+}
+
+fn pairing_candidate(update: std.json.Cursor, port: i32, bot: u64, edited: bool) -> Option<PollConfig> fails { std.json.Bad } {
+    let message = update.field(if edited { "edited_message" } else { "message" })?
+    let sender = message.field("from")?.field("id")?.as_u64()?
+    let chat = message.field("chat")?.field("id")?.as_u64()?
+    let cfg = PollConfig { port, bot, sender, chat }
+    if sender == 0 || chat == 0 || sender > 9007199254740991 || chat > 9007199254740991 ||
+        private_envelope(update, cfg, edited)?.is_none() { return .None }
+    .Some(cfg)
+}
+
+fn original_phrase(message: std.json.Cursor, phrase: str) -> bool fails { std.json.Bad } {
+    for key in ["forward_origin","forward_date","forward_from","forward_from_chat","forward_sender_name",
+        "is_automatic_forward","via_bot","sender_business_bot","business_connection_id","quote","external_reply","reply_to_message"] {
+        if message.get_field(key)?.is_some() { return false }
+    }
+    let .Some(content) = message.get_field("text")? else { return false }
+    content.as_str()? == phrase
+}
+
+fn pairing_target(bytes: [u8], port: i32, bot: u64, phrase: str) -> Option<PollConfig> needs { Storage } fails { std.json.Bad } {
+    let docs = std.json.Cursor.new(bytes)
+    let .Some(root) = docs.next_doc()? else { return .None }
+    if !docs.at_end() || !distinct_fields(root)? || !root.field("ok")?.as_bool()? ||
+        !execute("CREATE TEMP TABLE pending_pair(sender INTEGER,chat INTEGER,message INTEGER)") { return .None }
+    let updates = root.field("result")?
+    let target: Option<PollConfig> = .None
+    let previous = 0i64
+    let count = 0i32
+    while true {
+        let .Some(update) = updates.next_elem()? else { break }
+        count += 1
+        let id = update.field("update_id")?.as_i64()?
+        if count > 100 || id <= previous || id >= 2147483647 || !distinct_fields(update)? { return .None }
+        previous = id
+        let edited = update.get_field("edited_message")?.is_some()
+        if edited && update.get_field("message")?.is_some() { return .None }
+        let candidate = pairing_candidate(update, port, bot, edited) catch { std.json.Bad { .. } => .None }
+        let .Some(cfg) = candidate else { continue }
+        let message = update.field(if edited { "edited_message" } else { "message" })?
+        if Storage.step("INSERT INTO pending_pair VALUES(?1->>'sender',?1->>'chat',?2)", std.json.encode(cfg),
+            "${message.field("message_id")?.as_i64()?}") != 0 { return .None }
+        if !edited && original_phrase(message, phrase)? {
+            if target.is_some() { return .None }
+            target = .Some(cfg)
+        }
+    }
+    let .Some(cfg) = target else { return .None }
+    if Storage.step("CREATE TEMP TABLE verified_message AS SELECT DISTINCT message FROM pending_pair WHERE sender=?1 AND chat=?2",
+        "${cfg.sender}", "${cfg.chat}") != 0 { return .None }
+    .Some(cfg)
+}
+
+fn discover_target(port: i32, phrase: str) -> Option<PollConfig> needs { Storage, Poll } fails { std.json.Bad } {
+    let bytes = std.bytes.Bytes.zeroed(4194304)
+    let n = Poll.request(port, -1, 100, mut bytes.slice_mut(0, 65536))
+    if n <= 0 { return .None }
+    let data = bytes.view_of()[0..n.to_u64()]
+    let docs = std.json.Cursor.new(data)
+    let .Some(root) = docs.next_doc()? else { return .None }
+    let bot = root.field("result")?.field("id")?.as_u64()?
+    if bot == 0 || bot > 9007199254740991 || !bot_identity(data, bot)? { return .None }
+    let batch = std.bytes.Bytes.zeroed(4194304)
+    let received = Poll.request(port, 0, 100, mut batch.slice_mut(0, batch.len()))
+    if received <= 0 { return .None }
+    pairing_target(batch.view_of()[0..received.to_u64()], port, bot, phrase)?
+}
+
+fn connect_loopback(instance: i64, port: u64) -> u8 needs { Storage, Poll, std.sys.Stdio } fails { std.sys.IoError } {
+    if port < 1024 || port > 65535 || !client_schema() || !follow_schema(false) ||
+        Storage.step("SELECT count(*) FROM client_registrations", "", "") != 0 || Poll.owner() != 1 {
+        return report("Pairing unavailable. Use a new instance and a loopback port from 1024 to 65535.", 2)?
+    }
+    let owner = start_owner("terminal", false)
+    let .Some(phrase) = read_record("SELECT 'pair '||lower(hex(randomblob(12))) WHERE ?1>0 AND ?2=0", owner, 0)
+        else { return report("Pairing unavailable.", 2)? }
+    std.sys.Stdio.write_out("Send this phrase in the synthetic private chat: $phrase\n")?
+    std.sys.Stdio.write_out("To share revision, progress and delivery state for new cases with this terminal, type share progress. To also let both clients read, change and undo reply preferences, type share progress and preferences. Messages and answers stay private.\n")?
+    let consent = message()?
+    if consent != "share progress" && consent != "share progress and preferences" { return report("Pairing cancelled.", 2)? }
+    let target = discover_target(port.to_i32(), phrase) catch { std.json.Bad { .. } => .None }
+    let .Some(cfg) = target else { return report("Private conversation unverified. No update acknowledged.", 2)? }
+    if !register_clients(LocalIdentity { instance, owner: owner.to_u64() }, cfg, consent == "share progress and preferences", true) { return report("Pairing unconfirmed.", 2)? }
+    report("Paired. Start broski daemon --synthetic-private. Send new requests after this second.", 0)?
 }
 
 @derive(std.Json)

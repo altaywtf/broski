@@ -9,7 +9,7 @@ fn Daemon.supervisor_notice(d: Daemon, instance: i64, ready: bool) -> bool needs
     emit(Answer { kind: "ready", owner: d.owner, instance: instance.to_u64() })
 }
 
-fn Daemon.supervise(mut d: Daemon, instance: i64) needs { Storage, TerminalPeer, std.os.Libc, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sim.ClockCtrl, std.sys.Process } fails { std.sys.IoError } {
+fn Daemon.supervise(mut d: Daemon, instance: i64, parent: i32 = 0) needs { Storage, TerminalPeer, std.os.Libc, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sim.ClockCtrl, std.sys.Process } fails { std.sys.IoError } {
     let private = d.local.listener >= 0 && d.replies.enabled
     if !pair_schema(private) || !reply_schema(d.replies.enabled, private) {
         let _ = d.supervisor_notice(instance, false)
@@ -36,12 +36,18 @@ fn Daemon.supervise(mut d: Daemon, instance: i64) needs { Storage, TerminalPeer,
     let pipe = PairPipe {}
     let relay = model_relay()
     let reason = "startup"
-    if Storage.step("INSERT INTO children(owner,pid,started) VALUES(?1,?2,unixepoch())", "${d.owner}", "${child.pid()}") == 0 &&
+    let ready = Storage.step("INSERT INTO children(owner,pid,started) VALUES(?1,?2,unixepoch())", "${d.owner}", "${child.pid()}") == 0 &&
         relay.listener >= 0 && pair_owned(mut child) && recover_turns() && execute("PRAGMA busy_timeout=0") &&
-        d.supervisor_notice(instance, true) {
+        d.supervisor_notice(instance, true)
+    let worker: Option<std.sys.IoChild> = if ready && parent > 0 { start_polling(instance, parent) } else { .None }
+    if ready {
         d.helper_pid = child.pid()
+        if parent > 0 {
+            d.local.polling_paused = worker.is_none()
+        }
         reason = "control"
         while d.tick() catch { std.sys.IoError { .. } => false } {
+            worker = d.observe_polling(move worker)
             if !d.helper_lost {
                 let status = child.try_wait() catch { std.sys.IoError { .. } => .Some(std.sys.Exit.Unknown) }
                 d.helper_lost = status is .Some
@@ -84,15 +90,41 @@ fn Daemon.supervise(mut d: Daemon, instance: i64) needs { Storage, TerminalPeer,
     if d.helper_lost {
         let saved = record_exit(d.owner, exit)
         while d.tick() catch { std.sys.IoError { .. } => false } {
+            worker = d.observe_polling(move worker)
             if saved == -2 && d.fences.len() == 0 {
                 saved = record_exit(d.owner, exit)
             }
         }
-        if saved == 1 { return }
+        if saved == 1 {
+            stop_polling(move worker)
+            return
+        }
     }
+    stop_polling(move worker)
     if Storage.step("PRAGMA busy_timeout=3000", "", "") != 3000 || record_exit(d.owner, exit) != 1 {
         let _ = d.supervisor_notice(instance, false)
     }
+}
+
+fn start_polling(instance: i64, parent: i32) -> Option<std.sys.IoChild> needs { std.sys.Fs, std.os.Libc, std.sys.Process } {
+    let child = pair_spawn(instance, "$parent", false, true) catch { std.sys.IoError { .. } => return .None }
+    .Some(move child)
+}
+
+fn stop_polling(move worker: Option<std.sys.IoChild>) needs { std.sys.Process, std.sys.Clock } {
+    if move worker is .Some(child) { let _ = pair_close(move child, 50000000) }
+}
+
+fn Daemon.observe_polling(mut d: Daemon, move worker: Option<std.sys.IoChild>) -> Option<std.sys.IoChild> needs { std.sys.Process, std.sys.Clock } {
+    if move worker is .Some(child) {
+        let status = child.try_wait() catch { std.sys.IoError { .. } => .Some(std.sys.Exit.Unknown) }
+        if status is .None { return .Some(move child) }
+        else {
+            d.local.polling_paused = true
+            let _ = pair_close(move child, 50000000)
+        }
+    }
+    .None
 }
 
 fn Daemon.helper_available(d: Daemon) -> bool needs { std.sys.Fs } {
@@ -145,7 +177,7 @@ struct PairPipe {
     offset: u64 = 0
 }
 
-fn pair_spawn(instance: i64, binding: str, private: bool = false) -> std.sys.IoChild needs { std.sys.Fs, std.os.Libc, std.sys.Process } fails { std.sys.IoError } {
+fn pair_spawn(instance: i64, binding: str, private: bool = false, poller: bool = false) -> std.sys.IoChild needs { std.sys.Fs, std.os.Libc, std.sys.Process } fails { std.sys.IoError } {
     if !std.os.linux() { fail std.sys.io(.Denied, "Linux only") }
     let descriptors = std.sys.Fs.list("/proc/self/fd")?
     for entry in descriptors {
@@ -163,7 +195,7 @@ fn pair_spawn(instance: i64, binding: str, private: bool = false) -> std.sys.IoC
     let cmd = std.sys.command(if binding.is_empty() { "/broski-launcher" } else { "/proc/self/exe" })
     cmd.env = .Some([])
     if !binding.is_empty() {
-        std.sys.arg(mut cmd, if private { "--context-private" } else { "--context" })
+        std.sys.arg(mut cmd, if poller { "--loopback-poller" } else if private { "--context-private" } else { "--context" })
         std.sys.arg(mut cmd, binding)
         return std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
     }

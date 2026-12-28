@@ -379,6 +379,17 @@ fn client_setup(stale: str) needs { Harness } {
         let _ = sender.choice(last+6, "Reply length for this agent: short. You chose this length for this agent.", false, 2)
         check(query(f.db, "SELECT case_id FROM preference_events WHERE source='telegram' AND op='withdraw'") ==
             "[[68]]", "private withdrawal targeted wrong feedback")
+        f.poll(telegram([poll_update(71).replace("body-71", PREF_WHY)]), 158)
+        let before_withdrawal = sender.requests
+        for _ in 0..4 {
+            if query(f.db, "SELECT state FROM choice_replies WHERE id=${last+7}") == "[[\"held\"]]" { break }
+            sender.advance()
+        }
+        check(query(f.db, "SELECT state FROM choice_replies WHERE id=${last+7}") == "[[\"held\"]]", "missing reserved explanation")
+        sql(f.db, "DELETE FROM private_consent")
+        sender.advance()
+        check(sender.requests == before_withdrawal && query(f.db, "SELECT state FROM choice_replies WHERE id=${last+7}") ==
+            "[[\"cancelled\"]]", "private reply survived consent withdrawal")
         clean_exit(f.app)
         f.app = 0
         clean_exit(sender.c.app)
@@ -446,8 +457,70 @@ fn client_setup(stale: str) needs { Harness } {
     kill(replaced)
 }
 
+fn interactive_pair() needs { Harness } {
+    let root = poll_transport("")
+    let port = number(received_json(read_file("$root/poll.json")), "port")
+    remove_path("$root/poll.json")
+    local_command(root, "init", 0, "Initialized")
+    let f = PollLab { root: root.clone(), db: db_open(root) }
+    defer f.close()
+    let cancelled = ""
+    for mode in ["cancel", "wrong", "relay", "ambiguous", "confirm"] {
+        let .Some(app) = case_spawn(root, ["pair", "--loopback", "$port"], "", true) else { return }
+        let data = std.bytes.Bytes.new()
+        let end = now_ns() + 3000000000
+        while !(data.to_str() ?? "").contains("stay private.\n") {
+            let now = now_ns()
+            check(now < end, "interactive pairing timed out")
+            let n = app.read_stdout_within(mut data, end-now) catch { std.sys.IoError { .. } => 0 }
+            check(n > 0, "missing interactive scope: ${data.to_str() ?? ""}")
+        }
+        let prompt = data.to_str() ?? ""
+        let phrase = prompt.split("\n")[0].replace("Send this phrase in the synthetic private chat: ", "")
+        check(phrase.starts_with("pair ") && phrase.len() == 29, "missing private phrase")
+        let input = if mode == "cancel" { "yes\n" } else { "share progress\n" }
+        app.write_all(input) catch { std.sys.IoError { .. } => check(false, "write consent") }
+        app.close_stdin()
+        if mode == "cancel" {
+            cancelled = phrase.clone()
+            check(case_output(move app, 2) == "Pairing cancelled.\n", "cancelled pairing")
+            check(!Native.ready(Native.tls_fd(), -1, 0), "contact before confirmation")
+            continue
+        }
+        check(tls_request("getMe").is_empty(), "pairing parameters")
+        tls_reply(r#"{"ok":true,"result":{"id":9,"is_bot":true}}"#)
+        check(tls_request("getUpdates") == "limit=100&timeout=5", "acknowledged during pairing")
+        let update = poll_update(2).replace("body-2", if mode == "wrong" { "pair wrong" } else { phrase })
+        if mode == "relay" { update = update.replace("\"photo\":", "\"forward_origin\":{},\"photo\":") }
+        let old = poll_update(1).replace("body-1", if mode == "ambiguous" { phrase } else { cancelled })
+        let pending = poll_update(3).replace("body-3", "/think finish").replace("\"photo\":", "\"reply_to_message\":{},\"photo\":")
+        let edited = poll_update(4).replace("\"message\":", "\"edited_message\":").replace("body-4", "Use short replies for this agent.")
+        tls_reply(telegram([old, update, pending, edited]))
+        if mode == "confirm" {
+            check(case_output(move app, 0).starts_with("Paired."), "missing pairing result")
+            check(query(f.db, "SELECT port FROM loopback_endpoint") == "[[$port]]", "endpoint missing")
+            check(query(f.db, "SELECT message FROM setup_messages ORDER BY message") == "[[1],[2],[3],[4]]", "pending phrase replay")
+            check(query(f.db, "SELECT count(*) FROM preference_owners") == "[[0]]", "progress shared preferences")
+            let daemon = local_daemon(root)
+            check(query(f.db, "SELECT start=confirmed,loss FROM poll_baseline JOIN private_consent WHERE bot='9'") ==
+                "[[1,0]]", "coverage did not start at pairing")
+            sql(f.db, "UPDATE poll_baseline SET start=unixepoch()-86401")
+            local_command(root, "status", 0, "Private messages may be missing.")
+            sql(f.db, "UPDATE poll_baseline SET start=unixepoch(),loss=1")
+            local_command(root, "status", 0, "Private messages may be missing.")
+            sql(f.db, "DELETE FROM poll_baseline; INSERT INTO poll_coverage VALUES('9',2,2,0,1)")
+            local_command(root, "status", 0, "Private messages may be missing.")
+            kill(daemon)
+        } else {
+            check(case_output(move app, 2).starts_with("Private conversation unverified."), "accepted bad phrase")
+            check(query(f.db, "SELECT * FROM client_registrations") == "[]", "unverified registration")
+        }
+    }
+}
+
 fn client_tests() needs { Harness } {
     timeout_ms(60000)
+    interactive_pair()
     for stale in ["terminal", "private", "unshared"] { client_setup(stale) }
     log("PASS synthetic private registration")
 }

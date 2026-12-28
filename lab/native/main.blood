@@ -74,6 +74,7 @@ pub fn main() {
             "clients" => client_tests()
             "poll-host" => poll_host()
             "follow-host" => follow_host()
+            "automatic-host" => automatic_host()
             "integrated" => integrated()
             "retrieval" => retrieval()
             "preferences" => preferences()

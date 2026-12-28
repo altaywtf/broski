@@ -225,7 +225,7 @@ fn Daemon.case_locked(mut d: Daemon, q: CaseCommand) -> CaseReply needs { Storag
 fn Daemon.local_request(mut d: Daemon, fd: std.os.Fd, line: std.bytes.Bytes, pin: LocalIdentity) -> bool needs { Storage, std.os.Libc, std.sys.Clock, std.sys.Fs } {
     let text = line.to_str() catch { std.Malformed { .. } => return true }
     if text == "status 1 ${std.json.encode(pin)}" {
-        local_status(fd, line, pin)
+        local_status(fd, line, pin, d.local.polling_paused, d.paired && !d.helper_available())
         return true
     }
     if text.starts_with("preference 1 ") {

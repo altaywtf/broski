@@ -89,11 +89,11 @@ fn Lab.shutdown(mut l: Lab) needs { Linux, Sql, std.os.Libc, std.sys.Fs, std.sys
     assert !exists("/proc/${l.pid}")
 }
 
-fn Lab.kill_writer(l: Lab, pid: i32) -> i32 needs { Kernel, std.sys.Fs } {
+fn Lab.kill_writer(l: Lab, pid: i32, poller: i32 = 0) -> i32 needs { Kernel, std.sys.Fs } {
     let reader = 0i32
     for id in std.text.split_whitespace(contents("/proc/$pid/task/$pid/children")) {
         let child = number(id).to_i32()
-        if child != l.pid {
+        if child != l.pid && child != poller {
             assert reader == 0 && contents("/proc/$child/cmdline").contains("--context")
             reader = child
         }
@@ -134,7 +134,7 @@ fn Lab.unavailable(mut l: Lab) needs { Linux, std.os.Libc, std.sys.Clock } {
     l.done(pipe, 0, 6, true)
 }
 
-fn installation(move suite: Suite, binary: str, receiver: str, sandbox: str, private: bool) -> Lab needs { TerminalLab, std.sys.Process } fails { std.sys.IoError } {
+fn installation(move suite: Suite, binary: str, receiver: str, sandbox: str, private: bool, automatic: bool = false) -> Lab needs { TerminalLab, std.sys.Process } fails { std.sys.IoError } {
     let root = run("mktemp", ["-d", "$sandbox/install.XXXXXXXX"])
     assert root.starts_with("$sandbox/install.")
     let _ = run("chmod", ["755", root.clone()])
@@ -148,7 +148,7 @@ fn installation(move suite: Suite, binary: str, receiver: str, sandbox: str, pri
     let cmd = std.sys.command(receiver)
     cmd.cwd = if private { sandbox.clone() } else { root.clone() }
     cmd.env = .Some([])
-    std.sys.arg(mut cmd, if private { "follow-host" } else { "ledger" })
+    std.sys.arg(mut cmd, if automatic { "automatic-host" } else if private { "follow-host" } else { "ledger" })
     let stats = Meter {}
     stats.start()
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
@@ -162,6 +162,10 @@ fn installation(move suite: Suite, binary: str, receiver: str, sandbox: str, pri
         }
         assert (data.to_str() ?? "") == "ready\n"
         for file in ["poll.json", "poll-ca.pem"] {
+            if automatic && file == "poll.json" {
+                l.port = integer(parse(contents("$sandbox/$file")), "port")
+                continue
+            }
             write_file("$root/other/$file", contents("$sandbox/$file"))
             nobody("$root/other/$file")
         }

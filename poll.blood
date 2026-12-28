@@ -1,11 +1,14 @@
 namespace broski
 
 extern service Poll {
+    fn pid() -> i32 = "poll_pid"
+    fn parent(pid: i32) -> i32 = "poll_parent"
+    fn elapsed() -> i64 = "poll_elapsed"
     fn owner() -> i32 = "poll_owner"
     fn request(port: i32, offset: i64, limit: i32, mut bytes: [u8]) -> i32 = "poll_request"
 }
 
-@derive(std.Json, Copy)
+@derive(std.Json, Copy, std.Eq)
 struct PollConfig {
     port: i32
     bot: u64
@@ -54,7 +57,8 @@ fn bot_identity(bytes: [u8], bot: u64) -> bool fails { std.json.Bad } {
     distinct_fields(user)? && user.field("is_bot")?.as_bool()? && user.field("id")?.as_u64()? == bot
 }
 
-fn poll_allowed(binding: str, cfg: PollConfig) -> bool needs { Storage } {
+fn poll_allowed(binding: str, cfg: PollConfig, automatic: bool = false) -> bool needs { Storage } {
+    if automatic && endpoint() != .Some(cfg) { return false }
     Storage.step(r#"SELECT count(*) FROM authorized_grants g JOIN grant_versions v USING(binding)
         JOIN pipe_versions p USING(binding) WHERE g.binding=?1 AND v.generation=p.generation
         AND source='telegram' AND account=CAST(?2->>'bot' AS TEXT)
@@ -79,7 +83,11 @@ fn private_envelope(update: std.json.Cursor, cfg: PollConfig, edited: bool = fal
 
 fn consent_schema() -> bool needs { Storage } {
     execute("CREATE TABLE IF NOT EXISTS setup_messages(account TEXT,message INTEGER,PRIMARY KEY(account,message)) STRICT") &&
-    execute("CREATE TABLE IF NOT EXISTS private_consent(binding TEXT PRIMARY KEY,generation INTEGER NOT NULL,confirmed INTEGER NOT NULL) STRICT")
+    execute(r#"CREATE TABLE IF NOT EXISTS private_consent(binding TEXT PRIMARY KEY,generation INTEGER NOT NULL,confirmed INTEGER NOT NULL) STRICT"#) &&
+    execute(r#"CREATE TABLE IF NOT EXISTS poll_baseline(bot TEXT PRIMARY KEY, start INTEGER NOT NULL,
+        elapsed INTEGER NOT NULL, loss INTEGER NOT NULL) STRICT"#) &&
+    execute(r#"CREATE TABLE IF NOT EXISTS poll_coverage(bot TEXT PRIMARY KEY, start INTEGER NOT NULL,
+        elapsed INTEGER NOT NULL, rejected INTEGER NOT NULL, loss INTEGER NOT NULL) STRICT"#)
 }
 
 struct PrivateInput {
@@ -208,23 +216,23 @@ fn stage_updates(binding: str, cfg: PollConfig, bytes: [u8], tick: PollTick, off
     next
 }
 
-fn poll_once(binding: str, cfg: PollConfig, tick: PollTick, mut state: PollState) -> PollReport
+fn poll_once(binding: str, cfg: PollConfig, tick: PollTick, mut state: PollState, live_clock: bool = false) -> PollReport
     needs { Storage, Poll, std.sys.Process } {
     let report = PollReport {}
     let offset = state.next
     state.next = 0
-    if !poll_allowed(binding, cfg) { return PollReport { kind: "retired" } }
+    if !poll_allowed(binding, cfg, live_clock) { return PollReport { kind: "retired" } }
     if tick.start <= 0 || tick.elapsed < 0 || tick.awake < 0 { return report }
     let delta = tick.start - state.previous.start
     let elapsed = tick.elapsed - state.previous.elapsed
-    if delta < 0 || delta > 30 || elapsed != delta || tick.awake - state.previous.awake != elapsed { offset = 0 }
+    if delta < 0 || delta > 30 || (!live_clock && (elapsed != delta || tick.awake - state.previous.awake != elapsed)) { offset = 0 }
     let key = "${cfg.bot}"
     let stamp = std.json.encode(tick)
     if Storage.step(r#"INSERT OR IGNORE INTO poll_baseline(bot,start,elapsed,loss)
         SELECT ?1,?2->>'start',?2->>'elapsed',0 WHERE NOT EXISTS(SELECT 1 FROM poll_coverage WHERE bot=?1)"#,
         key, stamp) != 0 { return report }
     for table in ["poll_baseline", "poll_coverage"] {
-        if Storage.step("UPDATE $table SET loss=1 WHERE bot=?1 AND loss=0 AND (start>(?2->>'start') OR (?2->>'start')-start>=86400 OR (?2->>'elapsed')-elapsed>=86400)",
+        if Storage.step("UPDATE $table SET loss=1 WHERE bot=?1 AND loss=0 AND (start>(?2->>'start') OR (?2->>'start')-start>=86400 OR (elapsed>=0 AND (?2->>'elapsed')-elapsed>=86400))",
             key, stamp) != 0 { return report }
     }
     let warning = Storage.step(r#"SELECT coalesce((SELECT loss FROM poll_coverage WHERE bot=?1),
@@ -237,7 +245,7 @@ fn poll_once(binding: str, cfg: PollConfig, tick: PollTick, mut state: PollState
     if n <= 0 || !execute("BEGIN IMMEDIATE") { return report }
     let committed = false
     defer { if !committed { let _ = execute("ROLLBACK") } }
-    if !poll_allowed(binding, cfg) { report.kind = "retired"; return report }
+    if !poll_allowed(binding, cfg, live_clock) { report.kind = "retired"; return report }
     let next = stage_updates(binding, cfg, bytes.view_of()[0..n.to_u64()], tick, offset, state.limit, mut report) catch {
         std.json.Bad { .. } => return report
     }
@@ -272,20 +280,42 @@ fn verify_bot(cfg: PollConfig) -> bool needs { Poll } {
     bot_identity(bytes.view_of()[0..n.to_u64()], cfg.bot) catch { std.json.Bad { .. } => false }
 }
 
-fn polling(binding: str) needs { Storage, Poll, std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError } {
-    let .Some(cfg) = poll_config() else { return }
+fn endpoint() -> Option<PollConfig> needs { Storage } {
+    let .Some(raw) = read_record(r#"SELECT json_object('port',port,'bot',CAST(account AS INTEGER),
+        'sender',CAST(principal AS INTEGER),'chat',CAST(audience AS INTEGER))
+        FROM loopback_endpoint JOIN registered_clients USING(binding,generation)
+        JOIN private_consent USING(binding,generation)
+        WHERE binding='private' AND confirmed>0 AND port BETWEEN 1024 AND 65535 AND ?1=?2"#, 0, 0) else { return .None }
+    let cfg = std.json.decode<PollConfig>(raw) catch { std.json.Bad { .. } => return .None }
+    .Some(cfg)
+}
+
+fn polling(binding: str, automatic: bool = false) needs { Storage, Poll, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
     if Poll.owner() != 1 { return }
     let session = reopen(500)
     defer Storage.close()
-    if session.state is .Unavailable || initialize_intake() != 0 || !poll_allowed(binding, cfg) || !investigation_schema() ||
-        !consent_schema() || !poll_preferences(binding) ||
-        !execute(r#"CREATE TABLE IF NOT EXISTS poll_baseline(bot TEXT PRIMARY KEY, start INTEGER NOT NULL,
-            elapsed INTEGER NOT NULL, loss INTEGER NOT NULL) STRICT"#) ||
-        !execute(r#"CREATE TABLE IF NOT EXISTS poll_coverage(bot TEXT PRIMARY KEY, start INTEGER NOT NULL,
-            elapsed INTEGER NOT NULL, rejected INTEGER NOT NULL, loss INTEGER NOT NULL) STRICT"#) { return }
-    if !verify_bot(cfg) || !poll_allowed(binding, cfg) { return }
-    std.sys.Stdio.write_out("ready\n")?
+    if session.state is .Unavailable || initialize_intake() != 0 || !poll_preferences(binding) { return }
+    let config = if automatic { endpoint() } else { poll_config() }
+    let .Some(cfg) = config else { return }
+    if !poll_allowed(binding, cfg, automatic) || !investigation_schema() || !consent_schema() { return }
+    if !verify_bot(cfg) || !poll_allowed(binding, cfg, automatic) { return }
     let state = PollState { previous: PollTick { start: 0, elapsed: 0, awake: 0 } }
+    if automatic {
+        let failures: u64 = 0
+        loop {
+            let wall = std.sys.Clock.wall().ns / 1000000000
+            let elapsed = Poll.elapsed()
+            if elapsed < 0 { return }
+            let tick = PollTick { start: wall, elapsed: elapsed / 1000, awake: std.sys.Clock.now().to_i64() / 1000000000 }
+            // The transport checks all three live clocks in milliseconds before writing an offset.
+            let report = poll_once(binding, cfg, tick, mut state, true)
+            if report.kind == "retired" { return }
+            if report.kind == "committed" { failures = 0 } else { failures += 1 }
+            if failures >= 3 { return }
+            if report.kind != "committed" || state.next == 0 { std.sys.Clock.sleep(std.time.millis(500)) }
+        }
+    }
+    std.sys.Stdio.write_out("ready\n")?
     let chunk = std.bytes.Bytes.new()
     let line = std.bytes.Bytes.new()
     while std.sys.Stdio.read_in_max(mut chunk, 1024)? != 0 {
