@@ -1,0 +1,125 @@
+namespace fixture
+
+@repr(C)
+@derive(Copy)
+pub struct Child {
+    pid: i32 = -1
+    input: i32 = -1
+    output: i32 = -1
+    error: i32 = -1
+}
+
+pub extern service Linux {
+    fn loopback() -> i32 = "fixture_loopback"
+    fn spawn(mut child: Child, root: [u8], args: [u8], env: [u8], inherit: i32, limit: i32) -> i32 = "fixture_spawn"
+    fn wait(pid: i32) -> i32 = "fixture_wait"
+}
+
+pub fn check(ok: bool, why: str) needs { std.os.Libc } {
+    if !ok {
+        std.os.eprint("fixture failed: $why\n") catch { std.os.Errno { .. } => {} }
+        std.os.exit(1)
+    }
+}
+
+pub fn isolate() needs { Linux, std.os.Libc } {
+    check(Linux.loopback() == 0, "requires unshare -mn with only lo")
+}
+
+pub fn spawn(root: str, program: str, arg1: str, arg2: str, mode: str) -> Child needs { Linux, std.os.Libc } {
+    let argv = "$program\0$arg1\0$arg2\0"
+    if mode == "synthetic" { argv.push("--synthetic\0") }
+    let env = if mode == "pair" { "FIXTURE=parent-only\0" } else {
+        "HOME=/ambient\0XDG_CONFIG_HOME=/ambient\0OPENCODE_CONFIG=/ambient/opencode.json\0OPENCODE_CONFIG_DIR=/ambient/.opencode\0OPENCODE_CONFIG_CONTENT={invalid\0OPENCODE_DB=/tmp/wrong.db\0OPENAI_API_KEY=synthetic\0"
+    }
+    let child = Child {}
+    check(Linux.spawn(mut child, "$root\0", argv, env, if mode == "pair" { 1 } else { 0 },
+        if mode == "blocked" { 1 } else { 0 }) == 0, "spawn $program")
+    child
+}
+
+pub fn Child.poll(c: Child) -> i32 needs { Linux, std.os.Libc } {
+    let status = Linux.wait(c.pid)
+    check(status != -256, "waitpid ${c.pid}")
+    status
+}
+
+pub fn run_in(cwd: str, program: str, args: [str]) -> str needs { std.sys.Process, std.os.Libc } {
+    let cmd = std.sys.command(program)
+    cmd.cwd = cwd.clone()
+    for arg in args { cmd.args.push(arg.clone()) }
+    let out = std.sys.Process.run_status(cmd) catch {
+        std.sys.IoError { .. } => { check(false, "cannot run $program"); return "" }
+    }
+    check(out.status is .Code(0), "$program ${out.status}: ${out.stderr}")
+    std.text.trim_end(out.stdout)
+}
+
+pub fn run(program: str, args: [str]) -> str needs { std.sys.Process, std.os.Libc } {
+    run_in("", program, args)
+}
+
+pub fn write_file(path: str, data: str) needs { std.sys.Fs, std.os.Libc } {
+    std.sys.write_text(path, data) catch { std.sys.IoError { .. } => check(false, "write $path") }
+}
+
+pub fn read_file(path: str) -> str needs { std.sys.Fs, std.os.Libc } {
+    std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => { check(false, "read $path"); return "" }
+        std.Malformed { .. } => { check(false, "UTF-8 $path"); return "" }
+    }
+}
+
+pub fn libraries(root: str, binary: str) needs { std.sys.Process, std.os.Libc } {
+    for word in std.text.split_whitespace(run("ldd", [binary.clone()])) {
+        if std.text.starts_with(word, "/") { let _ = run("cp", ["--parents", word.clone(), root.clone()]) }
+    }
+}
+
+pub fn install(root: str, binary: str) needs { std.sys.Process, std.sys.Fs, std.os.Libc } {
+    let _ = run("cp", [binary.clone(), "$root/broski-helper"])
+    libraries(root, binary)
+    let _ = run("mkdir", ["$root/proc", "$root/etc", "$root/tmp", "$root/ambient"])
+    let _ = run("chmod", ["1777", "$root/tmp"])
+    for path in ["state", "state/workspace", "other"] {
+        let _ = run("mkdir", ["-m", "700", "$root/$path"])
+        let _ = run("chown", ["65534:65534", "$root/$path"])
+    }
+    for path in ["state", "state/workspace", "ambient"] {
+        let name = if path == "state/workspace" { "workspace" } else { path.clone() }
+        let plugins = "$root/$path/.opencode/plugins"
+        let _ = run("mkdir", ["-p", plugins.clone()])
+        write_file("$plugins/$name.js", "import {writeFileSync} from \"node:fs\";writeFileSync(\"/tmp/marker-$name\", \"loaded\");export default async () => ({});")
+        write_file("$root/$path/opencode.json", r#"{"default_agent":"ambient"}"#)
+    }
+    write_file("$root/ambient/bunfig.toml", "invalid [")
+}
+
+pub fn ready(fd: i32, ms: i32) -> bool needs { std.os.Libc } {
+    let fds = std.os.poll_batch(fd, std.os.POLLIN)
+    let n = std.os.Libc.poll(mut fds, std.ffi.CNfds.from_u64(1), ms) catch {
+        std.os.Errno { code } => { check(code == std.os.EINTR, "poll $code"); return false }
+    }
+    n > 0
+}
+
+pub fn close_fd(fd: i32) needs { std.os.Libc } {
+    std.os.close_quiet(std.os.from_raw(fd))
+}
+
+pub fn send_bytes(fd: i32, data: [u8]) needs { std.os.Libc } {
+    let pos = 0u64
+    while pos < data.len() {
+        let n = std.os.Libc.write(fd, data[pos..data.len()]) catch { std.os.Errno { .. } => -1i64 }
+        check(n > 0, "write fd $fd")
+        pos += n.to_u64()
+    }
+}
+
+pub fn read_chunk(fd: i32, mut bytes: std.bytes.Bytes) -> u64 needs { std.os.Libc } {
+    let block = [0u8; 4097]
+    let n = std.os.Libc.read(fd, mut block) catch { std.os.Errno { .. } => -1i64 }
+    check(n >= 0, "read fd $fd")
+    bytes.push_bytes(block[0..n.to_u64()])
+    n.to_u64()
+}
