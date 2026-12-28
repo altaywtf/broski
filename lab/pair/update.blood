@@ -1,0 +1,71 @@
+namespace fixture
+
+// The trusted lab owns both roots and serializes switches. Keep the old
+// root mounted so even a helper launched after the rename uses its files.
+priv fn select_root(base: str, target: str) needs { std.sys.Fs } {
+    symlink(target,"$base/next")
+    rename_file("$base/next","$base/current")
+}
+
+priv fn same_executable(pid: i32, path: str) -> bool needs { Kernel } {
+    for field in [0i32,3] {
+        let actual = Kernel.stat("/proc/$pid/exe\0",field)
+        if actual < 0 || actual != Kernel.stat("$path\0",field) { return false }
+    }
+    true
+}
+
+fn Lab.update_order(mut l: Lab, base: str) needs { TerminalLab, std.sys.Process } {
+    let old = l.root.clone()
+    let new = "$base/staged"
+    let current = "$base/current"
+    select_root(base,old)
+    let _ = run("mkdir",["-m","755",new.clone()])
+    copy_binary("/tmp/broski","$new/broski")
+    // Abandon a partial stage and a prepared link before the atomic rename.
+    symlink(new,"$base/next")
+    assert link_target(current) == old && !exists("$new/broski-helper")
+    remove_file("$base/next")
+    install(new,"helper/broski-helper")
+    libraries(new,"/tmp/broski")
+    copy_binary("helper/broski-launcher","$new/broski-launcher")
+    let _ = run("cp",["-p","$old/etc/passwd","$new/etc/passwd"])
+    for path in ["ambient","state","proc"] {
+        let _ = run("mount",["--bind","$old/$path","$new/$path"])
+    }
+    for exe in ["broski","broski-launcher","broski-helper"] {
+        assert Kernel.stat("$old/$exe\0",0) != Kernel.stat("$new/$exe\0",0)
+    }
+    l.root = current.clone()
+    l.reset()
+    l.single(1,"finish")
+    l.db.exec("BEGIN IMMEDIATE")
+    l.app = Pipe { child: spawn(current,"/broski","--pair","first","pair") }
+    let pid = l.app.child.pid
+    let end = deadline(3)
+    while !same_executable(pid,"$old/broski") { l.pause(end,"old daemon exec") }
+    assert contents("/proc/$pid/task/$pid/children").trim().is_empty()
+    select_root(base,new)
+    l.db.exec("ROLLBACK")
+    l.ready()
+    assert same_executable(l.pid,"$old/broski-helper")
+    let instance = l.instance
+    let _ = l.finish(1,1)
+    l.shutdown()
+    for id in [2u64,3] {
+        if id == 3 { select_root(base,old) }
+        l.reset()
+        l.single(id,"finish")
+        l.app = Pipe { child: spawn(current,"/broski","--pair","first","pair") }
+        l.ready()
+        let expected = if id == 2 { new.clone() } else { old.clone() }
+        assert l.instance == instance && same_executable(l.app.child.pid,"$expected/broski")
+        assert same_executable(l.pid,"$expected/broski-helper")
+        let _ = l.finish(id,1)
+        l.shutdown()
+    }
+    assert names("$new/tmp","marker-").is_empty()
+    for path in ["proc","state","ambient"] { let _ = run("umount",["$new/$path"]) }
+    l.root = old.clone()
+    std.sys.Stdio.eprintln("Update: partial stage ignored, delayed helper pinned, restart and rollback shared one instance")
+}
