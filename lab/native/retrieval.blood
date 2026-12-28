@@ -1,0 +1,311 @@
+namespace lab
+
+const SEARCH: str = "amber OR indigo"
+const MARKER: str = "cobaltsecret"
+
+fn reader(root: str, binding: str = "first") -> i32 needs { Harness } {
+    child(root, "broski", "--retrieve", binding)
+}
+
+fn lookup(app: i32, term: str, kind: str = "results") -> std.json.Value needs { Harness } {
+    write(app, "$term\n")
+    timeout_ms(5000)
+    let raw = line(app)
+    timeout_ms(30000)
+    check(raw.ends_with("\n") && raw.len() <= 65537, "retrieval frame length")
+    let reply = received_json(raw)
+    check(string_field(reply, "kind") == kind && (kind == "results" || reply.len() == 1), raw)
+    reply
+}
+
+fn column(rows: std.json.Value, key: str) -> Vec<i64> needs { Harness } {
+    check(rows.is_array(), rows.encode())
+    let ids = Vec.new<i64>()
+    for i in 0..rows.len() { ids.push(number(item_at(rows, i), key)) }
+    ids
+}
+
+fn ids(reply: std.json.Value) -> Vec<i64> needs { Harness } {
+    column(member(reply, "matches"), "event")
+}
+
+fn hits(app: i32, term: str, expected: str) needs { Harness } {
+    let actual = std.json.encode(ids(lookup(app, term)))
+    check(actual == expected, "$term returned $actual, expected $expected")
+}
+
+fn add(root: str, bodies: [str], first: u64 = 1, binding: str = "first", account: str = "a", source: str = "pipe") needs { Harness } {
+    let app = writer(root, binding)
+    let i = first
+    for text in bodies {
+        deliver(app, Event { source: source.clone(), account: account.clone(), id: i, case_id: i, text: text.clone() }, "queued", 1)
+        i += 1
+    }
+    clean_exit(app)
+}
+
+fn visible(root: str) needs { Harness } {
+    add(root, ["amber amber report", "indigo report", "plain report", "weekly meeting", "notes"])
+}
+
+fn ranking(root: str, db: i32) needs { Harness } {
+    visible(root)
+    let app = reader(root)
+    let baseline = lookup(app, SEARCH)
+    check(std.json.encode(ids(baseline)) == "[1,2]" && member(baseline, "constraints").encode() == "[]", baseline.encode())
+    let first = item_at(member(baseline, "matches"), 0)
+    check(member(first, "observed").is_null() && number(first, "received") > 0, first.encode())
+    check(string_field(baseline, "binding") == "first" && number(baseline, "generation") == 1 &&
+        string_field(baseline, "source") == "pipe" && string_field(baseline, "account") == "a" &&
+        string_field(baseline, "audience") == "A" && string_field(baseline, "principal") == "owner", baseline.encode())
+    add(root, Vec.filled<str>(50, "amber confidential"), 1, "second", "b")
+    check(lookup(app, SEARCH).encode() == baseline.encode(), "private account affected ranking")
+    add(root, ["amber confidential"], 1, "third", "a", "other")
+    check(lookup(app, SEARCH).encode() == baseline.encode(), "private source affected ranking")
+    sql(db, "UPDATE grants SET enabled=0 WHERE binding='second'")
+    check(lookup(app, SEARCH).encode() == baseline.encode(), "revocation affected ranking")
+    clean_exit(app)
+    app = reader(root)
+    check(lookup(app, SEARCH).encode() == baseline.encode(), "restart affected ranking")
+    clean_exit(app)
+    sql(db, "UPDATE grants SET enabled=1 WHERE binding='second'")
+    let other = reader(root, "second")
+    hits(other, "confidential", "[]")
+    clean_exit(other)
+    add(root, ["weekly meeting $MARKER"], 51, "second", "b")
+    other = reader(root, "second")
+    app = reader(root)
+    hits(other, MARKER, "[51]")
+    hits(app, MARKER, "[]")
+    hits(app, "weekly meeting", "[4]")
+    let intake = writer(root, "second")
+    deliver(intake, Event { account: "b", id: 52, case_id: 51, expected: 1, text: "changed weekly meeting $MARKER" }, "queued", 2)
+    clean_exit(intake)
+    hits(other, MARKER, "[52]")
+    hits(app, MARKER, "[]")
+    for flag in [0u64, 1] {
+        sql(db, "UPDATE grants SET enabled=$flag WHERE binding='second'")
+        let _ = lookup(other, MARKER, "denied")
+    }
+    check(lookup(app, SEARCH).encode() == baseline.encode(), "changed ranking")
+    clean_exit(other)
+    clean_exit(app)
+    for binding in ["first", "second"] {
+        app = reader(root, binding)
+        hits(app, MARKER, "[]")
+        clean_exit(app)
+    }
+}
+
+fn shared_control(root: str) needs { Harness } {
+    visible(root)
+    let app = reader(root)
+    hits(app, SEARCH, "[1,2]")
+    add(root, Vec.filled<str>(50, "amber confidential"), 6)
+    let found = Vec.new<i64>()
+    for id in ids(lookup(app, SEARCH)) {
+        if id <= 5 { found.push(id) }
+    }
+    check(std.json.encode(found) == "[2,1]", "missed shared BM25 ranking change")
+    clean_exit(app)
+}
+
+fn constraints(root: str, db: i32) needs { Harness } {
+    add(root, ["never send mail", "train leaves at noon", "train", "train", "train", "train", "train", "train", "train"])
+    sql(db, "UPDATE provenance SET mandatory=1,observed=10 WHERE run=1")
+    let app = reader(root)
+    let expected = member(lookup(app, ""), "constraints")
+    let rule = item_at(expected, 0)
+    check(expected.len() == 1 && string_field(rule, "body") == "never send mail" &&
+        member(rule, "score").is_null() && number(rule, "observed") == 10, expected.encode())
+    for term in ["", "mail", "train", "nothing", "\" * ("] {
+        let result = lookup(app, term)
+        check(member(result, "constraints").encode() == expected.encode(), result.encode())
+        let wanted = if term == "train" { "[3,4,5,6,7]" } else { "[]" }
+        check(std.json.encode(ids(result)) == wanted, result.encode())
+    }
+    let intake = writer(root, "first")
+    deliver(intake, Event { id: 10, case_id: 2, expected: 1, text: "train leaves at dusk" }, "queued", 2)
+    clean_exit(intake)
+    hits(app, "noon", "[]")
+    let corrected = member(lookup(app, "dusk"), "matches")
+    let item = item_at(corrected, 0)
+    check(corrected.len() == 1 && number(item, "revision") == 2 && number(item, "event") == 10, corrected.encode())
+    sql(db, "UPDATE provenance SET observed=10,expires=11 WHERE run IN (1,10)")
+    check(member(lookup(app, "dusk"), "constraints").encode() == "[]", "expired constraint")
+    hits(app, "dusk OR noon", "[]")
+    sql(db, "UPDATE grants SET audience='B' WHERE binding='first'")
+    let _ = lookup(app, "train", "denied")
+    clean_exit(app)
+    app = reader(root)
+    let _ = lookup(app, "train", "denied")
+    clean_exit(app)
+}
+
+fn replacements(root: str, db: i32) needs { Harness } {
+    let intake = writer(root, "first")
+    let app = reader(root)
+    for i in [3u64, 2, 1] { deliver(intake, Event { id: i, case_id: i, text: "rule $i" }, "queued", 1) }
+    sql(db, "UPDATE provenance SET mandatory=1")
+    check(std.json.encode(column(member(lookup(app, "rule"), "constraints"), "case_id")) == "[1,2,3]", "rule order")
+    for i in [4u64, 5] {
+        deliver(intake, Event { id: i, case_id: 2, expected: i-3, text: "replacement" }, "queued", i-2)
+        let _ = lookup(app, "replacement", "unavailable")
+        let _ = lookup(app, "", "unavailable")
+    }
+    sql(db, "UPDATE provenance SET mandatory=1,pending=0 WHERE run=5")
+    let result = lookup(app, "replacement")
+    check(ids(result).is_empty() && std.json.encode(column(member(result, "constraints"), "event")) == "[1,5,3]", result.encode())
+    deliver(intake, Event { id: 6, case_id: 4, text: "dated" }, "queued", 1)
+    sql(db, "UPDATE provenance SET observed=10,expires=11 WHERE run=6")
+    deliver(intake, Event { id: 7, case_id: 4, expected: 1, text: "updated" }, "queued", 2)
+    let _ = lookup(app, "updated", "unavailable")
+    sql(db, "UPDATE provenance SET observed=20,expires=21,pending=0 WHERE run=7")
+    hits(app, "updated", "[]")
+    sql(db, "BEGIN; UPDATE grants SET enabled=0 WHERE binding='first'; UPDATE grants SET enabled=1 WHERE binding='first'; COMMIT")
+    let _ = lookup(app, "rule", "denied")
+    clean_exit(app)
+    clean_exit(intake)
+    intake = writer(root, "first")
+    app = reader(root)
+    deliver(intake, Event { id: 8, case_id: 2, expected: 3, text: "fresh" }, "queued", 4)
+    let fresh = lookup(app, "fresh")
+    check(std.json.encode(ids(fresh)) == "[8]" && member(fresh, "constraints").encode() == "[]" && number(fresh, "generation") == 3, fresh.encode())
+    clean_exit(intake)
+    clean_exit(app)
+}
+
+fn provenance(root: str, db: i32) needs { Harness } {
+    sql(db, "CREATE TRIGGER reject BEFORE INSERT ON provenance BEGIN SELECT raise(ABORT,'synthetic failure'); END")
+    let intake = writer(root, "first")
+    deliver(intake, Event {}, "unavailable", 0)
+    clean_exit(intake)
+    check(query(db, "SELECT count(*) FROM deliveries") == "[[0]]", "partial delivery")
+    sql(db, "DROP TRIGGER reject")
+    add(root, ["legacy"])
+    sql(db, "DROP TABLE provenance")
+    let app = reader(root)
+    hits(app, "legacy", "[]")
+    check(query(db, "SELECT 1 FROM sqlite_schema WHERE name='provenance'") == "[]", "reader created provenance")
+    intake = writer(root, "first")
+    deliver(intake, Event { id: 1, text: "legacy" }, "duplicate", 1)
+    deliver(intake, Event { id: 2, case_id: 2, text: "known" }, "queued", 1)
+    clean_exit(intake)
+    hits(app, "legacy OR known", "[2]")
+    clean_exit(app)
+    check(query(db, "SELECT run,binding,generation FROM provenance") == "[[2,\"first\",1]]", "legacy provenance")
+    sql(db, "BEGIN; INSERT INTO deliveries VALUES(-1,'pipe','a',-1,-1,1,'timer','owner','A',10); INSERT INTO provenance(run,binding,generation) VALUES(-1,'first',1); COMMIT")
+    app = reader(root)
+    hits(app, "timer OR legacy OR known", "[2]")
+    sql(db, "UPDATE grants SET binding='new' WHERE binding='first'")
+    let _ = lookup(app, "known", "denied")
+    clean_exit(app)
+    app = reader(root, "new")
+    hits(app, "known", "[]")
+    clean_exit(app)
+    app = reader(root)
+    let _ = lookup(app, std.text.repeat("x", 257), "too_large")
+    clean_exit(app)
+    add(root, Vec.filled<str>(2, std.text.repeat("large", 8000)), 3, "new")
+    sql(db, "UPDATE provenance SET mandatory=1 WHERE run>=3")
+    app = reader(root, "new")
+    let _ = lookup(app, "", "unavailable")
+    clean_exit(app)
+}
+
+fn bulk(db: i32, start: u64, end: u64, body: str) needs { Harness } {
+    sql(db, "BEGIN; WITH RECURSIVE ids(i) AS (VALUES($start) UNION ALL SELECT i+1 FROM ids WHERE i<$end) INSERT INTO deliveries SELECT i,'pipe','a',i,i,1,${quote(body)},'owner','A',10 FROM ids; INSERT INTO provenance(run,binding,generation) SELECT run,'first',1 FROM deliveries WHERE run>=$start; COMMIT")
+}
+
+fn limits(root: str, db: i32) needs { Harness } {
+    add(root, ["rule"])
+    sql(db, "UPDATE provenance SET mandatory=1")
+    bulk(db, 2, 257, std.text.repeat("ü", 16384))
+    let app = reader(root)
+    let _ = lookup(app, "miss", "unavailable")
+    let expected = member(lookup(app, ""), "constraints")
+    check(expected.len() == 1 && string_field(item_at(expected, 0), "body") == "rule", expected.encode())
+    sql(db, "UPDATE provenance SET observed=10,expires=11 WHERE run=257")
+    check(member(lookup(app, "miss"), "constraints").encode() == expected.encode(), "byte limit")
+    clean_exit(app)
+}
+
+fn db_size(db: i32) -> i64 needs { Harness } {
+    let rows = received_json(query(db, "SELECT page_count*page_size FROM pragma_page_count,pragma_page_size"))
+    item_at(item_at(rows, 0), 0).as_i64() ?? -1
+}
+
+fn measure(root: str, db: i32) needs { Harness } {
+    let empty = db_size(db)
+    check(empty > 0, "invalid page count")
+    visible(root)
+    add(root, ["notes notes", "notes notes", "notes notes", "notes notes", "notes", "notes", "notes"], 6)
+    let terms: Vec<str> = ["amber", "indigo report", "plain", "weekly meeting", "notes", "recurring gathering", "minutes"]
+    let targets: Vec<i64> = [1, 2, 3, 4, 5, 4, 5]
+    let start = 13u64
+    for end in [1000u64, 10000] {
+        bulk(db, start, end, "routine entry")
+        start = end + 1
+        let before = db_size(db)
+        let app = reader(root)
+        let first = 0u64
+        let misses = Vec.new<str>()
+        for i in 0u64..7 {
+            let found = ids(lookup(app, terms[i]))
+            if terms[i] == "notes" { check(std.json.encode(found) == "[6,7,8,9,5]", "notes tie-break") }
+            if !found.is_empty() && found[0] == targets[i] { first += 1 }
+            if !found.contains(targets[i]) { misses.push(terms[i].clone()) }
+        }
+        check(first == 4 && std.json.encode(misses) == "[\"recurring gathering\",\"minutes\"]", "unexpected recall")
+        let times = Vec.new<u64>()
+        for _ in 0..7 {
+            let begin = now_ns()
+            hits(app, SEARCH, "[1,2]")
+            times.push((now_ns() - begin + 500) / 1000)
+        }
+        clean_exit(app)
+        check(db_size(db) == before, "persisted index")
+        let samples = Vec.new<f64>()
+        for t in times { samples.push(t.to_f64() / 1000.0) }
+        times.sort()
+        log("rows=$end growth_bytes=${before-empty} index_growth_bytes=0 queries=${std.json.encode(terms)} targets=${std.json.encode(targets)} top1=$first/7 top5=${7u64-misses.len()}/7 misses=${std.json.encode(misses)} rebuild_lookup_ms=${std.json.encode(samples)} median_ms=${times[3].to_f64()/1000.0}")
+    }
+    let app = reader(root)
+    sql(db, "UPDATE provenance SET mandatory=1 WHERE run=4")
+    hits(app, SEARCH, "[1,2]")
+    add(root, ["extra"], 10001)
+    let _ = lookup(app, SEARCH, "unavailable")
+    check(std.json.encode(column(member(lookup(app, ""), "constraints"), "event")) == "[4]", "row limit")
+    clean_exit(app)
+}
+
+fn retrieval() needs { Harness } {
+    timeout_ms(30000)
+    let installed = std.sys.Fs.stat("broski") catch { _ => { check(false, "stat broski"); return } }
+    log("installed_bytes=${installed.len}")
+    let pristine = temp_root()
+    let app = Native.spawn(pristine, "./broski", "--retrieve", "first", 0)
+    expect(app, "{\"kind\":\"unavailable\"}")
+    clean_exit(app)
+    check(entries(pristine).is_empty(), "reader wrote in empty directory")
+    cleanup(pristine)
+    for name in ["ranking", "shared_control", "constraints", "replacements", "provenance", "limits", "measure"] {
+        let root = install()
+        clean_exit(writer(root, "first"))
+        let db = db_open(root)
+        sql(db, "INSERT INTO grants VALUES('first','pipe','a','owner','A',1),('second','pipe','b','owner','B',1),('third','other','a','owner','A',1)")
+        match name {
+            "ranking" => ranking(root, db)
+            "shared_control" => shared_control(root)
+            "constraints" => constraints(root, db)
+            "replacements" => replacements(root, db)
+            "provenance" => provenance(root, db)
+            "limits" => limits(root, db)
+            "measure" => measure(root, db)
+            _ => check(false, name)
+        }
+        db_close(db)
+        cleanup(root)
+        log("PASS $name")
+    }
+}

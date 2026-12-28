@@ -1,0 +1,225 @@
+namespace lab
+
+fn reopened_hold(root: str, inject: bool) -> i32 needs { Harness } {
+    if inject {
+        let db = db_open(root)
+        sql(db, "UPDATE work SET phase=0 WHERE phase=2")
+        check(query(db, "SELECT changes()") == "[[1]]", "missing recorded send")
+        db_close(db)
+    }
+    let app = simple(root)
+    write(app, "{\"kind\":\"status\",\"id\":2}\n")
+    let state = line(app)
+    if received_json(state).encode() == frame("status", 2, "idle").trim() {
+        check(inject, "unknown send reopened as idle")
+        clean_exit(app)
+        return 0
+    }
+    check(!inject, "missed planted loss of hold")
+    check(received_json(state).encode() == frame("status", 2, "hold").trim(), state)
+    app
+}
+
+fn redelivery(inject: bool) needs { Harness } {
+    let root = install()
+    defer cleanup(root)
+    let app = simple(root)
+    let helper = child(root, "lab", "worker", "fast")
+    let request = exchange_frame(app, "message", "request", "fast", "fast")
+    write(helper, request)
+    expect(helper, "{\"kind\":\"received\",\"id\":1}")
+    let late = line(helper)
+    check(received_json(late).encode() == frame("completed", 1, "ready").trim(), late)
+    kill(app)
+    clean_exit(helper)
+    app = reopened_hold(root, inject)
+    if app == 0 { return }
+    send(app, "receipt", "receipt")
+    send(app, "find", "hit", "FAST", "", 7)
+    send(app, "find", "miss", "other", "", 8)
+    write(app, "{\"kind\":\"receipt\",\"id\":9}\n")
+    expect(app, frame("receipt", 1))
+    for _ in 0..99 { send(app, "message", "duplicate", "fast") }
+    send(app, "message", "busy", "next", "", 2)
+    send(app, "wake", "stale")
+    write(app, late)
+    expect(app, frame("stale", 1))
+    status(app, "hold")
+    clean_exit(app)
+    check(read_file("$root/requests") == request, "unexpected redelivery")
+    let db = db_open(root)
+    check(query(db, "SELECT id FROM receipt") == "[[1]]", "single durable receipt")
+    db_close(db)
+}
+
+fn stalled_worker(event: str, inject: bool) needs { Harness } {
+    let root = install()
+    defer cleanup(root)
+    let app = simple(root)
+    send(app, "enqueue", "queued", "slow")
+    kill(app)
+    app = simple(root)
+    let helper = child(root, "lab", "worker", "slow")
+    status(app, "pending")
+    send(app, "receipt", "receipt")
+    send(app, "message", "duplicate", "slow")
+    let request = exchange_frame(app, "wake", "request", "", "slow")
+    write(helper, request)
+    expect(helper, "{\"kind\":\"received\",\"id\":1}")
+    status(app, "waiting")
+    if !event.is_empty() {
+        send(app, event, "hold")
+        status(app, "hold")
+        send(app, "completed", "stale", "late")
+        send(app, "message", "busy", "next", "", 2)
+        check(running(helper), "early worker exit")
+    }
+    kill(helper)
+    kill(app)
+    app = reopened_hold(root, inject)
+    if app == 0 { return }
+    send(app, "completed", "stale", "late")
+    send(app, "wake", "stale")
+    send(app, "message", "duplicate", "slow")
+    send(app, "stop", "hold")
+    send(app, "disconnected", "hold")
+    send(app, "killed", "stale", "", "", 2)
+    status(app, "hold")
+    kill(app)
+    app = simple(root)
+    status(app, "hold")
+    send(app, "killed", "stopped")
+    status(app, "idle")
+    kill(app)
+    app = simple(root)
+    send(app, "killed", "stale")
+    send(app, "completed", "stale", "late")
+    status(app, "idle")
+    clean_exit(app)
+    check(read_file("$root/requests") == request, "unexpected request after stop")
+}
+
+fn pending_stop() needs { Harness } {
+    let root = install()
+    let app = simple(root)
+    send(app, "enqueue", "queued", "slow")
+    send(app, "killed", "stale")
+    send(app, "disconnected", "stale")
+    status(app, "pending")
+    send(app, "stop", "stopped")
+    kill(app)
+    app = simple(root)
+    status(app, "idle")
+    send(app, "wake", "stale")
+    send(app, "message", "duplicate", "slow")
+    clean_exit(app)
+    cleanup(root)
+}
+
+fn identifiers() needs { Harness } {
+    let root = install()
+    let app = simple(root)
+    write(app, "{\"kind\":\"message\",\"id\":-1,\"text\":\"slow\"}\n")
+    expect(app, "{\"kind\":\"invalid\"}")
+    let maximum = 9223372036854775807u64
+    for id in [maximum + 1, std.u64.MAX] {
+        send(app, "message", "invalid", "slow", "", id)
+        send(app, "enqueue", "invalid", "slow", "", id)
+        send(app, "revoke", "invalid", "", "", id)
+    }
+    status(app, "idle")
+    send(app, "message", "request", "slow", "slow", maximum)
+    kill(app)
+    app = simple(root)
+    send(app, "receipt", "receipt", "", "", maximum)
+    status(app, "hold")
+    clean_exit(app)
+    cleanup(root)
+}
+
+fn revoked(dispatched: bool) needs { Harness } {
+    let root = install()
+    let marker = "synthetic-private-marker"
+    let sink = "$root/sink"
+    let app = simple(root)
+    send(app, "action", "denied", marker)
+    if dispatched { send(app, "message", "request", "slow", "slow") }
+    else {
+        send(app, "enqueue", "queued", marker)
+        send(app, "find", "hit", marker)
+    }
+    let state = if dispatched { "hold" } else { "idle" }
+    append_sync(sink, exchange_frame(app, "revoke", "revoked", marker))
+    append_sync(sink, exchange_frame(app, "completed", "stale", marker))
+    append_sync(sink, exchange_frame(app, "status", "status", marker, state))
+    kill(app)
+    app = simple(root)
+    append_sync(sink, exchange_frame(app, "status", "status", marker, state))
+    for op in ["completed", "wake", "find", "action", "message"] {
+        let result = if op == "completed" || op == "wake" { "stale" } else { "denied" }
+        append_sync(sink, exchange_frame(app, op, result, marker))
+    }
+    clean_exit(app)
+    check(!read_file(sink).contains(marker), "private marker reached sink")
+    cleanup(root)
+}
+
+fn damaged(fault: str) needs { Harness } {
+    let root = install()
+    let app = simple(root)
+    send(app, "enqueue", "queued", "slow")
+    let empty = fault.is_empty() || fault == "VACUUM"
+    if empty { send(app, "revoke", "revoked") }
+    clean_exit(app)
+    let path = "$root/broski.db"
+    if empty { save_file(path, "") }
+    if !fault.is_empty() {
+        let db = db_open(root)
+        sql(db, fault)
+        db_close(db)
+        if empty {
+            let bytes = std.sys.Fs.read(path) catch { _ => { check(false, path); return } }
+            check(!bytes.is_empty(), "missing SQLite header")
+        }
+    }
+    app = simple(root)
+    status(app, "unavailable")
+    send(app, "message", "unavailable", "slow")
+    if !empty { send(app, "wake", "unavailable") }
+    clean_exit(app)
+    cleanup(root)
+}
+
+fn interrupted_commit() needs { Harness } {
+    let root = install()
+    let app = simple(root)
+    status(app, "idle")
+    let db = db_open(root)
+    sql(db, "CREATE TRIGGER interrupt BEFORE UPDATE ON work WHEN new.phase=2 BEGIN SELECT RAISE(ABORT, 'dispatch failed'); END")
+    db_close(db)
+    send(app, "message", "unavailable", "slow")
+    status(app, "unavailable")
+    kill(app)
+    app = simple(root)
+    status(app, "pending")
+    send(app, "receipt", "receipt")
+    send(app, "find", "hit", "slow")
+    clean_exit(app)
+    cleanup(root)
+}
+
+fn integrated() needs { Harness } {
+    timeout_ms(20000)
+    redelivery(false)
+    for event in ["stop", "disconnected", ""] { stalled_worker(event, false) }
+    pending_stop()
+    identifiers()
+    for sent in [false, true] { revoked(sent) }
+    for fault in ["", "VACUUM", "DELETE FROM receipt", "UPDATE work SET phase=99",
+                  "UPDATE receipt SET id=0", "UPDATE work SET revoked=1",
+                  "UPDATE work SET id=-1; UPDATE receipt SET id=-1"] { damaged(fault) }
+    interrupted_commit()
+    for event in ["stop", "disconnected"] { stalled_worker(event, true) }
+    redelivery(true)
+    log("PASS native SQLite: 100 deliveries, pending, stop, revoke, IDs, storage faults, 3 lost holds detected")
+}

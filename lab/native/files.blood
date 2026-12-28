@@ -1,0 +1,89 @@
+namespace lab
+
+fn random_hex() -> str needs { Harness } {
+    let bytes = std.sys.Random.bytes(16) catch { std.os.Errno { .. } => { check(false, "entropy"); return "" } }
+    let hex = "0123456789abcdef"
+    let result = ""
+    for b in bytes {
+        let hi = b.to_u64() / 16
+        let lo = b.to_u64() % 16
+        result.push(hex[hi..hi+1])
+        result.push(hex[lo..lo+1])
+    }
+    result
+}
+
+fn read_file(path: str) -> str needs { Harness } {
+    std.sys.Fs.read_text(path) catch { _ => { check(false, "read $path"); return "" } }
+}
+
+fn save_file(path: str, data: str) needs { Harness } {
+    std.sys.write_text(path, data) catch { _ => check(false, "write $path") }
+}
+
+fn append_sync(path: str, data: str) needs { Harness } {
+    let fd = std.sys.Fs.open(path, .Append) catch { _ => { check(false, "open $path"); return } }
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, data) catch { _ => check(false, "append $path") }
+    std.sys.Fs.sync(fd, .Ordered) catch { _ => check(false, "sync $path") }
+}
+
+fn copy_file(src: str, dst: str, mode: i32) needs { Harness } {
+    let _ = std.sys.Fs.copy_file(src, dst) catch { _ => { check(false, "copy $src to $dst"); return } }
+    Native.chmod(dst, mode)
+}
+
+fn temp_root() -> str needs { Harness } {
+    let tmp = std.r#test.TempDir.new_in("/tmp", "broski-") catch { _ => { check(false, "temporary directory"); return "" } }
+    let path = std.r#test.TempDir.keep(move tmp)
+    Native.chmod(path, 448)
+    path
+}
+
+fn install() -> str needs { Harness } {
+    let root = temp_root()
+    copy_file("./broski", "$root/broski", 493)
+    root
+}
+
+fn cleanup(root: str) needs { Harness } {
+    let name = root.split("/")
+    check((root.starts_with("/tmp/") || root.starts_with("/private/tmp/")) &&
+        name[name.len()-1].starts_with(".broski-.blood-tmp-") && !root.contains(".."), "unsafe cleanup $root")
+    std.sys.Fs.remove_tree(root) catch { _ => check(false, "cleanup $root") }
+}
+
+fn entries(path: str) -> Vec<std.sys.DirEntry> needs { Harness } {
+    std.sys.Fs.list(path) catch { _ => { check(false, "list $path"); return [] } }
+}
+
+fn probe_install(injection: str) -> str needs { Harness } {
+    let base = std.sys.Fs.resolve(".") catch { _ => { check(false, "checkout"); return "" } }
+    let tmp = std.r#test.TempDir.new_in(base, "probe-") catch { _ => { check(false, "probe directory"); return "" } }
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    let stage = tmp.path()
+    let root = temp_root()
+    std.sys.Fs.make_dir_all("$stage/native/sqlite") catch { _ => check(false, "stage SQLite") }
+    for file in entries(".") {
+        if file.name.ends_with(".blood") || file.name == "package.lock" {
+            copy_file(file.name, "$stage/${file.name}", 384)
+        }
+    }
+    for file in ["sqlite3.h", "libbroski_sqlite.a"] {
+        copy_file("native/sqlite/$file", "$stage/native/sqlite/$file", 384)
+    }
+    let source = read_file("native/store.c")
+    let anchor = "    int rc = sqlite3_finalize(s);"
+    check(source.split(anchor).len() == 2, "probe anchor")
+    save_file("$stage/native/store.c", source.replace(anchor, injection).replace("#include <errno.h>", "#include <errno.h>\n#include <stdio.h>"))
+    let cmd = std.sys.command("blood")
+    cmd.cwd = stage.clone()
+    std.sys.arg(mut cmd, "build")
+    std.sys.arg(mut cmd, "-o")
+    std.sys.arg(mut cmd, "$root/broski")
+    let _ = std.sys.Process.run(cmd) catch {
+        std.sys.Nonzero { output } => { check(false, "probe: ${output.stderr}"); return "" }
+        _ => { check(false, "build probe at $stage"); return "" }
+    }
+    root
+}

@@ -1,0 +1,115 @@
+namespace lab
+
+fn frame(kind: str, id: u64, text: str = "") -> str {
+    "{\"kind\":\"$kind\",\"id\":$id,\"text\":${std.json.encode(text)}}\n"
+}
+
+fn worker(mode: str) needs { Harness } {
+    check(mode == "fast" || mode == "slow", mode)
+    let request = line(0)
+    check(received_json(request).encode() == frame("request", 1, mode).trim(), "worker request: $request")
+    let fd = std.sys.Fs.open("requests", .CreateNew) catch { _ => { check(false, "worker log"); return } }
+    std.sys.Fs.write_all(fd, request) catch { _ => check(false, "record request") }
+    std.sys.Fs.close(move fd) catch { _ => check(false, "close requests") }
+    write(0, "{\"kind\":\"received\",\"id\":1}\n")
+    if mode == "fast" { write(0, frame("completed", 1, "ready")) }
+    check(line(0).is_empty(), "unexpected second request")
+}
+
+fn simple(root: str) -> i32 needs { Harness } { child(root, "broski", "", "") }
+
+fn exchange_frame(app: i32, kind: str, result: str, text: str = "", answer: str = "", id: u64 = 1) -> str needs { Harness } {
+    write(app, frame(kind, id, text))
+    let raw = line(app)
+    let wanted = frame(result, id, answer)
+    check(received_json(raw).encode() == wanted.trim(), "expected $wanted got $raw")
+    raw
+}
+
+fn send(app: i32, kind: str, result: str, text: str = "", answer: str = "", id: u64 = 1) needs { Harness } {
+    let _ = exchange_frame(app, kind, result, text, answer, id)
+}
+
+fn status(app: i32, state: str) needs { Harness } {
+    send(app, "status", "status", "", state, 2)
+}
+
+struct Fixture {
+    root: str
+    app: i32
+    helper: i32
+    request: str
+}
+
+fn start_fixture(mode: str) -> Fixture needs { Harness } {
+    let root = install()
+    let app = simple(root)
+    let helper = child(root, "lab", "worker", mode)
+    let message = frame("message", 1, mode)
+    write(app, message[0..5])
+    write(app, "${message[5..message.len()]}{\"kind\":\"status\",\"id\":2}\n")
+    let request = line(app)
+    check(received_json(request).encode() == frame("request", 1, mode).trim(), request)
+    write(helper, request)
+    expect(helper, "{\"kind\":\"received\",\"id\":1}")
+    expect(app, frame("status", 2, "waiting"))
+    Fixture { root: move root, app, helper, request: move request }
+}
+
+fn frame_limit() needs { Harness } {
+    let root = install()
+    let app = simple(root)
+    let block = Vec.filled<u8>(65536, 120)
+    send_bytes(Native.input(app), block)
+    write(app, "\n")
+    send_bytes(Native.input(app), block)
+    write(app, "x")
+    expect(app, "{\"kind\":\"invalid\"}")
+    expect(app, "{\"kind\":\"too_large\"}")
+    check(finish(app, false, 0).is_empty(), "oversized frame did not close cleanly")
+    cleanup(root)
+}
+
+fn run_pipes() needs { Harness } {
+    timeout_ms(10000)
+    let slow = start_fixture("slow")
+    let fast = start_fixture("fast")
+    frame_limit()
+    let reply = line(fast.helper)
+    check(received_json(reply).encode() == frame("completed", 1, "ready").trim(), reply)
+    write(fast.app, reply)
+    expect(fast.app, frame("reply", 1, "ready"))
+    clean_exit(fast.helper)
+    let app = slow.app
+    write(app, "{\"kind\":\"status\",\"id\":3}\n")
+    expect(app, frame("status", 3, "waiting"))
+    write(app, "{\"kind\":\"disconnected\",\"id\":1}\n")
+    expect(app, frame("hold", 1))
+    write(app, "{\"kind\":\"status\",\"id\":3}\n")
+    expect(app, frame("status", 3, "hold"))
+    kill(slow.helper)
+    write(app, "{\"kind\":\"stop\",\"id\":1}\n{\"kind\":\"status\",\"id\":3}\n")
+    expect(app, frame("hold", 1))
+    expect(app, frame("status", 3, "hold"))
+    write(app, "{\"kind\":\"killed\",\"id\":1}\n")
+    expect(app, frame("stopped", 1))
+    send(app, "completed", "stale", "late")
+    for f in [move slow, move fast] {
+        check(read_file("${f.root}/requests") == f.request, "unexpected request log")
+        write(f.app, "not-json\n")
+        send_bytes(Native.input(f.app), [255u8, 10])
+        write(f.app, "{\"kind\":\"status\",\"id\":4}\n")
+        for _ in 0..2 { expect(f.app, "{\"kind\":\"invalid\"}") }
+        expect(f.app, frame("status", 4, "idle"))
+        clean_exit(f.app)
+        if f.app == app {
+            let reopened = simple(f.root)
+            write(reopened, "{\"kind\":\"status\",\"id\":5}\n{\"kind\":\"receipt\",\"id\":6}\n")
+            expect(reopened, frame("status", 5, "idle"))
+            expect(reopened, frame("receipt", 1))
+            send(reopened, "completed", "stale", "late")
+            clean_exit(reopened)
+        }
+        cleanup(f.root)
+    }
+}

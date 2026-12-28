@@ -1,0 +1,81 @@
+namespace lab
+
+fn child(root: str, program: str, a: str, b: str) -> i32 needs { Harness } {
+    Native.spawn(root, if program == "lab" { "lab/native/lab" } else { "$root/$program" }, a, b, 0)
+}
+
+fn special_daemon(root: str, mode: str) -> i32 needs { Harness } {
+    check(mode == "socket" || mode == "gate", mode)
+    Native.spawn(root, "$root/broski", "--daemon", "first", if mode == "socket" { 1 } else { 2 })
+}
+
+fn send_bytes(fd: i32, bytes: [u8]) needs { Harness } {
+    check(Native.send(fd, bytes) == bytes.len().to_i64(), "short write on $fd")
+}
+
+fn write(app: i32, raw: str) needs { Harness } { send_bytes(Native.input(app), raw) }
+
+fn read_bytes(fd: i32, until_lf: bool) -> str needs { Harness } {
+    let buf = Vec.filled<u8>(8192, 0)
+    let bytes = std.bytes.Bytes.new()
+    while true {
+        let n = Native.read(fd, mut buf, until_lf)
+        if n == 0 { break }
+        bytes.push_bytes(buf[0..n])
+        if until_lf && buf[n-1] == 10 { break }
+    }
+    bytes.to_str() catch { _ => { check(false, "non-UTF8 output from $fd"); return "" } }
+}
+
+fn line(app: i32) -> str needs { Harness } { read_bytes(Native.output(app), true) }
+fn running(app: i32) -> bool needs { Harness } { Native.running(app) }
+fn close_input(app: i32) needs { Harness } { Native.close_input(app) }
+fn pause_child(app: i32) needs { Harness } { Native.pause(app, true) }
+fn resume_child(app: i32) needs { Harness } { Native.pause(app, false) }
+fn silent(app: i32, ms: u64) -> bool needs { Harness } { !Native.ready(Native.output(app), -1, ms.to_i32()) }
+
+fn fill_pipe(app: i32) -> u64 needs { Harness } {
+    let block = Vec.filled<u8>(4096, 120)
+    Native.fill(app, block, false)
+}
+
+fn drain_pipe(app: i32, n: u64) needs { Harness } {
+    let buf = Vec.filled<u8>(4096, 0)
+    let left = n
+    while left > 0 {
+        let count = Native.read(Native.output(app), mut buf.items.slice_mut(0, std.num.min(left, 4096)), false)
+        check(count > 0, "short pipe")
+        for i in 0..count { check(buf[i] == 120, "unexpected filler") }
+        left -= count
+    }
+}
+
+fn finish(app: i32, terminate: bool, expected: i32) -> str needs { Harness } {
+    let code = Native.wait(app, terminate)
+    let tail = read_bytes(Native.output(app), false)
+    if Native.error(app) >= 0 {
+        let err = read_bytes(Native.error(app), false)
+        check(err.is_empty(), "unexpected stderr: $err")
+    }
+    Native.release(app)
+    check(code == expected, "expected exit $expected, got $code: $tail")
+    tail
+}
+
+fn clean_exit(app: i32) needs { Harness } {
+    close_input(app)
+    let tail = finish(app, false, 0)
+    check(tail.is_empty(), "unexpected output at EOF: $tail")
+}
+
+fn kill_output(app: i32) -> str needs { Harness } { finish(app, true, -9) }
+
+fn kill(app: i32) needs { Harness } {
+    let tail = kill_output(app)
+    check(tail.is_empty(), "unexpected output at kill: $tail")
+}
+
+fn expect(app: i32, json: str) needs { Harness } {
+    let raw = line(app)
+    check(received_json(raw).encode() == received_json(json).encode(), "expected $json, got $raw")
+}
