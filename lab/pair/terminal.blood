@@ -1,0 +1,417 @@
+namespace fixture
+
+bundle TerminalLab = { Terminal, Kernel, Linux, Sql, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Stdio }
+
+extern service Terminal {
+    fn spawn(mut child: Child, root: [u8], args: [u8], mut sockets: [i32]) -> i32 = "pair_terminal_spawn"
+}
+
+fn terminal_spawn(root: str, args: str, body: str = "", operator: bool = false) -> Child needs { TerminalLab } {
+    let child = Child {}
+    let sockets = Vec.filled<i32>(0, -1)
+    let argv = args.replace(" ", "\0")
+    assert Terminal.spawn(mut child, "$root\0", "$argv\0", mut sockets) == 0
+    if body != "" { send_bytes(child.input, body) }
+    if !operator { close_fd(child.input) }
+    child
+}
+
+fn Lab.terminal_output(mut l: Lab, child: Child, code: i32, seconds: u64) -> str needs { TerminalLab } {
+    let fd = Kernel.pidfd(child.pid)
+    assert fd >= 0
+    let end = deadline(seconds)
+    while !ready(fd, 1) {
+        l.p.pump()
+        check(now() < end, "terminal client ${child.pid} timed out")
+    }
+    close_fd(fd)
+    let actual = child.poll()
+    let out = drain(child.output)
+    let err = drain(child.error)
+    check(actual == code && err == "", "expected $code, got $actual stdout=$out stderr=$err")
+    l.p.pump()
+    out
+}
+
+fn Lab.invoke(mut l: Lab, args: str, body: str, kind: str, code: i32 = 0) -> std.json.Value needs { TerminalLab } {
+    let child = terminal_spawn(l.root, args, body)
+    let reply = parse(l.terminal_output(child, code, 5))
+    check(text(reply, "kind") == kind, "expected $kind: ${reply.encode()}")
+    reply
+}
+
+fn Lab.terminal_status(mut l: Lab, id: u64, rev: u64) -> std.json.Value needs { TerminalLab } {
+    let reply = l.invoke("status $id $rev", "", "status")
+    assert integer(reply, "case_id") == id && integer(reply, "revision") == rev
+    reply
+}
+
+fn Lab.await_status(mut l: Lab, id: u64, rev: u64, fields: str) needs { TerminalLab } {
+    let end = deadline(8)
+    let expected = parse(fields)
+    loop {
+        let reply = l.terminal_status(id, rev)
+        if matches(reply, expected) { return }
+        check(now() < end, "waiting for $fields: ${reply.encode()}")
+        l.pause(end)
+    }
+}
+
+fn terminal_line(fd: i32, seconds: u64, expected: str) needs { TerminalLab } {
+    let end = deadline(seconds)
+    let data = std.bytes.Bytes.new()
+    while data.len() < expected.len() {
+        assert now() < end
+        if ready(fd, 10) { assert read_chunk(fd, mut data) > 0 }
+    }
+    assert (data.to_str() ?? "") == expected
+}
+
+linear struct Paired {
+    child: Child
+    a: i32
+    b: i32
+}
+
+fn socket_targets(pid: i32) -> Vec<str> needs { TerminalLab } {
+    let dir = "/proc/$pid/fd"
+    let result: Vec<str> = []
+    for name in names(dir, "") {
+        let target = link_target("$dir/$name")
+        if target.starts_with("socket:") && !result.contains(target) { result.push(target.clone()) }
+    }
+    result
+}
+
+fn Lab.paired(mut l: Lab) -> Paired needs { TerminalLab } {
+    let child = Child {}
+    let sockets = [-1i32; 2]
+    assert Terminal.spawn(mut child, "${l.root}\0", "daemon\0--synthetic\0", mut sockets) == 0
+    close_fd(child.input)
+    terminal_line(child.output, 10, "Ready.\n")
+    let db = database("${l.root}/other/broski.db", 1)
+    l.pid = db.num("SELECT pid FROM children JOIN owners USING(owner) WHERE active=1").to_i32()
+    db.close()
+    assert l.pid > 1
+    let inherited = socket_targets(child.pid)
+    assert inherited.len() > 2
+    for fd in sockets { assert inherited.contains(link_target("/proc/self/fd/$fd")) }
+    for target in socket_targets(l.pid) { assert !inherited.contains(target) }
+    Paired { child, a: sockets[0], b: sockets[1] }
+}
+
+fn Lab.end_paired(mut l: Lab, move app: Paired) needs { TerminalLab } {
+    let Paired { child, a, b } = move app
+    assert child.poll() == 256
+    assert Kernel.signal(child.pid, 9) == 0
+    assert l.reap(child, 5) == -9
+    if exists("/proc/${l.pid}") {
+        let fd = Kernel.pidfd(l.pid)
+        assert fd >= 0 && ready(fd, 10000)
+        let status = Linux.wait(l.pid)
+        assert status != 256 && status != -256
+        close_fd(fd)
+    }
+    close_fd(child.output)
+    assert drain(child.error) == ""
+    close_fd(a)
+    close_fd(b)
+    l.p.pump()
+}
+
+fn Lab.terminal_probe(mut l: Lab, program: str, expected: str) needs { TerminalLab } {
+    let child = Child {}
+    assert Linux.spawn(mut child, "${l.root}\0", "$program\0/state\0i1\0--supervised\0", "", 0, 0) == 0
+    close_fd(child.input)
+    assert l.terminal_output(child, 0, 5) == "pid ${child.pid}\nterminal $expected\n"
+}
+
+fn Lab.terminal_boundary(mut l: Lab) needs { TerminalLab } {
+    for fd in 0..3 { assert link_target("/proc/${l.pid}/fd/$fd").starts_with("pipe:") }
+    let helper = "${l.root}/broski-helper"
+    let saved = "${l.root}/installed-helper"
+    rename_file(helper, saved)
+    copy_binary("/tmp/storage-probe", helper)
+    l.terminal_probe("/broski-launcher", "denied")
+    l.terminal_probe("/broski-helper", "allowed")
+    rename_file(saved, helper)
+    std.sys.Stdio.eprintln("PASS terminal authorization: confined helper denied, unrestricted control accepted")
+}
+
+fn Lab.terminal_stop(mut l: Lab, id: u64, locked: bool = false) -> (u64, u64) needs { TerminalLab } {
+    let start = now()
+    let child = terminal_spawn(l.root, "stop $id 1")
+    terminal_line(child.error, 3, "Stopping. Waiting for storage.\n")
+    let admitted = now() - start
+    if locked {
+        let waiting = l.terminal_status(id, 1)
+        assert !present(waiting, "saved") && text(waiting, "state") == "waiting_for_storage"
+        assert !present(waiting, "answer") && text(l.terminal_status(2, 1), "answer") == "done"
+        l.db.exec("ROLLBACK")
+    }
+    let result = parse(l.terminal_output(child, 0, 7))
+    assert integer(result, "case_id") == id && integer(result, "revision") == 1
+    assert present(result, "saved") && text(result, "remote") == "unknown"
+    (admitted, now() - start)
+}
+
+fn Lab.retry_correction(mut l: Lab) needs { TerminalLab } {
+    let _ = l.invoke("correct 1 1 13 --think", "finish", "duplicate")
+    let _ = l.invoke("correct 1 1 13", "finish", "conflict", 2)
+}
+
+fn Lab.terminal_cases(mut l: Lab) needs { TerminalLab } {
+    let start = l.p.requests.len()
+    let app = l.paired()
+    l.terminal_boundary()
+    let _ = l.invoke("chat 1 11 --think", "stall", "queued")
+    assert l.p.wait("stalled", 8)
+    let _ = l.invoke("chat 1 11 --think", "stall", "duplicate")
+    let _ = l.invoke("chat 2 12 --think", "finish", "queued")
+    l.await_status(2, 1, r#"{"answer":"done"}"#)
+    assert text(l.terminal_status(1, 1), "turn") == "running"
+    for id in 1u64..3 {
+        let event = if id == 1 { "13" } else { "15" }
+        let _ = l.invoke("correct $id 1 $event --think", std.text.repeat("\"", 1900), "invalid", 2)
+        let old = l.terminal_status(id, 1)
+        assert text(old, "turn") == (if id == 1 { "running" } else { "answered" })
+        assert text(old, "answer") == (if id == 1 { "" } else { "done" })
+        assert !present(old, "saved") && !present(old, "superseded")
+        let _ = l.invoke("status $id 2", "", "missing", 2)
+    }
+    assert !l.p.seen("disconnected")
+    assert Kernel.signal(l.pid, 19) == 0
+    let _ = l.invoke("correct 1 1 13 --think", "finish", "queued")
+    l.retry_correction()
+    assert present(l.terminal_status(1, 1), "saved")
+    assert text(l.terminal_status(1, 2), "turn") == "waiting"
+    assert text(l.terminal_status(2, 1), "answer") == "done"
+    assert Kernel.signal(l.pid, 18) == 0
+    let _ = l.invoke("correct 1 1 14", "replace", "stale", 2)
+    assert present(l.terminal_status(1, 1), "superseded")
+    assert l.p.wait("disconnected", 5)
+    let idle = r#"{"turn":"idle","idle":1,"answer":"","remote":"unknown"}"#
+    l.await_status(1, 1, idle)
+    l.await_status(1, 2, r#"{"answer":"done","remote":"unknown"}"#)
+    assert l.db.num(r#"SELECT count(DISTINCT session) FROM turns JOIN attempts USING(attempt)
+        JOIN deliveries USING(run) WHERE case_id=1"#) == 2
+    assert l.db.num("SELECT interrupted IS NOT NULL FROM turns ORDER BY attempt LIMIT 1") == 1
+    let _ = l.invoke("chat 4 17", "fixture", "queued")
+    l.db.exec("BEGIN IMMEDIATE")
+    let _ = l.terminal_stop(4, true)
+    assert l.db.num("SELECT count(*) FROM attempts WHERE sent IS NOT NULL") == 0
+    assert l.db.num("SELECT count(*) FROM stops WHERE ended IS NULL") == 2
+    l.end_paired(move app)
+    assert std.json.encode(l.traffic(start)) == r#"["stall","finish","finish"]"#
+    let restarted = l.paired()
+    l.await_status(1, 1, idle)
+    l.await_status(1, 2, r#"{"answer":"done"}"#)
+    l.retry_correction()
+    l.await_status(2, 1, r#"{"answer":"done"}"#)
+    let _ = l.invoke("correct 2 1 15 --think", "finish", "queued")
+    l.await_status(2, 2, r#"{"answer":"done"}"#)
+    assert !present(l.terminal_status(2, 1), "answer")
+    assert Kernel.signal(l.pid, 9) == 0
+    l.await_status(2, 2, r#"{"helper":"lost"}"#)
+    let _ = l.invoke("chat 3 16 --think", "finish", "no_helper", 2)
+    let _ = l.invoke("chat 3 16", "offline", "queued")
+    let _ = l.terminal_stop(3)
+    l.db.exec("UPDATE grants SET enabled=0")
+    l.db.exec("UPDATE grants SET enabled=1")
+    let _ = l.invoke("status 2 2", "", "denied", 2)
+    l.end_paired(move restarted)
+    let fresh = l.paired()
+    assert !present(l.terminal_status(2, 2), "answer")
+    l.end_paired(move fresh)
+    assert std.json.encode(l.traffic(start)) == r#"["stall","finish","finish","finish"]"#
+    assert !exists("${l.root}/sink")
+}
+
+fn Lab.terminal_operator(mut l: Lab) needs { TerminalLab } {
+    l.app = Pipe { child: terminal_spawn(l.root, "--pair terminal", "", true) }
+    l.ready()
+}
+
+fn Lab.close_operator(mut l: Lab) needs { TerminalLab } {
+    let pipe = std.mem.replace(mut l.app, Pipe {})
+    l.done(pipe, 0, 6, true)
+}
+
+fn Lab.retry_record(mut l: Lab) needs { TerminalLab } {
+    let _ = l.invoke("chat 6 61", "record", "duplicate")
+    let _ = l.invoke("chat 6 61 --think", "record", "conflict", 2)
+}
+
+fn Lab.terminal_proposals(mut l: Lab) needs { TerminalLab } {
+    let app = l.paired()
+    let _ = l.invoke("chat 5 51 --think", "record", "queued")
+    l.await_status(5, 1, r#"{"turn":"proposed"}"#)
+    assert l.p.wait("received", 5)
+    let _ = l.invoke("correct 5 1 52 --think", "finish", "queued")
+    l.await_status(5, 1, r#"{"turn":"idle","receiver":"proposal","remote":"unknown"}"#)
+    l.p.set("release")
+    l.await_status(5, 2, r#"{"turn":"waiting","receiver":"proposal"}"#)
+    l.end_paired(move app)
+    let owner = l.db.num("SELECT owner FROM attempts")
+    let attempt = l.db.num("SELECT attempt FROM attempts")
+    let instance = l.db.num("SELECT instance FROM identity")
+    assert l.db.one("SELECT sent FROM attempts") == "<null>" && !exists("${l.root}/sink")
+    l.terminal_operator()
+    assert l.instance == instance
+    let _ = l.exchange(command(l.owner, "approve", 52, 0, "finish", 2), "stale")
+    let absence = l.seal(owner, 51, attempt)
+    l.expect("absent", "absent", 51, attempt, absence)
+    let _ = l.wait(51, attempt, "reconciled", 1, "{}")
+    l.close_operator()
+
+    let sealed = l.paired()
+    l.await_status(5, 2, r#"{"turn":"expired","receiver":"none"}"#)
+    let _ = l.invoke("correct 5 2 53 --think", "finish", "queued")
+    l.await_status(5, 3, r#"{"answer":"done"}"#)
+    let _ = l.invoke("chat 6 61", "record", "queued")
+    l.end_paired(move sealed)
+    l.reset()
+    l.terminal_operator()
+    let sent = l.think(61, "record", 1)
+    let _ = l.wait(61, sent, "proposed", 1, "{}")
+    assert l.p.wait("received", 5)
+    let request = l.call("send", "request", 61, sent, "record")
+    l.p.set("release")
+    l.close_operator()
+
+    let unresolved = l.paired()
+    l.retry_record()
+    let _ = l.invoke("correct 6 1 62", "finish", "queued")
+    l.await_status(6, 1, r#"{"turn":"idle","receiver":"unresolved","remote":"unknown"}"#)
+    l.await_status(6, 2, r#"{"receiver":"unresolved"}"#)
+    l.end_paired(move unresolved)
+    l.terminal_operator()
+    let _ = l.exchange(command(l.owner, "approve", 62, 0, "finish", 2), "stale")
+    let proof = l.inspect(request)
+    l.expect("confirm", "confirmed", 61, sent, proof)
+    let _ = l.wait(61, sent, "reconciled", 1, "{\"evidence\":${std.json.encode(proof)}}")
+    l.close_operator()
+    let confirmed = l.paired()
+    l.await_status(6, 2, r#"{"receiver":"none","remote":"unknown"}"#)
+    l.retry_record()
+    let _ = l.invoke("correct 6 2 63 --think", "finish", "queued")
+    l.await_status(6, 3, r#"{"answer":"done"}"#)
+    assert l.db.one("SELECT evidence FROM attempts WHERE attempt=$sent") == proof
+    l.end_paired(move confirmed)
+    l.sink(request)
+}
+
+fn Lab.terminal_pending(mut l: Lab) needs { TerminalLab } {
+    l.p.clear("initial")
+    l.p.clear("allow_initial")
+    l.p.set("hold_first_initial")
+    let start = l.p.requests.len()
+    let app = l.paired()
+    let _ = l.invoke("chat 7 71 --think", "obsolete", "queued")
+    assert l.p.wait("initial", 6)
+    let _ = l.invoke("correct 7 1 72 --think", "finish", "queued")
+    let end = deadline(5)
+    while l.db.one("SELECT 1 FROM turns WHERE interrupted IS NOT NULL LIMIT 1") == "<none>" {
+        l.pause(end)
+    }
+    l.await_status(7, 2, r#"{"turn":"waiting","idle":0,"remote":"unknown"}"#)
+    assert l.traffic(start).is_empty()
+    l.p.set("allow_initial")
+    l.p.clear("hold_first_initial")
+    l.await_status(7, 1, r#"{"turn":"idle","idle":1,"remote":"unknown","answer":""}"#)
+    assert l.db.num("SELECT cancelled=prompt FROM turns ORDER BY attempt LIMIT 1") == 1
+    l.await_status(7, 2, r#"{"answer":"done"}"#)
+    l.end_paired(move app)
+    assert std.json.encode(l.traffic(start)) == r#"["finish"]"#
+}
+
+fn terminal_ms(ns: u64) -> f64 {
+    let us = ns / 1000
+    let remainder = ns % 1000
+    if remainder > 500 || (remainder == 500 && us % 2 == 1) { us += 1 }
+    us.to_f64() / 1000.0
+}
+
+fn terminal_p95(label: str, mut samples: Vec<u64>) needs { std.sys.Stdio } {
+    samples.sort()
+    let n = samples.len()
+    let ms = terminal_ms(samples[(95*n-1)/100])
+    std.sys.Stdio.eprintln("$n $label p95 ms: $ms")
+}
+
+fn Lab.terminal_workload(mut l: Lab) needs { TerminalLab } {
+    l.p.set("terminal_workload")
+    let offset = l.p.requests.len()
+    let intake: Vec<u64> = []
+    let duplicates: Vec<u64> = []
+    let status: Vec<u64> = []
+    let admission: Vec<u64> = []
+    let committed: Vec<u64> = []
+    let app = l.paired()
+    for id in 1u64..10001 {
+        let started = now()
+        if id == 1 {
+            let _ = l.invoke("chat 1 1 --think", "stall", "queued")
+        } else {
+            let _ = l.invoke("chat $id $id", "fixture", "queued")
+        }
+        intake.push(now() - started)
+        if id == 1 { assert l.p.wait("stalled", 8) }
+    }
+    for id in 2u64..102 {
+        let started = now()
+        let _ = l.invoke("chat $id $id", "fixture", "duplicate")
+        duplicates.push(now() - started)
+    }
+    for i in 0u64..900 {
+        let started = now()
+        let _ = l.terminal_status(if i % 2 == 1 { 1 } else { i + 2 }, 1)
+        status.push(now() - started)
+    }
+    let start = 0u64
+    for i in 0u64..100 {
+        let id = 100u64 - i
+        if id == 1 {
+            assert !l.p.seen("disconnected")
+            assert text(l.terminal_status(1, 1), "turn") == "running"
+            start = now()
+        }
+        let (elapsed, saved) = l.terminal_stop(id)
+        admission.push(elapsed)
+        committed.push(saved)
+    }
+    assert l.p.wait("disconnected", 5)
+    let disconnected = terminal_ms(now() - start)
+    l.await_status(1, 1, r#"{"turn":"idle","idle":1,"remote":"unknown"}"#)
+    let idle = terminal_ms(now() - start)
+    assert l.db.num("SELECT count(*) FROM deliveries") == 10000
+    assert l.db.num("SELECT count(*) FROM stops WHERE ended IS NULL") == 100
+    assert l.db.num("SELECT count(*) FROM attempts WHERE sent IS NOT NULL") == 0
+    l.end_paired(move app)
+    assert std.json.encode(l.traffic(offset)) == r#"["stall"]"#
+    l.p.clear("terminal_workload")
+    std.sys.Stdio.eprintln("Linux x86-64 CI, installed CLI including launch, chroot and stop status reads; one stalled loopback fixture")
+    terminal_p95("durable intakes", mut intake)
+    terminal_p95("duplicates", mut duplicates)
+    terminal_p95("status", mut status)
+    terminal_p95("stop admissions", mut admission)
+    terminal_p95("through observed commit", mut committed)
+    std.sys.Stdio.eprintln("Observed from stalled stop, ms: provider disconnect by $disconnected, local idle by $idle, remote cessation unknown; pending CLI replies 0; failures 0")
+}
+
+fn Lab.terminal(mut l: Lab, scenario: str) needs { TerminalLab } {
+    l.reset()
+    let init = terminal_spawn(l.root, "init")
+    let _ = l.terminal_output(init, 0, 5)
+    l.db.close()
+    l.db = database("${l.root}/other/broski.db", if scenario == "terminal" { 2 } else { 1 })
+    match scenario {
+        "terminal" => l.terminal_cases()
+        "terminal-proposals" => l.terminal_proposals()
+        "terminal-pending" => l.terminal_pending()
+        "terminal-workload" => l.terminal_workload()
+        _ => check(false, "unknown terminal scenario $scenario")
+    }
+    l.p.set("release")
+    l.p.finish()
+}
