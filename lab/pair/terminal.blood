@@ -100,12 +100,13 @@ fn Lab.paired(mut l: Lab, mode: str = "--synthetic") -> Paired needs { TerminalL
     Paired { child, a: sockets[0], b: sockets[1] }
 }
 
-fn Lab.end_paired(mut l: Lab, move app: Paired) needs { TerminalLab } {
+fn Lab.end_paired(mut l: Lab, move app: Paired, poller: i32 = 0) needs { TerminalLab } {
     let Paired { child, a, b } = move app
     assert child.poll() == 256
-    let reader = l.kill_writer(child.pid)
+    let reader = l.kill_writer(child.pid, poller)
     assert l.reap(child, 5) == -9
     reap_reader(reader)
+    if poller > 0 && exists("/proc/$poller") { reap_reader(poller) }
     if exists("/proc/${l.pid}") {
         let fd = Kernel.pidfd(l.pid)
         assert fd >= 0 && ready(fd, 10000)

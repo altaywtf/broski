@@ -1,0 +1,85 @@
+namespace fixture
+
+fn Lab.automatic_cases(mut l: Lab) needs { TerminalLab } {
+    l.reset()
+    let start = l.p.requests.len()
+    assert !exists("${l.root}/other/poll.json")
+    let pairing = terminal_spawn(l.root, "pair --loopback ${l.port}", "", true)
+    let data = std.bytes.Bytes.new()
+    let end = deadline(5)
+    while !(data.to_str() ?? "").ends_with("stay private.\n") {
+        assert now() < end
+        if ready(pairing.output, 10) { assert read_chunk(pairing.output, mut data) > 0 }
+    }
+    let phrase = (data.to_str() ?? "").split("\n")[0].replace("Send this phrase in the synthetic private chat: ", "")
+    l.receiver.write_all("$phrase\n") catch { _ => { assert false } }
+    single_write(pairing.input, "share progress and preferences\n")
+    close_fd(pairing.input)
+    assert l.terminal_output(pairing, 0, 5).starts_with("Paired.")
+    l.instance = l.db.num("SELECT instance FROM identity")
+    let sink = terminal_spawn(l.root, "reply-sink", "", true)
+    terminal_line(sink.output, 3, "ready\n")
+    let requests = ""
+    for id in [1u64, 2, 3] {
+        let app = l.paired("--synthetic-private")
+        let pid = app.child.pid
+        let blocked = std.bytes.Bytes.new()
+        while blocked.len() < 8 { assert (l.receiver.read_stdout_within(mut blocked, 5000000000) ?? 0) > 0 }
+        assert (blocked.to_str() ?? "") == "blocked\n"
+        let worker = 0i32
+        for raw in std.text.split_whitespace(contents("/proc/$pid/task/$pid/children")) {
+            if contents("/proc/$raw/cmdline").contains("--loopback-poller") {
+                assert worker == 0
+                worker = number(raw).to_i32()
+            }
+        }
+        assert worker > 1
+        assert l.terminal_output(terminal_spawn(l.root, "status"), 0, 2).starts_with("Online")
+        if id == 3 {
+            l.choice_request(sink, id, "Reply length for this agent: short. You chose this length for this agent.", mut requests)
+            let why = l.invoke("preference", "Why this reply length?", "preference")
+            assert text(why, "length") == "short"
+        } else {
+            l.private_request(sink, id, "done", mut requests)
+            accept_final(sink, "confirm")
+        }
+        let _ = l.progress("latest", "completed", "confirmed")
+        if id == 1 {
+            let fd = Kernel.pidfd(worker)
+            assert fd >= 0 && Kernel.signal(worker, 9) == 0 && ready(fd, 3000)
+            close_fd(fd)
+            let paused = deadline(3)
+            while !l.terminal_output(terminal_spawn(l.root, "status"), 0, 2).contains("Private polling paused.") {
+                l.pause(paused, "poller exit")
+            }
+            assert !exists("/proc/$worker")
+        }
+        l.end_paired(move app, worker)
+        assert !exists("/proc/$worker")
+        l.receiver.write_all("stopped\n") catch { _ => { assert false } }
+    }
+    l.p.clear("disconnected")
+    l.p.clear("stalled")
+    l.p.clear("release")
+    let retiring = l.paired("--synthetic-private")
+    let pending = std.bytes.Bytes.new()
+    while pending.len() < 8 { assert (l.receiver.read_stdout_within(mut pending, 5000000000) ?? 0) > 0 }
+    assert (pending.to_str() ?? "") == "blocked\n"
+    assert l.p.wait("stalled", 8)
+    let db = database("${l.root}/other/broski.db", 2)
+    db.exec("DELETE FROM private_consent")
+    db.close()
+    l.receiver.write_all("withdrawn\n") catch { _ => { assert false } }
+    assert l.p.wait("disconnected", 5)
+    let cutoff = deadline(5)
+    while !l.terminal_output(terminal_spawn(l.root, "status"), 0, 2).contains("Private polling paused.") {
+        l.pause(cutoff, "polling after withdrawal")
+    }
+    l.end_paired(move retiring)
+    assert l.terminal_output(terminal_spawn(l.root, "daemon --synthetic-private"), 2, 5) == "Private registration unavailable.\n"
+    l.done(Pipe { child: sink }, 0, 3, true)
+    assert contents("${l.root}/other/accepted") == requests
+    assert l.db.num("SELECT count(*) FROM deliveries") == 3
+    assert l.db.num("SELECT count(*) FROM deliveries WHERE case_id=5") == 0
+    assert l.traffic(start) == ["finish", "finish", "stall"]
+}

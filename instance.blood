@@ -82,7 +82,8 @@ fn terminal(args: Vec<str>) -> u8 needs { Storage, Poll, TerminalPeer, std.os.Li
     let command = op == "chat" || op == "correct" || op == "stop" || (op == "status" && args.len() > 1) || op == "follow" || op == "preference"
     if paired && !std.os.linux() { return report("Synthetic mode requires the isolated Linux lab.", 2)? }
     let setup = op == "daemon" && args.len() == 2 && args[1] == "--setup-synthetic"
-    if op == "pair" && (args.len() != 2 || args[1] != "--synthetic") { return report("Expected pair --synthetic.", 2)? }
+    let connect = op == "pair" && args.len() == 3 && args[1] == "--loopback"
+    if op == "pair" && !connect && (args.len() != 2 || args[1] != "--synthetic") { return report("Expected pair --synthetic or pair --loopback PORT.", 2)? }
     if args.len() != 1 && !paired && !setup && op != "pair" && !command { return report("Unexpected arguments.", 2)? }
     if !local_files() { return report("Unsafe instance. Check directory ownership, mode 0700 and files.", 2)? }
     let exists = owned("broski.db", 0o100000, false)
@@ -94,7 +95,7 @@ fn terminal(args: Vec<str>) -> u8 needs { Storage, Poll, TerminalPeer, std.os.Li
     }
     if !exists { return report("Missing database. Check the instance directory.", 2)? }
     let .Some(pin) = local_identity() else { return report("Missing or invalid instance identity.", 2)? }
-    if op == "pair" { return pair_cli(pin)? }
+    if op == "pair" && !connect { return pair_cli(pin)? }
     if op == "preference" { return preference_cli(args, pin)? }
     if op == "follow" {
         if args.len() == 3 && args[1] == "before" { return follow_cli(pin, args[2], true)? }
@@ -113,6 +114,7 @@ fn terminal(args: Vec<str>) -> u8 needs { Storage, Poll, TerminalPeer, std.os.Li
     if instance != pin.instance { return writer_notice("Instance mismatch.", 2) }
     if !open_locked_writer(paired || op == "init") { return writer_notice("Database unavailable.", 2) }
     if !local_grant() { return writer_notice("Terminal grant unavailable.", 2) }
+    if connect { return connect_loopback(instance, number(args[2]))? }
     if op == "init" { return writer_notice("Already initialized.", 0) }
     if setup {
         let .Some(cfg) = poll_config() else { return writer_notice("Invalid synthetic configuration.", 2) }

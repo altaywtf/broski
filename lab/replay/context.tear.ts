@@ -8,7 +8,7 @@ import { join } from "node:path"
 import { intake, start } from "./control"
 
 const binary = Schema.decodeUnknownSync(Schema.String)(process.env.BROSKI)
-const sql = ["context", "pair", "intake", "deadlines"].flatMap(name =>
+const sql = ["context", "pair", "intake", "deadlines", "poll"].flatMap(name =>
   readFileSync(new URL(`../../${name}.blood`, import.meta.url), "utf8").split('r#"').slice(1).map(s => s.split('"#')[0]))
 function statement(prefix: string) {
   const matches = sql.filter(s => s.startsWith(prefix))
@@ -58,7 +58,7 @@ const reader = host<App, Action, null, { fresh: number[]; visible: boolean }>({
     } finally {
       await daemon.kill()
     }
-    for (const prefix of ["CREATE TABLE IF NOT EXISTS turns(", "CREATE TABLE IF NOT EXISTS context_versions(",
+    for (const prefix of ["CREATE TABLE IF NOT EXISTS private_consent(", "CREATE TABLE IF NOT EXISTS turns(", "CREATE TABLE IF NOT EXISTS context_versions(",
       "CREATE TABLE IF NOT EXISTS input_context(", "CREATE TEMP VIEW authorized_grants ", "CREATE TEMP VIEW schedule_owners ",
       "CREATE TEMP VIEW context_authority ", "CREATE TEMP VIEW fresh_context ", "CREATE TEMP VIEW pending_context ",
       "CREATE TEMP TABLE admissions(", "CREATE TEMP TABLE pair_principal ", "CREATE TEMP VIEW pair_grants ", "CREATE TEMP VIEW pair_headers ", "CREATE TEMP VIEW pair_context ",

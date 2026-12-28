@@ -43,6 +43,7 @@ linear struct Lab {
     owner: u64 = 0
     instance: u64 = 0
     pid: i32 = 0
+    port: u64 = 0
 }
 
 fn integer(v: std.json.Value, key: str) -> u64 needs { std.os.Libc } {

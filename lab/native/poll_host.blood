@@ -1,17 +1,55 @@
 namespace lab
 
+fn automatic_host() needs { Harness } {
+    timeout_ms(60000)
+    serve_poll(".", "")
+    defer Native.tls_close(1)
+    log("ready")
+    let phrase = line(0).trim().clone()
+    check(phrase.starts_with("pair ") && phrase.len() == 29, "bad verification phrase")
+    let pending = poll_update(1, 99).replace("body-99", phrase)
+    for id in 0u64..5 {
+        check(Native.ready(Native.tls_fd(), -1, 15000), "missing bot verification")
+        check(tls_request("getMe").is_empty(), "automatic identity parameters")
+        tls_reply(r#"{"ok":true,"result":{"id":9,"is_bot":true}}"#)
+        if id == 0 {
+            check(tls_request("getUpdates") == "limit=100&timeout=5", "pair acknowledged pending work")
+            tls_reply(telegram([pending.clone()]))
+            continue
+        }
+        check(tls_request("getUpdates") == "limit=100&timeout=5", "automatic offset survived restart")
+        if id == 4 {
+            tls_reply(telegram([poll_update(5, 4).replace("body-4", "/think stall")]))
+            check(tls_request("getUpdates") == "offset=6&limit=100&timeout=5", "missing active investigation")
+            log("blocked")
+            check(line(0) == "withdrawn\n", "missing withdrawal")
+            tls_reply(telegram([poll_update(6, 5).replace("body-5", "/think finish")]))
+            break
+        }
+        let first = poll_update(2, 1).replace("body-1", "/think finish")
+        if id == 1 { tls_reply(telegram([pending.clone(), first])) }
+        else if id == 3 { tls_reply(telegram([poll_update(4, 3).replace("body-3", "Use short replies for this agent.")])) }
+        else { tls_reply(telegram([first, poll_update(3, 2).replace("body-2", "/think finish")])) }
+        check(tls_request("getUpdates") == "offset=${id+2}&limit=100&timeout=5", "wrong automatic acknowledgment")
+        log("blocked")
+        check(line(0) == "stopped\n", "worker not stopped")
+        Native.tls_close(0)
+    }
+    check(line(0).is_empty() && !Native.ready(Native.tls_fd(), -1, 0), "unexpected extra private traffic")
+}
+
 fn follow_host() needs { Harness } {
     timeout_ms(90000)
     serve_poll(".", "")
     defer Native.tls_close(1)
     log("ready")
-    for id in 0u64..11 {
+    for id in 0u64..12 {
         if id <= 1 {
             check(Native.ready(Native.tls_fd(), -1, 15000), "missing private identity request")
             check(tls_request("getMe").is_empty(), "unexpected identity parameters")
             tls_reply(r#"{"ok":true,"result":{"id":9,"is_bot":true}}"#)
         }
-        let message = if id == 10 { 13u64 } else { std.num.max(id, 1) }
+        let message = if id >= 10 { id+3 } else { std.num.max(id, 1) }
         let prompt = if message == 1 || message == 13 { "stall" } else { "finish" }
         let update = poll_update(if id >= 2 { id+3 } else { 2 }, message).replace("body-$message", "/think $prompt")
         let form = match id {

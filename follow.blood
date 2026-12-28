@@ -34,7 +34,7 @@ fn follow_schema(paired: bool) -> bool needs { Storage } {
         "CREATE TEMP VIEW progress_turns(attempt,stage) AS SELECT NULL,NULL WHERE 0"
     }) &&
     execute(r#"CREATE TEMP VIEW followed_cases AS
-        SELECT h.reference,d.revision,d.run,r.state,t.stage,f.state AS delivery,i.refused
+        SELECT h.reference,d.revision,d.run,r.state,t.stage,f.state AS delivery,i.refused,i.run IS NOT NULL AS investigating
         FROM shared_progress s JOIN registered_clients c ON c.binding=s.origin
         JOIN deliveries first USING(source,account,principal,audience)
         JOIN progress_refs h ON h.first_run=first.run
@@ -63,6 +63,7 @@ fn follow(fd: std.os.Fd, request: FollowRequest, lost: bool) -> bool needs { Sto
               WHEN delivery='confirmed' OR state='completed' THEN 'completed'
               WHEN delivery='held' THEN 'uncertain'
               WHEN delivery='cancelled' OR stage IN ('idle','abandoned','unknown') THEN 'paused'
+              WHEN ?2=1 AND investigating THEN 'paused'
               WHEN stage IS NULL THEN 'pending' WHEN ?2=1 THEN 'paused' ELSE 'working' END,
             'delivery',CASE WHEN delivery IN ('queued','held','confirmed','cancelled') THEN delivery ELSE 'none' END)
             FROM followed_cases WHERE ?1=0 OR reference=?1 OR

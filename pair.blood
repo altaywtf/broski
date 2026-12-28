@@ -30,11 +30,13 @@ fn pair_schema(private: bool = false) -> bool needs { Storage } {
         DELETE FROM admissions WHERE attempt=new.attempt; END"#) &&
     execute(r#"CREATE TEMP TABLE pair_principal AS SELECT o.owner,o.binding,o.source,o.account,o.principal,o.audience,
         v.generation,0 AS delegated FROM owners o JOIN grant_versions v USING(binding) WHERE active=1"#) &&
-    (!private || attach_private()) &&
+    consent_schema() && (!private || attach_private()) &&
     execute(r#"CREATE TEMP VIEW pair_grants AS SELECT p.* FROM pair_principal p
         JOIN authorized_grants USING(binding,source,account,principal,audience)
         JOIN grant_versions USING(binding,generation)
-        JOIN owners o ON o.owner=p.owner AND o.active=1"#) &&
+        JOIN owners o ON o.owner=p.owner AND o.active=1
+        WHERE NOT p.delegated OR EXISTS(SELECT 1 FROM private_consent c
+            WHERE c.binding=p.binding AND c.generation=p.generation AND c.confirmed>0)"#) &&
     execute(r#"CREATE TEMP VIEW context_authority AS SELECT o.binding,v.generation,coalesce(c.epoch,0) AS epoch
         FROM pair_grants o JOIN grant_versions v USING(binding)
         LEFT JOIN context_versions c USING(source,account)"#) &&

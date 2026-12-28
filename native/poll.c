@@ -8,6 +8,24 @@
 #include <sys/file.h>
 #include <time.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <sys/prctl.h>
+#include <poll.h>
+#include <signal.h>
+#endif
+
+int32_t poll_pid(void) { return getpid(); }
+
+int32_t poll_parent(int32_t pid) {
+#ifdef __linux__
+    struct pollfd control = { .fd = STDIN_FILENO, .events = POLLIN };
+    return pid > 0 && !prctl(PR_SET_PDEATHSIG, SIGKILL) && getppid() == pid &&
+        poll(&control, 1, 0) == 0;
+#else
+    (void)pid;
+    return 0;
+#endif
+}
 
 #if LIBCURL_VERSION_NUM < 0x075000
 #error libcurl 7.80 or newer required for the pre-request check
@@ -32,6 +50,8 @@ static Stamp sample(void) {
 }
 
 static Stamp previous;
+
+int64_t poll_elapsed(void) { return sample().elapsed; }
 
 static int fresh(void *ctx, char *remote, char *local, int port, int source) {
     (void)ctx; (void)remote; (void)local; (void)port; (void)source;

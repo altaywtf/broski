@@ -174,6 +174,9 @@ fn Lab.private_cases(mut l: Lab) needs { TerminalLab } {
         l.pause(shutdown, "waiting for supervisor to reap the context reader")
     }
     assert l.p.wait("disconnected", 3)
+    assert l.terminal_output(terminal_spawn(l.root, "status"), 0, 2).contains("Reasoning paused.")
+    l.private_poll(poller)
+    assert l.progress("latest", "paused", "none") != stalled
     l.end_paired(move owner)
     l.done(Pipe { child: poller }, 0, 3, true)
     l.done(Pipe { child: sink }, 0, 3, true)
