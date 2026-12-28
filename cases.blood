@@ -226,6 +226,25 @@ fn Daemon.local_request(mut d: Daemon, fd: std.os.Fd, line: std.bytes.Bytes, pin
         local_status(fd, line, pin)
         return true
     }
+    if text.starts_with("follow 1 ") {
+        let request = std.json.decode<FollowRequest>(text[9..text.len()]) catch { std.json.Bad { .. } => return true }
+        if request.reference < -4503599627370496 || request.reference > 4503599627370496 ||
+            request.pin.instance != pin.instance || request.pin.owner != pin.owner ||
+            text != "follow 1 ${std.json.encode(request)}" { return true }
+        return follow(fd, request, d.paired && !d.helper_available())
+    }
+    if d.local.setup is .Some(cfg) {
+        let preview = pair_preview(pin, cfg)
+        if text == "pair 1 ${std.json.encode(pin)}" {
+            if terminal_authorized(pin) == 1 && setup_current(cfg) { let _ = send_line(fd, preview) }
+            return true
+        }
+        if text == "share progress 1 $preview" {
+            let paired = setup_current(cfg) && register_clients(pin, cfg)
+            let _ = send_line(fd, if paired { "paired 1 $preview" } else { "denied" })
+            return true
+        }
+    }
     let q = std.json.decode<CaseCommand>(text) catch { std.json.Bad { .. } => return true }
     if !q.valid(pin) || text != std.json.encode(q) { return true }
     if d.paired && q.op == "status" {

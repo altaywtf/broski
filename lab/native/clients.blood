@@ -1,0 +1,247 @@
+namespace lab
+
+fn setup_daemon(root: str, update: str, expected: bool, bot: u64 = 9) -> i32 needs { Harness } {
+    timeout_ms(30000)
+    let app = Native.spawn(root, "$root/broski", "daemon", "--setup-synthetic", 32)
+    close_input(app)
+    check(tls_request("getMe").is_empty(), "unexpected setup identity parameters")
+    tls_reply("{\"ok\":true,\"result\":{\"id\":$bot,\"is_bot\":true}}")
+    if bot == 9 {
+        check(tls_request("getUpdates") == "limit=1&timeout=5", "setup acknowledged an update")
+        tls_reply(telegram([update.clone()]))
+    }
+    if !expected {
+        check(finish(app, false, 2) == "Private conversation unverified.\n", "accepted foreign conversation")
+        check(!Native.ready(Native.tls_fd(), -1, 0), "unexpected probe after rejection")
+        return 0
+    }
+    check(line(app) == "Ready.\n", "missing setup readiness")
+    app
+}
+
+fn preview_frame(pin: str) -> str {
+    "{\"pin\":$pin,\"bot\":9,\"sender\":11,\"chat\":22}"
+}
+
+fn preview_client(root: str) -> i32 needs { Harness } {
+    timeout_ms(9000)
+    let app = Native.spawn(root, "$root/broski", "pair", "--synthetic", 32)
+    check(line(app) == "Verified the private conversation configured in poll.json.\n", "incorrect private target preview")
+    check(line(app).contains("revision, progress and delivery state"), "missing scope")
+    app
+}
+
+fn pair_output(app: i32, code: i32) -> str needs { Harness } {
+    let actual = Native.wait(app, false)
+    let reply = read_bytes(Native.output(app), false)
+    let err = read_bytes(Native.error(app), false)
+    Native.release(app)
+    check(actual == code && err.is_empty(), "unexpected pairing exit or diagnostic")
+    reply
+}
+
+fn answer_pair(app: i32, input: str, result: str, code: i32) needs { Harness } {
+    write(app, input)
+    close_input(app)
+    check(pair_output(app, code) == "$result\n", "unexpected pairing result")
+}
+
+fn confirm_pair(root: str, input: str, result: str, code: i32) needs { Harness } {
+    answer_pair(preview_client(root), input, result, code)
+}
+
+fn invalid_previews(root: str, pin: str) needs { Harness } {
+    let path = "$root/broski.sock"
+    remove_path(path)
+    let listener = Native.unix(path, true)
+    Native.chmod(path, 384)
+    let lock = Native.lock("$root/broski.writer")
+    let preview = preview_frame(pin)
+    for bad in ["verified", preview.replace("\"chat\":22", "\"chat\":0"),
+        preview.replace("\"bot\":9", "\"bot\":9,\"bot\":9"), preview.replace("\"sender\":11", "\"sender\":12"),
+        preview_frame("{\"instance\":0,\"owner\":0}")] {
+        let app = Native.spawn(root, "$root/broski", "pair", "--synthetic", 32)
+        close_input(app)
+        let fd = Native.accept(listener, false)
+        send_bytes(fd, "hello 1 $pin\n")
+        let proof = if std.os.linux() { "!" } else { "" }
+        check(read_bytes(fd, true) == "${proof}pair 1 $pin\n", "unexpected preview request")
+        send_bytes(fd, "$bad\n")
+        Native.close(fd)
+        check(pair_output(app, 2) == "Start broski daemon --setup-synthetic with a pending private update.\n",
+            "unverified preview displayed")
+    }
+    Native.close(lock)
+    Native.close(listener)
+    remove_path(path)
+}
+
+fn client_setup(stale: str) needs { Harness } {
+    let root = poll_transport("")
+    local_command(root, "init", 0, "Initialized")
+    let f = PollLab { root: root.clone(), db: db_open(root) }
+    defer f.close()
+    let update = poll_update(1, 99).replace("body-99", "/think finish")
+    if stale == "private" {
+        let _ = setup_daemon(root, update, false, 8)
+        for foreign in [poll_update(1, 1, 12), poll_update(1, 1, 11, 23), poll_update(1, 1, 11, 22, "group"),
+            update.replace("\"is_bot\":false", "\"is_bot\":true"), update.replace("/think finish", "share progress").replace("\"id\":11", "\"id\":12")] {
+            let _ = setup_daemon(root, foreign, false)
+        }
+    }
+    let app = setup_daemon(root, update, true)
+    local_command(root, "init", 2, "Writer busy")
+    confirm_pair(root, "yes\n", "Pairing cancelled.", 2)
+    let old = read_file("$root/broski.local")
+    let preview = preview_frame(old)
+    for wrong in [old.clone(), preview.replace("\"bot\":9", "\"bot\":8"),
+        preview.replace("\"sender\":11", "\"sender\":12"), preview.replace("\"chat\":22", "\"chat\":23")] {
+        refused(root, "share progress 1 $wrong\n")
+    }
+    let config = read_file("$root/poll.json")
+    let waiting = preview_client(root)
+    save_file("$root/poll.json", config.replace("\"chat\":22", "\"chat\":23"))
+    answer_pair(waiting, "share progress\n", "Pairing unconfirmed.", 2)
+    save_file("$root/poll.json", config)
+    sql(f.db, "CREATE TRIGGER fail_share BEFORE INSERT ON progress_shares BEGIN SELECT raise(ABORT,'fixture'); END")
+    confirm_pair(root, "share progress\n", "Pairing unconfirmed.", 2)
+    sql(f.db, "DROP TRIGGER fail_share")
+    check(query(f.db, "SELECT binding FROM grants") == "[[\"terminal\"]]", "premature private grant")
+    check(query(f.db, "SELECT * FROM client_registrations") == "[]", "registered before confirmation")
+    confirm_pair(root, "share progress\n", "Paired. Progress only.", 0)
+    confirm_pair(root, "share progress\n", "Paired. Progress only.", 0)
+    clean_exit(f.spawn())
+    check(!Native.ready(Native.tls_fd(), -1, 0), "setup lost polling ownership")
+    let pins = query(f.db, r#"SELECT binding,source,account,principal,audience,generation,instance=i.instance
+        FROM client_registrations JOIN identity i USING(instance) ORDER BY binding"#)
+    check(pins == r#"[["private","telegram","9","11","22",1,1],["terminal","terminal","offline","owner","private",1,1]]"#, "incorrect registration pins")
+    check(query(f.db, "SELECT origin,origin_generation,viewer,viewer_generation FROM progress_shares") ==
+        r#"[["private",1,"terminal",1]]"#, "incorrect sharing scope")
+    check(query(f.db, "SELECT * FROM deliveries") == "[]", "setup consumed private work")
+    check(!Native.ready(Native.tls_fd(), -1, 0), "setup sent an acknowledgment")
+    let delayed = preview_client(root)
+    kill(app)
+    invalid_previews(root, old)
+    let offline = local_daemon(root)
+    local_command(root, "status", 0, "Online")
+    let _ = case_reply(root, ["chat", "1", "1"], "offline work", "queued")
+    let _ = case_status(root, 1)
+    let _ = case_reply(root, ["follow", "latest"], "", "missing", 2)
+    refused(root, "share progress 1 ${preview_frame(read_file("$root/broski.local"))}\n")
+    kill(offline)
+    let command = poll_update(40).replace("body-40", "/think finish")
+    let restart = setup_daemon(root, command, true)
+    refused(root, "share progress 1 $preview\n")
+    answer_pair(delayed, "share progress\n", "Pairing unconfirmed.", 2)
+    confirm_pair(root, "share progress\n", "Paired. Progress only.", 0)
+    kill(restart)
+    f.start()
+    check(f.request(100) == 0, "setup left a polling offset")
+    let boundary = query(f.db, "SELECT confirmed FROM private_consent")
+    let same = poll_update(1, 12).replace("4102444800", boundary[2..boundary.len()-2]).replace("body-12", "/think finish")
+    tls_reply(telegram([same, update.replace("\"update_id\":1", "\"update_id\":2")]))
+    let excluded = f.outcome("committed")
+    check(excluded.text_reads == 0 && excluded.decoded == 0 && excluded.rejected == 2 &&
+        query(f.db, "SELECT run FROM deliveries WHERE source='telegram'") == "[]", "read setup or same-second command")
+    clean_exit(f.app)
+    f.start()
+    check(f.request(100) == 0, "restart retained offset")
+    tls_reply(telegram([poll_update(1)]))
+    check(f.outcome("committed").decoded == 1 && f.work() == "[[1]]", "private update missing")
+    if stale == "unshared" {
+        let forwarded = poll_update(2, 10).replace("body-10", "/think finish")
+        let quoted = poll_update(3, 11).replace("body-11", "/think finish")
+        f.poll(telegram([forwarded.replace("\"photo\":", "\"forward_origin\":{},\"photo\":"),
+            quoted.replace("\"photo\":", "\"quote\":{},\"photo\":")]), 101)
+        check(query(f.db, "SELECT count(*) FROM investigations") == "[[0]]", "relayed command approved inference")
+    }
+    clean_exit(f.app)
+    f.app = 0
+    let observer = local_daemon(root)
+    let progress = case_reply(root, ["follow", "latest"], "", "progress")
+    let reference = number(progress, "reference")
+    check(progress.len() == 5 && reference > 0 && number(progress, "revision") == 1 &&
+        string_field(progress, "state") == "pending" && string_field(progress, "delivery") == "none", "wrong progress scope")
+    let .Some(stop) = case_admitted(root, 1) else { check(false, "missing stop"); return }
+    check(number(received_json(case_output(move stop, 0)), "saved") > 0, "stop was not saved")
+    check(query(f.db, "SELECT source FROM stops JOIN deliveries USING(run)") == "[[\"terminal\"]]", "local stop crossed clients")
+    let previous = read_file("$root/broski.local")
+    kill(observer)
+    let resumed = local_daemon(root)
+    case_rejected(root, "follow 1 {\"pin\":$previous,\"reference\":$reference}\n")
+    let same = case_reply(root, ["follow", "$reference"], "", "progress")
+    check(same.encode() == progress.encode(), "progress changed after restart")
+    let absent = case_reply(root, ["follow", if reference == 1 { "2" } else { "1" }], "", "missing", 2)
+    if stale == "unshared" {
+        let other = case_setup()
+        let server = local_daemon(other)
+        let foreign = read_file("$other/broski.local")
+        case_rejected(root, "follow 1 {\"pin\":$foreign,\"reference\":$reference}\n")
+        check(case_reply(other, ["follow", "$reference"], "", "missing", 2).encode() == absent.encode(), "cross-instance lookup")
+        kill(server)
+        cleanup(other)
+        let intake = writer(root, "private")
+        let edit = "{\"source\":\"telegram\",\"account\":\"9\",\"id\":2,\"case_id\":1,\"expected\":1,\"deadline\":101,\"text\":\"new instruction\"}"
+        write(intake, "$edit\n")
+        check(string_field(received_json(line(intake)), "kind") == "queued", "private correction refused")
+        clean_exit(intake)
+        let changed = case_reply(root, ["follow", "$reference"], "", "progress")
+        check(number(changed, "revision") == 2 && changed.len() == 5, "old revision returned")
+        f.start()
+        f.poll(telegram([poll_update(60), poll_update(61)]), 150)
+        clean_exit(f.app)
+        f.app = 0
+        let newest = number(case_reply(root, ["follow", "latest"], "", "progress"), "reference")
+        let previous_ref = number(case_reply(root, ["follow", "before", "$newest"], "", "progress"), "reference")
+        check(newest != previous_ref && previous_ref != reference &&
+            case_reply(root, ["follow", "before", "$previous_ref"], "", "progress").encode() == changed.encode(), "missing earlier case")
+        let _ = case_reply(root, ["follow", "before", "$reference"], "", "missing", 2)
+        sql(f.db, "DELETE FROM progress_shares")
+        let _ = case_reply(root, ["follow", "before", "$newest"], "", "missing", 2)
+        check(case_reply(root, ["follow", "$reference"], "", "missing", 2).encode() == absent.encode(), "unshared case visible")
+        check(query(f.db, "SELECT count(*) FROM client_registrations") == "[[2]]", "registration disappeared")
+        kill(resumed)
+        return
+    }
+    if stale == "private" {
+        f.start()
+        f.poll(telegram([command.clone()]), 120)
+        check(query(f.db, "SELECT event FROM deliveries JOIN investigations USING(run)") == "[[40]]", "re-pairing dropped pending command")
+        clean_exit(f.app)
+        f.app = 0
+    }
+    let delayed_follow = Native.spawn(root, "$root/broski", "follow", "$reference", 98)
+    close_input(delayed_follow)
+    let deadline = now_ns() + 1000000000
+    while Native.blocking(delayed_follow) { check(now_ns() < deadline, "follow did not reach blocked output") }
+    check(fill_pipe(delayed_follow) == 0, "follow output had capacity")
+    sql(f.db, "UPDATE grants SET enabled=0 WHERE binding='$stale'; UPDATE grants SET enabled=1 WHERE binding='$stale'")
+    let delayed_line = read_bytes(Native.output(delayed_follow), false)
+    let suffix = "${absent.encode()}\n"
+    check(delayed_line.len() > suffix.len() && delayed_line.ends_with(suffix) &&
+        delayed_line == std.text.repeat("x", delayed_line.len()-suffix.len()).concat(suffix), "stale progress after blocked output")
+    check(finish(delayed_follow, false, 2).is_empty(), "extra progress output")
+    let hidden = case_reply(root, ["follow", "$reference"], "", "missing", 2)
+    check(hidden.encode() == absent.encode(), "revealed a revoked case")
+    kill(resumed)
+    if stale == "private" {
+        f.start()
+        f.poll(telegram([command, poll_update(41).replace("body-41", "/think finish"),
+            poll_update(42).replace("4102444800", "1"), update.replace("\"update_id\":1", "\"update_id\":43")]), 121)
+        check(query(f.db, "SELECT event,body,i.run IS NOT NULL FROM deliveries LEFT JOIN investigations i USING(run) WHERE event>=40 ORDER BY event") ==
+            "[[40,\"finish\",1],[41,\"/think finish\",0]]", "rotated grant started work")
+        clean_exit(f.app)
+        f.app = 0
+    }
+    let replaced = setup_daemon(root, update, true)
+    confirm_pair(root, "share progress\n", "Pairing unconfirmed.", 2)
+    check(query(f.db, "SELECT binding FROM client_registrations JOIN grant_versions USING(binding) WHERE client_registrations.generation<>grant_versions.generation") ==
+        "[[\"$stale\"]]", "retry revived a stale registration")
+    kill(replaced)
+}
+
+fn client_tests() needs { Harness } {
+    timeout_ms(60000)
+    for stale in ["terminal", "private", "unshared"] { client_setup(stale) }
+    log("PASS synthetic private registration")
+}

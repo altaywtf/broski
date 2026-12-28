@@ -134,7 +134,7 @@ fn Lab.unavailable(mut l: Lab) needs { Linux, std.os.Libc, std.sys.Clock } {
     l.done(pipe, 0, 6, true)
 }
 
-fn installation(move suite: Suite, binary: str, receiver: str, sandbox: str) -> Lab needs { Kernel, Linux, Sql, std.os.Libc, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+fn installation(move suite: Suite, binary: str, receiver: str, sandbox: str, private: bool) -> Lab needs { TerminalLab, std.sys.Process } fails { std.sys.IoError } {
     let root = run("mktemp", ["-d", "$sandbox/install.XXXXXXXX"])
     assert root.starts_with("$sandbox/install.")
     let _ = run("chmod", ["755", root.clone()])
@@ -146,13 +146,28 @@ fn installation(move suite: Suite, binary: str, receiver: str, sandbox: str) -> 
     let _ = run("chown", ["65534:65534", "$root/ambient"])
     let _ = run("mount", ["-t", "proc", "proc", "$root/proc"])
     let cmd = std.sys.command(receiver)
-    cmd.cwd = root.clone()
+    cmd.cwd = if private { sandbox.clone() } else { root.clone() }
     cmd.env = .Some([])
-    std.sys.arg(mut cmd, "ledger")
+    std.sys.arg(mut cmd, if private { "follow-host" } else { "ledger" })
     let stats = Meter {}
     stats.start()
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
     let l = Lab { root: root.clone(), p: move suite.p, stats: move stats, receiver: move child }
+    if private {
+        assert names("$root/other", "").is_empty()
+        assert l.terminal_output(terminal_spawn(root, "init"), 0, 5) == "Initialized offline.\n"
+        let data = std.bytes.Bytes.new()
+        while data.len() < 6 {
+            check((l.receiver.read_stdout_within(mut data, 10000000000) ?? 0) > 0, "private TLS host unavailable")
+        }
+        assert (data.to_str() ?? "") == "ready\n"
+        for file in ["poll.json", "poll-ca.pem"] {
+            write_file("$root/other/$file", contents("$sandbox/$file"))
+            nobody("$root/other/$file")
+        }
+        l.db = database("$root/other/broski.db", 1)
+        return move l
+    }
     l.begin("first")
     l.feed(Delivery { id: 1, case_id: 1, text: "finish" }, "denied")
     assert (residents().bytes.get(l.intake.child.pid) ?? 0) > 0

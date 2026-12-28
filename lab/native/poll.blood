@@ -186,7 +186,20 @@ fn poll_clocks(mut f: PollLab) needs { Harness } {
 }
 
 fn poll_tests() needs { Harness } {
+    client_tests()
     timeout_ms(60000)
+    {
+        let f = poll_fixture()
+        defer f.close()
+        let intake = writer(f.root, "private")
+        write(intake, "{\"source\":\"telegram\",\"account\":\"9\",\"id\":1,\"case_id\":1,\"expected\":0,\"deadline\":99,\"text\":\"/think finish\"}\n")
+        check(string_field(received_json(line(intake)), "kind") == "queued", "legacy command missing")
+        clean_exit(intake)
+        f.start()
+        f.poll(telegram([poll_update(1).replace("body-1", "/think finish"), poll_update(2)]))
+        check(f.work() == "[[2]]" && query(f.db, "SELECT body FROM deliveries WHERE event=1") == "[[\"/think finish\"]]" &&
+            query(f.db, "SELECT run FROM investigations") == "[]", "legacy command replay")
+    }
     for mode in ["bot", "chain", "mismatch"] {
         let f = poll_fixture(mode)
         defer f.close()

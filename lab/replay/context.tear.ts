@@ -61,7 +61,7 @@ const reader = host<App, Action, null, { fresh: number[]; visible: boolean }>({
     for (const prefix of ["CREATE TABLE IF NOT EXISTS turns(", "CREATE TABLE IF NOT EXISTS context_versions(",
       "CREATE TABLE IF NOT EXISTS input_context(", "CREATE TEMP VIEW authorized_grants ", "CREATE TEMP VIEW schedule_owners ",
       "CREATE TEMP VIEW context_authority ", "CREATE TEMP VIEW fresh_context ", "CREATE TEMP VIEW pending_context ",
-      "CREATE TEMP TABLE admissions(", "CREATE TEMP TABLE pair_principal ", "CREATE TEMP VIEW pair_headers ", "CREATE TEMP VIEW pair_context ",
+      "CREATE TEMP TABLE admissions(", "CREATE TEMP TABLE pair_principal ", "CREATE TEMP VIEW pair_grants ", "CREATE TEMP VIEW pair_headers ", "CREATE TEMP VIEW pair_context ",
       "CREATE TEMP VIEW pair_frames ", "CREATE TEMP VIEW active_pair ", "CREATE TEMP VIEW visible_turns ",
       "CREATE TEMP TRIGGER attach_context ", "CREATE TEMP TRIGGER stop_turn ",
       "CREATE TEMP TRIGGER retire_context ", "CREATE TEMP TRIGGER receipt_turn "]) db.exec(statement(prefix))

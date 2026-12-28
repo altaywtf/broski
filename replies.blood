@@ -1,6 +1,6 @@
 namespace broski
 
-fn reply_schema(enabled: bool) -> bool needs { Storage } {
+fn reply_schema(enabled: bool, private: bool = false) -> bool needs { Storage } {
     execute(r#"CREATE TABLE IF NOT EXISTS final_replies(
         run INTEGER PRIMARY KEY REFERENCES runs, attempt INTEGER NOT NULL UNIQUE REFERENCES turns,
         audience TEXT NOT NULL, revision INTEGER NOT NULL, generation INTEGER NOT NULL,
@@ -8,6 +8,11 @@ fn reply_schema(enabled: bool) -> bool needs { Storage } {
         state TEXT NOT NULL CHECK(state IN ('queued','held','confirmed','cancelled')),
         sender INTEGER REFERENCES owners, receipt TEXT) STRICT"#) &&
     execute("CREATE INDEX IF NOT EXISTS queued_replies ON final_replies(attempt) WHERE state='queued'") &&
+    execute(if private {
+        "CREATE TEMP VIEW reply_targets AS SELECT i.run,i.attempt FROM investigations i JOIN deliveries d USING(run) JOIN pair_grants g USING(source,account,principal,audience) WHERE g.delegated"
+    } else {
+        "CREATE TEMP VIEW reply_targets AS SELECT run,attempt FROM attempts"
+    }) &&
     execute(r#"CREATE TEMP VIEW sendable AS
         SELECT f.*,i.instance FROM final_replies f
         JOIN visible_turns t USING(run,attempt,revision,generation,prompt,answered_input)
@@ -19,7 +24,8 @@ fn reply_schema(enabled: bool) -> bool needs { Storage } {
         WHEN new.stage='answered' BEGIN
         INSERT INTO final_replies(run,attempt,audience,revision,generation,prompt,answered_input,body,state)
         SELECT run,attempt,destination,revision,generation,prompt,answered_input,answer,'queued'
-        FROM visible_turns WHERE attempt=new.attempt AND eligible AND answered_input=intent AND answer IS NOT NULL
+        FROM visible_turns JOIN reply_targets USING(run,attempt)
+        WHERE attempt=new.attempt AND eligible AND answered_input=intent AND answer IS NOT NULL
             AND event>0 AND call IS NULL
         ON CONFLICT(run) DO UPDATE SET attempt=excluded.attempt,audience=excluded.audience,
             revision=excluded.revision,generation=excluded.generation,prompt=excluded.prompt,
@@ -49,6 +55,7 @@ struct ReplyWorker {
 
 fn ReplyWorker.reserve(mut w: ReplyWorker, owner: u64) -> bool needs { Storage } {
     let next = Storage.step(r#"SELECT coalesce(min(f.attempt),0) FROM final_replies f
+        JOIN reply_targets USING(run,attempt)
         JOIN attempts a USING(attempt) JOIN owners original ON original.owner=a.owner
         JOIN owners o ON (o.binding,o.source,o.account,o.principal,o.audience)=
             (original.binding,original.source,original.account,original.principal,original.audience)

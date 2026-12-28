@@ -62,7 +62,7 @@ fn poll_allowed(binding: str, cfg: PollConfig) -> bool needs { Storage } {
         binding, std.json.encode(cfg)) == 1
 }
 
-fn private_message(update: std.json.Cursor, cfg: PollConfig, start: i64, mut report: PollReport) -> Option<Delivery> fails { std.json.Bad } {
+fn private_envelope(update: std.json.Cursor, cfg: PollConfig) -> Option<std.json.Cursor> fails { std.json.Bad } {
     let .Some(message) = update.get_field("message")? else { return .None }
     if !distinct_fields(message)? || message.get_field("sender_chat")?.is_some() { return .None }
     let sender = message.field("from")?
@@ -72,10 +72,28 @@ fn private_message(update: std.json.Cursor, cfg: PollConfig, start: i64, mut rep
         sender.field("is_bot")?.as_bool()? { return .None }
     let id = message.field("message_id")?.as_u64()?
     if id == 0 || id > 9223372036854775807 { return .None }
+    .Some(message)
+}
+
+fn consent_schema() -> bool needs { Storage } {
+    execute("CREATE TABLE IF NOT EXISTS setup_messages(account TEXT,message INTEGER,PRIMARY KEY(account,message)) STRICT") &&
+    execute("CREATE TABLE IF NOT EXISTS private_consent(binding TEXT PRIMARY KEY,generation INTEGER NOT NULL,confirmed INTEGER NOT NULL) STRICT")
+}
+
+fn private_message(message: std.json.Cursor, cfg: PollConfig, start: i64, confirmed: i64, mut report: PollReport) -> Option<Delivery> fails { std.json.Bad } {
+    if confirmed > 0 && message.field("date")?.as_i64()? <= confirmed { return .None }
+    let id = message.field("message_id")?.as_u64()?
     let .Some(content) = message.get_field("text")? else { return .None }
     report.text_reads += 1
     let text = content.as_str()?
     if !valid_field(text) || text.len() > 16384 { return .None }
+    if text.starts_with("/think ") {
+        for key in ["forward_origin", "forward_date", "forward_from", "forward_from_chat", "forward_sender_name",
+            "is_automatic_forward", "via_bot", "sender_business_bot", "business_connection_id", "quote", "external_reply"] {
+            if message.get_field(key)?.is_some() { return .None }
+        }
+        if text.len() == 7 || !valid_field(text[7..text.len()]) { return .None }
+    }
     report.decoded += 1
     .Some(Delivery { source: "telegram", account: "${cfg.bot}", id, case_id: id, expected: 0, deadline: start.to_u64(), text })
 }
@@ -98,6 +116,9 @@ fn stage_updates(binding: str, cfg: PollConfig, bytes: [u8], tick: PollTick, off
     }
     let next: i64 = 0
     let count = 0i32
+    let confirmed = Storage.step("SELECT coalesce(max(confirmed),0) FROM private_consent WHERE binding=?1", binding, "")
+    let paired = Storage.step("SELECT count(*) FROM private_consent JOIN grant_versions USING(binding,generation) WHERE binding=?1", binding, "")
+    if confirmed < 0 || paired < 0 { return -1 }
     while true {
         let .Some(update) = updates.next_elem()? else { break }
         count += 1
@@ -107,14 +128,31 @@ fn stage_updates(binding: str, cfg: PollConfig, bytes: [u8], tick: PollTick, off
             if !pending.remove(id) { return -1 }
         } else if id <= 0 || id < offset || id < next || id >= 2147483647 { return -1 }
         next = std.num.max(next, id + 1)
-        let delivery = private_message(update, cfg, tick.start, mut report) catch { std.json.Bad { .. } => .None }
+        let envelope = private_envelope(update, cfg) catch { std.json.Bad { .. } => .None }
+        let delivery: Option<Delivery> = .None
+        if envelope is .Some(message) {
+            let key = message.field("message_id")?.as_u64()?
+            let setup = Storage.step("SELECT EXISTS(SELECT 1 FROM setup_messages WHERE account=?1 AND message=?2)", "${cfg.bot}", "$key")
+            if setup < 0 { return -1 }
+            if setup == 0 {
+                delivery = private_message(message, cfg, tick.start, confirmed, mut report) catch { std.json.Bad { .. } => .None }
+            }
+        }
         if delivery is .Some(event) {
+            let think = paired == 1 && event.text.starts_with("/think ") && event.text.len() > 7
+            if think { event.text = event.text[7..event.text.len()].clone() }
             let result = record(binding, std.json.encode(event), event)
             if result.kind == "duplicate" {
-                if Storage.step(r#"SELECT count(*) FROM deliveries WHERE source='telegram' AND account=(?1->>'account')
-                    AND event=(?1->>'id') AND case_id=event AND revision=1 AND body=?2"#,
-                    std.json.encode(event), event.text) != 1 { return -1 }
+                let original = if think { "/think ${event.text}" } else { event.text.clone() }
+                if Storage.step(r#"SELECT count(*) FROM deliveries d LEFT JOIN investigations i USING(run)
+                    WHERE source='telegram' AND account=(?1->>'account') AND event=(?1->>'id')
+                    AND case_id=event AND revision=1
+                    AND CASE WHEN i.run IS NULL THEN body ELSE '/think '||body END=?2"#,
+                    std.json.encode(event), original) != 1 { return -1 }
             } else if result.kind != "queued" { return -1 }
+            else if think && Storage.step(r#"INSERT INTO investigations(run)
+                SELECT run FROM deliveries WHERE source='telegram' AND account=?1 AND event=?2 RETURNING 1"#,
+                event.account, "${event.id}") != 1 { return -1 }
         } else {
             report.rejected += 1
         }
@@ -172,22 +210,33 @@ fn poll_once(binding: str, cfg: PollConfig, tick: PollTick, mut state: PollState
     report
 }
 
+fn poll_config() -> Option<PollConfig> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text("poll.json") catch { std.sys.IoError { .. } => return .None, std.Malformed { .. } => return .None }
+    let cfg = std.json.decode<PollConfig>(text) catch { std.json.Bad { .. } => return .None }
+    if text != std.json.encode(cfg) || cfg.bot == 0 || cfg.sender == 0 || cfg.chat == 0 ||
+        cfg.bot > 9007199254740991 || cfg.sender > 9007199254740991 || cfg.chat > 9007199254740991 ||
+        cfg.port < 1024 || cfg.port > 65535 { return .None }
+    .Some(cfg)
+}
+
+fn verify_bot(cfg: PollConfig) -> bool needs { Poll } {
+    let bytes = std.bytes.Bytes.zeroed(65536)
+    let n = Poll.request(cfg.port, -1, 100, mut bytes.slice_mut(0, bytes.len()))
+    if n <= 0 { return false }
+    bot_identity(bytes.view_of()[0..n.to_u64()], cfg.bot) catch { std.json.Bad { .. } => false }
+}
+
 fn polling(binding: str) needs { Storage, Poll, std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError } {
-    let text = std.sys.Fs.read_text("poll.json") catch { std.sys.IoError { .. } => return, std.Malformed { .. } => return }
-    let cfg = std.json.decode<PollConfig>(text) catch { std.json.Bad { .. } => return }
-    if text != std.json.encode(cfg) || cfg.bot == 0 || cfg.sender == 0 || cfg.chat == 0 || Poll.owner() != 1 { return }
+    let .Some(cfg) = poll_config() else { return }
+    if Poll.owner() != 1 { return }
     let session = reopen(500)
     defer Storage.close()
-    if session.state is .Unavailable || initialize_intake() != 0 || !poll_allowed(binding, cfg) ||
+    if session.state is .Unavailable || initialize_intake() != 0 || !poll_allowed(binding, cfg) || !investigation_schema() || !consent_schema() ||
         !execute(r#"CREATE TABLE IF NOT EXISTS poll_baseline(bot TEXT PRIMARY KEY, start INTEGER NOT NULL,
             elapsed INTEGER NOT NULL, loss INTEGER NOT NULL) STRICT"#) ||
         !execute(r#"CREATE TABLE IF NOT EXISTS poll_coverage(bot TEXT PRIMARY KEY, start INTEGER NOT NULL,
             elapsed INTEGER NOT NULL, rejected INTEGER NOT NULL, loss INTEGER NOT NULL) STRICT"#) { return }
-    let bytes = std.bytes.Bytes.zeroed(65536)
-    let n = Poll.request(cfg.port, -1, 100, mut bytes.slice_mut(0, bytes.len()))
-    if n <= 0 { return }
-    let verified = bot_identity(bytes.view_of()[0..n.to_u64()], cfg.bot) catch { std.json.Bad { .. } => false }
-    if !verified || !poll_allowed(binding, cfg) { return }
+    if !verify_bot(cfg) || !poll_allowed(binding, cfg) { return }
     std.sys.Stdio.write_out("ready\n")?
     let state = PollState { previous: PollTick { start: 0, elapsed: 0, awake: 0 } }
     let chunk = std.bytes.Bytes.new()
