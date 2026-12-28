@@ -68,8 +68,7 @@ fn invalid_completions(s: Scenario, c: Client, attempt: i64, header: str) needs 
             let _ = c.read("frame", 0)
             check(query(s.db, "SELECT answer,answered_input FROM turns") == "[[null,null]]" &&
                 query(s.db, "SELECT attempt FROM final_replies") == "[]", "accepted malformed completion: $frame")
-            if !direct && (frame.contains("\"pending\":false") || frame.contains("\"text\":{}") ||
-                frame.contains("\"call\":{}") || frame.contains("\"input\":{}")) {
+            if !direct {
                 s.rows("SELECT stage,idle FROM turns", "[[\"status_sent\",null]]")
             }
         }
@@ -80,7 +79,13 @@ fn invalid_completions(s: Scenario, c: Client, attempt: i64, header: str) needs 
 fn reply_fixture(mode: str = "") -> ReplyLab needs { Harness } {
     let s = seeded(install())
     let c = s.reply_daemon()
-    let attempt = c.claim(1)
+    let event = 1i64
+    if mode == "scheduled" {
+        c.clock(FOLD_UTC)
+        c.schedule(1, FOLD_UTC)
+        event = c.wake(1)
+    }
+    let attempt = c.claim(event)
     let listener = Native.unix("${s.root}/reply.sock", true)
     sql(s.db, "INSERT INTO turns(attempt,scope,stage,session,prompt,updated,generation) SELECT $attempt,1,'status_sent','session','prompt',unixepoch(),generation FROM grant_versions WHERE binding='first'")
     sql(s.db, "INSERT INTO input_context(attempt,steering,token,binding,generation,epoch,since,until,body) SELECT $attempt,0,'prompt','first',generation,coalesce((SELECT epoch FROM context_versions WHERE source='pipe' AND account='a'),0),0,unixepoch()+600,'fixture' FROM grant_versions WHERE binding='first'")
@@ -94,13 +99,16 @@ fn reply_fixture(mode: str = "") -> ReplyLab needs { Harness } {
         invalid_completions(s, c, attempt, header)
         "{$header,\"request\":\"dispatch$attempt\",\"session\":\"session\",\"prompt\":\"prompt\",\"input\":\"prompt\",\"event\":\"answer\",\"text\":\"done\"}"
     } else {
-        "{$header,\"request\":\"status$attempt\",\"session\":\"session\",\"prompt\":\"prompt\",\"input\":\"prompt\",\"event\":\"status\",\"phase\":\"completed\",\"pending\":0,\"call\":null,\"receipt\":null,\"text\":\"$answer\"$extra}"
+        let content = if mode == "legacy" { "" } else { ",\"input\":\"prompt\",\"text\":\"$answer\"$extra" }
+        "{$header,\"request\":\"status$attempt\",\"session\":\"session\",\"prompt\":\"prompt\",\"event\":\"status\",\"phase\":\"completed\",\"pending\":0,\"call\":null,\"receipt\":null$content}"
     }
     for _ in 0..2 {
         write(c.app, "frame $frame\n")
         let _ = c.read("frame", 0)
     }
-    s.rows("SELECT state FROM final_replies", if mode == "partial" || mode == "oversize" { "[]" } else { "[[\"queued\"]]" })
+    if mode == "scheduled" { s.rows("SELECT stage,answer FROM turns", "[[\"answered\",\"done\"]]") }
+    if mode == "legacy" { s.rows("SELECT stage,answer FROM turns", "[[\"idle\",null]]") }
+    s.rows("SELECT state FROM final_replies", if mode == "partial" || mode == "oversize" || mode == "scheduled" || mode == "legacy" { "[]" } else { "[[\"queued\"]]" })
     let body = "{\"instance\":${c.instance},\"attempt\":$attempt,\"revision\":1,\"audience\":\"private\",\"text\":\"$answer\"}"
     ReplyLab { s, c, attempt, listener, body }
 }
@@ -283,6 +291,17 @@ fn reply_orders() needs { Harness } {
     reply_shutdown(true, 2)
     reply_shutdown(true, 0, "lose")
     reply_shutdown(false, 0)
+    let legacy = reply_fixture("legacy")
+    legacy.close()
+    let stopped = reply_fixture()
+    stopped.advance()
+    stopped.c.call("stop", "admitted", 1, 1, 0, "cancel")
+    close_input(stopped.c.app)
+    let _ = stopped.c.read("saved", 1)
+    let _ = finish(stopped.c.app, false, 0)
+    stopped.s.rows("SELECT state FROM final_replies", "[[\"cancelled\"]]")
+    stopped.c = stopped.s.reply_daemon()
+    stopped.close()
     for mode in ["shapes","limit","completing","queued","reserved"] {
         let f = reply_fixture(mode)
         defer f.close()
@@ -337,7 +356,7 @@ fn reply_orders() needs { Harness } {
             check(f.requests == total && f.accepted == total, "incorrect lost-response control")
         }
     }
-    for op in ["partial","oversize","crash","correct","revoke","context","new-attempt","contention","late-stop","late-correction","wrong","malformed","large"] {
+    for op in ["scheduled","offline","partial","oversize","crash","correct","revoke","context","new-attempt","contention","late-stop","late-correction","wrong","malformed","large"] {
         let f = reply_fixture(op)
         defer f.close()
         if op == "new-attempt" {
@@ -346,8 +365,9 @@ fn reply_orders() needs { Harness } {
         }
         f.advance()
         match op {
-            "partial" | "oversize" | "new-attempt" => {}
+            "partial" | "oversize" | "new-attempt" | "scheduled" => {}
             "crash" => { f.s.refused(); f.restart(false); f.held() }
+            "offline" => remove_path("${f.s.root}/reply.sock")
             "correct" => f.correct()
             "context" => sql(f.s.db, "UPDATE input_context SET invalid=1")
             "revoke" => sql(f.s.db, "UPDATE grants SET enabled=0; UPDATE grants SET enabled=1")
@@ -383,6 +403,9 @@ fn reply_orders() needs { Harness } {
         }
         f.send()
         check(f.requests == 0, "stale transport: $op")
+        if op == "correct" || op == "revoke" || op == "context" || op == "contention" || op == "offline" {
+            check(query(f.s.db, "SELECT state FROM final_replies") == "[[\"cancelled\"]]", "false hold: $op")
+        }
     }
     log("PASS final replies")
 }

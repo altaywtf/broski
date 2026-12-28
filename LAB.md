@@ -248,6 +248,8 @@ Use only synthetic data in a private directory. The receiver listens on
 `reply.sock` and records requests separately from acceptances.
 
 `--pair-replies-test BINDING` enables automatic delivery for paired chat.
+Scheduled occurrences have no incoming chat message. Completing a scheduled
+investigation does not authorize a notification. Its answer stays private.
 `--replies-test BINDING` lets the fixture supply helper frames and step the
 same worker across crash boundaries. Both use the daemon's writer lock.
 Neither mode contacts a remote service.
@@ -260,6 +262,9 @@ already have reached its audience. Restart preserves that state. Only a
 complete matching acceptance on the original connection confirms it.
 This receiver cannot prove nonexecution. Keep the hold if the response
 is lost. Tool controls such as `confirm` and `absent` apply only to proposals.
+If the reserving sender detects a stop, correction or lost permission before
+it sends, it records `cancelled`. A replacement process cannot infer that
+handoff never started.
 A held or confirmed reply blocks another approval for that run, including
 after restart with `--pair`. Use a new revision to request a correction.
 Plain `--daemon` refuses a database that contains paired turns.

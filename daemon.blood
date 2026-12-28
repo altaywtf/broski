@@ -319,7 +319,13 @@ fn daemon(binding: str, mode: str) needs { Storage, TerminalPeer, std.os.Libc, s
 }
 
 fn Daemon.tick(mut d: Daemon) -> bool needs { Storage, TerminalPeer, std.os.Libc, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sim.ClockCtrl } fails { std.sys.IoError } {
-    if !d.flush() || (d.eof && !d.stops_pending()) { return false }
+    if !d.flush() { return false }
+    if d.eof && !d.stops_pending() {
+        if d.replies.phase is .Reserved || d.replies.phase is .Cancelling {
+            let _ = d.cancel_unsent()
+        }
+        return false
+    }
     let waiting = d.stops_pending() || std.sys.Clock.now() < d.retry_at
     let due = if d.controlled || waiting { 0 } else { d.due(d.seconds()) }
     let refresh = if d.controlled || waiting { 0 } else { d.refreshes.select(d.seconds()) }

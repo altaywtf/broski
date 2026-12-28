@@ -32,6 +32,7 @@ fn reply_schema(enabled: bool) -> bool needs { Storage } {
 enum ReplyPhase {
     Idle
     Reserved
+    Cancelling
     Receiving
     Confirming
 }
@@ -74,19 +75,27 @@ fn receipt_http(body: str) -> str {
     "HTTP/1.1 200 OK\r\nContent-Length: ${accepted.len()}\r\nConnection: close\r\n\r\n$accepted"
 }
 
+fn Daemon.cancel_unsent(mut d: Daemon) -> bool needs { Storage } {
+    d.replies.phase = .Cancelling
+    let saved = Storage.step(r#"UPDATE final_replies SET state='cancelled'
+        WHERE attempt=?1 AND sender=?2 AND state='held' RETURNING 1"#, "${d.replies.attempt}", "${d.owner}")
+    if saved == 1 { d.replies.phase = .Idle }
+    saved == 1 || saved == -2
+}
+
 fn Daemon.dispatch_reply(mut d: Daemon) -> bool needs { Storage, std.os.Libc, std.sys.Clock, std.sys.Fs } {
-    if Storage.step("SELECT EXISTS(SELECT 1 FROM pending_context WHERE attempt=?1)", "${d.replies.attempt}", "") == 1 {
-        return true
-    }
+    let waiting = Storage.step(r#"SELECT EXISTS(SELECT 1 FROM pending_context c
+        JOIN pair_context t USING(attempt) WHERE c.attempt=?1 AND t.eligible)"#, "${d.replies.attempt}", "")
+    if waiting != 0 { return waiting == 1 || waiting == -2 }
     let fd = std.os.unix_connect_nonblocking("reply.sock") catch {
-        std.os.Errno { .. } => { d.replies.phase = .Idle; return true }
+        std.os.Errno { .. } => return d.cancel_unsent()
     }
     let keep = false
     defer { if keep { d.replies.socket = std.os.into_raw(move fd) } else { std.os.close_quiet(move fd) } }
-    if !same_user(fd) { d.replies.phase = .Idle; return true }
+    if !same_user(fd) { return d.cancel_unsent() }
     let begin = Storage.step("BEGIN IMMEDIATE", "", "")
     if begin != 0 { return begin == -2 }
-    d.replies.phase = .Idle
+    d.replies.phase = .Cancelling
     let body = read_record(r#"SELECT json_object('instance',instance,'attempt',attempt,
         'revision',revision,'audience',audience,'text',body) FROM sendable
         WHERE attempt=?1 AND sender=?2 AND state='held'"#, d.replies.attempt, d.owner.to_i64())
@@ -94,12 +103,15 @@ fn Daemon.dispatch_reply(mut d: Daemon) -> bool needs { Storage, std.os.Libc, st
         let request = reply_http(payload)
         if (d.controlled || d.helper_available()) && !d.stops_pending() {
             let sent = std.os.send(fd, request) catch { std.os.Errno { .. } => 0 }
+            if sent > 0 { d.replies.phase = .Idle }
             keep = sent == request.len()
         }
-    } else if Storage.step("SELECT EXISTS(SELECT 1 FROM pending_context WHERE attempt=?1)", "${d.replies.attempt}", "") == 1 {
+    } else if Storage.step(r#"SELECT EXISTS(SELECT 1 FROM pending_context c
+        JOIN pair_context t USING(attempt) WHERE c.attempt=?1 AND t.eligible)"#, "${d.replies.attempt}", "") == 1 {
         d.replies.phase = .Reserved
     }
     if !execute("ROLLBACK") { return false }
+    if d.replies.phase is .Cancelling { return d.cancel_unsent() }
     if keep && body is .Some(payload) {
         d.replies.phase = .Receiving
         d.replies.receipt = receipt_http(payload)
@@ -143,6 +155,7 @@ fn Daemon.advance_reply(mut d: Daemon) -> bool needs { Storage, std.os.Libc, std
     match d.replies.phase {
         .Idle => d.stops_pending() || (!d.controlled && !d.helper_available()) || d.replies.reserve(d.owner)
         .Reserved => d.stops_pending() || d.dispatch_reply()
+        .Cancelling => d.cancel_unsent()
         .Receiving => { d.replies.receive(); true }
         .Confirming => {
             let saved = Storage.step(r#"UPDATE final_replies SET state='confirmed',receipt=?2

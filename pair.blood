@@ -281,7 +281,12 @@ fn pair_reply(text: str, owner: u64) -> bool needs { Storage } {
             AND (?2->>'receipt')='r'||attempt AND evidence IS NOT NULL AND call=tool THEN 'reconciled'
           WHEN stage='status_sent' AND kind='status' AND (?2->>'phase')='completed' AND eligible AND NOT fresh
             AND EXISTS(SELECT 1 FROM pending_context c WHERE c.attempt=pair_context.attempt) THEN 'status'
-          WHEN stage='status_sent' AND kind='status' AND (?2->>'phase') IN ('completed','idle')
+          WHEN stage='status_sent' AND kind='status' AND ((?2->>'phase')='idle'
+            OR ((?2->>'phase')='completed' AND (NOT eligible OR NOT fresh OR call IS NOT NULL
+              OR (json_type(?2,'$.input') IS NULL AND json_type(?2,'$.text') IS NULL
+                AND json_type(?2,'$.call')='null' AND json_type(?2,'$.receipt')='null'
+                AND NOT EXISTS(SELECT 1 FROM json_each(?2) f WHERE f.key NOT IN (SELECT key FROM json_each(pair_context.base))
+                  AND f.key NOT IN ('request','session','prompt','event','phase','pending','call','receipt'))))))
             AND json_type(?2,'$.pending')='integer' AND (?2->>'pending')=0 THEN 'idle'
           WHEN stage='status_sent' AND kind='status' AND (?2->>'phase') IN ('unknown','running','prepared') THEN 'stop'
           WHEN stage='reconcile_sent' AND kind='reconciled' AND tool=call AND (?2->>'receipt')='r'||attempt THEN 'reconciled'
