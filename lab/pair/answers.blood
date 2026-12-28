@@ -235,13 +235,15 @@ fn Lab.upgrade(mut l: Lab) needs { Kernel, Linux, Sql, std.os.Libc, std.sys.Cloc
     let owner = l.owner
     let old = l.think(7, "finish", 1)
     let _ = l.wait(7, old, "answered", 1, DONE)
-    let sent = l.think(8, "record", 1)
-    let _ = l.wait(8, sent, "proposed", 1, "{}")
+    let sent = l.proposal(8, 5)
+    l.p.clear("received")
     let request = l.call("send", "request", 8, sent, "record")
     let pending = l.think(9, "record", 1)
     let call = text(l.wait(9, pending, "proposed", 1, "{}"), "call")
+    assert l.p.wait("received", 5)
     l.crash()
     l.p.set("release")
+    l.p.finish()
     let before = l.p.requests.clone()
     l.db.exec("ALTER TABLE turns DROP COLUMN generation")
     l.db.exec("ALTER TABLE turns DROP COLUMN answered_input")
@@ -269,6 +271,7 @@ fn Lab.upgrade(mut l: Lab) needs { Kernel, Linux, Sql, std.os.Libc, std.sys.Cloc
     let next = l.think(10, "finish", 1)
     let _ = l.wait(10, next, "answered", 1, DONE)
     l.shutdown()
+    assert l.traffic(before.len()) == ["finish"]
     l.sink(request)
 }
 

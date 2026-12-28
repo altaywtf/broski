@@ -87,6 +87,9 @@ fn Lab.installed(mut l: Lab, binary: str) needs { Kernel, Linux, Sql, std.sys.Fs
             symlink("/usr/lib", "$root/lib")
         }
         std.os.eprint("installed loader cycle $cycle\n") catch { _ => { assert false } }
+        l.reset()
+        let id = cycle+1
+        l.single(id, "finish")
         l.daemon("", "first")
         let proc = "/proc/${l.pid}"
         for part in [0i32, 3] {
@@ -97,7 +100,10 @@ fn Lab.installed(mut l: Lab, binary: str) needs { Kernel, Linux, Sql, std.sys.Fs
         assert !link_target("$proc/fd/3").ends_with("/net/dev")
         let home = l.home()
         assert (Kernel.stat("$home\0", 1) & 0xf000) == 0x4000
+        let _ = l.finish(id, 1)
         l.shutdown()
+        let row = " FROM children WHERE owner=${l.owner}"
+        assert l.db.num("SELECT ended>0 AND outcome='exit:0' AND reason='control'$row") == 1
         assert !exists(home) && !exists("$state/active-home")
         let current: Vec<i64> = []
         for file in ["ownership.db", "turns.db", "sessions.db"] {

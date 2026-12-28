@@ -96,7 +96,7 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, s
         let cwd = run("pwd", [])
         let receiver = "$cwd/lab/native/lab"
         assert exists(receiver)
-        let suite = Suite { p: if args[0] == "storage" { Provider {} } else { provider() } }
+        let suite = Suite { p: provider() }
         for scenario in scenarios {
             std.sys.Stdio.eprintln("Starting $scenario")
             let l = installation(move suite, "/tmp/broski", receiver, args[1])?
