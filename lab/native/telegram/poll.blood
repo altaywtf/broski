@@ -185,9 +185,49 @@ fn poll_clocks(mut f: PollLab) needs { Harness } {
     check(f.offsets == [0,0,0,0,0], "stale offset survived clock change")
 }
 
+fn poll_prerequisite_client() needs { Harness } {
+    let port = number(received_json(read_file("poll.json")), "port").to_i32()
+    check(Native.poll_owner() == 1, "prerequisite poll owner")
+    let buf = std.bytes.Bytes.zeroed(64)
+    check(Native.poll_request(port, 0, 100, mut buf.slice_mut(0, 64)) == 2, "initial poll")
+    check(Native.poll_seconds() == 10, "initial poll clock")
+    let result = Native.poll_request(port, 8, 100, mut buf.slice_mut(0, 64))
+    log("${Native.poll_seconds()} $result")
+}
+
+fn poll_prerequisite() needs { Harness } {
+    let root = temp_root()
+    defer cleanup(root)
+    serve_poll(root, "")
+    defer Native.tls_close(1)
+    // Avoid racing the client's abort with TLS 1.3 ticket writes in SSL_accept.
+    check(Native.tls_no_tickets() == 1, "disable fixture session tickets")
+    for tick in [40u8, 41u8] {
+        let app = child(root, "lab", "poll-prerequisite", "")
+        check(tls_request("getUpdates") == "limit=100&timeout=5", "initial poll form")
+        tls_reply("[]")
+        // The precheck has passed. Hold the handshake until the clock tick is queued.
+        check(Native.ready(Native.tls_fd(), -1, 4000), "offset blocked before connect")
+        send_bytes(Native.input(app), [tick])
+        if tick == 40 {
+            check(tls_request("getUpdates") == "offset=8&limit=100&timeout=5", "fresh offset missing")
+            tls_reply("[]")
+        } else {
+            check(Native.tls_accept() == 1, "expired offset TLS handshake")
+            let buf = std.bytes.Bytes.zeroed(1)
+            check(Native.tls_read(mut buf.slice_mut(0, 1)) <= 0, "HTTP sent with expired offset")
+            Native.tls_close(0)
+        }
+        let observed = finish(app, false, 0)
+        let expected = if tick == 40 { "40 2" } else { "41 -1" }
+        check(observed == "$expected\n", "expected callback seconds and poll result $expected, got $observed")
+    }
+}
+
 fn poll_tests() needs { Harness } {
     client_tests()
     timeout_ms(60000)
+    poll_prerequisite()
     {
         let f = poll_fixture()
         defer f.close()

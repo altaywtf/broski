@@ -21,6 +21,8 @@ int lab_tls_listen(const char *cert, const char *key) {
 
 int lab_tls_fd(void) { return listener; }
 
+int lab_tls_no_tickets(void) { return SSL_CTX_set_num_tickets(context, 0); }
+
 int lab_tls_accept(void) {
     peer = accept(listener, NULL, NULL);
     connection = SSL_new(context);

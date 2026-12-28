@@ -4,11 +4,11 @@ Package {
     entry: "lab.main"
     caps: [.Stdio, .Fs, .Env, .Clock, .Process, .Random]
     ffi: Ffi {
-        symbols: ["lab_*", "sqlite3_*"]
+        symbols: ["lab_*", "sqlite3_*", "poll_owner", "poll_request"]
         common: Link {
-            c_sources: ["posix.c", "sqlite.c", "tls.c"]
+            c_sources: ["posix.c", "sqlite.c", "tls.c", "poll_clock.c"]
             lib_dirs: ["sqlite"]
-            libs: ["broski_sqlite", "ssl", "crypto"]
+            libs: ["broski_sqlite", "ssl", "crypto", "curl"]
         }
         linux: Link { libs: ["m", "util"], ld_flags: ["-pthread"] }
         macos: Link { c_flags: ["-I/opt/homebrew/include"], ld_flags: ["-L/opt/homebrew/lib"] }
