@@ -90,6 +90,7 @@ fn native_notices(jsc: str, tinycc: str) -> str {
 }
 
 const JSC_ROOT: str = "oven-sh/WebKit/98ba5155977261a0fdb17431816ab17b7fff031b/Source/JavaScriptCore"
+const TINYCC_ROOT: str = "oven-sh/tinycc/05f0fafaa3be31e31d7b4b5c17dc60f62c991171"
 
 struct OpeningComment {
     source_digest: str
@@ -132,6 +133,14 @@ fn http3_notices() -> Vec<NativeNotice> {
     pins
 }
 
+// Bun's scripts/build/deps/tinycc.ts selects ten Linux x86-64 sources.
+// x86_64-link.c has no opening notice. None of Bun's patches change these comments.
+fn tinycc_notice(name: str, files: str, lines: u64, source_digest: str, digest: str) -> NativeNotice {
+    NativeNotice { name: name.clone(), title: "TinyCC ($files, lines 1-$lines)", source: "$TINYCC_ROOT/$name",
+        extraction: .Opening(OpeningComment { start: "/*\n", end: "\n */\n", lines,
+            source_digest: source_digest.clone() }), digest: digest.clone() }
+}
+
 fn native_notice_pins() -> Vec<NativeNotice> {
     let pins = http3_notices()
     let ssl = "oven-sh/boringssl/3b0ec9f1c48faf732ff266a876053a503da3cb2d"
@@ -158,6 +167,44 @@ fn native_notice_pins() -> Vec<NativeNotice> {
         extraction: .Opening(OpeningComment { start: "/* TCC runtime library.", end: "\n*/\n", lines: 29,
             source_digest: "c5e251a949288023a4a749436c0d412954328d82f6da78dfdbce8134bf427606" }),
         digest: "5e4fb71ee0d2f76519a515eb9b436d043c60d2e614587385bede9f3d907e2d9c" })
+    // The four 817-byte openings match exactly. tccpp.c has a trailing space on line 3.
+    pins.push(tinycc_notice("libtcc.c","libtcc.c, tccgen.c, tccdbg.c, tcc.h",19,
+        "cd6f368b9391e6c163c88b1753d9b2c0ea991605c39d98b7947c08cd00231e40",
+        "82d89c539f2b86824f8900e419d2630ae79b7108c0322612c9894e67569a2c21"))
+    pins.push(tinycc_notice("tccpp.c","tccpp.c",19,
+        "d47f755981a9cab90c99558f1d9d7dd47cdcf3751005f3161839d12a6d59e356",
+        "9c6158e62b9f39a6b0b999b0ebb5412f556d2ec07703a533d54f1e31c0be7f43"))
+    pins.push(tinycc_notice("tccelf.c","tccelf.c",19,
+        "4b14c4208264969aa4a41d675cc4d074b3a2b14b841305f1f76a0f3301f2151d",
+        "827a2f991553e621d9985ca75788ef65a8379622806505e0dff48a87029c973f"))
+    pins.push(tinycc_notice("tccasm.c","tccasm.c",19,
+        "9d8f9710e4a95e1f49ba7c8340d7afd430769bc6e38660b068b910739fd85384",
+        "764c571fe8caf467a2f8ea7871375168bf086a8e67cfd0fd8a65c79e9ca71687"))
+    pins.push(tinycc_notice("tccrun.c","tccrun.c",19,
+        "c01fccdb9ee1f9db1116743375d24b8072726faf835d0cdc5349b5d0ee7986a4",
+        "1ce1a0bdace59b7974c50fe1043a2a7168a84083e41b67062f447cba15750a2c"))
+    pins.push(tinycc_notice("x86_64-gen.c","x86_64-gen.c",21,
+        "dcbac7d7cde32329237d9cf4ce0a15863d4fe8de077e436f7d7791e3ab54e0bb",
+        "d08d43afa90548968e0f398db3105e103444b39d02bd825c14a24bbd5821d64b"))
+    pins.push(tinycc_notice("i386-asm.c","i386-asm.c",20,
+        "c33061fd10a9ad7250c7c2190f19a4f278200ae9dc38c71203d20c7a53c62373",
+        "6e120eaaa3548b2d2c29cb7e0cf5f7341ee1d4a35ff43a8054648d12516fe2ca"))
+    // tcc.h includes elf.h, dwarf.h and stab.h, which includes stab.def.
+    pins.push(NativeNotice { name: "elf.h", title: "TinyCC (elf.h, lines 1-17)", source: "$TINYCC_ROOT/elf.h",
+        extraction: .Opening(OpeningComment { start: "/* This file defines standard ELF",
+            end: "\n   <http://www.gnu.org/licenses/>.  */\n", lines: 17,
+            source_digest: "1b4f0521115c6ae6106a37616324be52b126e88475185ca5398313f3656f29b2" }),
+        digest: "02f25da72610482e6652d4e5f98caaa85555e40254833f2cf397531e74b48013" })
+    pins.push(NativeNotice { name: "dwarf.h", title: "TinyCC (dwarf.h, lines 1-27)", source: "$TINYCC_ROOT/dwarf.h",
+        extraction: .Opening(OpeningComment { start: "/* This file defines standard DWARF",
+            end: "\n   not, see <http://www.gnu.org/licenses/>.  */\n", lines: 27,
+            source_digest: "7a8f10cca9de2ca2c081a8e958703df1a51d0321a6ac95815dc77a43ea00c0b3" }),
+        digest: "6c945638ac1541d9cd4dad0ecb025f804c526055d035b80463cc94dfc55bdd44" })
+    pins.push(NativeNotice { name: "stab.def", title: "TinyCC (stab.def, lines 1-20)", source: "$TINYCC_ROOT/stab.def",
+        extraction: .Opening(OpeningComment { start: "/* Table of DBX symbol codes",
+            end: "\n/* This contains contribution from Cygnus Support.  */\n", lines: 20,
+            source_digest: "f28648dd414e239b4ef9a5ae061c2b5ddbcd8df501e1f548b1baabf37627f8cb" }),
+        digest: "b364ee741a0ad46fc20f95010d52b289660d33da6d402e07ce484cba3f21c3b7" })
     pins.push(NativeNotice { name: "VM.cpp", title: "JavaScriptCore (runtime/VM.cpp, lines 1-27)",
         source: "$JSC_ROOT/runtime/VM.cpp",
         extraction: .Opening(OpeningComment { start: "/*\n", end: "\n */\n", lines: 27,
@@ -208,6 +255,46 @@ test "JavaScriptCore opening notices preserve contributor lines, spaces and the 
         for bad in [header.replace(" * Contributor\n",""),header.replace(" */","*/"),header.trim().clone()] {
             assert (fixture_notice(name,bad) ?? "rejected") == "rejected"
         }
+    }
+}
+
+test "TinyCC native openings preserve spaces and end before the first directive" {
+    for name in ["libtcc.c","tccpp.c","tccelf.c","tccasm.c","tccrun.c","x86_64-gen.c","i386-asm.c"] {
+        let lines = if name == "x86_64-gen.c" { 21u64 } else if name == "i386-asm.c" { 20u64 } else { 19u64 }
+        let header = "/*\n * $name\n * \n"
+        for i in 4..lines { header.push(" * line $i\n") }
+        header.push(" */\n")
+        assert fixture_notice(name,"${header}\n#define USING_GLOBALS\n")? == header
+        for bad in [header.replace(" * \n",""),header.replace(" */","*/"),header.trim().clone()] {
+            assert (fixture_notice(name,bad) ?? "rejected") == "rejected"
+        }
+    }
+}
+
+test "TinyCC ELF and DWARF openings keep the exact last line before the include guard" {
+    for name in ["elf.h","dwarf.h"] {
+        let lines = if name == "elf.h" { 17u64 } else { 27u64 }
+        let kind = if name == "elf.h" { "ELF" } else { "DWARF" }
+        let header = "/* This file defines standard $kind types\n"
+        for i in 2..lines { header.push("   line $i\n") }
+        let prefix = if name == "elf.h" { "   " } else { "   not, see " }
+        header.push("${prefix}<http://www.gnu.org/licenses/>.  */\n")
+        assert fixture_notice(name,"${header}\n#ifndef GUARD\n")? == header
+        for bad in [header.replace("  */"," */"),header.replace("   line 2\n",""),header.trim().clone()] {
+            assert (fixture_notice(name,bad) ?? "rejected") == "rejected"
+        }
+    }
+}
+
+test "stab.def retains the blank line and Cygnus comment before the form feed" {
+    let first = "/* Table of DBX symbol codes\n"
+    for i in 2..18 { first.push("   line $i\n") }
+    first.push("   USA.  */\n")
+    let credit = "/* This contains contribution from Cygnus Support.  */\n"
+    let header = "${first}\n$credit"
+    assert fixture_notice("stab.def","${header}\x0c\n/* Global variable. */\n")? == header
+    for bad in ["${first}\n\x0c\n","$first$credit",header.replace("Cygnus Support",""),header.trim().clone()] {
+        assert (fixture_notice("stab.def",bad) ?? "rejected") == "rejected"
     }
 }
 
@@ -307,8 +394,7 @@ pub fn main() fails { std.sys.IoError, std.sys.Nonzero, std.Malformed } {
         let bun = upstream("bun","oven-sh/bun/9749a871ac9f4fec0bc51eea60116890314e5e37/LICENSE.md",
             "49f2e81f4198d1619f03f1c04272c278c2fedb809d5ca1df694551d6239f9bdd",fetch)?
         let jsc = upstream("javascriptcore","$JSC_ROOT/COPYING.LIB",JSC_SHA3,fetch)?
-        let tinycc = upstream("tinycc","oven-sh/tinycc/05f0fafaa3be31e31d7b4b5c17dc60f62c991171/COPYING",
-            TINYCC_SHA3,fetch)?
+        let tinycc = upstream("tinycc","$TINYCC_ROOT/COPYING",TINYCC_SHA3,fetch)?
         let sections = ""
         for pin in native_notice_pins() {
             let expected = match pin.extraction {

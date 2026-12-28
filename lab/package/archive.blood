@@ -257,6 +257,44 @@ test "JavaScriptCore runtime sections retain their own contributors and whitespa
     }
 }
 
+test "TinyCC shares one opening across four files and keeps tccpp's trailing space" {
+    let shared = "TinyCC (libtcc.c, tccgen.c, tccdbg.c, tcc.h, lines 1-19)"
+    let pp = "TinyCC (tccpp.c, lines 1-19)"
+    let body = "/*\n * TCC\n *\n */\n"
+    let spaced = body.replace(" *\n"," * \n")
+    let text = ""
+    for pin in native_notice_pins() {
+        if pin.source.starts_with("$TINYCC_ROOT/") {
+            if pin.name == "tccpp.c" { text.push(native_section(pin.title,spaced)) }
+            else { text.push(native_section(pin.title,body)) }
+        }
+    }
+    assert text.split("\n## TinyCC (").len() == 11
+    text.push("\n## OpenCode\n")
+    assert has_native_notice(text,shared,notice_digest(body))
+    assert has_native_notice(text,pp,notice_digest(spaced))
+    assert !has_native_notice(text.replace(", tccdbg.c",""),shared,notice_digest(body))
+    assert !has_native_notice(text.replace(", tcc.h",""),shared,notice_digest(body))
+    assert !has_native_notice(text.replace(spaced,body),pp,notice_digest(spaced))
+}
+
+test "stab.def section rejects a lost credit, collapsed blank line or added form feed" {
+    let title = "TinyCC (stab.def, lines 1-20)"
+    let first = "/* Table of DBX symbol codes */\n"
+    let credit = "/* This contains contribution from Cygnus Support.  */\n"
+    let body = "${first}\n$credit"
+    let text = ""
+    for pin in native_notice_pins() {
+        if pin.name == "stab.def" { text.push(native_section(pin.title,body)) }
+    }
+    text.push("\n## OpenCode\n")
+    let digest = notice_digest(body)
+    assert has_native_notice(text,title,digest)
+    for bad in [first.clone(),"$first$credit","${body}\x0c\n"] {
+        assert !has_native_notice(text.replace(body,bad),title,digest)
+    }
+}
+
 test "libtcc1 notice requires the exception and excludes implementation code" {
     let title = "TinyCC (Bun src/runtime/ffi/libtcc1.c, lines 1-29)"
     let body = "/* TCC runtime library. \nlicense\nlinking exception\nwarranty\n*/\n"
