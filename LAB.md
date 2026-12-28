@@ -171,6 +171,37 @@ check `status` before issuing any commands that change work.
 All fields are required. Use the intake event ID and returned revision.
 The [controller](lab/native/coordination/recovery.blood) shows each exchange.
 
+### Offline worker
+
+`lab/native/lab workers` runs a dispatcher and two worker installations with
+separate databases. The [launcher fixture](lab/native/coordination/workers.blood)
+owns the pipes and identifies each host. Never connect worker output directly
+to the daemon. This test does not authenticate a network peer.
+
+`broski --worker-test HOST` reads local `project_access` grants. A `pull`
+returns the authorized instance, project and local grant generation. Grant
+IDs are assigned locally. Replace a permission with a fresh row to change it.
+After `approve` and `claim`,
+the trusted launcher requests a `pull` from the unpaired daemon with that
+host as `destination` and the complete pull response as `text`. This consumes the
+same attempt as `send`. Route the returned assignment only to that host.
+
+The worker stores acceptance before replying. `status`, `run` and `retire`
+take a JSON object with `instance` and `attempt`. The only operation looks
+up the approved question in local project observations. Reading the result
+and saving it share a transaction. Replaying `run` returns the saved result,
+including `missing` if no observation matched.
+Removing or replacing project access retires pending work.
+
+The launcher passes the original host and the worker receipt to `report`.
+A current result stays `unverified`. After a stop, a retirement receipt
+proves cessation. Only `absent` also proves the lookup never ran. A worker
+that missed the assignment records the retired key before acknowledging
+absence, so a delayed assignment cannot start. Losing contact never frees
+an assignment.
+
+### Dispatcher commands
+
 - `status` includes up to 64 pending entries in revision order. If the page
   is full, add `after` with the last listed revision to get the next page.
 - `approve` names the exact destination and input text for one investigation.

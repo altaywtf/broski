@@ -16,6 +16,10 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process } 
         }
         return
     }
+    if args.len() == 2 && args[0] == "--worker-test" && valid_field(args[1]) {
+        provide { Storage } { worker_pipe(args[1])? }
+        return
+    }
     if args.len() == 2 && args[0] == "--mcp-test" {
         provide { Storage, TerminalPeer, std.os.Libc, std.sys.Clock.Live } { progress_server(number(args[1]))? }
         return

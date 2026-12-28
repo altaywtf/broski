@@ -47,6 +47,7 @@ fn parse_control(line: std.bytes.Bytes) -> Option<Control> {
         c.v != 1 || c.id == 0 || c.id == std.i64.MIN || c.revision == 0 ||
         c.revision > max || c.attempt > max || c.owner > max { return .None }
     let valid = match c.op {
+        "pull" | "report" => c.attempt > 0 && valid_field(c.destination) && valid_field(c.text)
         "approve" | "send" => valid_field(c.destination) && valid_field(c.text) && (c.op == "approve") == (c.attempt == 0)
         "status" | "authorize_refresh" | "schedule_wake" | "schedule_status" | "schedule_stop" => c.attempt == 0 && c.destination.is_empty() && c.text.is_empty()
         "stop" => c.attempt == 0 && c.destination.is_empty() && valid_field(c.text)
@@ -161,6 +162,13 @@ fn control_locked(c: Control, paired: bool) -> Answer needs { Storage } {
     let run = scoped_run(c)
     if run < 0 { c.answer("unavailable") }
         else if run == 0 { c.answer("denied") }
+        else if c.op == "pull" || c.op == "report" {
+            if paired { c.answer("denied") } else { worker_control(c, run) }
+        }
+        else if (c.op == "reply" || c.op == "confirm" || c.op == "failed" || c.op == "ended") &&
+            Storage.step("SELECT count(*) FROM assignments WHERE attempt=?1", "${c.attempt}", "") != 0 {
+            c.answer("denied")
+        }
         else if c.op == "review_tool" || c.op == "approve_tool" {
             if paired { review_tool(c, run) } else { c.answer("invalid") }
         }
@@ -210,7 +218,11 @@ fn Daemon.transport(d: Daemon, c: Control, request: Answer) -> bool needs { Stor
     let dispatch = allowed && (!d.paired || Storage.step(r#"SELECT count(*) FROM current_tool_approvals
         WHERE run=?1 AND attempt=?2 AND consumed IS NOT NULL"#,
         "$run", "${c.attempt}") == 1) && (d.controlled || d.helper_available())
-    let sent = dispatch && emit(request)
+    let sent = dispatch && (if c.op == "pull" {
+        let offer = std.json.decode<WorkerOffer>(c.text) catch { std.json.Bad { .. } => return false }
+        let task = Assignment { offer, request: request.clone() }
+        write_frame("${std.json.encode(task)}\n", true)
+    } else { emit(request) })
     if !execute("ROLLBACK") { return false }
     if !dispatch { return emit(c.answer("uncertain")) }
     sent
@@ -253,7 +265,7 @@ fn Daemon.receive(mut d: Daemon, line: std.bytes.Bytes) -> bool needs { Storage,
             else { wake(d.owner, c.id, c.revision, d.seconds(), c.op == "schedule_status") }
         return emit(result) && result.kind != "unavailable"
     }
-    let sending = c.op == "send" || c.op == "tool_callback"
+    let sending = c.op == "send" || c.op == "tool_callback" || c.op == "pull"
     if c.op == "stop" || d.stops_pending() {
         let run = scoped_run(c)
         if run == 0 { return emit(c.answer("denied")) }

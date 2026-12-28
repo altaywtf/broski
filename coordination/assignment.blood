@@ -1,0 +1,85 @@
+namespace broski
+
+@derive(std.Json)
+struct WorkerOffer {
+    kind: str
+    host: str
+    project: str
+    instance: u64
+    generation: i64
+}
+
+@derive(std.Json)
+struct Assignment {
+    offer: WorkerOffer
+    request: Answer
+}
+
+@derive(std.Json)
+struct WorkerReport {
+    kind: str
+    host: str
+    project: str
+    instance: i64
+    attempt: u64
+    id: i64
+    revision: u64
+    text: str
+}
+
+// The trusted launcher identifies the worker and chooses the project. A
+// disconnect does not release the existing uncertain transport hold.
+fn worker_control(c: Control, run: i64) -> Answer needs { Storage } {
+    if c.op == "report" {
+        let receipt = std.json.decode<WorkerReport>(c.text) catch { std.json.Bad { .. } => return c.answer("stale") }
+        if receipt.host != c.destination || receipt.attempt != c.attempt ||
+            receipt.instance != Storage.step("SELECT instance FROM identity", "", "") ||
+            Storage.step("SELECT count(*) FROM assignments WHERE attempt=?1 AND host=?2",
+                "${c.attempt}", c.destination) != 1 { return c.answer("stale") }
+        if (receipt.kind == "retired" || receipt.kind == "absent") && receipt.text.is_empty() {
+            let ended = c.clone()
+            ended.op = "ended"
+            let stopped = apply_control(ended,run)
+            if stopped.kind != "stopped" && stopped.kind != "stopping" { return stopped }
+            // Cessation alone says nothing about a prior execution.
+            if receipt.kind == "retired" { return stopped }
+            let failed = c.clone()
+            failed.op = "failed"
+            if apply_control(failed,run).kind != "failed" { return c.answer("unavailable") }
+            return stopped
+        }
+        if receipt.kind != "reported" || !valid_field(receipt.text) || receipt.id != c.id ||
+            receipt.revision != c.revision { return c.answer("stale") }
+        if current("$run") != 1 { return c.answer("stale") }
+        let saved = Storage.step(r#"UPDATE assignments SET report=(?2->>'text')
+            WHERE attempt=(?2->>'attempt') AND host=(?2->>'destination') AND report IS NULL
+            AND project=((?2->>'text')->>'project')
+            AND EXISTS(SELECT 1 FROM attempts a JOIN owners o ON o.owner=(?2->>'owner')
+                JOIN grant_versions v USING(binding) WHERE a.attempt=assignments.attempt
+                AND a.run=?1 AND a.sent IS NOT NULL AND a.resolved IS NULL
+                AND v.generation=assignments.generation) RETURNING 1"#, "$run", std.json.encode(c))
+        return c.answer(if saved == 1 { "unverified" } else if saved == 0 { "stale" } else { "unavailable" })
+    }
+    let offer = std.json.decode<WorkerOffer>(c.text) catch { std.json.Bad { .. } => return c.answer("denied") }
+    if offer.kind != "pull" || offer.host != c.destination || offer.generation <= 0 ||
+        !valid_field(offer.project) || offer.instance != Storage.step("SELECT instance FROM identity", "", "").to_u64() {
+        return c.answer("denied")
+    }
+    let .Some(body) = read_record("SELECT coalesce((SELECT arguments FROM attempts WHERE run=?1 AND attempt=?2),'')", run, c.attempt.to_i64())
+        else { return c.answer("unavailable") }
+    if body.is_empty() { return c.answer("stale") }
+    let .Some(audience) = read_record("SELECT destination FROM attempts WHERE run=?1 AND attempt=?2", run, c.attempt.to_i64())
+        else { return c.answer("unavailable") }
+    let send = c.clone()
+    send.op = "send"
+    send.destination = audience
+    send.text = body
+    let request = apply_control(send, run)
+    if request.kind != "request" { return request }
+    if Storage.step(r#"INSERT INTO assignments(attempt,host,project,generation)
+        SELECT ?1,?2->>'destination',(?2->>'text')->>'project',generation FROM owners JOIN grant_versions USING(binding)
+        WHERE owner=(?2->>'owner') RETURNING 1"#, "${c.attempt}", std.json.encode(c)) != 1 {
+        return c.answer("unavailable")
+    }
+    request
+}
