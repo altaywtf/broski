@@ -33,9 +33,10 @@ fn Daemon.supervise(mut d: Daemon, instance: i64) needs { Storage, TerminalPeer,
     }
     let context = ContextPipe {}
     let pipe = PairPipe {}
+    let relay = model_relay()
     let reason = "startup"
     if Storage.step("INSERT INTO children(owner,pid,started) VALUES(?1,?2,unixepoch())", "${d.owner}", "${child.pid()}") == 0 &&
-        pair_owned(mut child) && recover_turns() && execute("PRAGMA busy_timeout=0") &&
+        relay.listener >= 0 && pair_owned(mut child) && recover_turns() && execute("PRAGMA busy_timeout=0") &&
         d.supervisor_notice(instance, true) {
         d.helper_pid = child.pid()
         reason = "control"
@@ -61,10 +62,15 @@ fn Daemon.supervise(mut d: Daemon, instance: i64) needs { Storage, TerminalPeer,
                 reason = "write"
                 break
             }
+            if !d.helper_lost && !relay.advance(d.owner, d.stops_pending()) {
+                reason = "relay"
+                break
+            }
         }
     } else {
         let _ = d.supervisor_notice(instance, false)
     }
+    relay.close()
     d.helper_lost = reason != "control" && reason != "startup"
     let _ = pair_close(move reader, 50000000)
     let outcome = pair_close(move child, if d.helper_lost { 50000000 } else { 2000000000 })
@@ -259,8 +265,9 @@ fn permit_model(mut child: std.sys.IoChild, owner: u64, ticket: i64) -> bool nee
         return Storage.step("UPDATE turns SET stage='stop',updated=unixepoch() WHERE attempt=?1 RETURNING 1", "$attempt", "") == 1
     }
     let .Some(frame) = read_record(r#"SELECT coalesce((SELECT json_set(t.base,'$.op','permit',
-        '$.request','dispatch'||t.attempt,'$.session',t.session,'$.prompt',t.prompt,'$.input',t.intent,'$.ticket',g.ticket)
-        FROM admissions g JOIN pair_context t USING(attempt,session,prompt)
+        '$.request','dispatch'||t.attempt,'$.session',t.session,'$.prompt',t.prompt,'$.input',t.intent,
+        '$.ticket',g.ticket,'$.route',g.route)
+        FROM admissions g JOIN pair_context t USING(attempt,session,prompt,generation)
         WHERE g.ticket=?1 AND t.attempt=?2 AND t.stage IN ('running','proposed')
         AND g.input=t.intent AND t.eligible AND t.fresh),'')"#, ticket, attempt) else { return false }
     if frame.is_empty() { return true }
@@ -269,7 +276,7 @@ fn permit_model(mut child: std.sys.IoChild, owner: u64, ticket: i64) -> bool nee
     let n = child.write_some(bytes) catch {
         std.sys.IoError { kind, .. } => return kind is .WouldBlock
     }
-    n == bytes.len() && Storage.step("DELETE FROM admissions WHERE ticket=?1 RETURNING 1", "$ticket", "") == 1
+    n == bytes.len() && Storage.step("UPDATE admissions SET permitted=unixepoch() WHERE ticket=?1 RETURNING 1", "$ticket", "") == 1
 }
 
 fn pair_write(mut child: std.sys.IoChild, owner: u64, fenced: bool) -> bool needs { Storage } {
@@ -286,7 +293,8 @@ fn pair_write(mut child: std.sys.IoChild, owner: u64, fenced: bool) -> bool need
         let invalid = Storage.step(r#"SELECT coalesce((SELECT t.attempt FROM active_pair t
             WHERE stage IN ('dispatch','dispatch_sent','running','reserve','reserve_sent','steer','steer_sent','proposed')
             AND (EXISTS(SELECT 1 FROM input_context c WHERE c.attempt=t.attempt AND c.invalid)
-              OR EXISTS(SELECT 1 FROM admissions g WHERE g.attempt=t.attempt AND g.input IS NOT t.intent))
+              OR EXISTS(SELECT 1 FROM admissions g WHERE g.attempt=t.attempt AND
+                (g.input IS NOT t.intent OR g.generation IS NOT t.generation OR g.permitted+12<=unixepoch())))
             LIMIT 1),0)"#, "", "")
         if invalid < 0 { return false }
         if invalid > 0 {
@@ -309,7 +317,7 @@ fn pair_write(mut child: std.sys.IoChild, owner: u64, fenced: bool) -> bool need
     if attempt < 0 { return false }
     let ticket = if fenced || attempt > 0 { 0i64 } else {
         Storage.step(r#"SELECT coalesce((SELECT g.ticket FROM admissions g CROSS JOIN pair_context t USING(attempt)
-            WHERE t.stage IN ('running','proposed') AND (NOT t.eligible OR t.fresh)
+            WHERE g.permitted IS NULL AND t.stage IN ('running','proposed') AND (NOT t.eligible OR t.fresh)
             ORDER BY g.ticket LIMIT 1),0)"#, "", "")
     }
     if ticket < 0 || (attempt == 0 && ticket == 0) { return ticket == 0 }

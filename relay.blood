@@ -1,0 +1,184 @@
+namespace broski
+
+struct ModelRelay {
+    listener: i32 = -1
+    pending: std.VecDeque<ModelPost> = std.VecDeque.new()
+}
+
+struct ModelPost {
+    client: i32
+    upstream: i32 = -1
+    deadline: u64
+    route: str = ""
+    data: std.bytes.Bytes = std.bytes.Bytes.new()
+    offset: u64 = 0
+    responding: bool = false
+}
+
+fn model_relay() -> ModelRelay needs { std.os.Libc } {
+    if !std.os.linux() { return ModelRelay {} }
+    let fd = std.os.tcp_listen(0x7f000001, 18475, 64) catch { std.os.Errno { .. } => return ModelRelay {} }
+    std.os.set_nonblocking(fd) catch {
+        std.os.Errno { .. } => {
+            std.os.close_quiet(move fd)
+            return ModelRelay {}
+        }
+    }
+    ModelRelay { listener: std.os.into_raw(move fd) }
+}
+
+fn ModelPost.close(p: ModelPost) needs { std.os.Libc } {
+    std.os.close_quiet(std.os.from_raw(p.client))
+    if p.upstream >= 0 { std.os.close_quiet(std.os.from_raw(p.upstream)) }
+}
+
+fn ModelRelay.close(mut r: ModelRelay) needs { std.os.Libc } {
+    if r.listener >= 0 { std.os.close_quiet(std.os.from_raw(r.listener)) }
+    while r.pending.pop_front() is .Some(p) { p.close() }
+}
+
+fn ModelRelay.accept(mut r: ModelRelay) needs { std.os.Libc, std.sys.Clock } {
+    let listener = std.os.from_raw(r.listener)
+    defer { let _ = std.os.into_raw(move listener) }
+    let client = std.os.accept_nonblocking(listener) catch { std.os.Errno { .. } => return }
+    r.pending.push_back(ModelPost { client: std.os.into_raw(move client), deadline: std.sys.Clock.now() + 10000000000 })
+}
+
+fn ModelRelay.advance(mut r: ModelRelay, owner: u64, fenced: bool) -> bool needs { Storage, std.os.Libc, std.sys.Clock } {
+    if r.pending.len() < 64 { r.accept() }
+    if r.pending.len() == 0 { return true }
+    let scratch = std.bytes.Bytes.zeroed(16384)
+    for i in 0..r.pending.len() {
+        let .Some(p) = r.pending.pop_front() else { return false }
+        let state = p.advance(owner, fenced, mut scratch)
+        if state == 0 { r.pending.push_back(move p) }
+        else {
+            p.close()
+            if state < 0 { return false }
+        }
+    }
+    true
+}
+
+fn relay_read(raw: i32, mut scratch: std.bytes.Bytes) -> i64 needs { std.os.Libc } {
+    let fd = std.os.from_raw(raw)
+    defer { let _ = std.os.into_raw(move fd) }
+    let n = std.os.recv(fd, mut scratch.slice_mut(0, scratch.len())) catch {
+        std.os.Errno { code } => return if code == std.os.EAGAIN { 0 } else { -1 }
+    }
+    if n == 0 { -1 } else { n.to_i64() }
+}
+
+fn ModelPost.write(mut p: ModelPost, raw: i32) -> i32 needs { std.os.Libc } {
+    let fd = std.os.from_raw(raw)
+    defer { let _ = std.os.into_raw(move fd) }
+    let n = std.os.send(fd, p.data.view_of()[p.offset..p.data.len()]) catch {
+        std.os.Errno { code } => return if code == std.os.EAGAIN { 0 } else { 1 }
+    }
+    p.offset += n
+    0
+}
+
+fn ModelPost.request(mut p: ModelPost) -> bool needs { std.os.Libc } {
+    if p.data.len() > 262144 { return false }
+    let raw = p.data.to_str() catch { std.Malformed { .. } => return true }
+    let parts = std.text.split_once(raw, "\r\n\r\n") catch { std.NotFound { .. } => return raw.len() < 8192 }
+    if parts.before.len() > 8192 { return false }
+    let lines = std.text.split(parts.before, "\r\n")
+    let words = std.text.split_whitespace(lines[0])
+    if words.len() != 3 || words[0] != "POST" || words[2] != "HTTP/1.1" || !words[1].starts_with("/") { return false }
+    let length = 0u64
+    for i in 1..lines.len() {
+        let field = std.text.split_once(lines[i], ":") catch { std.NotFound { .. } => return false }
+        let key = std.text.ascii_lower_str(std.text.trim(field.before))
+        if key == "transfer-encoding" { return false }
+        if key == "content-length" {
+            if length != 0 { return false }
+            length = std.text.parse_u64(std.text.trim(field.after)) ?? 0
+            if length == 0 || length > 262144 { return false }
+        }
+    }
+    if parts.after.len() < length { return true }
+    if length == 0 || parts.after.len() != length { return false }
+    let body = std.json.decode<std.json.Value>(parts.after) catch { std.json.Bad { .. } => return false }
+    let model = body.get("model") catch { std.NotFound { .. } => return false }
+    if model.as_str().unwrap_or("") != "fixture" { return false }
+    p.route = words[1].clone()
+    p.data.clear()
+    p.data.push_bytes("POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1:18473\r\nConnection: close\r\nAuthorization: Bearer fixture-synthetic\r\nContent-Type: application/json\r\nContent-Length: $length\r\n\r\n")
+    p.data.push_bytes(parts.after)
+    let addr = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(0x7f000001), 18473)
+    let connection = std.os.tcp_connect_start(addr) catch { std.os.Errno { .. } => return false }
+    p.upstream = match move connection {
+        .Connected { fd } => std.os.into_raw(move fd)
+        .InProgress { fd } => std.os.into_raw(move fd)
+    }
+    true
+}
+
+fn ModelPost.start(mut p: ModelPost, owner: u64) -> i32 needs { Storage, std.os.Libc } {
+    let begin = Storage.step("BEGIN IMMEDIATE", "", "")
+    if begin != 0 { return if begin == -2 { 0 } else { -1 } }
+    let result = p.locked(owner)
+    if result >= 0 && execute("COMMIT") { return result }
+    let _ = execute("ROLLBACK")
+    -1
+}
+
+fn ModelPost.locked(mut p: ModelPost, owner: u64) -> i32 needs { Storage, std.os.Libc } {
+    let attempt = Storage.step("SELECT attempt FROM admissions WHERE '/'||route=?1 AND permitted IS NOT NULL", p.route, "")
+    if attempt <= 0 { return if attempt == 0 { 1 } else { -1 } }
+    let run = Storage.step("SELECT run FROM attempts WHERE attempt=?1", "$attempt", "")
+    if run <= 0 { return -1 }
+    if pair_allowed(attempt, owner) && current("$run") == 1 &&
+        Storage.step(r#"SELECT count(*) FROM admissions g JOIN pair_context t USING(attempt,session,prompt,generation)
+            WHERE '/'||g.route=?1 AND t.attempt=?2 AND t.stage IN ('running','proposed')
+            AND g.input=t.intent AND t.eligible AND t.fresh
+            AND unixepoch()>=g.permitted AND unixepoch()<g.permitted+12"#, p.route, "$attempt") == 1 {
+        let result = p.write(p.upstream)
+        if result == 0 && p.offset == 0 { return 0 }
+        if Storage.step("DELETE FROM admissions WHERE '/'||route=?1 RETURNING 1", p.route, "") != 1 { return -1 }
+        return result
+    }
+    if Storage.step("UPDATE turns SET stage='stop',updated=unixepoch() WHERE attempt=?1 RETURNING 1", "$attempt", "") == 1 { 1 } else { -1 }
+}
+
+fn ModelPost.advance(mut p: ModelPost, owner: u64, fenced: bool, mut scratch: std.bytes.Bytes) -> i32 needs { Storage, std.os.Libc, std.sys.Clock } {
+    if std.sys.Clock.now() >= p.deadline { return 1 }
+    let n = relay_read(p.client, mut scratch)
+    if n < 0 { return 1 }
+    if p.upstream < 0 {
+        if n == 0 { return 0 }
+        p.data.push_bytes(scratch.view_of()[0..n.to_u64()])
+        if !p.request() { return 1 }
+        if p.upstream < 0 { return 0 }
+    } else if n > 0 { return 1 }
+    if !p.responding && p.offset == 0 {
+        if fenced { return 0 }
+        let fds = std.os.poll_batch(p.upstream, std.os.POLLOUT)
+        if (std.os.Libc.poll(mut fds, std.ffi.CNfds.from_u64(1), 0) ?? 0) == 0 { return 0 }
+        let fd = std.os.from_raw(p.upstream)
+        std.os.tcp_connect_finish(fd) catch {
+            std.os.Errno { .. } => {
+                let _ = std.os.into_raw(move fd)
+                return 1
+            }
+        }
+        let _ = std.os.into_raw(move fd)
+        let result = p.start(owner)
+        if result != 0 || p.offset == 0 { return result }
+    }
+    if !p.responding && p.offset == p.data.len() {
+        p.responding = true
+        p.deadline = std.sys.Clock.now() + 360000000000
+    }
+    if p.responding && p.offset == p.data.len() {
+        let count = relay_read(p.upstream, mut scratch)
+        if count < 0 { return 1 }
+        if count == 0 { return 0 }
+        p.data.clear()
+        p.data.push_bytes(scratch.view_of()[0..count.to_u64()])
+        p.offset = 0
+    }
+    p.write(if p.responding { p.client } else { p.upstream })
+}

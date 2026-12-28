@@ -75,7 +75,7 @@ const reader = host<App, Action, null, { fresh: number[]; visible: boolean }>({
     const frame = db.query<{ text: string }, []>("SELECT frame->>'text' AS text FROM pair_frames")
     if (!frame.get()?.text.includes("inspect draft")) throw new Error("dispatch")
     const reserve = db.query(statement("UPDATE turns SET stage='reserve',correction="))
-    db.exec("UPDATE turns SET stage='running'; INSERT INTO admissions VALUES(1,1,'session','prompt','prompt')")
+    db.exec("UPDATE turns SET stage='running'; INSERT INTO admissions VALUES(1,1,'session','prompt','prompt',1,'route',NULL)")
     if (reserve.values(1, "report").length !== 0) throw new Error("steering overtook a pending request")
     db.exec("DELETE FROM admissions")
     if (reserve.values(1, "report")[0][0] !== 1) throw new Error("steering retry")

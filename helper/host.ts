@@ -20,7 +20,7 @@ const protocol = Schema.Union([
   Schema.Struct({ ...fields, op: Schema.Literal("prepare"), session: Schema.optional(id) }),
   Schema.Struct({ ...turn, op: Schema.Literal("dispatch"), text }),
   Schema.Struct({ ...turn, op: Schema.Literal("steer"), text, input: id }),
-  Schema.Struct({ ...turn, op: Schema.Literal("permit"), input: id, ticket: version }),
+  Schema.Struct({ ...turn, op: Schema.Literal("permit"), input: id, ticket: version, route: id }),
   Schema.Struct({ ...turn, op: Schema.Literals(["reserve", "stop", "status"]) }),
   Schema.Struct({ ...turn, op: Schema.Literal("reconcile"), call: id, receipt: id }),
 ])
@@ -85,7 +85,7 @@ export function run(state: {
           const ticket = ++sequence
           const abort = AbortSignal.any([active.transport.signal, AbortSignal.timeout(10000), ...(signal ? [signal] : [])])
           try {
-            await new Promise<void>((resolve, reject) => {
+            const route = await new Promise<string>((resolve, reject) => {
               abort.throwIfAborted()
               abort.addEventListener("abort", () => reject(Error()), { once: true })
               permits.set(ticket, permit => {
@@ -93,10 +93,12 @@ export function run(state: {
                     permit.revision !== frame.revision || permit.attempt !== frame.attempt || permit.audience !== frame.audience ||
                     permit.evidence !== frame.evidence || permit.session !== frame.session || permit.prompt !== frame.prompt ||
                     permit.input !== input || pin(permit) !== pin(frame)) return reject(Error())
-                resolve()
+                if (!permit.route.startsWith(`${ticket}_`)) return reject(Error())
+                resolve(permit.route)
               })
               send(frame, { event: "admit", ticket, input, kind })
             })
+            url = `http://127.0.0.1:18475/${route}`
           } finally {
             permits.delete(ticket)
           }
