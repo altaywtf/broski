@@ -1,6 +1,7 @@
 namespace broski
 
 struct LocalServer {
+    setup: Option<PollConfig> = .None
     listener: i32 = -1
     instance: i64 = 0
     clients: std.VecDeque<LocalClient> = std.VecDeque.new()
@@ -43,17 +44,19 @@ fn Daemon.local_ready(d: Daemon) -> bool needs { std.sys.Fs, std.os.Libc } {
     true
 }
 
-fn serve_local(instance: i64, paired: bool) -> u8 needs { Storage, TerminalPeer, std.os.Libc, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sim.ClockCtrl, std.sys.Process } fails { std.sys.IoError } {
+fn serve_local(instance: i64, paired: bool, setup: Option<PollConfig>, private: bool = false) -> u8 needs { Storage, TerminalPeer, std.os.Libc, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sim.ClockCtrl, std.sys.Process } fails { std.sys.IoError } {
     if !clear_stale() { return writer_notice("Socket already in use or unsafe.", 2) }
     let socket = std.os.unix_listen_with_mode("broski.sock", 16, 0o600) catch {
         std.os.Errno { .. } => return writer_notice("Cannot listen.", 2)
     }
     defer std.os.close_quiet(move socket)
     std.os.set_nonblocking(socket) catch { std.os.Errno { .. } => return writer_notice("Cannot configure listener.", 2) }
+    if !client_schema() || !follow_schema(paired) { return writer_notice("Registration unavailable.", 2) }
     let owner = start_owner("terminal", paired)
     if owner <= 0 || !case_views(paired) || (!paired && !execute("PRAGMA busy_timeout=0")) { return writer_notice("Startup failed.", 2) }
     let writer = Daemon { owner: owner.to_u64(), controlled: false, paired,
-        local: LocalServer { listener: socket.borrow().raw_fd(), instance } }
+        replies: ReplyWorker { enabled: private },
+        local: LocalServer { listener: socket.borrow().raw_fd(), instance, setup } }
     if paired { writer.supervise(instance)? }
     else if writer.local_ready() { while writer.tick()? {} }
     while writer.local.clients.pop_front() is .Some(client) {

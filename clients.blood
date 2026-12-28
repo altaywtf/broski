@@ -1,0 +1,102 @@
+namespace broski
+
+fn setup_envelope(bytes: [u8], cfg: PollConfig) -> bool fails { std.json.Bad } {
+    let docs = std.json.Cursor.new(bytes)
+    let .Some(root) = docs.next_doc()? else { return false }
+    if !docs.at_end() || !distinct_fields(root)? || !root.field("ok")?.as_bool()? { return false }
+    let updates = root.field("result")?
+    let .Some(update) = updates.next_elem()? else { return false }
+    if updates.next_elem()?.is_some() || !distinct_fields(update)? { return false }
+    let id = update.field("update_id")?.as_i64()?
+    id > 0 && id < 2147483647 && private_envelope(update, cfg)?.is_some()
+}
+
+fn verify_conversation(cfg: PollConfig) -> bool needs { Poll } {
+    if Poll.owner() != 1 || !verify_bot(cfg) { return false }
+    let bytes = std.bytes.Bytes.zeroed(4194304)
+    let n = Poll.request(cfg.port, 0, 1, mut bytes.slice_mut(0, bytes.len()))
+    if n <= 0 { return false }
+    setup_envelope(bytes.view_of()[0..n.to_u64()], cfg) catch { std.json.Bad { .. } => false }
+}
+
+fn client_schema() -> bool needs { Storage } {
+    consent_schema() &&
+    execute(r#"CREATE TABLE IF NOT EXISTS client_registrations(
+        binding TEXT PRIMARY KEY, source TEXT NOT NULL, account TEXT NOT NULL,
+        principal TEXT NOT NULL, audience TEXT NOT NULL, generation INTEGER NOT NULL,
+        instance INTEGER NOT NULL) STRICT"#) &&
+    execute(r#"CREATE TABLE IF NOT EXISTS progress_shares(
+        origin TEXT PRIMARY KEY, origin_generation INTEGER NOT NULL,
+        viewer TEXT NOT NULL, viewer_generation INTEGER NOT NULL, instance INTEGER NOT NULL) STRICT"#) &&
+    execute(r#"CREATE TEMP VIEW registered_clients AS
+        SELECT c.* FROM client_registrations c JOIN identity USING(instance)
+        JOIN authorized_grants USING(binding,source,account,principal,audience)
+        JOIN grant_versions USING(binding,generation) WHERE slot=1"#) &&
+    execute(r#"CREATE TEMP VIEW shared_progress AS
+        SELECT s.* FROM progress_shares s JOIN registered_clients a ON
+            (a.binding,a.generation,a.instance)=(s.origin,s.origin_generation,s.instance)
+        JOIN registered_clients b ON
+            (b.binding,b.generation,b.instance)=(s.viewer,s.viewer_generation,s.instance)
+        WHERE a.source='telegram' AND b.source='terminal'"#)
+}
+
+fn register_clients(pin: LocalIdentity, cfg: PollConfig) -> bool needs { Storage } {
+    if !execute("BEGIN IMMEDIATE") { return false }
+    let committed = false
+    defer { if !committed { let _ = execute("ROLLBACK") } }
+    if terminal_authorized(pin) != 1 || !local_grant() { return false }
+    let config = std.json.encode(cfg)
+    let count = Storage.step("SELECT count(*) FROM client_registrations", "", "")
+    if count == 0 {
+        if Storage.step(r#"INSERT INTO grants SELECT 'private','telegram',?1->>'bot',?1->>'sender',?1->>'chat',1
+            WHERE NOT EXISTS(SELECT 1 FROM grant_versions WHERE binding='private')
+            AND NOT EXISTS(SELECT 1 FROM grant_accounts WHERE source='telegram' AND account=CAST(?1->>'bot' AS TEXT))
+            AND NOT EXISTS(SELECT 1 FROM deliveries WHERE source='telegram' AND account=CAST(?1->>'bot' AS TEXT))
+            RETURNING 1"#, config, "") != 1 ||
+            !execute(r#"INSERT INTO client_registrations
+                SELECT binding,source,account,principal,audience,generation,instance
+                FROM authorized_grants JOIN grant_versions USING(binding) CROSS JOIN identity
+                WHERE binding IN ('terminal','private') AND slot=1"#) ||
+            !execute("INSERT INTO private_consent SELECT binding,generation,unixepoch() FROM registered_clients WHERE binding='private'") ||
+            !execute(r#"INSERT INTO progress_shares
+                SELECT a.binding,a.generation,b.binding,b.generation,a.instance
+                FROM registered_clients a JOIN registered_clients b USING(instance)
+                WHERE a.binding='private' AND b.binding='terminal'"#) { return false }
+    } else if count != 2 { return false }
+    if Storage.step(r#"SELECT count(*) FROM shared_progress s JOIN registered_clients c USING(instance)
+        WHERE s.origin='private' AND s.viewer='terminal' AND c.binding=s.origin AND instance=?2
+        AND c.account=CAST(?1->>'bot' AS TEXT) AND c.principal=CAST(?1->>'sender' AS TEXT)
+        AND c.audience=CAST(?1->>'chat' AS TEXT)"#, config, "${pin.instance}") != 1 { return false }
+    committed = execute("COMMIT")
+    committed
+}
+
+@derive(std.Json)
+struct PairPreview {
+    pin: LocalIdentity
+    bot: u64
+    sender: u64
+    chat: u64
+}
+
+fn pair_preview(pin: LocalIdentity, cfg: PollConfig) -> str {
+    std.json.encode(PairPreview { pin, bot: cfg.bot, sender: cfg.sender, chat: cfg.chat })
+}
+
+fn setup_current(cfg: PollConfig) -> bool needs { std.sys.Fs } {
+    let .Some(current) = poll_config() else { return false }
+    std.json.encode(current) == std.json.encode(cfg)
+}
+
+fn pair_cli(pin: LocalIdentity) -> u8 needs { std.os.Libc, std.sys.Fs, std.sys.Stdio, std.sys.Clock, TerminalPeer } fails { std.sys.IoError } {
+    let .Some(cfg) = poll_config() else { return report("Invalid synthetic configuration.", 2)? }
+    let preview = pair_preview(pin, cfg)
+    if exchange(pin, "pair 1 ${std.json.encode(pin)}") != preview {
+        return report("Start broski daemon --setup-synthetic with a pending private update.", 2)?
+    }
+    std.sys.Stdio.write_out("Verified the private conversation configured in poll.json.\n")?
+    std.sys.Stdio.write_out("Share revision, progress and delivery state for new private cases with this terminal? Messages and answers stay private. Only messages dated after this confirmation second can start work. Type share progress to confirm.\n")?
+    if message()? != "share progress" { return report("Pairing cancelled.", 2)? }
+    if exchange(pin, "share progress 1 $preview") != "paired 1 $preview" { return report("Pairing unconfirmed.", 2)? }
+    report("Paired. Progress only.", 0)?
+}

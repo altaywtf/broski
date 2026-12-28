@@ -108,6 +108,35 @@ commit and fence one nonblocking write. It never saves changes. A changed
 snapshot or clock second requires a fresh read. Discard incomplete lines
 and check the exit code.
 
+## Synthetic private registration
+
+The [installed fixture](lab/native/clients.blood) runs `broski init`, then
+`broski daemon --setup-synthetic`. Setup holds the writer and polling locks.
+It verifies the loopback bot and the first pending private update against
+the [fixture configuration](lab/native/poll_fixture.blood). It leaves the
+update pending. A foreign first update blocks setup.
+
+Check the target in `poll.json` before running `broski pair --synthetic`
+in a private second terminal. Type `share progress`
+to allow this terminal to see revision, progress and delivery state for
+new cases from that conversation. Stop the setup daemon before polling.
+Send commands after the confirmation second. Polling skips earlier messages
+and messages from that same second, including the pending setup update.
+This synthetic check assumes synchronized clocks.
+Repeating confirmation cannot restore a revoked registration.
+
+Use `broski follow latest` to get the newest shared case. Use
+`broski follow REFERENCE` to check the same case again. The reference
+only works in this instance. Discard incomplete output lines.
+
+The [Linux fixture](lab/pair/follow.blood) starts `daemon --synthetic-private`
+after pairing. The registered sender requests one synthetic investigation
+with `/think TEXT` in the verified private chat. Ordinary messages create
+pending cases. Only an explicit investigation can queue a reply for the
+private recording receiver. A missing receipt leaves delivery `held`.
+The terminal can follow the case but cannot change it. Restart in the
+same mode to keep both clients available.
+
 ## Synthetic Linux lab
 
 Use `broski daemon --synthetic` only in the [isolated installation](lab/pair/terminal.blood)

@@ -83,10 +83,10 @@ fn socket_targets(pid: i32) -> Vec<str> needs { TerminalLab } {
     result
 }
 
-fn Lab.paired(mut l: Lab) -> Paired needs { TerminalLab } {
+fn Lab.paired(mut l: Lab, mode: str = "--synthetic") -> Paired needs { TerminalLab } {
     let child = Child {}
     let sockets = [-1i32; 2]
-    assert Terminal.spawn(mut child, "${l.root}\0", "daemon\0--synthetic\0", mut sockets) == 0
+    assert Terminal.spawn(mut child, "${l.root}\0", "daemon\0$mode\0", mut sockets) == 0
     close_fd(child.input)
     terminal_line(child.output, 10, "Ready.\n")
     let db = database("${l.root}/other/broski.db", 1)

@@ -21,6 +21,7 @@ int32_t pair_terminal_spawn(struct child *child, const char *root, size_t len,
         args += n;
         size -= n;
     }
+    if (argv[1] && !strcmp(argv[1], "reply-sink")) argv[0] = "/reply-sink";
     int in[2], out[2], err[2];
     if (pipe2(in, O_CLOEXEC) || pipe2(out, O_CLOEXEC) || pipe2(err, O_CLOEXEC) ||
         (count == 2 && socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sockets))) return -1;

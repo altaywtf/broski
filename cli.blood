@@ -80,7 +80,12 @@ fn message() -> str needs { std.sys.Stdio } fails { std.sys.IoError } {
     bytes.to_str() catch { std.Malformed { .. } => return "" }
 }
 
-fn display_current(pin: LocalIdentity, q: CaseCommand) -> u8 needs { Storage, std.os.Libc, std.sys.Clock, TerminalPeer } {
+enum Display {
+    Answer(CaseCommand)
+    Progress(FollowRequest)
+}
+
+fn display_current(pin: LocalIdentity, request: Display) -> u8 needs { Storage, std.os.Libc, std.sys.Clock, TerminalPeer } {
     defer Storage.close()
     if Storage.observer() != 1 { return 2 }
     let flags = std.os.Libc.fcntl(1, std.os.F_GETFL, 0) catch { std.os.Errno { .. } => return 2 }
@@ -94,13 +99,27 @@ fn display_current(pin: LocalIdentity, q: CaseCommand) -> u8 needs { Storage, st
         let version = Storage.step("PRAGMA data_version", "", "")
         let second = Storage.step("SELECT unixepoch()", "", "")
         if version < 0 || second < 0 { return 2 }
-        let line = exchange(pin, std.json.encode(q))
-        let reply = std.json.decode<CaseReply>(line) catch { std.json.Bad { .. } => return 2 }
-        let now = std.sys.Clock.wall().ns / 1000000
-        if reply.kind != "status" || reply.case_id != q.case_id || reply.revision != q.revision ||
-            reply.observed_ms <= 0 || reply.observed_ms > now { return 2 }
-        reply.age_ms = now - reply.observed_ms
-        let frame = "${std.json.encode(reply)}\n"
+        let code = 0u8
+        let frame = match request {
+            .Answer(q) => {
+                let line = exchange(pin, std.json.encode(q))
+                let reply = std.json.decode<CaseReply>(line) catch { std.json.Bad { .. } => return 2 }
+                let now = std.sys.Clock.wall().ns / 1000000
+                if reply.kind != "status" || reply.case_id != q.case_id || reply.revision != q.revision ||
+                    reply.observed_ms <= 0 || reply.observed_ms > now { return 2 }
+                reply.age_ms = now - reply.observed_ms
+                "${std.json.encode(reply)}\n"
+            }
+            .Progress(q) => {
+                let line = exchange(pin, "follow 1 ${std.json.encode(q)}")
+                let reply = std.json.decode<Progress>(line) catch { std.json.Bad { .. } => return 2 }
+                if reply.kind == "progress" {
+                    if reply.reference <= 0 || (q.reference != 0 && reply.reference != q.reference) { return 2 }
+                } else { code = 2 }
+                if line.len() >= 512 || line != std.json.encode(reply) { return 2 }
+                "$line\n"
+            }
+        }
         let begin = presentation_snapshot()
         if begin == -2 { continue }
         if begin != 0 { return 2 }
@@ -113,7 +132,7 @@ fn display_current(pin: LocalIdentity, q: CaseCommand) -> u8 needs { Storage, st
         } else { 0 }
         if !finish_presentation() { return 2 }
         if sent == 0 { continue }
-        return if sent == frame.len().to_i64() { 0 } else { 2 }
+        return if sent == frame.len().to_i64() { code } else { 2 }
     }
     2
 }
@@ -144,7 +163,7 @@ fn case_cli(args: Vec<str>, pin: LocalIdentity) -> u8 needs { Storage, std.os.Li
             result.age_ms = now - result.observed_ms
             if !result.answer.is_empty() {
                 if op != "status" { return 2 }
-                return display_current(pin, q)
+                return display_current(pin, .Answer(q))
             }
         }
         if op != "stop" {

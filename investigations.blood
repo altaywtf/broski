@@ -1,0 +1,78 @@
+namespace broski
+
+fn investigation_schema() -> bool needs { Storage } {
+    execute(r#"CREATE TABLE IF NOT EXISTS investigations(
+        run INTEGER PRIMARY KEY REFERENCES deliveries, attempt INTEGER UNIQUE, refused INTEGER) STRICT"#) &&
+    execute("CREATE INDEX IF NOT EXISTS waiting_investigations ON investigations(run) WHERE attempt IS NULL AND refused IS NULL")
+}
+
+fn attach_private() -> bool needs { Storage } {
+    investigation_schema() &&
+    Storage.step(r#"INSERT INTO pair_principal
+        SELECT o.owner,c.binding,c.source,c.account,c.principal,c.audience,c.generation,1
+        FROM schedule_owners o JOIN registered_clients t USING(binding,source,account,principal,audience)
+        JOIN registered_clients c USING(instance)
+        WHERE t.binding='terminal' AND c.binding='private' AND c.source='telegram' RETURNING 1"#, "", "") == 1 &&
+    execute(r#"CREATE TEMP VIEW requested_investigations AS
+        SELECT d.run,d.event,d.revision,d.body,d.audience FROM investigations i
+        JOIN deliveries d USING(run) JOIN provenance p USING(run)
+        JOIN pair_grants g USING(binding,generation,source,account,principal,audience)
+        JOIN runs r USING(run) JOIN effects e USING(run)
+        WHERE g.delegated AND d.event>0 AND r.state='pending' AND e.state='proposed'
+        AND NOT p.pending AND (p.observed IS NULL OR p.observed<=unixepoch())
+        AND (p.expires IS NULL OR p.expires>unixepoch())
+        AND i.attempt IS NULL AND i.refused IS NULL
+        AND NOT EXISTS(SELECT 1 FROM attempts a WHERE a.run=d.run)
+        AND NOT EXISTS(SELECT 1 FROM deliveries n WHERE n.source=d.source AND n.account=d.account
+            AND n.case_id=d.case_id AND n.revision>d.revision)"#)
+}
+
+@derive(std.Json)
+struct Investigation {
+    event: i64
+    revision: u64
+    body: str
+    audience: str
+}
+
+fn Daemon.investigate(d: Daemon) -> bool needs { Storage, std.sys.Fs } {
+    if !d.helper_available() { return true }
+    let run = Storage.step(r#"SELECT coalesce(min(run),0) FROM requested_investigations
+        WHERE (SELECT count(*) FROM active_pair)<32"#, "", "")
+    if run <= 0 { return run == 0 || run == -2 }
+    let begin = Storage.step("BEGIN IMMEDIATE", "", "")
+    if begin != 0 { return begin == -2 }
+    let committed = false
+    defer { if !committed { let _ = execute("ROLLBACK") } }
+    let oversized = Storage.step(r#"UPDATE investigations SET refused=unixepoch() WHERE run=?1 AND EXISTS(
+        SELECT 1 FROM requested_investigations WHERE run=?1 AND octet_length(json_quote(body))>=4096)
+        RETURNING 1"#, "$run", "")
+    if oversized < 0 { return false }
+    if oversized == 1 {
+        committed = execute("COMMIT")
+        return committed
+    }
+    let .Some(raw) = read_record(r#"SELECT json_object('event',event,'revision',revision,'body',body,'audience',audience)
+        FROM requested_investigations WHERE run=?1 AND ?2=0"#, run, 0) else { return true }
+    let request = std.json.decode<Investigation>(raw) catch { std.json.Bad { .. } => return false }
+    let c = Control { v: 1, owner: d.owner, id: request.event, revision: request.revision,
+        attempt: 0, op: "approve", destination: request.audience, text: request.body }
+    if !execute("SAVEPOINT dispatch") { return false }
+    let approval = apply_control(c, run)
+    if approval.kind != "approved" { return approval.kind == "stale" }
+    c.attempt = approval.attempt
+    c.op = "claim"
+    if apply_control(c, run).kind != "claimed" { return false }
+    c.op = "think"
+    let result = pair_control(c, run)
+    if result.kind == "invalid" {
+        if !execute("ROLLBACK TO dispatch") || !execute("RELEASE dispatch") ||
+            Storage.step("UPDATE investigations SET refused=unixepoch() WHERE run=?1 AND attempt IS NULL RETURNING 1", "$run", "") != 1 { return false }
+        committed = execute("COMMIT")
+        return committed
+    }
+    if result.kind != "queued" || !execute("RELEASE dispatch") || Storage.step("UPDATE investigations SET attempt=?2 WHERE run=?1 RETURNING 1",
+        "$run", "${c.attempt}") != 1 { return false }
+    committed = execute("COMMIT")
+    committed
+}

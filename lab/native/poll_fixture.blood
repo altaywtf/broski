@@ -23,8 +23,13 @@ fn test_ca(root: str) needs { Harness } {
         "-subj", "/CN=Lab", "-keyout", "ca.key", "-out", "poll-ca.pem", "-addext", "basicConstraints=critical,CA:TRUE"])
 }
 
-fn poll_fixture(mode: str = "") -> PollLab needs { Harness } {
+fn poll_transport(mode: str) -> str needs { Harness } {
     let root = install()
+    serve_poll(root, mode)
+    root
+}
+
+fn serve_poll(root: str, mode: str) needs { Harness } {
     test_ca(root)
     openssl(root, ["req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
         "-subj", "/CN=Fixture", "-keyout", "server.key", "-out", "request"])
@@ -36,6 +41,10 @@ fn poll_fixture(mode: str = "") -> PollLab needs { Harness } {
     let port = Native.tls_listen("$root/server.pem\0", "$root/server.key\0")
     check(port >= 1024, "loopback TLS listener")
     save_file("$root/poll.json", "{\"port\":$port,\"bot\":9,\"sender\":11,\"chat\":22}")
+}
+
+fn poll_fixture(mode: str = "") -> PollLab needs { Harness } {
+    let root = poll_transport(mode)
     clean_exit(writer(root, "private"))
     let db = db_open(root)
     sql(db, "INSERT INTO grants VALUES('private','telegram','9','11','22',1)")
@@ -140,7 +149,7 @@ fn PollLab.cut(mut f: PollLab, cut: str) needs { Harness } {
 
 fn poll_update(id: u64, message: u64 = 0, sender: u64 = 11, chat: u64 = 22, kind: str = "private") -> str {
     let key = if message == 0 { id } else { message }
-    "{\"update_id\":$id,\"message\":{\"text\":\"body-$key\",\"photo\":[{\"file_id\":\"discard-photo\"}],\"message_id\":$key,\"from\":{\"id\":$sender,\"is_bot\":false},\"chat\":{\"id\":$chat,\"type\":\"$kind\"}}}"
+    "{\"update_id\":$id,\"message\":{\"date\":4102444800,\"text\":\"body-$key\",\"photo\":[{\"file_id\":\"discard-photo\"}],\"message_id\":$key,\"from\":{\"id\":$sender,\"is_bot\":false},\"chat\":{\"id\":$chat,\"type\":\"$kind\"}}}"
 }
 
 fn poll_batch(items: Vec<str>, prefix: Vec<u64>) -> str {

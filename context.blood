@@ -24,8 +24,13 @@ fn context_versions() -> bool needs { Storage } {
         ON CONFLICT(source,account) DO UPDATE SET epoch=epoch+1; END"#)
 }
 
-fn context_reader(binding: str) -> bool needs { Storage } {
+fn context_reader(binding: str, private: bool) -> bool needs { Storage } {
     open_reader(binding) &&
+    (!private || (execute("CREATE TEMP TABLE reader_pins AS SELECT binding,generation FROM reader") &&
+        execute(r#"INSERT INTO reader_pins SELECT c.binding,c.generation FROM client_registrations c
+            JOIN authorized_grants USING(binding,source,account,principal,audience)
+            JOIN grant_versions USING(binding,generation) JOIN identity USING(instance)
+            WHERE c.binding='private' AND c.source='telegram'"#))) &&
     execute(r#"CREATE TEMP TABLE stamp(epoch INTEGER,generation INTEGER,since INTEGER,until INTEGER,
         run INTEGER,query TEXT,token TEXT)"#)
 }
@@ -38,13 +43,13 @@ fn context_stamp(job: i64) -> bool needs { Storage } {
                 WHEN p.expires>unixepoch() THEN p.expires END),9223372036854775807),
             d.run,CASE WHEN ?1<0 THEN t.correction ELSE a.arguments END,
             CASE WHEN ?1<0 THEN t.input ELSE t.prompt END
-        FROM permitted g JOIN owners o USING(binding,source,account,principal,audience)
-        JOIN attempts a USING(owner) JOIN turns t USING(attempt)
+        FROM permitted g JOIN input_context x USING(binding,generation)
+        JOIN attempts a USING(attempt) JOIN turns t USING(attempt)
         JOIN deliveries d ON d.run=a.run AND (d.source,d.account,d.principal,d.audience)=
             (g.source,g.account,g.principal,g.audience)
         LEFT JOIN context_versions v ON v.source=g.source AND v.account=g.account
         LEFT JOIN provenance p ON p.binding=g.binding AND p.generation=g.generation
-        WHERE t.attempt=abs(?1) AND t.generation=g.generation AND ?2=0
+        WHERE t.attempt=abs(?1) AND x.steering=(?1<0) AND t.generation=g.generation AND ?2=0
         GROUP BY t.attempt RETURNING token"#, job, 0) is .Some &&
     execute("UPDATE reader SET as_of=(SELECT since FROM stamp)")
 }
@@ -81,9 +86,9 @@ fn context_snapshot(job: i64) -> str needs { Storage } {
         'token',token) FROM stamp WHERE ?1=?2"#, 0, 0) ?? "{}"
 }
 
-fn context_pipe(binding: str) needs { Storage, std.sys.Stdio } fails { std.sys.IoError } {
+fn context_pipe(binding: str, private: bool) needs { Storage, std.sys.Stdio } fails { std.sys.IoError } {
     defer Storage.close()
-    if !context_reader(binding) { return }
+    if !context_reader(binding, private) { return }
     let chunk = std.bytes.Bytes.new()
     let line = std.bytes.Bytes.new()
     while std.sys.Stdio.read_in_max(mut chunk, 4096)? > 0 {
@@ -92,6 +97,10 @@ fn context_pipe(binding: str) needs { Storage, std.sys.Stdio } fails { std.sys.I
                 let raw = line.to_str() catch { std.Malformed { .. } => return }
                 let job = std.json.decode<i64>(raw) catch { std.json.Bad { .. } => return }
                 if job == 0 || job == std.i64.MIN { return }
+                if private && (!execute("DELETE FROM reader") ||
+                    Storage.step(r#"INSERT INTO reader SELECT binding,generation,0,NULL FROM reader_pins
+                        JOIN input_context USING(binding,generation)
+                        WHERE attempt=abs(CAST(?1 AS INTEGER)) AND steering=(CAST(?1 AS INTEGER)<0)"#, raw, "") != 0) { return }
                 let snapshot = context_snapshot(job)
                 let current = Storage.step(r#"SELECT count(*) FROM stamp s JOIN permitted USING(generation)
                     LEFT JOIN context_versions v USING(source,account)
@@ -128,7 +137,8 @@ fn context_schema() -> bool needs { Storage } {
         WHEN new.stage IN ('dispatch','steer') BEGIN
         INSERT INTO input_context(attempt,steering,token,binding,generation)
         SELECT new.attempt,new.stage='steer',CASE new.stage WHEN 'dispatch' THEN new.prompt ELSE new.input END,
-            o.binding,new.generation FROM attempts a JOIN owners o USING(owner) WHERE a.attempt=new.attempt;
+            o.binding,new.generation FROM attempts a JOIN deliveries d USING(run)
+            JOIN pair_principal o USING(source,account,principal,audience) WHERE a.attempt=new.attempt;
         END"#) &&
     execute(r#"CREATE TEMP TRIGGER retire_context AFTER UPDATE OF stage ON turns
         WHEN new.stage IN ('idle','reconciled','abandoned','stop')

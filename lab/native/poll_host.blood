@@ -1,5 +1,40 @@
 namespace lab
 
+fn follow_host() needs { Harness } {
+    timeout_ms(90000)
+    serve_poll(".", "")
+    defer Native.tls_close(1)
+    log("ready")
+    for id in 0u64..5 {
+        if id <= 1 {
+            check(Native.ready(Native.tls_fd(), -1, 15000), "missing private identity request")
+            check(tls_request("getMe").is_empty(), "unexpected identity parameters")
+            tls_reply(r#"{"ok":true,"result":{"id":9,"is_bot":true}}"#)
+        }
+        let message = std.num.max(id, 1)
+        let prompt = if message == 1 || message == 4 { "stall" } else { "finish" }
+        let update = poll_update(if id >= 2 { id+3 } else { 2 }, message).replace("body-$message", "/think $prompt")
+        let form = match id {
+            0 => "limit=1&timeout=5"
+            1 => "limit=100&timeout=5"
+            2 => "offset=3&limit=100&timeout=5"
+            _ => "offset=${id+3}&limit=100&timeout=5"
+        }
+        check(Native.ready(Native.tls_fd(), -1, 30000), "missing private poll")
+        check(tls_request("getUpdates") == form, "unexpected private offset")
+        if id <= 1 {
+            let pending = poll_update(1, 12).replace("body-12", "/think finish").replace("4102444800", "1")
+            if id == 0 { tls_reply(telegram([pending])) } else { tls_reply(telegram([pending, update])) }
+        } else if id == 2 {
+            let escaped = std.text.repeat("\\u0001", 11000)
+            let long = std.text.repeat("x", 2049)
+            tls_reply(telegram([poll_update(3, 10).replace("body-10", "/think $escaped"),
+                poll_update(4, 11).replace("body-11", "/think $long"), update]))
+        } else { tls_reply(telegram([update])) }
+    }
+    check(line(0).is_empty() && !Native.ready(Native.tls_fd(), -1, 0), "extra private traffic")
+}
+
 @derive(std.Json)
 struct PollAction {
     op: str
