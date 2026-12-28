@@ -93,7 +93,7 @@ fn Lab.recovery(mut l: Lab) needs { Linux, std.os.Libc, std.sys.Clock, std.sys.P
     l.p.set("release")
     let _ = run("test", ["-d", home.clone()])
     let _ = run("mkdir", ["-p", "$home/private"])
-    write_file("$home/private/opencode.json", r#"{"model":"stale/foreign"}"#)
+    write_decoy("$home/private/opencode.json", r#"{"model":"stale/foreign"}"#)
     let _ = run("ln", ["-s", "/state/.opencode/plugins", "$home/private/plugins"])
     l.start()
     l.unresolved(frame, "unknown", call)

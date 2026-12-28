@@ -57,7 +57,8 @@ fn Lab.markers_control(mut l: Lab) needs { Linux, std.os.Libc, std.sys.Clock, st
     while true {
         let found = markers(l.root)
         if found.len() == 2 && found.contains("marker-state") && found.contains("marker-workspace") { break }
-        check(std.sys.Clock.now() < end && l.buffer.len() == 0 && !ready(l.child.output, 50), "both discovery markers")
+        check(std.sys.Clock.now() < end, "expected state and workspace markers, found ${std.json.encode(found)}")
+        check(l.buffer.len() == 0 && !ready(l.child.output, 50), "unexpected output or exit during plugin discovery")
     }
     l.kill()
     note("discovery control loaded both marker plugins")

@@ -26,12 +26,21 @@ jobs:
       - run: bun run check
       - run: bun run build
       - run: /tmp/helper-test controls
+        id: controls
       - run: sudo unshare -mn /tmp/helper-test startup
       - run: sudo unshare -mn /tmp/helper-test turns
+        if: "!cancelled() && steps.controls.outcome == 'success'"
       - run: sudo unshare -mn /tmp/helper-test providers
+        if: "!cancelled() && steps.controls.outcome == 'success'"
       - run: sudo unshare -mn /tmp/helper-test markers
+        if: "!cancelled() && steps.controls.outcome == 'success'"
       - run: sudo unshare -mn /tmp/helper-test missing
+        if: "!cancelled() && steps.controls.outcome == 'success'"
       - run: sudo unshare -mn /tmp/helper-test drift
+        if: "!cancelled() && steps.controls.outcome == 'success'"
       - run: sudo unshare -mn /tmp/helper-test misroute
+        if: "!cancelled() && steps.controls.outcome == 'success'"
       - run: sudo unshare -mn /tmp/helper-test journal
+        if: "!cancelled() && steps.controls.outcome == 'success'"
       - run: sudo unshare -mn /tmp/helper-test auxiliary
+        if: "!cancelled() && steps.controls.outcome == 'success'"

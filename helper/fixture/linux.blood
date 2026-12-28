@@ -63,6 +63,11 @@ pub fn write_file(path: str, data: str) needs { std.sys.Fs, std.os.Libc } {
     std.sys.write_text(path, data) catch { std.sys.IoError { .. } => check(false, "write $path") }
 }
 
+fn write_decoy(path: str, data: str) needs { std.sys.Fs, std.sys.Process, std.os.Libc } {
+    write_file(path, data)
+    let _ = run("chmod", ["644", path.clone()])
+}
+
 pub fn read_file(path: str) -> str needs { std.sys.Fs, std.os.Libc } {
     std.sys.Fs.read_text(path) catch {
         std.sys.IoError { .. } => { check(false, "read $path"); return "" }
@@ -89,10 +94,10 @@ pub fn install(root: str, binary: str) needs { std.sys.Process, std.sys.Fs, std.
         let name = if path == "state/workspace" { "workspace" } else { path.clone() }
         let plugins = "$root/$path/.opencode/plugins"
         let _ = run("mkdir", ["-p", plugins.clone()])
-        write_file("$plugins/$name.js", "import {writeFileSync} from \"node:fs\";writeFileSync(\"/tmp/marker-$name\", \"loaded\");export default async () => ({});")
-        write_file("$root/$path/opencode.json", r#"{"default_agent":"ambient"}"#)
+        write_decoy("$plugins/$name.js", "import {writeFileSync} from \"node:fs\";writeFileSync(\"/tmp/marker-$name\", \"loaded\");export default async () => ({});")
+        write_decoy("$root/$path/opencode.json", r#"{"default_agent":"ambient"}"#)
     }
-    write_file("$root/ambient/bunfig.toml", "invalid [")
+    write_decoy("$root/ambient/bunfig.toml", "invalid [")
 }
 
 pub fn ready(fd: i32, ms: i32) -> bool needs { std.os.Libc } {
