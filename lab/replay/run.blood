@@ -69,6 +69,7 @@ fn run(args: Vec<str>) needs { std.sys.Process, std.sys.Env, std.sys.Stdio }
             Model { name: "due", assertion: "authorized-results" },
             Model { name: "retrieval", assertion: "current-evidence" },
             Model { name: "terminal", assertion: "scoped-stop" },
+            Model { name: "preferences", assertion: "owner-choice" },
             Model { name: "receipt", assertion: "reopened-receipt" }
         ]
         require(args.len() == 2, "Expected checkout and optional token", 2)

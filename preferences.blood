@@ -1,0 +1,251 @@
+namespace broski
+
+@derive(std.Json)
+struct PreferenceMessage {
+    id: u64
+    case_id: u64
+    expected: u64
+    origin: str
+    original: str
+    reference: str
+    text: str
+}
+
+@derive(std.Json)
+struct PreferenceIntent {
+    op: str
+    value: str = ""
+}
+
+fn preference_intent(message: PreferenceMessage) -> PreferenceIntent {
+    if message.origin == "quote" || message.origin == "assistant" { return PreferenceIntent { op: "ignore" } }
+    if message.origin != "owner" { return PreferenceIntent { op: "refuse" } }
+    let text = message.text
+    if text == "Use short replies for this agent." { return PreferenceIntent { op: "set", value: "short" } }
+    if text == "Use detailed replies for this agent." { return PreferenceIntent { op: "set", value: "detailed" } }
+    if text == "I liked the short reply." { return PreferenceIntent { op: "feedback", value: "short" } }
+    if text == "I liked the detailed reply." { return PreferenceIntent { op: "feedback", value: "detailed" } }
+    if text == "Withdraw my feedback." { return PreferenceIntent { op: "withdraw" } }
+    if text == "Undo my short setting." { return PreferenceIntent { op: "undo", value: "short" } }
+    if text == "Undo my detailed setting." { return PreferenceIntent { op: "undo", value: "detailed" } }
+    if text == "Reject inferred short replies." { return PreferenceIntent { op: "reject", value: "short" } }
+    if text == "Reject inferred detailed replies." { return PreferenceIntent { op: "reject", value: "detailed" } }
+    if text == "Why this reply length?" || text == "Show a reply." { return PreferenceIntent { op: "show" } }
+    if text == "Keep this reply short." { return PreferenceIntent { op: "task", value: "short" } }
+    if text == "Make this reply detailed." { return PreferenceIntent { op: "task", value: "detailed" } }
+    if text == "Keep it short." || text == "More detail." || text == "Undo." {
+        return PreferenceIntent { op: "ask" }
+    }
+    PreferenceIntent { op: "refuse" }
+}
+
+fn initialize_preference_events() -> bool needs { Storage } {
+    let columns = Storage.step(r#"SELECT count(*) FROM pragma_table_info('preference_events')
+        WHERE name IN ('observed','token')"#, "", "")
+    if columns == 2 { return true }
+    if columns != 0 { return false }
+    let width = Storage.step("SELECT count(*) FROM pragma_table_info('preference_events')", "", "")
+    if width == 0 { return create_preference_events() }
+    width == 13 &&
+    execute("ALTER TABLE preference_events RENAME TO previous_preference_events") &&
+    create_preference_events() &&
+    execute(r#"INSERT INTO preference_events(seq,binding,generation,source,account,principal,audience,
+        event,case_id,revision,op,value,target,observed)
+        SELECT seq,binding,generation,source,account,principal,audience,event,case_id,revision,op,value,target,''
+        FROM previous_preference_events"#) &&
+    execute("DROP TABLE previous_preference_events")
+}
+
+fn create_preference_events() -> bool needs { Storage } {
+    execute(r#"CREATE TABLE preference_events(
+        seq INTEGER PRIMARY KEY, binding TEXT NOT NULL, generation INTEGER NOT NULL,
+        source TEXT NOT NULL, account TEXT NOT NULL, principal TEXT NOT NULL, audience TEXT NOT NULL,
+        event INTEGER NOT NULL, case_id INTEGER NOT NULL, revision INTEGER NOT NULL,
+        op TEXT NOT NULL CHECK(op IN ('set','feedback','withdraw','undo','reject')),
+        value TEXT NOT NULL CHECK(value IN ('short','detailed','')), target INTEGER REFERENCES preference_events,
+        observed TEXT NOT NULL, token TEXT NOT NULL UNIQUE DEFAULT (lower(hex(randomblob(16)))),
+        UNIQUE(source,account,event), UNIQUE(source,account,case_id,revision)) STRICT"#)
+}
+
+fn initialize_preferences(binding: str) -> bool needs { Storage } {
+    if !execute("BEGIN IMMEDIATE") { return false }
+    if execute(r#"CREATE TABLE IF NOT EXISTS preference_clients(
+        binding TEXT PRIMARY KEY, generation INTEGER NOT NULL, principal TEXT NOT NULL, audience TEXT NOT NULL
+        ) STRICT"#) &&
+    initialize_preference_events() &&
+    execute(r#"CREATE TABLE IF NOT EXISTS preference_inferences(
+        principal TEXT PRIMARY KEY, members TEXT NOT NULL, token TEXT NOT NULL UNIQUE) STRICT"#) &&
+    execute("COMMIT") { return preference_views(binding) }
+    let _ = execute("ROLLBACK")
+    false
+}
+
+fn preference_views(binding: str) -> bool needs { Storage } {
+    execute(r#"CREATE TEMP VIEW private_clients AS SELECT g.*,v.generation FROM authorized_grants g
+        JOIN grant_versions v USING(binding) JOIN preference_clients USING(binding,generation,principal,audience)
+        WHERE NOT EXISTS(SELECT 1 FROM preference_events e WHERE e.source=g.source AND e.account=g.account
+            AND (e.principal<>g.principal OR e.audience<>g.audience))"#) &&
+    Storage.step(r#"CREATE TEMP TABLE preference_session AS SELECT binding,generation FROM private_clients
+        JOIN pipe_versions USING(binding,generation) WHERE binding=?1"#, binding, "") == 0 &&
+    execute(r#"CREATE TEMP VIEW preference_client AS SELECT * FROM private_clients
+        JOIN preference_session USING(binding,generation)"#) &&
+    execute(r#"CREATE TEMP VIEW current_preferences AS SELECT e.* FROM preference_events e
+        JOIN private_clients USING(binding,generation,source,account,principal,audience)
+        JOIN preference_client c ON c.principal=e.principal
+        WHERE e.op IN ('set','feedback')
+        AND NOT EXISTS(SELECT 1 FROM preference_events n WHERE n.source=e.source AND n.account=e.account
+            AND n.case_id=e.case_id AND n.revision>e.revision)
+        AND NOT EXISTS(SELECT 1 FROM preference_events u WHERE u.target=e.seq)
+        AND (e.op='set' OR NOT EXISTS(SELECT 1 FROM preference_events r
+            WHERE r.principal=e.principal AND r.op='reject' AND r.value=e.value))"#) &&
+    execute(r#"CREATE TEMP VIEW preference_signals AS
+        SELECT count(*) AS total,count(DISTINCT value) AS variants,min(value) AS value,
+            json_group_array(seq ORDER BY seq) AS members FROM current_preferences WHERE op='feedback'"#) &&
+    execute(r#"CREATE TEMP VIEW reply_choice AS
+        WITH explicit AS (SELECT seq,value,token FROM current_preferences WHERE op='set' ORDER BY seq DESC LIMIT 1)
+        SELECT CASE WHEN seq IS NOT NULL THEN 'explicit' WHEN variants>1 THEN 'conflict'
+            WHEN total>=2 THEN 'inferred' ELSE 'default' END AS basis,
+            coalesce(explicit.value,CASE WHEN variants=1 AND total>=2 THEN signals.value ELSE 'standard' END) AS length,
+            seq AS setting,CASE WHEN seq IS NOT NULL THEN explicit.token
+                WHEN variants=1 AND total>=2 THEN i.token ELSE '' END AS choice_ref
+        FROM preference_signals signals CROSS JOIN preference_client c LEFT JOIN explicit ON 1
+        LEFT JOIN preference_inferences i ON i.principal=c.principal AND i.members=signals.members"#)
+}
+
+fn preference_reply(task: i64, receipt: i64) -> str needs { Storage } {
+    if task == 0 && !execute(r#"INSERT INTO preference_inferences(principal,members,token)
+        SELECT principal,members,lower(hex(randomblob(16))) FROM preference_client,preference_signals,reply_choice
+        WHERE basis='inferred' AND choice_ref IS NULL
+        ON CONFLICT(principal) DO UPDATE SET members=excluded.members,token=excluded.token"#) {
+        return "{\"kind\":\"unavailable\"}"
+    }
+    let .Some(reply) = read_record(r#"WITH decision AS (
+        SELECT CASE ?1 WHEN 1 THEN 'short' WHEN 2 THEN 'detailed' ELSE length END AS style,
+            CASE WHEN ?1<>0 THEN 'task' ELSE basis END AS reason,setting,choice_ref FROM reply_choice),
+        reasons AS (SELECT e.* FROM current_preferences e
+            JOIN preference_client USING(binding,generation,source,account,principal,audience) CROSS JOIN decision
+            WHERE (reason='explicit' AND e.seq=setting) OR (reason='inferred' AND e.op='feedback')
+            ORDER BY e.seq LIMIT 2)
+        SELECT json_object('kind',CASE WHEN ?2<0 THEN 'duplicate' ELSE 'preference' END,
+            'action',coalesce(a.op,CASE WHEN ?1<>0 THEN 'task' ELSE 'show' END),
+            'revision',coalesce(a.revision,0),
+            'reference',CASE WHEN ?1<>0 THEN '' ELSE choice_ref END,
+            'scope',CASE WHEN ?1<>0 THEN 'this reply' ELSE 'this agent' END,
+            'length',style,'reason',reason,
+            'explanation',CASE reason WHEN 'explicit' THEN 'You chose this length for this agent.'
+                WHEN 'inferred' THEN 'At least two independent replies received the same feedback.'
+                WHEN 'task' THEN 'You requested this length for this reply only.'
+                WHEN 'conflict' THEN 'Feedback differs. Which length should this agent use?'
+                ELSE 'No reply length is selected.' END,
+            'evidence',json((SELECT json_group_array(json_object('source',r.source,'account',r.account,
+                'case_id',r.case_id,'event',r.event,'revision',r.revision,'generation',r.generation) ORDER BY r.seq)
+                FROM reasons r)),
+            'reply',CASE style WHEN 'short' THEN 'Review required.'
+                WHEN 'detailed' THEN 'The draft is ready. No message has been sent. Review required.'
+                ELSE 'Draft ready. Review required.' END)
+        FROM decision CROSS JOIN preference_client c LEFT JOIN preference_events a
+        ON a.seq=abs(?2) AND a.binding=c.binding AND a.generation=c.generation"#, task, receipt) else {
+        return "{\"kind\":\"unavailable\"}"
+    }
+    reply
+}
+
+fn apply_preference(message: PreferenceMessage, intent: PreferenceIntent) -> str needs { Storage } {
+    let unavailable = "{\"kind\":\"unavailable\"}"
+    let allowed = Storage.step("SELECT coalesce(max(CASE WHEN binding=?1 THEN 1 ELSE 2 END),0) FROM preference_client",
+        message.original, "")
+    if allowed < 0 { return unavailable }
+    if allowed == 0 { return "{\"kind\":\"denied\"}" }
+    if allowed == 2 || intent.op == "ignore" { return "{\"kind\":\"ignored\"}" }
+    if intent.op != "undo" && intent.op != "reject" && !message.reference.is_empty() {
+        return "{\"kind\":\"invalid\"}"
+    }
+    if intent.op == "ask" {
+        return r#"{"kind":"ask","question":"Which reply length, and for this reply or this agent?"}"#
+    }
+    if intent.op == "refuse" { return "{\"kind\":\"refused\"}" }
+    if intent.op == "task" || intent.op == "show" {
+        if message.id != 0 || message.case_id != 0 || message.expected != 0 { return "{\"kind\":\"invalid\"}" }
+        if intent.value == "short" { return preference_reply(1, 0) }
+        if intent.value == "detailed" { return preference_reply(2, 0) }
+        return preference_reply(0, 0)
+    }
+    if message.id == 0 || message.case_id == 0 { return "{\"kind\":\"invalid\"}" }
+    let data = std.json.encode(message)
+    let action = std.json.encode(intent)
+    let existing = Storage.step(r#"SELECT coalesce(max(CASE WHEN e.binding=c.binding
+        AND e.generation=c.generation AND e.case_id=(?1->>'case_id') AND e.revision=(?1->>'expected')+1
+        AND e.op=(?2->>'op') AND e.value=(?2->>'value') AND e.observed=(?1->>'reference')
+        THEN e.seq ELSE 0 END+1),0)
+        FROM preference_events e JOIN preference_client c USING(source,account)
+        WHERE e.event=(?1->>'id')"#, data, action)
+    if existing < 0 { return unavailable }
+    if existing == 1 { return "{\"kind\":\"conflict\"}" }
+    if existing > 1 { return preference_reply(0, 1-existing) }
+    let inserted = Storage.step(r#"INSERT INTO preference_events(binding,generation,source,account,
+        principal,audience,event,case_id,revision,op,value,target,observed)
+        SELECT c.binding,c.generation,c.source,c.account,c.principal,c.audience,?1->>'id',?1->>'case_id',
+            (?1->>'expected')+1,?2->>'op',?2->>'value',CASE WHEN (?2->>'op')='undo' THEN setting END,
+            ?1->>'reference'
+        FROM preference_client c CROSS JOIN reply_choice
+        LEFT JOIN preference_events old ON old.source=c.source AND old.account=c.account
+            AND old.case_id=(?1->>'case_id') AND old.revision=(SELECT max(n.revision) FROM preference_events n
+                WHERE n.source=c.source AND n.account=c.account AND n.case_id=(?1->>'case_id'))
+        WHERE coalesce(old.revision,0)=(?1->>'expected')
+        AND (old.seq IS NULL OR (old.binding=c.binding AND old.generation=c.generation
+            AND ((old.op='set' AND (?2->>'op')='set'
+                AND NOT EXISTS(SELECT 1 FROM preference_events u WHERE u.target=old.seq))
+                OR (old.op='feedback' AND (?2->>'op') IN ('feedback','withdraw')))))
+        AND ((?2->>'op')<>'withdraw' OR old.op='feedback')
+        AND ((?2->>'op')<>'undo' OR (basis='explicit' AND length=(?2->>'value') AND choice_ref=(?1->>'reference')))
+        AND ((?2->>'op')<>'reject' OR (basis='inferred' AND length=(?2->>'value') AND choice_ref=(?1->>'reference')))
+        RETURNING seq"#, data, action)
+    if inserted < 0 { return unavailable }
+    if inserted == 0 { return "{\"kind\":\"stale\"}" }
+    preference_reply(0, inserted)
+}
+
+fn preference_request(line: std.bytes.Bytes) -> str needs { Storage } {
+    let invalid = "{\"kind\":\"invalid\"}"
+    let text = line.to_str() catch { std.Malformed { .. } => return invalid }
+    let message = std.json.decode<PreferenceMessage>(text) catch { std.json.Bad { .. } => return invalid }
+    let fields = std.json.decode<std.json.Value>(text) catch { std.json.Bad { .. } => return invalid }
+    let max: u64 = 9223372036854775807
+    if fields.len() != 7 || message.id > max || message.case_id > max || message.expected >= max ||
+        !valid_field(message.original) || message.reference.len() > 32 ||
+        !valid_field(message.text) || !valid_field(message.origin) { return invalid }
+    let unavailable = "{\"kind\":\"unavailable\"}"
+    if !execute("BEGIN IMMEDIATE") { return unavailable }
+    let result = apply_preference(message, preference_intent(message))
+    if result != unavailable && execute("COMMIT") { return result }
+    let _ = execute("ROLLBACK")
+    unavailable
+}
+
+fn preference_pipe(binding: str) needs { std.sys.Stdio, Storage } fails { std.sys.IoError } {
+    let session = reopen(500)
+    defer Storage.close()
+    if session.state is .Unavailable || initialize_intake() != 0 || !initialize_preferences(binding) {
+        std.sys.Stdio.write_out("{\"kind\":\"unavailable\"}\n")?
+        return
+    }
+    let chunk = std.bytes.Bytes.new()
+    let line = std.bytes.Bytes.new()
+    while std.sys.Stdio.read_in_max(mut chunk, 4096)? > 0 {
+        for byte in chunk.view_of() {
+            if byte == 10 {
+                let result = preference_request(line)
+                std.sys.Stdio.write_out("$result\n")?
+                if result == "{\"kind\":\"unavailable\"}" { return }
+                line.clear()
+            } else {
+                if line.len() == 4096 {
+                    std.sys.Stdio.write_out("{\"kind\":\"too_large\"}\n")?
+                    return
+                }
+                line.push_byte(byte)
+            }
+        }
+        chunk.clear()
+    }
+}
