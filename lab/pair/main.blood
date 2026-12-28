@@ -70,6 +70,7 @@ fn supervise(mode: str) needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.
     let ok = output.status is .Code(0) && cleanup.is_ok()
     let stats = totals(output.stdout, !ok)
     if mode == "report-control" {
+        reply_peak_control()
         cleanup?
         assert !exists(sandbox) && output.status is .Code(1) && output.stderr.contains("deliberate timeout")
         assert stats.errors == 1 && stats.timeouts == 1 && stats.requests == 1 && stats.replies == 0
@@ -79,6 +80,10 @@ fn supervise(mode: str) needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.
     stats.report()
     cleanup?
     check(ok, "pair $mode: ${output.status}")
+    if mode == "complete" {
+        check(stats.reply_scans > 0 && !stats.missing_fixture, "incomplete first reply RSS measurement")
+        std.sys.Stdio.eprintln("First synthetic reply sampled application peak RSS bytes ${stats.reply_peak} across ${stats.reply_scans} scans")
+    }
 }
 
 pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
