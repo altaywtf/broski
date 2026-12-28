@@ -165,6 +165,7 @@ fn Lab.before_acceptance(mut l: Lab, id: u64, control: str) needs { Linux, Sql, 
     for name in ["admit", "submitting", "waiting", "proceed"] { l.p.clear(name) }
     l.p.set("hold")
     let start = l.p.requests.len()
+    let posts = l.p.traffic.len()
     l.daemon(control, "first")
     let owner = l.owner
     let a = l.think(id, "record", 1)
@@ -175,6 +176,7 @@ fn Lab.before_acceptance(mut l: Lab, id: u64, control: str) needs { Linux, Sql, 
     let turn = l.wait(id, a, "steer_sent", 1, "{}")
     l.p.set("proceed")
     let _ = l.wait(id, a, "stop_sent", 1, HIDDEN)
+    assert l.p.traffic.slice(posts, l.p.traffic.len()) == ["/initial", "/v1/chat/completions", "/admit"]
     let sdk = l.sdk("turns")
     let session = text(turn, "session")
     let call = sdk.bind("SELECT call FROM turns WHERE session=?", session, "")

@@ -599,6 +599,12 @@ the lab repeats the event and checks the saved answer and provider count.
 This exercises a minimal filesystem on the CI kernel. A fresh operating
 system installation and a production installer remain untested.
 
+The installed Linux [terminal suite](lab/pair/clients/terminal.blood) answers
+`finish`, then records `finish newer` in another case without `--think`.
+Once the new evidence invalidates the original context, `status` hides the
+stored answer. Replaying the event before and after restart leaves it hidden,
+adds no attempt or provider traffic, and leaves an unrelated answer visible.
+
 ## Measure installed startup
 
 The Linux `storage` suite times the first paired launch and a restart of
