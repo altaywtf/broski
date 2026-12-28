@@ -48,6 +48,7 @@ fn parse_control(line: std.bytes.Bytes) -> Option<Control> {
         c.v != 1 || c.id == 0 || c.id == std.i64.MIN || c.revision == 0 ||
         c.revision > max || c.attempt > max || c.owner > max { return .None }
     let valid = match c.op {
+        "watch_incident" | "quiet_incident" | "notice" => c.attempt == 0 && valid_field(c.destination) && c.text.is_empty()
         "pull" | "report" => c.attempt > 0 && valid_field(c.destination) && valid_field(c.text)
         "approve" | "send" => valid_field(c.destination) && valid_field(c.text) && (c.op == "approve") == (c.attempt == 0)
         "status" | "authorize_refresh" | "schedule_wake" | "schedule_status" | "schedule_stop" => c.attempt == 0 && c.destination.is_empty() && c.text.is_empty()
@@ -163,6 +164,9 @@ fn control_locked(c: Control, paired: bool) -> Answer needs { Storage } {
     let run = scoped_run(c)
     if run < 0 { c.answer("unavailable") }
         else if run == 0 { c.answer("denied") }
+        else if c.op == "watch_incident" || c.op == "quiet_incident" || c.op == "notice" {
+            if paired { c.answer("denied") } else { incident_control(c,run) }
+        }
         else if c.op == "pull" || c.op == "report" {
             if paired { c.answer("denied") } else { worker_control(c, run) }
         }
@@ -287,6 +291,7 @@ fn Daemon.receive(mut d: Daemon, line: std.bytes.Bytes) -> bool needs { Storage,
     }
     if d.paired && (c.op == "status" || c.op == "turn" || c.op == "review_tool") { return d.present(c) }
     let result = d.transact(c)
+    if result.kind == "notice" { return d.handoff_notice(c,result) }
     if result.kind == "request" { return d.transport(c, result) }
     emit(result) && result.kind != "unavailable"
 }
