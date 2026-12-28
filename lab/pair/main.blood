@@ -98,7 +98,7 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, s
             return
         }
         let scenarios: Vec<str> = match args[0] {
-            "storage" => ["boundary", "installed"]
+            "storage" => ["boundary", "installed", "update"]
             "run" => ["priority", "lost", "missing", "fenced", "survival", "recovery", "backlog"]
             "due" => ["due", "incidents", "incident"]
             "answers" => ["answers", "history", "context", "ordering", "transport", "gate", "bypass", "replies"]
@@ -128,7 +128,8 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, s
                 copy_binary(receiver, "${l.root}/reply-sink")
                 libraries(l.root, receiver)
             }
-            l.exercise(scenario)
+            if scenario == "update" { l.update_order(args[1]) }
+            else { l.exercise(scenario) }
             suite = l.cleanup()?
             std.sys.Stdio.eprintln("PASS $scenario")
         }

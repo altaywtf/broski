@@ -477,6 +477,20 @@ components and relinking requirements. `@npmcli/agent` 4.0.2 declares ISC
 but omits a copyright notice in the package and release tree. The inventory
 flags that gap. Keep this archive in the lab.
 
+## Check the installation switch
+
+The Linux `storage` suite stages two copies of the same archive in
+different roots. A partial stage and an uncommitted `next` link leave the
+original installation selected. With the database writer held, the test
+waits for the original daemon to execute, switches `current` by rename,
+then releases the writer. It compares the running helper's device and
+inode with the original file. Restart and rollback must select both
+executables together, keep the same instance and finish a fresh request.
+
+This tests the launch order with a trusted supervisor, shared state and
+both roots retained. It does not test schema changes between releases,
+power loss, package authentication or removal of old roots.
+
 ## Run the installed pair
 
 Use `broski --pair BINDING` only in the [isolated Linux lab](lab/pair/).
