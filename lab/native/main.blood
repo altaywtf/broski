@@ -66,6 +66,7 @@ pub fn main() {
             "coordination" => coordination()
             "integrated" => integrated()
             "retrieval" => retrieval()
+            "preferences" => preferences()
             "recovery" => recovery()
             "deadlines" => deadlines()
             "due" => due()
