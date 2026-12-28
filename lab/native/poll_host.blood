@@ -1,0 +1,51 @@
+namespace lab
+
+@derive(std.Json)
+struct PollAction {
+    op: str
+    drop: bool
+}
+
+fn poll_host() needs { Harness } {
+    timeout_ms(30000)
+    let f = poll_fixture()
+    defer f.close()
+    f.start()
+    let serial: u64 = 0
+    let first: u64 = 1
+    log("ready")
+    while true {
+        let raw = line(0)
+        if raw.is_empty() { break }
+        let action = std.json.decode<PollAction>(raw) catch { std.json.Bad { .. } => { check(false, "poll action"); return } }
+        let op = action.op
+        let offset: u64 = 0
+        let offered = Vec.new<u64>()
+        if op == "restart" {
+            clean_exit(f.app)
+            f.start()
+        } else {
+            let ops: Vec<str> = ["receive", "empty", "after", "during", "lost"]
+            check(ops.contains(op), "unknown poll action")
+            if op != "empty" { serial += 2 }
+            let cut = if op == "during" || op == "after" { op.clone() } else { "" }
+            offset = f.request(100, cut)
+            first = std.num.max(first, offset)
+            if op == "lost" {
+                tls_reply("", 0)
+                let _ = f.outcome("error")
+            } else {
+                let end = std.num.min(first + 3, serial + 1)
+                let items = Vec.new<str>()
+                for id in first..end {
+                    offered.push(id)
+                    items.push(poll_update(end - (id - first) - 1))
+                }
+                tls_reply(poll_batch(items, offered))
+                if cut.is_empty() { let _ = f.outcome("committed") } else { f.cut(cut) }
+            }
+            if action.drop { sql(f.db, "DELETE FROM effects") }
+        }
+        log("{\"offset\":$offset,\"offered\":${std.json.encode(offered)},\"work\":${f.work()}}")
+    }
+}

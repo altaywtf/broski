@@ -183,7 +183,7 @@ fn Lab.until(mut l: Lab, db: Db, sql: str, a: str, b: str, seconds: u64) -> str 
     loop {
         let value = db.bind(sql, a, b)
         if value != "<none>" && value != "<null>" && value != "" && value != "0" { return value }
-        l.pause(end)
+        l.pause(end, "waiting for $sql: $value")
     }
 }
 

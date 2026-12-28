@@ -1,0 +1,211 @@
+namespace broski
+
+extern service Poll {
+    fn owner() -> i32 = "poll_owner"
+    fn request(port: i32, offset: i64, limit: i32, mut bytes: [u8]) -> i32 = "poll_request"
+}
+
+@derive(std.Json, Copy)
+struct PollConfig {
+    port: i32
+    bot: u64
+    sender: u64
+    chat: u64
+}
+
+@derive(std.Json)
+struct PollTick {
+    start: i64
+    elapsed: i64
+    awake: i64
+    cut: str = ""
+}
+
+@derive(std.Json)
+struct PollReport {
+    kind: str = "error"
+    text_reads: u64 = 0
+    decoded: u64 = 0
+    rejected: u64 = 0
+    loss: bool = false
+}
+
+struct PollState {
+    next: i64 = 0
+    limit: i32 = 100
+    previous: PollTick
+}
+
+fn distinct_fields(object: std.json.Cursor) -> bool fails { std.json.Bad } {
+    let fields = object
+    let keys = Set.new<str>()
+    while true {
+        let .Some(field) = fields.next_field()? else { break }
+        if !keys.insert(field.key_str()?) { return false }
+    }
+    true
+}
+
+fn bot_identity(bytes: [u8], bot: u64) -> bool fails { std.json.Bad } {
+    let docs = std.json.Cursor.new(bytes)
+    let .Some(root) = docs.next_doc()? else { return false }
+    if !docs.at_end() || !distinct_fields(root)? || !root.field("ok")?.as_bool()? { return false }
+    let user = root.field("result")?
+    distinct_fields(user)? && user.field("is_bot")?.as_bool()? && user.field("id")?.as_u64()? == bot
+}
+
+fn poll_allowed(binding: str, cfg: PollConfig) -> bool needs { Storage } {
+    Storage.step(r#"SELECT count(*) FROM authorized_grants g JOIN grant_versions v USING(binding)
+        JOIN pipe_versions p USING(binding) WHERE g.binding=?1 AND v.generation=p.generation
+        AND source='telegram' AND account=CAST(?2->>'bot' AS TEXT)
+        AND principal=CAST(?2->>'sender' AS TEXT) AND audience=CAST(?2->>'chat' AS TEXT)"#,
+        binding, std.json.encode(cfg)) == 1
+}
+
+fn private_message(update: std.json.Cursor, cfg: PollConfig, start: i64, mut report: PollReport) -> Option<Delivery> fails { std.json.Bad } {
+    let .Some(message) = update.get_field("message")? else { return .None }
+    if !distinct_fields(message)? || message.get_field("sender_chat")?.is_some() { return .None }
+    let sender = message.field("from")?
+    let chat = message.field("chat")?
+    if !distinct_fields(sender)? || !distinct_fields(chat)? || chat.field("type")?.as_str()? != "private" ||
+        sender.field("id")?.as_u64()? != cfg.sender || chat.field("id")?.as_u64()? != cfg.chat ||
+        sender.field("is_bot")?.as_bool()? { return .None }
+    let id = message.field("message_id")?.as_u64()?
+    if id == 0 || id > 9223372036854775807 { return .None }
+    let .Some(content) = message.get_field("text")? else { return .None }
+    report.text_reads += 1
+    let text = content.as_str()?
+    if !valid_field(text) || text.len() > 16384 { return .None }
+    report.decoded += 1
+    .Some(Delivery { source: "telegram", account: "${cfg.bot}", id, case_id: id, expected: 0, deadline: start.to_u64(), text })
+}
+
+fn stage_updates(binding: str, cfg: PollConfig, bytes: [u8], tick: PollTick, offset: i64, limit: i32, mut report: PollReport) -> i64
+    needs { Storage, std.sys.Process } fails { std.json.Bad } {
+    let docs = std.json.Cursor.new(bytes)
+    let .Some(root) = docs.next_doc()? else { return -1 }
+    if !docs.at_end() || !distinct_fields(root)? || !root.field("ok")?.as_bool()? { return -1 }
+    let updates = root.field("result")?
+    let manifest = root.get_field("lab_pending_prefix")?
+    let pending = Set.new<i64>()
+    if manifest is .Some(list) {
+        let prefix = list
+        while true {
+            let .Some(item) = prefix.next_elem()? else { break }
+            let id = item.as_i64()?
+            if id <= 0 || id < offset || id >= 2147483647 || pending.len() >= 100 || !pending.insert(id) { return -1 }
+        }
+    }
+    let next: i64 = 0
+    let count = 0i32
+    while true {
+        let .Some(update) = updates.next_elem()? else { break }
+        count += 1
+        if count > limit || !distinct_fields(update)? { return -1 }
+        let id = update.field("update_id")?.as_i64()?
+        if manifest.is_some() {
+            if !pending.remove(id) { return -1 }
+        } else if id <= 0 || id < offset || id < next || id >= 2147483647 { return -1 }
+        next = std.num.max(next, id + 1)
+        let delivery = private_message(update, cfg, tick.start, mut report) catch { std.json.Bad { .. } => .None }
+        if delivery is .Some(event) {
+            let result = record(binding, std.json.encode(event), event)
+            if result.kind == "duplicate" {
+                if Storage.step(r#"SELECT count(*) FROM deliveries WHERE source='telegram' AND account=(?1->>'account')
+                    AND event=(?1->>'id') AND case_id=event AND revision=1 AND body=?2"#,
+                    std.json.encode(event), event.text) != 1 { return -1 }
+            } else if result.kind != "queued" { return -1 }
+        } else {
+            report.rejected += 1
+        }
+        if tick.cut == "during" { std.sys.Process.exit(71) }
+    }
+    if pending.len() != 0 { return -1 }
+    next
+}
+
+fn poll_once(binding: str, cfg: PollConfig, tick: PollTick, mut state: PollState) -> PollReport
+    needs { Storage, Poll, std.sys.Process } {
+    let report = PollReport {}
+    let offset = state.next
+    state.next = 0
+    if !poll_allowed(binding, cfg) { return PollReport { kind: "retired" } }
+    if tick.start <= 0 || tick.elapsed < 0 || tick.awake < 0 { return report }
+    let delta = tick.start - state.previous.start
+    let elapsed = tick.elapsed - state.previous.elapsed
+    if delta < 0 || delta > 30 || elapsed != delta || tick.awake - state.previous.awake != elapsed { offset = 0 }
+    let key = "${cfg.bot}"
+    let stamp = std.json.encode(tick)
+    if Storage.step(r#"INSERT OR IGNORE INTO poll_baseline(bot,start,elapsed,loss)
+        SELECT ?1,?2->>'start',?2->>'elapsed',0 WHERE NOT EXISTS(SELECT 1 FROM poll_coverage WHERE bot=?1)"#,
+        key, stamp) != 0 { return report }
+    for table in ["poll_baseline", "poll_coverage"] {
+        if Storage.step("UPDATE $table SET loss=1 WHERE bot=?1 AND loss=0 AND (start>(?2->>'start') OR (?2->>'start')-start>=86400 OR (?2->>'elapsed')-elapsed>=86400)",
+            key, stamp) != 0 { return report }
+    }
+    let warning = Storage.step(r#"SELECT coalesce((SELECT loss FROM poll_coverage WHERE bot=?1),
+        (SELECT loss FROM poll_baseline WHERE bot=?1),-1)"#, key, "")
+    if warning < 0 { return report }
+    report.loss = warning == 1
+    let bytes = std.bytes.Bytes.zeroed(if state.limit == 1 { 4194304 } else { 1048576 })
+    let n = Poll.request(cfg.port, offset, state.limit, mut bytes.slice_mut(0, bytes.len()))
+    if n == -2 { state.limit = 1 }
+    if n <= 0 || !execute("BEGIN IMMEDIATE") { return report }
+    let committed = false
+    defer { if !committed { let _ = execute("ROLLBACK") } }
+    if !poll_allowed(binding, cfg) { report.kind = "retired"; return report }
+    let next = stage_updates(binding, cfg, bytes.view_of()[0..n.to_u64()], tick, offset, state.limit, mut report) catch {
+        std.json.Bad { .. } => return report
+    }
+    if next < 0 { return report }
+    if Storage.step(r#"INSERT INTO poll_coverage(bot,start,elapsed,rejected,loss)
+        VALUES(?1,?2->>'start',?2->>'elapsed',?2->>'rejected',coalesce((SELECT loss FROM poll_baseline WHERE bot=?1),0)) ON CONFLICT(bot) DO UPDATE SET
+        start=excluded.start,elapsed=excluded.elapsed,rejected=rejected+excluded.rejected"#,
+        key, "{\"start\":${tick.start},\"elapsed\":${tick.elapsed},\"rejected\":${report.rejected}}") != 0 ||
+        Storage.step("DELETE FROM poll_baseline WHERE bot=?1", key, "") != 0 || !execute("COMMIT") { return report }
+    committed = true
+    if tick.cut == "after" { std.sys.Process.exit(72) }
+    state.next = next
+    state.limit = 100
+    state.previous = PollTick { start: tick.start, elapsed: tick.elapsed, awake: tick.awake }
+    report.kind = "committed"
+    report
+}
+
+fn polling(binding: str) needs { Storage, Poll, std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError } {
+    let text = std.sys.Fs.read_text("poll.json") catch { std.sys.IoError { .. } => return, std.Malformed { .. } => return }
+    let cfg = std.json.decode<PollConfig>(text) catch { std.json.Bad { .. } => return }
+    if text != std.json.encode(cfg) || cfg.bot == 0 || cfg.sender == 0 || cfg.chat == 0 || Poll.owner() != 1 { return }
+    let session = reopen(500)
+    defer Storage.close()
+    if session.state is .Unavailable || initialize_intake() != 0 || !poll_allowed(binding, cfg) ||
+        !execute(r#"CREATE TABLE IF NOT EXISTS poll_baseline(bot TEXT PRIMARY KEY, start INTEGER NOT NULL,
+            elapsed INTEGER NOT NULL, loss INTEGER NOT NULL) STRICT"#) ||
+        !execute(r#"CREATE TABLE IF NOT EXISTS poll_coverage(bot TEXT PRIMARY KEY, start INTEGER NOT NULL,
+            elapsed INTEGER NOT NULL, rejected INTEGER NOT NULL, loss INTEGER NOT NULL) STRICT"#) { return }
+    let bytes = std.bytes.Bytes.zeroed(65536)
+    let n = Poll.request(cfg.port, -1, 100, mut bytes.slice_mut(0, bytes.len()))
+    if n <= 0 { return }
+    let verified = bot_identity(bytes.view_of()[0..n.to_u64()], cfg.bot) catch { std.json.Bad { .. } => false }
+    if !verified || !poll_allowed(binding, cfg) { return }
+    std.sys.Stdio.write_out("ready\n")?
+    let state = PollState { previous: PollTick { start: 0, elapsed: 0, awake: 0 } }
+    let chunk = std.bytes.Bytes.new()
+    let line = std.bytes.Bytes.new()
+    while std.sys.Stdio.read_in_max(mut chunk, 1024)? != 0 {
+        for byte in chunk.view_of() {
+            if byte == 10 {
+                let input = line.to_str() catch { std.Malformed { .. } => return }
+                let tick = std.json.decode<PollTick>(input) catch { std.json.Bad { .. } => return }
+                let report = poll_once(binding, cfg, tick, mut state)
+                std.sys.Stdio.write_out("${std.json.encode(report)}\n")?
+                if report.kind == "retired" { return }
+                line.clear()
+            } else {
+                if line.len() >= 1024 { return }
+                line.push_byte(byte)
+            }
+        }
+        chunk.clear()
+    }
+}
