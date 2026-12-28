@@ -11,6 +11,7 @@ import { createInterface } from "node:readline"
 const binary = Schema.decodeUnknownSync(Schema.String)(process.env.BROSKI)
 const status = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({
   kind: Schema.Literal("status"), case_id: Schema.Number, saved: Schema.Number, state: Schema.String,
+  superseded: Schema.Number, event: Schema.Number,
 })))
 const receipt = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({ kind: Schema.String })))
 
@@ -38,9 +39,9 @@ async function launch(cwd: string, stop = false) {
   }
 }
 
-type Action = "admit" | "disconnect" | "other" | "release" | "restart" | "retry"
+type Action = "admit" | "disconnect" | "other" | "release" | "restart" | "retry" | "correct"
 type App = { root: string; db: Database; kill: () => Promise<void>; client?: () => Promise<void> }
-type Seen = { a: number; b: number; saved: boolean; otherSaved: boolean; waiting: boolean }
+type Seen = { a: number; b: number; saved: boolean; otherSaved: boolean; waiting: boolean; replacement: number }
 const terminal = host<App, Action, string, Seen>({
   async open() {
     const root = mkdtempSync(join(tmpdir(), "broski-terminal-"))
@@ -75,6 +76,8 @@ const terminal = host<App, Action, string, Seen>({
       app.kill = await launch(root)
     } else if (op === "retry") {
       return receipt(cli(root, "chat", "1", "1")).kind
+    } else if (op === "correct") {
+      return receipt(cli(root, "correct", "1", "1", "3")).kind
     } else {
       const b = status(cli(root, "status", "2", "1"))
       if (b.case_id !== 2 || b.saved) throw new Error("unrelated receipt")
@@ -84,7 +87,10 @@ const terminal = host<App, Action, string, Seen>({
   observe({ root }) {
     const a = status(cli(root, "status", "1", "1"))
     const b = status(cli(root, "status", "2", "1"))
-    return { a: a.case_id, b: b.case_id, saved: !!a.saved, otherSaved: !!b.saved, waiting: a.state === "waiting_for_storage" }
+    const next = a.superseded ? status(cli(root, "status", "1", "2")) : undefined
+    if (next && (next.saved || next.case_id !== 1)) throw new Error("correction crossed stop scope")
+    return { a: a.case_id, b: b.case_id, saved: !!a.saved, otherSaved: !!b.saved,
+      waiting: a.state === "waiting_for_storage", replacement: next?.event ?? 0 }
   },
   async close(app) {
     await app.client?.()
@@ -94,17 +100,17 @@ const terminal = host<App, Action, string, Seen>({
   },
 })
 
-type Model = { phase: "open" | "connected" | "detached" | "saved"; last: string }
+type Model = { phase: "open" | "connected" | "detached" | "saved" | "corrected"; last: string }
 export default test<Action, Model, { terminal: typeof terminal }>({
   id: "terminal", bug: "drop-stop", maxSteps: 8, hosts: { terminal },
   state: () => ({ phase: "open", last: "" }),
-  cover: { admit: 0, disconnect: 0, other: 0, release: 0, restart: 0, retry: 0 },
+  cover: { admit: 0, disconnect: 0, other: 0, release: 0, restart: 0, retry: 0, correct: 0 },
   choices({ state: { phase } }) {
     const actions: Action[] = ["other", "restart"]
-    if (phase === "open") actions.push("admit", "retry")
+    if (phase === "open") actions.push("admit")
     if (phase === "connected") actions.push("disconnect")
     if (phase === "connected" || phase === "detached") actions.push("release")
-    if (phase === "saved") actions.push("retry")
+    if (phase === "open" || phase === "saved" || phase === "corrected") actions.push("retry", "correct")
     return actions.map(a => choice(a))
   },
   act(w, action) { w.hosts.terminal.send(action) },
@@ -113,14 +119,19 @@ export default test<Action, Model, { terminal: typeof terminal }>({
     if (action === "admit") state.phase = "connected"
     if (action === "disconnect") state.phase = "detached"
     if (action === "release") state.phase = "saved"
-    if (action === "restart" && state.phase !== "saved") state.phase = "open"
+    if (action === "correct") {
+      expect(output, "correction-receipt").toEqual(state.phase === "corrected" ? "duplicate" : "queued")
+      state.phase = "corrected"
+    }
+    if (action === "restart" && (state.phase === "connected" || state.phase === "detached")) state.phase = "open"
     state.last = action
   },
   check(w) {
     if (w.state.last) w.collect(w.state.last)
     const phase = w.state.phase
     expect(w.snapshots.terminal, "scoped-stop").toEqual({
-      a: 1, b: 2, saved: phase === "saved", otherSaved: false, waiting: phase === "connected" || phase === "detached",
+      a: 1, b: 2, saved: phase === "saved" || phase === "corrected", otherSaved: false,
+      waiting: phase === "connected" || phase === "detached", replacement: phase === "corrected" ? 3 : 0,
     })
   },
 })

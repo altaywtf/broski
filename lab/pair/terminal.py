@@ -151,10 +151,18 @@ def exercise(root, binary):
         invoke(root, "chat", 2, 12, "--think", text="finish", kind="queued")
         wait_for(root, 2, 1, answer="done")
         assert invoke(root, "status", 1, 1)["turn"] == "running"
+        for case, event, stage, answer in [(1, 13, "running", ""), (2, 15, "answered", "done")]:
+            invoke(root, "correct", case, 1, event, "--think", text='"' * 1900, kind="invalid", code=2)
+            old = invoke(root, "status", case, 1)
+            assert old["turn"] == stage and old["answer"] == answer
+            assert not old["saved"] and not old["superseded"]
+            invoke(root, "status", case, 2, kind="missing", code=2)
+        assert not Provider.disconnected.is_set()
         os.kill(pid, signal.SIGSTOP)
         try:
             invoke(root, "correct", 1, 1, 13, "--think", text="finish", kind="queued")
             invoke(root, "correct", 1, 1, 13, "--think", text="finish", kind="duplicate")
+            invoke(root, "correct", 1, 1, 13, text="finish", kind="conflict", code=2)
             assert invoke(root, "status", 1, 1)["saved"]
             assert invoke(root, "status", 1, 2)["turn"] == "waiting"
             assert invoke(root, "status", 2, 1)["answer"] == "done"
@@ -178,6 +186,8 @@ def exercise(root, binary):
     with paired(root) as pid:
         wait_for(root, 1, 1, turn="idle", idle=1, answer="", remote="unknown")
         wait_for(root, 1, 2, answer="done")
+        invoke(root, "correct", 1, 1, 13, "--think", text="finish", kind="duplicate")
+        invoke(root, "correct", 1, 1, 13, text="finish", kind="conflict", code=2)
         wait_for(root, 2, 1, answer="done")
         invoke(root, "correct", 2, 1, 15, "--think", text="finish", kind="queued")
         wait_for(root, 2, 2, answer="done")
@@ -244,6 +254,8 @@ def proposals(root):
             request = op.call("send", "request", 61, sent, "record")
             Provider.release.set()
         with paired(root):
+            invoke(root, "chat", 6, 61, text="record", kind="duplicate")
+            invoke(root, "chat", 6, 61, "--think", text="record", kind="conflict", code=2)
             invoke(root, "correct", 6, 1, 62, text="finish", kind="queued")
             wait_for(root, 6, 1, turn="idle", receiver="unresolved", remote="unknown")
             wait_for(root, 6, 2, receiver="unresolved")
@@ -254,12 +266,52 @@ def proposals(root):
             op.wait(61, sent, "reconciled", evidence=proof)
         with paired(root):
             wait_for(root, 6, 2, receiver="none", remote="unknown")
+            invoke(root, "chat", 6, 61, text="record", kind="duplicate")
+            invoke(root, "chat", 6, 61, "--think", text="record", kind="conflict", code=2)
             invoke(root, "correct", 6, 2, 63, "--think", text="finish", kind="queued")
             wait_for(root, 6, 3, answer="done")
             assert db.execute("SELECT evidence FROM attempts WHERE attempt=?", (sent,)).fetchone() == (proof,)
         assert [json.loads(row) for row in (root / "sink").read_bytes().splitlines()] == [request]
         assert not Provider.errors
     print("PASS terminal: idle proposal blocks approval, sealed absence and handed-off receipt survive correction")
+
+
+class PendingProvider(Provider):
+    def respond(self):
+        if self.path == "/initial" and not self.initial.is_set():
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.initial.set()
+            assert self.allow_initial.wait(12)
+            self.send_response(204)
+            self.end_headers()
+            return
+        return super().respond()
+
+
+def pending_input(root):
+    reset()
+    Provider.initial.clear()
+    Provider.allow_initial.clear()
+    start = len(Provider.requests)
+    invoke(root, "init", kind=None)
+    with paired(root), closing(sqlite3.connect(f"file:{root}/other/broski.db?mode=ro", uri=True)) as db:
+        try:
+            invoke(root, "chat", 7, 71, "--think", text="obsolete", kind="queued")
+            assert Provider.initial.wait(6)
+            invoke(root, "correct", 7, 1, 72, "--think", text="finish", kind="queued")
+            deadline = monotonic() + 5
+            while not db.execute("SELECT 1 FROM turns WHERE interrupted IS NOT NULL").fetchone():
+                assert monotonic() < deadline
+                sleep(.01)
+            wait_for(root, 7, 2, turn="waiting", idle=0, remote="unknown")
+            assert not Provider.requests[start:]
+        finally:
+            Provider.allow_initial.set()
+        wait_for(root, 7, 1, turn="idle", idle=1, remote="unknown", answer="")
+        assert db.execute("SELECT cancelled=prompt FROM turns ORDER BY attempt LIMIT 1").fetchone() == (1,)
+        wait_for(root, 7, 2, answer="done")
+    assert Provider.requests[start:] == ["finish"] and not Provider.errors
+    print("PASS terminal: correction drained late input before replacement; only new intent reached provider")
 
 
 class WorkloadProvider(Provider):
@@ -333,13 +385,15 @@ if __name__ == "__main__":
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         fcntl.ioctl(sock, 0x8914, struct.pack("16sH22x", b"lo", 1))
     binary, check = (Path(value).resolve() for value in sys.argv[1:])
-    for provider in (Provider, WorkloadProvider):
+    for provider in (Provider, PendingProvider, WorkloadProvider):
         with ThreadingHTTPServer(("127.0.0.1", 18473), provider) as server:
             threading.Thread(target=server.serve_forever, daemon=True).start()
             try:
                 with installation(binary) as (root, _):
                     if provider is Provider:
                         exercise(root, check)
+                    elif provider is PendingProvider:
+                        pending_input(root)
                     else:
                         workload(root)
                 if provider is Provider:

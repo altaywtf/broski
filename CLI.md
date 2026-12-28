@@ -65,8 +65,10 @@ echo 'check wind instead' | ../broski correct 7 1 102
 Use positive decimal IDs up to 2⁶³−1. Keep the event number, text, case,
 expected revision and inference choice together until you receive a receipt.
 After a lost reply, retry **that same command**. `duplicate` returns the
-original revision. `conflict` means an event number was reused with a
-different request. `busy` permits a retry. `stale` means you should check
+original revision. The daemon records the original `--think` choice at
+intake. Later operator actions cannot change it. `conflict` means the
+request differs or the event predates this record. Check status before
+retrying events from an older build. `busy` permits a retry. `stale` means you should check
 the current revision before submitting a new event.
 
 `correct` takes the expected revision before the new event number.
@@ -79,6 +81,11 @@ Each case accepts up to 256 revisions. Use up to 2,048 UTF-8
 bytes of text, within a 4,096-byte encoded request. This limit reserves
 16 digits for the daemon owner across restarts. The CLI strips one
 final LF. It reads a line interactively or piped input through EOF.
+
+`--think` must also fit the helper's 4,096-byte frame, including JSON
+escaping, identifiers and the final LF. The daemon reserves the maximum
+attempt width even when approval must wait. If the frame is too large,
+`invalid` leaves the current revision and its turn intact.
 
 `stop` covers the named case through the supplied revision. The CLI prints
 `Stopping. Waiting for storage.` on stderr after admission. It uses fresh

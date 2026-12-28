@@ -119,29 +119,39 @@ fn Daemon.submit(d: Daemon, q: CaseCommand) -> CaseReply needs { Storage, std.sy
     let data = std.json.encode(event)
     let receipt = record("terminal", data, event)
     if receipt.kind == "duplicate" {
-        let same = Storage.step(r#"SELECT count(*) FROM deliveries d WHERE source='terminal' AND account='offline'
+        let same = Storage.step(r#"SELECT count(*) FROM deliveries d JOIN terminal_choices USING(run)
+            WHERE source='terminal' AND account='offline'
             AND event=(?1->>'id') AND case_id=(?1->>'case_id') AND revision=(?1->>'expected')+1 AND body=(?1->>'text')
-            AND (EXISTS(SELECT 1 FROM attempts a WHERE a.run=d.run) OR
-                EXISTS(SELECT 1 FROM waiting_corrections w WHERE w.run=d.run))=CAST(?2 AS INTEGER)"#, data, if q.think { "1" } else { "0" })
+            AND think=CAST(?2 AS INTEGER)"#, data, if q.think { "1" } else { "0" })
         if same < 0 { return q.reply("unavailable") }
         if same != 1 { return q.reply("conflict") }
-    } else if receipt.kind == "queued" && q.op == "correct" && !cancel_previous(q, d.paired) {
-        return q.reply("unavailable")
     }
-    if receipt.kind == "queued" && q.think {
+    if receipt.kind != "queued" {
+        let previous = q.reply(receipt.kind)
+        previous.revision = receipt.revision
+        return previous
+    }
+    let run = Storage.step(r#"INSERT INTO terminal_choices(run,think) SELECT run,?2 FROM deliveries
+        WHERE source='terminal' AND account='offline' AND event=?1 RETURNING run"#,
+        "${q.event}", if q.think { "1" } else { "0" })
+    if run <= 0 { return q.reply("unavailable") }
+    if q.think {
         if !d.paired || !d.helper_available() { return q.reply("no_helper") }
         if d.stops_pending() { return q.reply("busy") }
-        let defer_turn = q.op == "correct" && Storage.step(r#"SELECT EXISTS(SELECT 1 FROM deliveries d
-            JOIN stop_scope x ON x.target=d.run JOIN effects e ON e.run=x.member
-            WHERE d.source='terminal' AND d.account='offline' AND d.event=?1 AND
-              (e.state='uncertain' OR EXISTS(SELECT 1 FROM blocked_approvals WHERE target=d.run)))"#,
-            "${q.event}", "") == 1
+        let fits = pair_frame_fits(run, 0)
+        if fits < 0 { return q.reply("unavailable") }
+        if fits != 1 { return q.reply("invalid") }
+    }
+    if q.op == "correct" && !cancel_previous(q, d.paired) { return q.reply("unavailable") }
+    if q.think {
+        let defer_turn = q.op == "correct" && Storage.step(r#"SELECT EXISTS(
+            SELECT 1 FROM stop_scope x JOIN effects e ON e.run=x.member WHERE x.target=?1 AND e.state='uncertain')
+            OR EXISTS(SELECT 1 FROM blocked_approvals WHERE target=?1)"#, "$run", "") == 1
         if defer_turn {
             if Storage.step(r#"SELECT count(*) FROM waiting_corrections w JOIN runs r USING(run)
                 WHERE w.owner=?1 AND r.state='pending'"#, "${d.owner}", "") >= 32 { return q.reply("busy") }
-            if Storage.step(r#"INSERT INTO waiting_corrections SELECT run,?2 FROM deliveries
-                WHERE source='terminal' AND account='offline' AND event=?1 RETURNING 1"#,
-                "${q.event}", "${d.owner}") != 1 { return q.reply("unavailable") }
+            if Storage.step("INSERT INTO waiting_corrections VALUES(?1,?2) RETURNING 1",
+                "$run", "${d.owner}") != 1 { return q.reply("unavailable") }
         } else {
             let result = approve_turn(d.owner, q.event.to_i64(), receipt.revision, q.text)
             if result != "queued" { return q.reply(result) }
@@ -153,6 +163,7 @@ fn Daemon.submit(d: Daemon, q: CaseCommand) -> CaseReply needs { Storage, std.sy
 }
 
 fn case_views(paired: bool) -> bool needs { Storage } {
+    execute("CREATE TABLE IF NOT EXISTS terminal_choices(run INTEGER PRIMARY KEY REFERENCES deliveries, think INTEGER NOT NULL CHECK(think IN (0,1))) STRICT") &&
     execute("CREATE TABLE IF NOT EXISTS waiting_corrections(run INTEGER PRIMARY KEY REFERENCES deliveries, owner INTEGER REFERENCES owners) STRICT") &&
     execute("CREATE INDEX IF NOT EXISTS waiting_owner ON waiting_corrections(owner,run)") &&
     execute(if paired {
