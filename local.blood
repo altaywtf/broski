@@ -9,6 +9,7 @@ struct LocalServer {
 struct LocalClient {
     raw: i32
     deadline: u64
+    verified: bool = false
     line: std.bytes.Bytes = std.bytes.Bytes.new()
 }
 
@@ -36,20 +37,25 @@ fn clear_stale() -> bool needs { std.os.Libc } {
     false
 }
 
-fn serve_local(instance: i64) -> u8 needs { Storage, std.os.Libc, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sim.ClockCtrl } fails { std.sys.IoError } {
+fn Daemon.local_ready(d: Daemon) -> bool needs { std.sys.Fs, std.os.Libc } {
+    if !publish(LocalIdentity { instance: d.local.instance, owner: d.owner }) { return false }
+    let _ = writer_notice("Ready.", 0)
+    true
+}
+
+fn serve_local(instance: i64, paired: bool) -> u8 needs { Storage, TerminalPeer, std.os.Libc, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sim.ClockCtrl, std.sys.Process } fails { std.sys.IoError } {
     if !clear_stale() { return writer_notice("Socket already in use or unsafe.", 2) }
     let socket = std.os.unix_listen_with_mode("broski.sock", 16, 0o600) catch {
         std.os.Errno { .. } => return writer_notice("Cannot listen.", 2)
     }
     defer std.os.close_quiet(move socket)
     std.os.set_nonblocking(socket) catch { std.os.Errno { .. } => return writer_notice("Cannot configure listener.", 2) }
-    let owner = start_owner("terminal", false)
-    if owner <= 0 || !execute("PRAGMA busy_timeout=0") ||
-        !publish(LocalIdentity { instance, owner: owner.to_u64() }) { return writer_notice("Startup failed.", 2) }
-    let writer = Daemon { owner: owner.to_u64(), controlled: false, paired: false,
+    let owner = start_owner("terminal", paired)
+    if owner <= 0 || !case_views(paired) || (!paired && !execute("PRAGMA busy_timeout=0")) { return writer_notice("Startup failed.", 2) }
+    let writer = Daemon { owner: owner.to_u64(), controlled: false, paired,
         local: LocalServer { listener: socket.borrow().raw_fd(), instance } }
-    let _ = writer_notice("Ready.", 0)
-    while writer.tick()? {}
+    if paired { writer.supervise(instance)? }
+    else if writer.local_ready() { while writer.tick()? {} }
     while writer.local.clients.pop_front() is .Some(client) {
         std.os.close_quiet(std.os.from_raw(client.raw))
     }
@@ -62,16 +68,16 @@ fn send_line(fd: std.os.Fd, line: str) -> bool needs { std.os.Libc } {
     sent == bytes.len()
 }
 
-fn read_line(fd: std.os.Fd, mut line: std.bytes.Bytes) -> i32 needs { std.os.Libc } {
-    let chunk = std.bytes.Bytes.zeroed(257)
-    let n = std.os.recv(fd, mut chunk.slice_mut(0, 257)) catch {
+fn read_line(fd: std.os.Fd, mut line: std.bytes.Bytes, limit: u64) -> i32 needs { std.os.Libc } {
+    let chunk = std.bytes.Bytes.zeroed(4097)
+    let n = std.os.recv(fd, mut chunk.slice_mut(0, 4097)) catch {
         std.os.Errno { code } => return if code == std.os.EAGAIN || code == std.os.EINTR { 0 } else { -1 }
     }
     if n == 0 { return -1 }
     for i in 0..n {
         let byte = chunk.view_of()[i]
         if byte == 10 { return if i + 1 == n { 1 } else { -1 } }
-        if byte == 13 || line.len() >= 256 { return -1 }
+        if byte == 13 || line.len() >= limit { return -1 }
         line.push_byte(byte)
     }
     0
@@ -107,31 +113,44 @@ fn local_status(fd: std.os.Fd, line: std.bytes.Bytes, pin: LocalIdentity) needs 
     let _ = send_line(fd, snapshot)
 }
 
-fn LocalServer.poll(mut server: LocalServer, owner: u64, wait: i32) -> bool needs { std.os.Libc, std.sys.Clock, Storage } {
-    let fds = std.os.poll_batch(server.listener, std.os.POLLIN)
-    let count = server.clients.len()
+fn LocalClient.read(mut client: LocalClient, fd: std.os.Fd) -> i32 needs { std.os.Libc, TerminalPeer } {
+    if std.os.linux() && !client.verified {
+        let result = TerminalPeer.proof(client.raw, 0)
+        if result < 0 { return -1 }
+        client.verified = result == 1
+        return 0
+    }
+    read_line(fd, mut client.line, 4096)
+}
+
+fn Daemon.poll_local(mut d: Daemon, wait: i32) -> bool needs { std.os.Libc, std.sys.Clock, Storage, TerminalPeer, std.sys.Fs } {
+    let fds = std.os.poll_batch(d.local.listener, std.os.POLLIN)
+    let count = d.local.clients.len()
     for i in 0..count {
-        if server.clients.get(i) is .Some(client) {
+        if d.local.clients.get(i) is .Some(client) {
             fds.items[i+1] = std.os.PollFd { fd: client.raw, events: std.os.POLLIN, revents: 0 }
         }
     }
     let _ = std.os.Libc.poll(mut fds, std.ffi.CNfds.from_u64(count+1), wait) catch {
         std.os.Errno { code } => return code == std.os.EINTR
     }
-    let pin = LocalIdentity { instance: server.instance, owner }
+    let pin = LocalIdentity { instance: d.local.instance, owner: d.owner }
     for i in 0..count {
-        let .Some(client) = server.clients.pop_front() else { return false }
+        let .Some(client) = d.local.clients.pop_front() else { return false }
         let fd = std.os.from_raw(client.raw)
         let state = if std.sys.Clock.now() >= client.deadline { -1 }
-            else if fds.items[i+1].revents == 0 { 0 } else { read_line(fd, mut client.line) }
+            else if fds.items[i+1].revents == 0 { 0 } else { client.read(fd) }
         if state == 0 {
             client.raw = std.os.into_raw(move fd)
-            server.clients.push_back(move client)
+            d.local.clients.push_back(move client)
         } else {
-            if state == 1 { local_status(fd, client.line, pin) }
+            if state == 1 && !d.local_request(fd, client.line, pin) {
+                std.os.close_quiet(move fd)
+                return false
+            }
             std.os.close_quiet(move fd)
         }
     }
-    if fds.items[0].revents != 0 { server.accept(pin) }
+    if fds.items[0].revents != 0 { d.local.accept(pin) }
     true
 }

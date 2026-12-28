@@ -93,6 +93,7 @@ fn refused(root: str, data: [u8]) needs { Harness } {
     let fd = connect_local(root)
     defer Native.close(fd)
     greeting(fd)
+    case_proof(root, fd)
     send_bytes(fd, data)
     check(read_bytes(fd, true).is_empty(), "unexpected reply")
 }
@@ -100,9 +101,11 @@ fn refused(root: str, data: [u8]) needs { Harness } {
 fn stalled(root: str, pin: str) needs { Harness } {
     timeout_ms(4000)
     let reader_fd = connect_local(root)
+    case_proof(root, reader_fd)
     send_bytes(reader_fd, "status 1 $pin\n")
     let partial = connect_local(root)
     greeting(partial)
+    case_proof(root, partial)
     send_bytes(partial, "status ")
     local_command(root, "status", 0, "snapshot age:")
     timeout_ms(4000)
@@ -184,6 +187,7 @@ fn local() needs { Harness } {
     timeout_ms(4000)
     let fd = connect_local(a)
     check(read_bytes(fd, true) == "hello 1 ${pin.encode()}\n", "wrong greeting")
+    case_proof(a, fd)
     send_bytes(fd, "sta")
     send_bytes(fd, "tus 1 ${pin.encode()}\n")
     let age = std.sys.Clock.wall().ns / 1000000 - number(received_json(read_bytes(fd, true)), "observed_ms")
@@ -194,7 +198,7 @@ fn local() needs { Harness } {
                     "{\"op\":\"approve\"}\n", "status\r\n", "\n"] { refused(a, request) }
     let invalid: Vec<u8> = [255, 10]
     refused(a, invalid)
-    refused(a, Vec.filled<u8>(257, 120))
+    refused(a, Vec.filled<u8>(4097, 120))
     timeout_ms(0)
     rename_path(path, "$a/saved")
     rename_path("$b/broski.sock", path)

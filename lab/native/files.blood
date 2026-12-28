@@ -99,6 +99,7 @@ fn probe_install(injection: str) -> str needs { Harness } {
     for file in ["sqlite3.h", "libbroski_sqlite.a"] {
         copy_file("native/sqlite/$file", "$stage/native/sqlite/$file", 384)
     }
+    copy_file("native/peer.c", "$stage/native/peer.c", 384)
     let source = read_file("native/store.c")
     let anchor = "    int rc = sqlite3_finalize(s);"
     check(source.split(anchor).len() == 2, "probe anchor")

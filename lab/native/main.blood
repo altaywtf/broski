@@ -3,6 +3,9 @@ namespace lab
 bundle Harness = { Native, Sqlite, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.SystemEnv }
 
 extern service Native {
+    fn pid(app: i32) -> i32 = "lab_pid"
+    fn shutdown_write(fd: i32) = "lab_shutdown_write"
+    fn proof(fd: i32, path: [u8]) = "lab_proof"
     fn error(app: i32) -> i32 = "lab_error"
     fn chmod(path: [u8], mode: i32) = "lab_chmod"
     fn timer(ms: u64) = "lab_timer"
@@ -55,6 +58,7 @@ pub fn main() {
             "drop" => drop()
             "storage-errors" => storage_errors()
             "local" => local()
+            "cases" => cases()
             "spill" => spill()
             "peer" => local_peer()
             "peer-server" => peer_server()
