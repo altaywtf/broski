@@ -74,9 +74,76 @@ priv fn sqlite_versions(dir: str) -> str needs { std.sys.Fs, std.sys.Stdio } fai
     SQLITE_VERSIONS
 }
 
+// Bun 1.5.0 Linux x86-64: .bun_aot+0x28 holds a 56-byte host record
+// (tag, little-endian size, full commit), followed by the runtime tag.
+const BUN_COMMIT: str = "9749a871ac9f4fec0bc51eea60116890314e5e37"
+
+priv fn has_bun_revision(dump: str) -> bool {
+    let lines = dump.trim().lines()
+    if lines.len() < 8 || lines[0] != "Hex dump of section '.bun_aot':" { return false }
+    let base = 0u64
+    let record = ""
+    for i in 0..7u64 {
+        let words = std.text.split_whitespace(lines[i+1])
+        if words.len() < 5 { return false }
+        let address = std.text.strip_prefix(words[0],"0x") catch { std.NotFound { .. } => return false }
+        let at = std.num.parse_u64_radix(address,16) catch {
+            std.Malformed { .. } => return false
+            std.Overflow { .. } => return false
+        }
+        if i == 0 { base = at }
+        if at < base || at-base != i*16 { return false }
+        // GNU readelf prints four 4-byte hex groups, then an ASCII preview.
+        for j in 1..5u64 {
+            if words[j].len() != 8 || !std.enc.is_lower_hex(words[j]) { return false }
+            let offset = i*16 + (j-1)*4
+            if offset >= 40 && offset < 104 { record.push(words[j]) }
+        }
+    }
+    record == std.enc.hex_str("BUNAOTHO\x38\0\0\0\0\0\0\0${BUN_COMMIT}BUNAOTRT")
+}
+
+priv fn verify_bun(dir: str) needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let cmd = std.sys.command("env")
+    cmd.cwd = dir.clone()
+    cmd.args = ["LC_ALL=C","readelf","-x",".bun_aot","broski-helper"]
+    cmd.timeout_ns = 120000000000
+    let out = std.sys.run_bytes(cmd,32768)?
+    if out.spawn is .Some(err) { fail err.clone() }
+    if out.timed_out { fail invalid("readelf timed out for $dir/broski-helper") }
+    if out.truncated { fail invalid("oversized .bun_aot dump in $dir/broski-helper") }
+    if !(out.status is .Code(0)) { fail invalid("readelf ${out.status} for $dir/broski-helper") }
+    let dump = std.text.from_utf8_slice(out.stdout.view_of()) catch { _ => fail invalid("readelf hex dump") }
+    if !has_bun_revision(dump) {
+        std.sys.Stdio.eprintln("Missing pinned Bun revision in broski-helper .bun_aot: $BUN_COMMIT")
+        fail invalid("$dir/broski-helper")
+    }
+}
+
+test "Bun revision belongs to the framed host record in .bun_aot" {
+    let dump = r#"Hex dump of section '.bun_aot':
+  0x01ccd910 42554e41 4f544c4f 10000000 00000000 BUNAOTLO........
+  0x01ccd920 42554e41 4f545442 18000000 2f5c2430 BUNAOTTB..../\$0
+  0x01ccd930 8209ed59 03a8dffa 42554e41 4f54484f ...Y....BUNAOTHO
+  0x01ccd940 38000000 00000000 39373439 61383731 8.......9749a871
+  0x01ccd950 61633966 34666563 30626335 31656561 ac9f4fec0bc51eea
+  0x01ccd960 36303131 36383930 33313465 35653337 60116890314e5e37"#
+    let full = "$dump\n  0x01ccd970 42554e41 4f545254 d0120000 ac040000 BUNAOTRT........"
+    assert has_bun_revision(full)
+    for bad in ["",dump,full.replace(".bun_aot",".rodata"),full.replace("01ccd940","01ccd950"),
+        full.replace("0x01ccd940","bad"),full.replace("01ccd940","INVALID"),full.replace("01ccd940","10000000000000000"),
+        full.replace("4f54484f","4f544850"),full.replace("38000000","39000000"),
+        full.replace("4f545254","4f545255"),full.replace("35653337","35653338")] {
+        assert !has_bun_revision(bad)
+    }
+    let wrong = full.replace("35653337","35653338")
+    assert !has_bun_revision("$wrong\n$BUN_COMMIT\n$full")
+}
+
 priv fn runtime_versions(dir: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Stdio }
     fails { std.sys.IoError, std.sys.Nonzero } {
     let result = sqlite_versions(dir)?
+    verify_bun(dir)?
     for exe in ["broski","broski-helper"] {
         let report = run("env",["LC_ALL=C","readelf","-WdV",exe.clone()],dir)?
         result.push(requirements(exe,report)?)
