@@ -38,10 +38,7 @@ fn worker_control(c: Control, run: i64) -> Answer needs { Storage } {
             // A restored binding can settle an old stop. This receipt never
             // supplies a result or grants permission to resume the work.
             if !receipt.text.is_empty() || !receipt.project.is_empty() || receipt.id != 0 || receipt.revision != 0 ||
-                Storage.step(r#"SELECT count(*) FROM assignments w JOIN attempts a USING(attempt)
-                    JOIN owners original ON original.owner=a.owner
-                    JOIN owners active USING(binding,source,account,principal,audience)
-                    WHERE active.active=1 AND w.attempt=?1 AND w.host=?2"#,
+                Storage.step("SELECT count(*) FROM binding_assignments WHERE attempt=?1 AND host=?2",
                     "${c.attempt}", c.destination) != 1 { return c.answer("stale") }
             let ended = c.clone()
             ended.op = "ended"

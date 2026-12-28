@@ -63,15 +63,17 @@ fn start_owner(binding: str, paired: bool) -> i64 needs { Storage } {
         !execute(r#"CREATE TABLE IF NOT EXISTS owners(
         owner INTEGER PRIMARY KEY, binding TEXT NOT NULL, source TEXT NOT NULL, account TEXT NOT NULL,
         principal TEXT NOT NULL, audience TEXT NOT NULL, opened INTEGER NOT NULL, active INTEGER NOT NULL) STRICT"#) ||
-        !attempt_schema() || (!paired && !notice_schema()) ||
+        !attempt_schema() || !verification_schema() || (!paired && !notice_schema()) ||
         !execute(r#"CREATE TABLE IF NOT EXISTS assignments(
             attempt INTEGER PRIMARY KEY REFERENCES attempts,host TEXT NOT NULL,project TEXT NOT NULL,
             generation INTEGER NOT NULL,report TEXT) STRICT"#) ||
-        !execute(r#"CREATE TEMP VIEW current_assignments AS
-            SELECT w.*,a.run FROM assignments w JOIN attempts a USING(attempt)
+        !execute(r#"CREATE TEMP VIEW binding_assignments AS
+            SELECT w.*,a.run,active.binding FROM assignments w JOIN attempts a USING(attempt)
             JOIN owners original ON original.owner=a.owner
-            JOIN owners active ON active.binding=original.binding AND active.active=1
-            JOIN grant_versions v ON v.binding=active.binding AND v.generation=w.generation"#) ||
+            JOIN owners active USING(binding,source,account,principal,audience)
+            WHERE active.active=1"#) ||
+        !execute(r#"CREATE TEMP VIEW current_assignments AS
+            SELECT w.* FROM binding_assignments w JOIN grant_versions USING(binding,generation)"#) ||
         !execute(r#"CREATE TABLE IF NOT EXISTS stops(
         run INTEGER PRIMARY KEY REFERENCES runs, saved INTEGER NOT NULL, reason TEXT NOT NULL,
         ended INTEGER, proof TEXT) STRICT"#) ||
@@ -85,7 +87,9 @@ fn start_owner(binding: str, paired: bool) -> i64 needs { Storage } {
         Storage.step(r#"SELECT EXISTS(SELECT 1 FROM attempts a LEFT JOIN effects e USING(run)
           WHERE a.sent IS NOT NULL AND (e.run IS NULL OR
             (a.resolved IS NULL AND e.state<>'uncertain') OR
-            (a.resolved IS NOT NULL AND (a.evidence IS NULL OR e.state NOT IN ('confirmed','failed')))))
+            (a.resolved IS NOT NULL AND (a.evidence IS NULL OR (e.state NOT IN ('confirmed','failed')
+              AND NOT (e.state='retired' AND EXISTS(SELECT 1 FROM assignments w JOIN stops s ON s.run=a.run
+                WHERE w.attempt=a.attempt AND s.ended IS NOT NULL AND s.proof=a.evidence)))))))
           OR EXISTS(SELECT 1 FROM effects e WHERE e.state='uncertain' AND NOT EXISTS(
             SELECT 1 FROM attempts a WHERE a.run=e.run AND a.sent IS NOT NULL AND a.resolved IS NULL))"#,
             "", "") != 0 ||
@@ -147,9 +151,15 @@ fn status(c: Control, run: i64) -> Answer needs { Storage } {
           AND n.case_id=d.case_id AND n.revision>d.revision),
         'delivery',json((SELECT json_object('state',state,'attempt',attempt) FROM reply_status WHERE run=d.run)),
         'worker',CASE WHEN w.attempt IS NOT NULL THEN json_object('host',w.host,'project',w.project,'state',
-            CASE WHEN s.ended IS NOT NULL THEN 'retired' WHEN w.report IS NULL THEN 'assigned' ELSE 'unverified' END)
+            CASE WHEN s.ended IS NOT NULL THEN 'retired' WHEN w.report IS NULL THEN 'assigned'
+              WHEN e.state='confirmed' THEN 'verified' ELSE 'unverified' END)
             END,
-        'next',CASE WHEN e.state='uncertain' OR EXISTS(SELECT 1 FROM reply_status WHERE run=d.run AND state='held')
+        'next',CASE WHEN assigned.attempt IS NOT NULL AND e.state='uncertain'
+          AND EXISTS(SELECT 1 FROM binding_assignments b WHERE b.attempt=a.attempt) AND EXISTS(
+            SELECT 1 FROM deliveries n WHERE n.source=d.source AND n.account=d.account
+              AND n.case_id=d.case_id AND n.revision>d.revision) THEN 'operator'
+          WHEN w.report IS NOT NULL AND r.state='waiting' AND e.state='uncertain' THEN 'verifier'
+          WHEN e.state='uncertain' OR EXISTS(SELECT 1 FROM reply_status WHERE run=d.run AND state='held')
           THEN 'receiver' WHEN r.state='stopping' THEN 'worker'
           WHEN EXISTS(SELECT 1 FROM reply_status WHERE run=d.run AND state='confirmed') THEN 'none'
           WHEN r.state='completed' AND q.result IS NOT NULL THEN 'operator'

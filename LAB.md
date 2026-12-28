@@ -284,7 +284,8 @@ After restart, read `status` for the attempt ID and `worker.host` and
 `worker.project`. Only the original binding and grant generation can
 recover this route. The launcher passes the original host and the worker
 receipt to `report`.
-A current result stays `unverified`. After a stop, a retirement receipt
+A current result stays `unverified` until an independent check passes.
+After a stop, a retirement receipt
 proves cessation. Only `absent` also proves the lookup never ran. A worker
 that missed the assignment records the retired key before acknowledging
 absence, so a delayed assignment cannot start. Losing contact never frees
@@ -292,6 +293,29 @@ an assignment.
 After restoring the same binding, the dispatcher can reconcile cessation
 and absence for a stopped attempt. It cannot accept a previous generation's
 result or expose the prior route. A different binding cannot settle the stop.
+
+### Independent observation checks
+
+The offline operator records the verifier's observation in the dispatcher
+database, separate from the worker. Append to `observations_checked` with
+a `NULL` artifact ID, verifier, attempt, revision, project, exact goal,
+observation and check result (`1` for pass). The launcher supplies the
+verifier identity in `destination` and the decimal artifact ID in `text`
+on `verify`. Only the unpaired trusted control pipe accepts this command.
+
+The dispatcher compares the worker report with the newest observation for
+that project and goal. The verifier must differ from the worker. The check
+and completion share a transaction. `status` names the verifier as the next
+actor while the report awaits confirmation. After success it records the
+artifact ID, attempt and revision. The lab trusts the operator to identify
+the verifier and supply current observations. It exercises no live hosts.
+
+When a correction supersedes the goal, stop the old revision and collect
+its worker retirement receipt. For this read-only lookup, the operator
+can then send `retire_lookup` with the old event, revision and attempt.
+This records retirement separately from success and nonexecution. A new
+approval is still required to dispatch the correction. Restoring the same
+binding permits retirement but keeps the previous result and route hidden.
 
 ### Dispatcher commands
 

@@ -49,11 +49,11 @@ fn parse_control(line: std.bytes.Bytes) -> Option<Control> {
         c.revision > max || c.attempt > max || c.owner > max { return .None }
     let valid = match c.op {
         "watch_incident" | "quiet_incident" | "notice" => c.attempt == 0 && valid_field(c.destination) && c.text.is_empty()
-        "pull" | "report" => c.attempt > 0 && valid_field(c.destination) && valid_field(c.text)
+        "pull" | "report" | "verify" => c.attempt > 0 && valid_field(c.destination) && valid_field(c.text)
         "approve" | "send" => valid_field(c.destination) && valid_field(c.text) && (c.op == "approve") == (c.attempt == 0)
         "status" | "authorize_refresh" | "schedule_wake" | "schedule_status" | "schedule_stop" => c.attempt == 0 && c.destination.is_empty() && c.text.is_empty()
         "stop" => c.attempt == 0 && c.destination.is_empty() && valid_field(c.text)
-        "claim" | "think" | "turn" | "review_tool" => c.attempt > 0 && c.destination.is_empty() && c.text.is_empty()
+        "claim" | "think" | "turn" | "review_tool" | "retire_lookup" => c.attempt > 0 && c.destination.is_empty() && c.text.is_empty()
         "approve_tool" | "tool_callback" => c.attempt > 0 && c.destination.is_empty() && valid_field(c.text)
         "nudge" | "absent" => c.attempt > 0 && c.destination.is_empty() && valid_field(c.text)
         "reply" | "confirm" | "failed" => c.attempt > 0 && c.destination.is_empty() && valid_field(c.text)
@@ -166,6 +166,12 @@ fn control_locked(c: Control, paired: bool) -> Answer needs { Storage } {
         else if run == 0 { c.answer("denied") }
         else if c.op == "watch_incident" || c.op == "quiet_incident" || c.op == "notice" {
             if paired { c.answer("denied") } else { incident_control(c,run) }
+        }
+        else if c.op == "retire_lookup" {
+            if paired { c.answer("denied") } else { retire_lookup(c,run) }
+        }
+        else if c.op == "verify" {
+            if paired { c.answer("denied") } else { verify_report(c,run) }
         }
         else if c.op == "pull" || c.op == "report" {
             if paired { c.answer("denied") } else { worker_control(c, run) }

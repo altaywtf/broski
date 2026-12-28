@@ -22,10 +22,10 @@ priv fn provision(root: str, host: str, instance: i64) -> i32 needs { Harness } 
     app
 }
 
-priv fn pull_job(c: Client, app: i32, id: i64, attempt: i64) -> str needs { Harness } {
+priv fn pull_job(c: Client, app: i32, id: i64, attempt: i64, revision: i64 = 1) -> str needs { Harness } {
     let pull = exchange_worker(app, "pull", "pull")
     check(number(pull,"instance") == c.instance, "wrong dispatcher")
-    c.send_frame("pull", id, 1, attempt, pull.encode(), 0, string_field(pull,"host"))
+    c.send_frame("pull", id, revision, attempt, pull.encode(), 0, string_field(pull,"host"))
     let task = line(c.app)
     check(number(member(received_json(task),"request"),"attempt") == attempt, task)
     received_json(task).encode()
@@ -91,8 +91,131 @@ priv fn worker_boundaries() needs { Harness } {
     clean_exit(worker)
 }
 
+priv fn worker_verification() needs { Harness } {
+    let s = seeded(install())
+    defer s.finish()
+    let root = install()
+    defer cleanup(root)
+    let c = s.daemon()
+    let worker = provision(root,"alpha",c.instance)
+    let goal = quote(Event {}.text)
+    let a = c.claim(1)
+    let b = c.claim(2)
+    for id in 1i64..3 {
+        let token = if id == 1 { a } else { b }
+        let _ = exchange_worker(worker,pull_job(c,worker,id,token),"accepted")
+        let receipt = exchange_worker(worker,"run {\"instance\":${c.instance},\"attempt\":$token}","reported")
+        let report = if id == 1 { receipt.encode() } else { receipt.encode().replace("rain expected","success") }
+        c.call("report","unverified",id,1,token,report,0,"alpha")
+        fields_are(c.status(id),"waiting","uncertain","verifier")
+    }
+    // The independent observer writes into the dispatcher store, never the worker store.
+    let negative = "INSERT INTO observations_checked VALUES(-1,'judge',$a,1,'weather',$goal,'rain expected',1)"
+    check(Sqlite.exec(s.db,negative) != 0,"accepted negative artifact")
+    // Simulate an observation already present in a pre-guard journal.
+    sql(s.db,"DROP TRIGGER positive_artifact; $negative")
+    c.call("verify","unverified",1,1,a,"-1",0,"judge")
+    fields_are(c.status(1),"waiting","uncertain","verifier")
+    sql(s.db,"INSERT INTO observations_checked VALUES(NULL,'judge',$b,1,'weather',$goal,'rain expected',1)")
+    c.call("verify","unverified",2,1,b,"1",0,"judge")
+    c.call("verify","unverified",1,1,a,"1",0,"judge")
+    let artifact = 1i64
+    for row in ["'judge',$a,2,'weather',$goal,'rain expected',1",
+        "'judge',$a,1,'weather','another goal','rain expected',1",
+        "'judge',$a,1,'other',$goal,'rain expected',1",
+        "'alpha',$a,1,'weather',$goal,'rain expected',1",
+        "'judge',$a,1,'weather',$goal,'rain expected',0"] {
+        artifact += 1
+        sql(s.db,"INSERT INTO observations_checked VALUES(NULL,$row)")
+        c.call("verify","unverified",1,1,a,"$artifact",0,if artifact == 5 { "alpha" } else { "judge" })
+        fields_are(c.status(1),"waiting","uncertain","verifier")
+    }
+    let good = "INSERT INTO observations_checked VALUES(NULL,'judge',$a,1,'weather',$goal,'rain expected',1)"
+    sql(s.db,"$good; INSERT INTO observations_checked VALUES(NULL,'judge',$a,1,'weather',$goal,'sunny',1)")
+    c.call("verify","unverified",1,1,a,"7",0,"judge")
+    c.call("verify","unverified",1,1,a,"8",0,"judge")
+    fields_are(c.status(1),"waiting","uncertain","verifier")
+    sql(s.db,good)
+    c.call("verify","unverified",1,1,a,"9",0,"other")
+    clean_exit(c.app)
+    let resumed = s.daemon()
+    check(Sqlite.exec(s.db,negative.replace("INSERT INTO","INSERT OR REPLACE INTO")) != 0,
+        "reopen did not restore positive artifact guard")
+    resumed.call("verify","verified",1,1,a,"9",0,"judge")
+    resumed.call("verify","stale",1,1,a,"9",0,"judge")
+    clean_exit(resumed.app)
+    let final = s.daemon()
+    let status = final.status(1)
+    fields_are(status,"completed","confirmed")
+    check(string_field(member(status,"worker"),"state") == "verified","lost verification")
+    s.rows("SELECT evidence->>'artifact',evidence->>'attempt',evidence->>'revision' FROM attempts WHERE resolved IS NOT NULL","[[9,$a,1]]")
+    fields_are(final.status(2),"waiting","uncertain","verifier")
+    for id in 3i64..5 {
+        let token = final.claim(id)
+        let _ = exchange_worker(worker,pull_job(final,worker,id,token),"accepted")
+        let receipt = exchange_worker(worker,"run {\"instance\":${final.instance},\"attempt\":$token}","reported")
+        final.call("report","unverified",id,1,token,receipt.encode(),0,"alpha")
+        sql(s.db,"INSERT INTO observations_checked VALUES(NULL,'judge',$token,1,'weather',$goal,'rain expected',1)")
+        if id == 3 {
+            let intake = writer(s.root,"first")
+            deliver(intake,Event { id: 11, case_id: 3, expected: 1, text: "different goal" },"queued",2)
+            clean_exit(intake)
+            final.call("verify","stale",3,1,token,"10",0,"judge")
+            fields_are(final.status(3),"waiting","uncertain","operator")
+            final.call("retire_lookup","stale",3,1,token)
+            final.call("stop","admitted",3,1,0,"obsolete")
+            let _ = final.read("saved",3)
+            let _ = final.read("interrupt",3)
+            let retired = exchange_worker(worker,"retire {\"instance\":${final.instance},\"attempt\":$token}","retired")
+            final.call("report","stopped",3,1,token,retired.encode(),0,"alpha")
+            final.call("approve","stale",11,2,0,"different goal",0,"private")
+            final.call("retire_lookup","retired",3,1,token)
+            final.call("retire_lookup","stale",3,1,token)
+            fields_are(final.status(3),"stopped","retired")
+            final.send_frame("approve",11,2,0,"different goal",0,"private")
+            let next = number(final.read("approved",11),"attempt")
+            final.call("claim","claimed",11,2,next)
+            let _ = exchange_worker(worker,pull_job(final,worker,11,next,2),"accepted")
+        }
+    }
+    let last = number(final.status(4),"attempt")
+    let proof = exchange_worker(worker,"retire {\"instance\":${final.instance},\"attempt\":$last}","retired")
+    clean_exit(worker)
+    clean_exit(final.app)
+    sql(s.db,"UPDATE grants SET enabled=0; UPDATE grants SET enabled=1")
+    let restored = s.daemon()
+    restored.call("verify","unverified",4,1,last,"11",0,"judge")
+    check(member(restored.status(4),"worker").is_null(),"old verification exposed route")
+    s.rows("SELECT state FROM attempts JOIN effects USING(run) WHERE resolved IS NOT NULL ORDER BY attempt",r#"[["confirmed"],["retired"]]"#)
+    let correction = writer(s.root,"first")
+    deliver(correction,Event { id: 12, case_id: 4, expected: 1 },"queued",2)
+    clean_exit(correction)
+    restored.call("stop","admitted",4,1,0,"obsolete")
+    let _ = restored.read("saved",4)
+    let _ = restored.read("interrupt",4)
+    restored.call("report","stopped",4,1,last,proof.encode(),0,"alpha")
+    fields_are(restored.status(4),"stopped","uncertain","operator")
+    clean_exit(restored.app)
+    sql(s.db,"UPDATE grants SET binding='replacement' WHERE binding='first'")
+    let different = connected(child(s.root,"broski","--daemon","replacement"))
+    fields_are(different.status(4),"stopped","uncertain","receiver")
+    different.call("retire_lookup","stale",4,1,last)
+    different.call("approve","stale",12,2)
+    clean_exit(different.app)
+    sql(s.db,"UPDATE grants SET binding='first' WHERE binding='replacement'")
+    let original = s.daemon()
+    original.call("retire_lookup","retired",4,1,last)
+    let hidden = original.status(4)
+    check(member(hidden,"worker").is_null() && member(hidden,"evidence").is_null() &&
+        member(hidden,"proof").is_null(),"restored binding saw old lookup")
+    original.call("approve","approved",12,2)
+    clean_exit(original.app)
+    log("PASS verification: one independent confirmation, false success open, stale and failed checks refused")
+}
+
 fn workers() needs { Harness } {
     timeout_ms(15000)
+    worker_verification()
     worker_boundaries()
     let s = seeded(install())
     defer s.finish()
