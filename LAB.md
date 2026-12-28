@@ -593,6 +593,14 @@ synthetic receiver and checks the sum against the remaining namespace.
 These snapshots can count shared pages more than once. The suite's
 separate sampled peak includes the receiver and other storage scenarios.
 
+`complete` also reports peak summed RSS from scans strictly inside the first
+timed reply, from before spawn through saved confirmation. Scans tied with
+either endpoint are excluded because their order is uncertain. The existing
+sampler sleeps 10 ms between scans. It excludes PID 1, the TLS host and the
+reply sink for this peak, retaining the manual poller and any transient
+children. Short spikes can be missed. The first confirmation snapshot is
+taken separately after timing stops.
+
 ## Check the installation switch
 
 The Linux `storage` suite uses the archive just built by this checkout.

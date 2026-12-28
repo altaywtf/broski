@@ -89,6 +89,10 @@ int64_t pair_rss(int32_t *pids, size_t cap, int64_t *sizes, size_t max) {
 }
 
 extern int64_t pair_sample(void);
+static _Atomic uint64_t fixtures;
+uint64_t pair_fixtures(void) { return atomic_load(&fixtures); }
+void pair_set_fixtures(uint64_t value) { atomic_store(&fixtures, value); }
+
 static pthread_t thread;
 static atomic_int stop;
 static int64_t peak;

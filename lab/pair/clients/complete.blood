@@ -39,6 +39,7 @@ fn Lab.complete_replies(mut l: Lab) needs { TerminalLab } {
     terminal_line(sink.output,5,"ready\n")
     let requests = ""
     let samples: Vec<u64> = []
+    Kernel.set_fixtures(reply_fixtures(l.receiver.pid().to_i32(), sink.pid))
     for id in 1u64..21 {
         let began = now()
         let app = l.paired("--synthetic-private")
@@ -48,9 +49,15 @@ fn Lab.complete_replies(mut l: Lab) needs { TerminalLab } {
         let end = deadline(5)
         let sql = "SELECT count(*) FROM final_replies JOIN deliveries USING(run) WHERE source='telegram' AND case_id=$id AND final_replies.state='confirmed'"
         while l.db.num(sql) != 1 { l.pause(end,"confirmed reply $id") }
-        samples.push(now()-began)
+        let ended = now()
+        samples.push(ended-began)
         assert l.p.requests.len() == start+id && l.p.requests[start+id-1] == "finish"
-        if id == 1 { l.reply_rss(app.child.pid, poller.pid, sink.pid) }
+        if id == 1 {
+            assert Kernel.fixtures() == reply_fixtures(l.receiver.pid().to_i32(), sink.pid)
+            Kernel.set_fixtures(0)
+            l.reply_rss(app.child.pid, poller.pid, sink.pid)
+            event("window $began $ended")
+        }
         l.end_paired(move app)
     }
     l.done(Pipe { child: poller },0,3,true)
