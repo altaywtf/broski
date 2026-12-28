@@ -212,6 +212,10 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process } 
         }
         return
     }
+    if args.len() == 2 && args[0] == "--poll-test" && !args[1].is_empty() {
+        provide { Storage, Poll } { polling(args[1])? }
+        return
+    }
     if args.len() == 2 && args[0] == "--retrieve" && !args[1].is_empty() {
         provide { Storage } {
             retrieve(args[1])?
