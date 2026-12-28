@@ -99,7 +99,7 @@ fn pair_cli(pin: LocalIdentity) -> u8 needs { std.os.Libc, std.sys.Fs, std.sys.S
         return report("Start broski daemon --setup-synthetic with a pending private update.", 2)?
     }
     std.sys.Stdio.write_out("Verified the private conversation configured in poll.json.\n")?
-    std.sys.Stdio.write_out("Share revision, progress and delivery state for new private cases with this terminal? Messages and answers stay private. Only messages dated after this confirmation second can start work. Type share progress to confirm.\n")?
+    std.sys.Stdio.write_out("Share revision, progress and delivery state for new private cases with this terminal? Messages and answers stay private. Only messages dated after the initial confirmation second can start work. Type share progress to confirm.\n")?
     if message()? != "share progress" { return report("Pairing cancelled.", 2)? }
     if exchange(pin, "share progress 1 $preview") != "paired 1 $preview" { return report("Pairing unconfirmed.", 2)? }
     report("Paired. Progress only.", 0)?

@@ -5,7 +5,7 @@ fn Lab.private_setup(mut l: Lab) needs { TerminalLab } {
     terminal_line(setup.output, 10, "Ready.\n")
     assert l.db.num("SELECT count(*) FROM grants WHERE binding='private'") == 0
     let pairing = terminal_spawn(l.root, "pair --synthetic", "", true)
-    terminal_line(pairing.output, 5, "Verified the private conversation configured in poll.json.\nShare revision, progress and delivery state for new private cases with this terminal? Messages and answers stay private. Only messages dated after this confirmation second can start work. Type share progress to confirm.\n")
+    terminal_line(pairing.output, 5, "Verified the private conversation configured in poll.json.\nShare revision, progress and delivery state for new private cases with this terminal? Messages and answers stay private. Only messages dated after the initial confirmation second can start work. Type share progress to confirm.\n")
     single_write(pairing.input, "share progress\n")
     close_fd(pairing.input)
     assert l.terminal_output(pairing, 0, 5) == "Paired. Progress only.\n"
