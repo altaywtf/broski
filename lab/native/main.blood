@@ -74,6 +74,7 @@ pub fn main() {
             "poll-host" => poll_host()
             "integrated" => integrated()
             "retrieval" => retrieval()
+            "preferences" => preferences()
             "recovery" => recovery()
             "deadlines" => deadlines()
             "due" => due()

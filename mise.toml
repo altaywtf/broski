@@ -48,6 +48,11 @@ description = "Check private evidence, rebuilds and installed lookup costs"
 depends = ["lab-build"]
 run = "lab/native/lab retrieval"
 
+[tasks.preferences]
+description = "Exercise private owner choices and corrections"
+depends = ["lab-build"]
+run = "lab/native/lab preferences"
+
 [tasks.recovery]
 description = "Interrupt and reconcile the installed daemon with a recording receiver"
 depends = ["lab-build"]
@@ -95,7 +100,7 @@ blood check
 blood lint
 blood test
 mise run lab-build
-for scenario in run local cases integrated coordination poll retrieval recovery due deadlines; do
+for scenario in run local cases integrated coordination poll retrieval preferences recovery due deadlines; do
   lab/native/lab "$scenario"
 done
 (cd lab/bench && blood build -o bench)
