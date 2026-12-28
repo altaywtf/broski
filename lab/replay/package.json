@@ -1,7 +1,7 @@
 {
   "private": true,
   "scripts": {
-    "check": "bun node_modules/.bin/tsc --types bun --noEmit --strict --skipLibCheck --module preserve --target esnext *.tear.ts"
+    "check": "bun node_modules/.bin/tsc --types bun --noEmit --strict --skipLibCheck --module preserve --target esnext *.tear.ts poll.test.ts"
   },
   "devDependencies": {
     "@anomaly/tear": "0.4.0",
