@@ -66,6 +66,7 @@ fn run(args: Vec<str>) needs { std.sys.Process, std.sys.Env, std.sys.Stdio }
             Model { name: "intake", assertion: "committed-effects" },
             Model { name: "poll", assertion: "durable-private-work" },
             Model { name: "recovery", assertion: "unresolved-transport" },
+            Model { name: "replies", assertion: "one-complete-reply" },
             Model { name: "deadlines", assertion: "occurrence-history" },
             Model { name: "due", assertion: "authorized-results" },
             Model { name: "retrieval", assertion: "current-evidence" },

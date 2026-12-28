@@ -1,0 +1,170 @@
+namespace broski
+
+fn reply_schema(enabled: bool) -> bool needs { Storage } {
+    execute(r#"CREATE TABLE IF NOT EXISTS final_replies(
+        run INTEGER PRIMARY KEY REFERENCES runs, attempt INTEGER NOT NULL UNIQUE REFERENCES turns,
+        audience TEXT NOT NULL, revision INTEGER NOT NULL, generation INTEGER NOT NULL,
+        prompt TEXT NOT NULL, answered_input TEXT NOT NULL, body TEXT NOT NULL,
+        state TEXT NOT NULL CHECK(state IN ('queued','held','confirmed','cancelled')),
+        sender INTEGER REFERENCES owners, receipt TEXT) STRICT"#) &&
+    execute("CREATE INDEX IF NOT EXISTS queued_replies ON final_replies(attempt) WHERE state='queued'") &&
+    execute(r#"CREATE TEMP VIEW sendable AS
+        SELECT f.*,i.instance FROM final_replies f
+        JOIN visible_turns t USING(run,attempt,revision,generation,prompt,answered_input)
+        CROSS JOIN identity i
+        WHERE t.eligible AND t.fresh AND t.destination=f.audience AND t.visible_answer=f.body
+        AND t.call IS NULL AND t.event>0 AND octet_length(json_quote(f.body)) BETWEEN 3 AND 2048
+        AND instr(f.body,char(0))=0"#) &&
+    (!enabled || execute(r#"CREATE TEMP TRIGGER queue_reply AFTER UPDATE OF stage ON turns
+        WHEN new.stage='answered' BEGIN
+        INSERT INTO final_replies(run,attempt,audience,revision,generation,prompt,answered_input,body,state)
+        SELECT run,attempt,destination,revision,generation,prompt,answered_input,answer,'queued'
+        FROM visible_turns WHERE attempt=new.attempt AND eligible AND answered_input=intent AND answer IS NOT NULL
+            AND event>0 AND call IS NULL
+        ON CONFLICT(run) DO UPDATE SET attempt=excluded.attempt,audience=excluded.audience,
+            revision=excluded.revision,generation=excluded.generation,prompt=excluded.prompt,
+            answered_input=excluded.answered_input,body=excluded.body,state='queued',sender=NULL
+            WHERE final_replies.state IN ('queued','cancelled') AND final_replies.attempt<excluded.attempt;
+        END"#))
+}
+
+@derive(Copy)
+enum ReplyPhase {
+    Idle
+    Reserved
+    Receiving
+    Confirming
+}
+
+struct ReplyWorker {
+    enabled: bool = false
+    phase: ReplyPhase = .Idle
+    attempt: i64 = 0
+    socket: i32 = -1
+    deadline: u64 = 0
+    receipt: str = ""
+    received: u64 = 0
+}
+
+fn ReplyWorker.reserve(mut w: ReplyWorker, owner: u64) -> bool needs { Storage } {
+    let next = Storage.step(r#"SELECT coalesce(min(f.attempt),0) FROM final_replies f
+        JOIN attempts a USING(attempt) JOIN owners original ON original.owner=a.owner
+        JOIN owners o ON (o.binding,o.source,o.account,o.principal,o.audience)=
+            (original.binding,original.source,original.account,original.principal,original.audience)
+        WHERE o.owner=?1 AND f.state='queued'
+        AND NOT EXISTS(SELECT 1 FROM pending_context c WHERE c.attempt=f.attempt)"#, "$owner", "")
+    if next <= 0 { return next == 0 || next == -2 }
+    let held = Storage.step(r#"UPDATE final_replies SET sender=?2,state=CASE
+        WHEN EXISTS(SELECT 1 FROM sendable WHERE attempt=?1) THEN 'held' ELSE 'cancelled' END
+        WHERE attempt=?1 AND state='queued'
+        AND NOT EXISTS(SELECT 1 FROM pending_context WHERE attempt=?1) RETURNING state='held'"#, "$next", "$owner")
+    if held == 1 {
+        w.attempt = next
+        w.phase = .Reserved
+    }
+    held >= 0 || held == -2
+}
+
+fn reply_http(body: str) -> str {
+    "POST /reply HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n$body"
+}
+
+fn receipt_http(body: str) -> str {
+    let accepted = "{\"accepted\":$body}"
+    "HTTP/1.1 200 OK\r\nContent-Length: ${accepted.len()}\r\nConnection: close\r\n\r\n$accepted"
+}
+
+fn Daemon.dispatch_reply(mut d: Daemon) -> bool needs { Storage, std.os.Libc, std.sys.Clock, std.sys.Fs } {
+    if Storage.step("SELECT EXISTS(SELECT 1 FROM pending_context WHERE attempt=?1)", "${d.replies.attempt}", "") == 1 {
+        return true
+    }
+    let fd = std.os.unix_connect_nonblocking("reply.sock") catch {
+        std.os.Errno { .. } => { d.replies.phase = .Idle; return true }
+    }
+    let keep = false
+    defer { if keep { d.replies.socket = std.os.into_raw(move fd) } else { std.os.close_quiet(move fd) } }
+    if !same_user(fd) { d.replies.phase = .Idle; return true }
+    let begin = Storage.step("BEGIN IMMEDIATE", "", "")
+    if begin != 0 { return begin == -2 }
+    d.replies.phase = .Idle
+    let body = read_record(r#"SELECT json_object('instance',instance,'attempt',attempt,
+        'revision',revision,'audience',audience,'text',body) FROM sendable
+        WHERE attempt=?1 AND sender=?2 AND state='held'"#, d.replies.attempt, d.owner.to_i64())
+    if body is .Some(payload) {
+        let request = reply_http(payload)
+        if (d.controlled || d.helper_available()) && !d.stops_pending() {
+            let sent = std.os.send(fd, request) catch { std.os.Errno { .. } => 0 }
+            keep = sent == request.len()
+        }
+    } else if Storage.step("SELECT EXISTS(SELECT 1 FROM pending_context WHERE attempt=?1)", "${d.replies.attempt}", "") == 1 {
+        d.replies.phase = .Reserved
+    }
+    if !execute("ROLLBACK") { return false }
+    if keep && body is .Some(payload) {
+        d.replies.phase = .Receiving
+        d.replies.receipt = receipt_http(payload)
+        d.replies.received = 0
+        d.replies.deadline = std.sys.Clock.now() + 5000000000
+    }
+    true
+}
+
+fn ReplyWorker.consume(mut w: ReplyWorker, chunk: [u8]) {
+    for byte in chunk {
+        if w.received >= w.receipt.len() || w.receipt.byte(w.received) != byte {
+            w.phase = .Idle
+            return
+        }
+        w.received += 1
+    }
+    if chunk.len() == 0 {
+        w.phase = if w.received == w.receipt.len() { .Confirming } else { .Idle }
+    }
+}
+
+fn ReplyWorker.receive(mut w: ReplyWorker) needs { std.os.Libc, std.sys.Clock } {
+    let fd = std.os.from_raw(w.socket)
+    defer {
+        if w.phase is .Receiving { w.socket = std.os.into_raw(move fd) }
+        else { std.os.close_quiet(move fd); w.socket = -1 }
+    }
+    if std.sys.Clock.now() >= w.deadline { w.phase = .Idle; return }
+    let bytes = std.bytes.Bytes.zeroed(8192)
+    let n = std.os.recv(fd, mut bytes.slice_mut(0, 8192)) catch {
+        std.os.Errno { code } => {
+            if code != std.os.EAGAIN && code != std.os.EINTR { w.phase = .Idle }
+            return
+        }
+    }
+    w.consume(bytes.view_of()[0..n])
+}
+
+fn Daemon.advance_reply(mut d: Daemon) -> bool needs { Storage, std.os.Libc, std.sys.Clock, std.sys.Fs } {
+    match d.replies.phase {
+        .Idle => d.stops_pending() || (!d.controlled && !d.helper_available()) || d.replies.reserve(d.owner)
+        .Reserved => d.stops_pending() || d.dispatch_reply()
+        .Receiving => { d.replies.receive(); true }
+        .Confirming => {
+            let saved = Storage.step(r#"UPDATE final_replies SET state='confirmed',receipt=?2
+                WHERE attempt=?1 AND state='held' RETURNING 1"#, "${d.replies.attempt}", d.replies.receipt)
+            if saved == 1 { d.replies.phase = .Idle }
+            saved == 1 || saved == -2
+        }
+    }
+}
+
+test "only the entire acceptance for this audience confirms a reply" {
+    let body = r#"{"audience":"private","text":"done"}"#
+    let receipt = receipt_http(body)
+    for invalid in [receipt_http(r#"{"audience":"other","text":"done"}"#), "$receipt!", "HTTP/1.1 200 OK"] {
+        let w = ReplyWorker { phase: .Receiving, receipt: receipt.clone() }
+        w.consume(invalid)
+        if w.phase is .Receiving { w.consume("") }
+        assert w.phase is .Idle
+    }
+    let w = ReplyWorker { phase: .Receiving, receipt: receipt.clone() }
+    w.consume(receipt)
+    assert w.phase is .Receiving
+    w.consume("")
+    assert w.phase is .Confirming
+}

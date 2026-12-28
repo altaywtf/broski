@@ -242,7 +242,8 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process } 
         }
         return
     }
-    if args.len() == 2 && (args[0] == "--daemon" || args[0] == "--daemon-test" || args[0] == "--pair") && !args[1].is_empty() {
+    if args.len() == 2 && (args[0] == "--daemon" || args[0] == "--daemon-test" || args[0] == "--pair" ||
+        args[0] == "--replies-test" || args[0] == "--pair-replies-test") && !args[1].is_empty() {
         provide { Storage, TerminalPeer, std.os.Libc, std.sys.Clock.Live, std.sim.SimClockStore() } {
             daemon(args[1], args[0])?
         }

@@ -30,6 +30,7 @@ fn Lab.exercise(mut l: Lab, scenario: str) needs { TerminalLab } {
         }
         "due" => l.due()
         "answers" => l.answers()
+        "replies" => l.final_replies()
         "context" => l.context_changes()
         "ordering" => l.context_order()
         "transport" => l.context_transport()
@@ -95,7 +96,7 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, s
             "storage" => ["boundary", "installed"]
             "run" => ["priority", "lost", "missing", "fenced", "survival", "recovery", "backlog"]
             "due" => ["due"]
-            "answers" => ["answers", "history", "context", "ordering", "transport", "gate", "bypass"]
+            "answers" => ["answers", "history", "context", "ordering", "transport", "gate", "bypass", "replies"]
             "terminal" => ["terminal", "terminal-proposals", "terminal-pending", "terminal-workload"]
             _ => { check(false, "unknown pair suite"); return }
         }
@@ -106,6 +107,10 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, s
         for scenario in scenarios {
             std.sys.Stdio.eprintln("Starting $scenario")
             let l = installation(move suite, "/tmp/broski", receiver, args[1])?
+            if scenario == "replies" {
+                copy_binary(receiver, "${l.root}/reply-sink")
+                libraries(l.root, receiver)
+            }
             l.exercise(scenario)
             suite = l.cleanup()?
             std.sys.Stdio.eprintln("PASS $scenario")

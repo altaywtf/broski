@@ -10,7 +10,7 @@ fn Daemon.supervisor_notice(d: Daemon, instance: i64, ready: bool) -> bool needs
 }
 
 fn Daemon.supervise(mut d: Daemon, instance: i64) needs { Storage, TerminalPeer, std.os.Libc, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sim.ClockCtrl, std.sys.Process } fails { std.sys.IoError } {
-    if !pair_schema() {
+    if !pair_schema() || !reply_schema(d.replies.enabled) {
         let _ = d.supervisor_notice(instance, false)
         return
     }

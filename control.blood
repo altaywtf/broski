@@ -73,6 +73,8 @@ fn start_owner(binding: str, paired: bool) -> i64 needs { Storage } {
         UPDATE owners SET active=0 WHERE (binding=new.binding OR (source=new.source AND account=new.account))
         AND active=1; END"#) ||
         !initialize_schedules() ||
+        !execute(if paired { "CREATE TEMP VIEW reply_status AS SELECT run,state,attempt FROM final_replies" }
+            else { "CREATE TEMP VIEW reply_status(run,state,attempt) AS SELECT NULL,NULL,NULL WHERE 0" }) ||
         !initialize_refreshes(paired) ||
         !execute(if paired {
             r#"CREATE TEMP VIEW visible_replies AS SELECT t.attempt FROM pair_context t
@@ -119,7 +121,10 @@ fn status(c: Control, run: i64) -> Answer needs { Storage } {
         'approved',a.approved,'claimed',a.claimed,'sent',a.sent,'evidence_version',a.evidence_version,
         'superseded',EXISTS(SELECT 1 FROM deliveries n WHERE n.source=d.source AND n.account=d.account
           AND n.case_id=d.case_id AND n.revision>d.revision),
-        'next',CASE WHEN e.state='uncertain' THEN 'receiver' WHEN r.state='stopping' THEN 'worker'
+        'delivery',json((SELECT json_object('state',state,'attempt',attempt) FROM reply_status WHERE run=d.run)),
+        'next',CASE WHEN e.state='uncertain' OR EXISTS(SELECT 1 FROM reply_status WHERE run=d.run AND state='held')
+          THEN 'receiver' WHEN r.state='stopping' THEN 'worker'
+          WHEN EXISTS(SELECT 1 FROM reply_status WHERE run=d.run AND state='confirmed') THEN 'none'
           WHEN r.state='completed' AND q.result IS NOT NULL THEN 'operator'
           WHEN EXISTS(SELECT 1 FROM open_transports x WHERE x.source=d.source AND x.account=d.account
             AND x.case_id=d.case_id AND x.revision<d.revision) THEN 'receiver'

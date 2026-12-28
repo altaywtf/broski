@@ -1,0 +1,71 @@
+namespace fixture
+
+fn Lab.reply_daemon(mut l: Lab) needs { TerminalLab } {
+    l.app = Pipe { child: spawn(l.root, "/broski", "--pair-replies-test", "first", "pair") }
+    l.ready()
+}
+
+fn Lab.expect_final(mut l: Lab, sink: Child, id: u64, mut requests: str) -> u64 needs { TerminalLab } {
+    let attempt = l.think(id, "finish", 1)
+    let _ = l.wait(id, attempt, "answered", 1, r#"{"answer":"done","delivery":"held"}"#)
+    let body = "{\"instance\":${l.instance},\"attempt\":$attempt,\"revision\":1,\"audience\":\"private\",\"text\":\"done\"}\n"
+    terminal_line(sink.output, 3, body)
+    requests.push(body)
+    assert contents("${l.root}/ambient/requests") == requests
+    attempt
+}
+
+fn accept_final(sink: Child, mode: str) needs { TerminalLab } {
+    single_write(sink.input, "$mode\n")
+    terminal_line(sink.output, 3, "accepted\n")
+}
+
+fn Lab.final_replies(mut l: Lab) needs { TerminalLab } {
+    l.reset()
+    let start = l.p.requests.len()
+    let requests = ""
+    let dir = "${l.root}/ambient"
+    let sink = spawn(l.root, "/reply-sink", "reply-sink", "first", "pair")
+    terminal_line(sink.output, 3, "ready\n")
+    l.begin("first")
+    for id in 1u64..4 { l.deliver(id, "finish") }
+    l.end()
+    l.reply_daemon()
+    let first = l.expect_final(sink, 1, mut requests)
+    let hold = "{\"next\":\"receiver\",\"delivery\":{\"state\":\"held\",\"attempt\":$first}}"
+    let _ = l.status(2, 1, r#"{"delivery":null}"#)
+    l.crash()
+    l.app = Pipe { child: spawn(l.root, "/broski", "--daemon", "first", "pair") }
+    let _ = l.read("unavailable", false)
+    let refused = std.mem.replace(mut l.app, Pipe {})
+    l.done(refused, 0, 3, true)
+    l.daemon("", "first")
+    let _ = l.status(1, 1, hold)
+    l.expect("approve", "stale", 1, 0, "finish")
+    let _ = l.wait(1, first, "answered", 1, r#"{"answer":"done","delivery":"held"}"#)
+    assert !exists("$dir/accepted")
+    accept_final(sink, "lose")
+    assert contents("$dir/accepted") == requests
+    l.expect("confirm", "stale", 1, first, "tool receipt")
+    l.shutdown()
+    l.reply_daemon()
+    l.expect("approve", "stale", 1, 0, "finish")
+    let _ = l.status(1, 1, hold)
+    let second = l.expect_final(sink, 2, mut requests)
+    accept_final(sink, "replay")
+    let third = l.expect_final(sink, 3, mut requests)
+    l.revise(4, 3)
+    accept_final(sink, "confirm")
+    let _ = l.wait(3, third, "answered", 1, r#"{"answer":null,"delivery":"confirmed"}"#)
+    l.shutdown()
+    l.reply_daemon()
+    let _ = l.status(1, 1, hold)
+    let _ = l.wait(2, second, "answered", 1, r#"{"delivery":"held"}"#)
+    let _ = l.wait(3, third, "answered", 1, r#"{"answer":null,"delivery":"confirmed"}"#)
+    l.shutdown()
+    assert l.db.num("SELECT count(*) FROM attempts WHERE sent IS NOT NULL OR evidence IS NOT NULL OR resolved IS NOT NULL") == 0
+    assert l.db.num("SELECT count(*) FROM final_replies WHERE receipt IS NOT NULL AND attempt=$third") == 1
+    assert l.traffic(start) == ["finish","finish","finish"] && !exists("${l.root}/sink")
+    l.done(Pipe { child: sink }, 0, 3, true)
+    assert contents("$dir/requests") == requests && contents("$dir/accepted") == requests
+}
