@@ -65,6 +65,26 @@ static int fresh(void *ctx, char *remote, char *local, int port, int source) {
     return CURL_PREREQFUNC_OK;
 }
 
+// Inspect the loaded library without taking the poller lock or making a request.
+int32_t poll_transport_info(char *bytes, size_t cap) {
+    if (curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK) return -1;
+    const curl_version_info_data *v = curl_version_info(CURLVERSION_FIRST);
+    CURL *c = curl_easy_init();
+    int n = -1;
+    if (c && v && v->version && v->version_num >= 0x075000 && v->ssl_version && v->protocols &&
+        curl_easy_setopt(c, CURLOPT_PREREQFUNCTION, fresh) == CURLE_OK) {
+        for (const char *const *p = v->protocols; *p; ++p) {
+            if (!strcmp(*p, "https")) {
+                n = snprintf(bytes, cap, "libcurl %s, %s", v->version, v->ssl_version);
+                break;
+            }
+        }
+    }
+    if (c) curl_easy_cleanup(c);
+    curl_global_cleanup();
+    return n > 0 && (size_t)n < cap ? n : -1;
+}
+
 int32_t poll_owner(void) {
     int fd = open("broski.poll", O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
     return fd >= 0 && flock(fd, LOCK_EX | LOCK_NB) == 0 && curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK;
