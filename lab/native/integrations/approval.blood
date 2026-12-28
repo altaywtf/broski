@@ -1,9 +1,11 @@
 namespace lab
 
-priv fn proposal_fixture() -> ReplyLab needs { Harness } {
-    let s = seeded(install())
+priv fn proposal_fixture(input: str = "") -> ReplyLab needs { Harness } {
+    let s = seeded(install(), input)
     let c = s.reply_daemon()
-    let attempt = c.claim(1)
+    c.send_frame("approve", 1, 1, 0, input)
+    let attempt = number(c.read("approved", 1), "attempt")
+    c.call("claim", "claimed", 1, 1, attempt)
     let listener = Native.unix("${s.root}/reply.sock", true)
     sql(s.db, "INSERT INTO turns(attempt,scope,stage,session,prompt,updated,generation)
         SELECT $attempt,1,'running','session','prompt',unixepoch(),generation FROM grant_versions WHERE binding='first';
@@ -51,8 +53,43 @@ priv fn lost_approval() needs { Harness } {
     f.close()
 }
 
+priv fn approval_limits() needs { Harness } {
+    for extended in [false,true] {
+        let f = proposal_fixture()
+        let op = if extended { "approve_tool" } else { "review_tool" }
+        let limit = if extended { 16384u64 } else { 4096u64 }
+        let input = if extended { review(f) } else { "" }
+        let head = "{\"v\":1,\"op\":\"$op\",\"owner\":${f.c.owner},\"id\":1,\"revision\":1"
+        let frame = "$head,\"attempt\":${f.attempt},\"destination\":\"\",\"text\":${std.json.encode(input)}}"
+        let exact = frame.clone()
+        exact.push(" ".repeat(limit - frame.len()))
+        write(f.c.app, "$exact\n")
+        let _ = f.c.read(if extended { "authorized" } else { "proposal" }, 1)
+        write(f.c.app, "$exact \n")
+        f.close()
+    }
+    let f = proposal_fixture()
+    sql(f.s.db, "UPDATE deliveries SET body=hex(zeroblob(8192)) WHERE event=1;
+        UPDATE attempts SET arguments=hex(zeroblob(8192));
+        UPDATE input_context SET epoch=(SELECT epoch FROM context_versions WHERE source='pipe' AND account='a')")
+    f.c.call("review_tool", "too_large", 1, 1, f.attempt)
+    f.s.rows("SELECT count(*) FROM tool_approvals", "[[0]]")
+    f.close()
+}
+
 fn approval_orders() needs { Harness } {
     timeout_ms(30000)
+    approval_limits()
+    for input in ["界".repeat(1100), "\"".repeat(1500)] {
+        let f = proposal_fixture(input)
+        let scope = review(f)
+        check(string_field(received_json(scope), "arguments") == input, "truncated proposal")
+        f.c.call("approve_tool", "authorized", 1, 1, f.attempt, scope)
+        f.c.send_frame("tool_callback", 1, 1, f.attempt, "call_1")
+        check(string_field(f.c.read("request", 1), "text") == input, "truncated recording")
+        f.close()
+    }
+    log("PASS approval lengths: 1100 multibyte characters, 1500 quotes, 4096 and 16384 byte limits")
     for update in ["UPDATE tool_approvals SET expires=0", "UPDATE turns SET call='other'",
         "UPDATE grants SET enabled=0 WHERE binding='first'; UPDATE grants SET enabled=1 WHERE binding='first'",
         "UPDATE grant_versions SET generation=generation+1 WHERE binding='first'",

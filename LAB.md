@@ -130,7 +130,10 @@ worker output directly to this pipe. The recording receiver exercises the
 transport boundary.
 
 Read `ready` and use its `owner` for this connection only. Send one JSON
-object per line, at most 4096 bytes before LF. Drain stdout continuously.
+object per line, at most 4096 bytes before LF. The paired `approve_tool`
+command alone permits 16384 bytes because it echoes the full proposal
+as a JSON string. Serialize writes from the launcher, including partial
+writes. Drain stdout continuously.
 The daemon allows five seconds for startup lock contention. It gives
 control replies one second to drain after a short write. A transport
 write never waits inside the final authority check. After a disconnect,

@@ -217,7 +217,7 @@ fn Daemon.transport(d: Daemon, c: Control, request: Answer) -> bool needs { Stor
 }
 
 fn Daemon.receive(mut d: Daemon, line: std.bytes.Bytes) -> bool needs { Storage, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sim.ClockCtrl } {
-    if d.controlled && d.replies.enabled {
+    if line.len() <= 4096 && d.controlled && d.replies.enabled {
         let text = line.to_str() catch { std.Malformed { .. } => return false }
         if d.replies.choices && text == "investigate" {
             return !d.stops_pending() && claim_investigation(d.owner) && emit(Answer { kind: "advanced" })
@@ -244,7 +244,8 @@ fn Daemon.receive(mut d: Daemon, line: std.bytes.Bytes) -> bool needs { Storage,
             return pair_reply(text[6..text.len()].clone(), d.owner) && emit(Answer { kind: "frame" })
         }
     }
-    let .Some(c) = parse_control(line) else { return emit(d.configure(line)) }
+    let .Some(c) = parse_control(line) else { return line.len() <= 4096 && emit(d.configure(line)) }
+    if line.len() > 4096 && c.op != "approve_tool" { return false }
     if c.owner != d.owner { return emit(c.answer("stale")) }
     if c.op == "schedule_wake" || c.op == "schedule_status" || c.op == "schedule_stop" {
         if d.stops_pending() { return emit(c.answer("busy")) }
@@ -419,7 +420,7 @@ fn Daemon.read_pipe(mut d: Daemon, wait: i32) -> bool needs { Storage, std.os.Li
             let line = std.mem.take(mut d.line)
             if !d.receive(line) { return false }
         } else {
-            if byte == 13 || d.line.len() >= 4096 { return false }
+            if byte == 13 || d.line.len() >= (if d.paired { 16384 } else { 4096 }) { return false }
             d.line.push_byte(byte)
         }
     }

@@ -35,7 +35,10 @@ fn review_tool(c: Control, run: i64) -> Answer needs { Storage } {
         WHERE run=?1 AND attempt=?2 AND eligible AND fresh AND owner=${c.owner}", run, c.attempt.to_i64()) else {
         return c.answer("stale")
     }
-    if scope.is_empty() || std.json.encode(scope).len() > 3500 { return c.answer("stale") }
+    if scope.is_empty() { return c.answer("stale") }
+    // The decision echoes a JSON object inside a string. Reserve space for
+    // the outer control fields even when every identifier uses 19 digits.
+    if std.json.encode(scope).len() > 16384 - 256 { return c.answer("too_large") }
     if c.op == "review_tool" {
         let result = c.answer("proposal")
         result.text = scope
