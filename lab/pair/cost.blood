@@ -148,6 +148,7 @@ fn history_cost(source: Db, candidate: u64) needs { Sql, std.sys.Fs, std.sys.Std
     db.exec("SAVEPOINT unindexed")
     db.exec("DROP INDEX pending_turns")
     db.exec("DROP INDEX active_turns")
+    db.exec("DROP INDEX turn_stage")
     let slow = measure_sql(db, plans)
     db.exec("ROLLBACK TO unindexed")
     db.exec("RELEASE unindexed")
