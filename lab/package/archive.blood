@@ -157,6 +157,22 @@ priv fn has_native_notices(text: str, jsc_digest: str, tinycc_digest: str) -> bo
         has_native_notice(text,"TinyCC (COPYING)",tinycc_digest)
 }
 
+test "HTTP/3 sections require their own exact text and exclude xxHash code" {
+    let pins = http3_notices()
+    assert pins.len() == 4
+    let text = ""
+    for pin in pins { text.push(http3_section(pin.title,"${pin.name}\n")) }
+    text.push("\n## OpenCode\n")
+    for pin in pins {
+        let body = "${pin.name}\n"
+        let digest = notice_digest(body)
+        assert has_native_notice(text,pin.title,digest)
+        for bad in ["",pin.name.clone(),"${body}#include <stdint.h>\n"] {
+            assert !has_native_notice(text.replace("\n\n$body\n","\n\n$bad\n"),pin.title,digest)
+        }
+    }
+}
+
 test "extracted native notices reject omitted or truncated license texts" {
     let jsc = "first page\n\x0csecond page\n"
     let tinycc = "another license\nlast line\n"
@@ -187,6 +203,9 @@ fn check_archive() needs { std.sys.Process, std.sys.Fs, std.sys.Stdio }
     }
     let text = std.sys.Fs.read_text("$dir/NOTICES")?
     if !has_native_notices(text,JSC_SHA3,TINYCC_SHA3) { fail invalid("JavaScriptCore or TinyCC in NOTICES") }
+    for pin in http3_notices() {
+        if !has_native_notice(text,pin.title,pin.digest) { fail invalid("${pin.title} in NOTICES") }
+    }
     for required in ["## @opencode/sdk@2.6.7 (MIT)","## effect@4.1.0 (MIT)","Copyright (c) 2025 opencode",
         "Copyright (c) 2026 Anomaly",sqlite_notice()] {
         if !text.contains(required) { fail invalid(required) }

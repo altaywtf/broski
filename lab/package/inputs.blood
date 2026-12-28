@@ -89,6 +89,54 @@ fn native_notices(jsc: str, tinycc: str) -> str {
     "\n## JavaScriptCore (COPYING.LIB)\n\n$jsc\n\n## TinyCC (COPYING)\n\n$tinycc\n"
 }
 
+struct Http3Notice {
+    name: str
+    title: str
+    source: str
+    digest: str
+}
+
+// Bun 9749a871: scripts/build/deps/{lsquic,lsqpack}.ts. lsquic compiles
+// ls-qpack's copy of xxHash, not the one in the lsquic source tree.
+fn http3_notices() -> Vec<Http3Notice> {
+    let quic = "litespeedtech/lsquic/f52c00172e04f9b889ab9e28d21e5d1805133cfb"
+    let qpack = "litespeedtech/ls-qpack/91567706c41c0d97ab8dc576873ecd472d7869fa"
+    let pins: Vec<Http3Notice> = [
+        Http3Notice { name: "lsquic", title: "lsquic (LICENSE)", source: "$quic/LICENSE",
+            digest: "c2e37f3b7f89a934f2c29fba096c68b845ada47ed9e470a8a28133977ac7df4b" },
+        Http3Notice { name: "lsquic-chrome", title: "lsquic (LICENSE.chrome)", source: "$quic/LICENSE.chrome",
+            digest: "e90cac85bef22a83455809809fb6b491d2eef63f8b0c67f16ab83aec37d88824" },
+        Http3Notice { name: "ls-qpack", title: "ls-qpack (LICENSE)", source: "$qpack/LICENSE",
+            digest: "152c5f430adf08cdb6613b46db9212e215e882818be9feb5f5c722214f16ac90" },
+        Http3Notice { name: "xxhash.c", title: "xxHash (ls-qpack deps/xxhash/xxhash.c, lines 1-32)",
+            source: "$qpack/deps/xxhash/xxhash.c",
+            digest: "4f0d6fa1a933443edab632fd61946a7d05d46e1fb94aaa49a900da9ecc805cf7" }
+    ]
+    pins
+}
+
+fn http3_section(title: str, body: str) -> str {
+    "\n## $title\n\n$body\n"
+}
+
+const XXHASH_SOURCE_SHA3: str = "df54654a03144001c2719084b23bc54418919b175b280476cd3e0ab563221fca"
+
+fn xxhash_header(source: str) -> str fails { std.sys.IoError } {
+    let comment = std.text.split_once(source,"\n*/\n") catch { std.NotFound { .. } => fail invalid("xxhash.c") }
+    if !source.starts_with("/*\n") || comment.before.split("\n").len() != 31 { fail invalid("xxhash.c") }
+    "${comment.before}\n*/\n"
+}
+
+test "xxHash notice ends at the closing comment on line 32" {
+    let header = "/*\n"
+    for i in 0..30 { header.push("line $i\n") }
+    header.push("*/\n")
+    assert xxhash_header("${header}int code;\n")? == header
+    for bad in [header.trim().clone(),header.replace("line 0\n",""),header.replace("*/",""),header.replace("/*","//")] {
+        assert (xxhash_header(bad) ?? "rejected") == "rejected"
+    }
+}
+
 fn notice(dir: str, p: Component, pinned: Notices) -> str
     needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     let files: Vec<str> = []
@@ -164,6 +212,15 @@ pub fn main() fails { std.sys.IoError, std.sys.Nonzero, std.Malformed } {
             "oven-sh/WebKit/98ba5155977261a0fdb17431816ab17b7fff031b/Source/JavaScriptCore/COPYING.LIB",JSC_SHA3,fetch)?
         let tinycc = upstream("tinycc","oven-sh/tinycc/05f0fafaa3be31e31d7b4b5c17dc60f62c991171/COPYING",
             TINYCC_SHA3,fetch)?
+        let http3 = ""
+        for pin in http3_notices() {
+            let xxhash = pin.name == "xxhash.c"
+            let expected = if xxhash { XXHASH_SOURCE_SHA3 } else { pin.digest.clone() }
+            let source = upstream(pin.name,pin.source,expected,fetch)?
+            let body = if xxhash { xxhash_header(source)? } else { source }
+            if notice_digest(body) != pin.digest { fail invalid(pin.name) }
+            http3.push(http3_section(pin.title,body))
+        }
         let opencode = upstream("opencode","anomalyco/opencode/v2.6.7/LICENSE",
             "452e1d071d2e07d34a08eba9fd23a886e156c3ad77d58172ba7149a5b61fc158",fetch)?
         let fff = upstream("fff","dmtrKovalenko/fff/v0.10.5/LICENSE",
@@ -190,6 +247,7 @@ pub fn main() fails { std.sys.IoError, std.sys.Nonzero, std.Malformed } {
         }
         let output = "Blood 0.0.25\n$blood\n${sqlite_notice()}\nBun 1.5.0\n$bun\n"
         output.push(native_notices(jsc,tinycc))
+        output.push(http3)
         output.push("\n## OpenCode\n\nOpenCode core includes the local private-mode patch in helper/patches/opencode-core-2.6.7.patch.\n")
         for dir in dirs {
             let path = "$dir/package.json"
