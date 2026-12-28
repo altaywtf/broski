@@ -30,6 +30,9 @@ fn verification_schema() -> bool needs { Storage } {
     execute("CREATE INDEX IF NOT EXISTS checked_goal ON observations_checked(project,goal,artifact)") &&
     execute(r#"CREATE TRIGGER IF NOT EXISTS checked_identity BEFORE INSERT ON observations_checked
         WHEN new.artifact<>-1 BEGIN SELECT raise(ABORT,'artifact IDs are local'); END"#) &&
+    // Before insertion SQLite also represents an unassigned row ID as -1.
+    execute(r#"CREATE TRIGGER IF NOT EXISTS positive_artifact AFTER INSERT ON observations_checked
+        WHEN new.artifact<=0 BEGIN SELECT raise(ABORT,'invalid artifact ID'); END"#) &&
     execute(r#"CREATE TRIGGER IF NOT EXISTS checked_update BEFORE UPDATE ON observations_checked
         BEGIN SELECT raise(ABORT,'append a new observation'); END"#) &&
     execute(r#"CREATE TRIGGER IF NOT EXISTS checked_delete BEFORE DELETE ON observations_checked
@@ -48,7 +51,7 @@ fn verify_report(c: Control, run: i64) -> Answer needs { Storage } {
         AND a.evidence_version=d.revision AND w.report IS NOT NULL
         AND v.attempt=w.attempt AND v.revision=d.revision
         AND v.verifier=(?2->>'destination') AND v.verifier<>w.host AND v.passed=1
-        AND CAST(v.artifact AS TEXT)=(?2->>'text') AND v.observation=(w.report->>'text')
+        AND v.artifact>0 AND CAST(v.artifact AS TEXT)=(?2->>'text') AND v.observation=(w.report->>'text')
         AND NOT EXISTS(SELECT 1 FROM observations_checked n
             WHERE n.project=v.project AND n.goal=v.goal AND n.artifact>v.artifact)"#,
         "$run",std.json.encode(c))
