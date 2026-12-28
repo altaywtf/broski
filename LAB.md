@@ -252,7 +252,9 @@ forces another reconciliation. The receiver serializes owner changes and
 recordings. An older sender cannot record after ownership changes. If the
 receiver aborts after the local hold commits, preserve the hold. A fresh
 controller can retry the exact attempt after checking that the receiver
-still has no receipt. Its unique operation key prevents a second recording.
+still has no receipt. Each activation permits one handoff. An aborted insert
+requires fresh authorization and inspection even in the same process.
+The receiver's unique operation key prevents a second recording.
 
 This tests an offline handover with two processes on one host. It does
 not restore live integrations, move credentials or authorize a cutover.

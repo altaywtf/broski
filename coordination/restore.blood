@@ -28,6 +28,7 @@ struct Transfer {
     epoch: i64 = -1
     serial: i64 = -1
     generation: i64 = -1
+    active: bool = false
 }
 
 priv fn Transfer.step(mut t: Transfer, raw: str, line: std.bytes.Bytes) -> str needs { Storage } {
@@ -44,6 +45,7 @@ priv fn Transfer.step(mut t: Transfer, raw: str, line: std.bytes.Bytes) -> str n
         t.epoch = epoch
         t.generation = generation
         t.serial = -1
+        t.active = false
         return "refreshed"
     }
     if generation != t.generation { return "denied" }
@@ -58,10 +60,11 @@ priv fn Transfer.step(mut t: Transfer, raw: str, line: std.bytes.Bytes) -> str n
         let switched = Storage.step("UPDATE sink.authority SET holder=?1,epoch=epoch+1,granted=NULL
             WHERE granted=?1 AND serial=?2 AND epoch=${t.epoch} RETURNING 1",who,"${t.serial}")
         if switched < 0 { return "unavailable" }
-        return if switched == 1 { "active" } else { "recheck" }
+        t.active = switched == 1
+        return if t.active { "active" } else { "recheck" }
     }
     let .Some(c) = parse_control(line) else { return "denied" }
-    if c.owner.to_i64() != t.owner || scoped_run(c) != run ||
+    if !t.active || epoch != t.epoch+1 || c.owner.to_i64() != t.owner || scoped_run(c) != run ||
         Storage.step("SELECT holder=?1 AND serial=0 FROM restore_target",who,"") != 1 { return "denied" }
     if c.op != "approve" && c.op != "claim" && c.op != "send" { return "denied" }
     let result = apply_control(c,run)
@@ -81,11 +84,14 @@ priv fn Transfer.step(mut t: Transfer, raw: str, line: std.bytes.Bytes) -> str n
     }
     // Commit the local hold before the receiver sees anything. Recheck the
     // lease under the receiver's write lock, including after a late rollback.
+    // Each activation permits one handoff, even when the insert aborts.
+    t.active = false
     if !execute("COMMIT") || !execute("BEGIN IMMEDIATE") { return "unavailable" }
     if current("$run") != 1 { return "denied" }
     let recorded = Storage.step("INSERT INTO sink.recordings(operation,owner,attempt,body)
         SELECT operation,holder,?2,body FROM sink.authority WHERE holder=?1 AND serial=0
-        AND EXISTS(SELECT 1 FROM restore_target WHERE owner=?1 AND generation=${t.generation})
+        AND EXISTS(SELECT 1 FROM restore_target WHERE owner=?1 AND run=$run
+            AND generation=${t.generation} AND epoch=${t.epoch}+1)
         RETURNING 1",who,"${c.attempt}")
     if recorded < 0 { return "uncertain" }
     if recorded == 0 { return "denied" }

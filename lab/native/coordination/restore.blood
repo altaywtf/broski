@@ -58,7 +58,7 @@ priv fn restore_order(order: str) needs { Harness } {
     transfer(b,"activate","denied")
     refresh_owner(sink,b)
     transfer(b,"approve","denied")
-    if order == "interrupted" {
+    if order == "interrupted" || order == "reactivate" {
         transfer(b,"reconcile","absent")
         kill(b.app)
         let fresh = connected(child(copy.root,"broski","--restore-test",path))
@@ -73,12 +73,17 @@ priv fn restore_order(order: str) needs { Harness } {
         sql(sink,"CREATE TRIGGER cut BEFORE INSERT ON recordings BEGIN SELECT raise(ABORT,'cut'); END")
         transfer(fresh,"send","uncertain")
         check(query(sink,"SELECT count(*) FROM recordings") == "[[0]]","receiver recorded aborted request")
-        kill(fresh.app)
-        copy.rows("SELECT state FROM effects WHERE run=1","[[\"uncertain\"]]")
         sql(sink,"DROP TRIGGER cut")
-        let retry = connected(child(copy.root,"broski","--restore-test",path))
+        transfer(fresh,"send","denied")
+        copy.rows("SELECT state FROM effects WHERE run=1","[[\"uncertain\"]]")
+        let retry = if order == "interrupted" {
+            kill(fresh.app)
+            connected(child(copy.root,"broski","--restore-test",path))
+        } else { fresh }
+        transfer(retry,"refresh","denied")
         refresh_owner(sink,retry)
         transfer(retry,"reconcile","absent")
+        transfer(retry,"send","denied")
         transfer(retry,"activate","active")
         retry.call("send","denied",1,1,1,"changed")
         retry.call("send","stale",1,1,2)
@@ -143,5 +148,6 @@ fn restore() needs { Harness } {
     restore_order("replacement")
     restore_order("rollback")
     restore_order("interrupted")
+    restore_order("reactivate")
     log("PASS restore: older backup, late write, fresh grant, exclusive handover and rollback, one recording per order")
 }
