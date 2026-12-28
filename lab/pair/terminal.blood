@@ -222,8 +222,14 @@ fn Lab.terminal_cases(mut l: Lab) needs { TerminalLab } {
     l.end_paired(move restarted)
     let fresh = l.paired()
     assert !present(l.terminal_status(2, 2), "answer")
-    l.end_paired(move fresh)
     assert std.json.encode(l.traffic(start)) == r#"["stall","finish","finish","finish"]"#
+    l.p.set("escaped_dispatch")
+    let escaped = std.text.repeat("\"", 1730)
+    let _ = l.invoke("chat 6 61 --think", escaped, "queued")
+    l.await_status(6, 1, r#"{"answer":"done"}"#)
+    l.end_paired(move fresh)
+    l.p.clear("escaped_dispatch")
+    assert l.p.requests.len() == start + 5 && l.p.requests[start + 4] == escaped
     assert !exists("${l.root}/sink")
 }
 

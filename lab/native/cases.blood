@@ -285,6 +285,21 @@ fn case_boundary() needs { Harness } {
     case_invalid(root, "1", "${text}x")
 }
 
+fn retry_after_approval() needs { Harness } {
+    let root = case_setup()
+    defer cleanup(root)
+    let app = local_daemon(root)
+    let _ = case_reply(root, ["chat", "6", "61"], "record", "queued")
+    case_close(app)
+    let operator = connected(child(root, "broski", "--daemon", "terminal"))
+    operator.call("approve", "approved", 61, 1, 0, "record")
+    clean_exit(operator.app)
+    let fresh = local_daemon(root)
+    let _ = case_reply(root, ["chat", "6", "61"], "record", "duplicate")
+    let _ = case_reply(root, ["chat", "6", "61", "--think"], "record", "conflict", 2)
+    case_close(fresh)
+}
+
 fn cases() needs { Harness } {
     timeout_ms(30000)
     let root = case_setup()
@@ -312,6 +327,7 @@ fn cases() needs { Harness } {
     s.rows("SELECT count(*) FROM deliveries", "[[6]]")
     s.finish()
     case_boundary()
+    retry_after_approval()
     timeout_ms(0)
     log("PASS terminal: lost acknowledgement, competing revisions, disconnect, contention, crash and revocation")
 }

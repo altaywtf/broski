@@ -138,9 +138,6 @@ fn Daemon.submit(d: Daemon, q: CaseCommand) -> CaseReply needs { Storage, std.sy
     if q.think {
         if !d.paired || !d.helper_available() { return q.reply("no_helper") }
         if d.stops_pending() { return q.reply("busy") }
-        let fits = pair_frame_fits(run, 0)
-        if fits < 0 { return q.reply("unavailable") }
-        if fits != 1 { return q.reply("invalid") }
     }
     if q.op == "correct" && !cancel_previous(q, d.paired) { return q.reply("unavailable") }
     if q.think {
@@ -148,6 +145,9 @@ fn Daemon.submit(d: Daemon, q: CaseCommand) -> CaseReply needs { Storage, std.sy
             SELECT 1 FROM stop_scope x JOIN effects e ON e.run=x.member WHERE x.target=?1 AND e.state='uncertain')
             OR EXISTS(SELECT 1 FROM blocked_approvals WHERE target=?1)"#, "$run", "") == 1
         if defer_turn {
+            let fits = pair_frame_fits(run, 0)
+            if fits < 0 { return q.reply("unavailable") }
+            if fits != 1 { return q.reply("invalid") }
             if Storage.step(r#"SELECT count(*) FROM waiting_corrections w JOIN runs r USING(run)
                 WHERE w.owner=?1 AND r.state='pending'"#, "${d.owner}", "") >= 32 { return q.reply("busy") }
             if Storage.step("INSERT INTO waiting_corrections VALUES(?1,?2) RETURNING 1",
