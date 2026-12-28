@@ -1,6 +1,14 @@
 namespace lab
 
 fn stop_advisory() needs { Harness } {
+    advisory_order(.Queued)
+    advisory_order(.Split)
+    advisory_order(.Unrelated)
+}
+
+priv enum AdvisoryOrder { Queued, Split, Unrelated }
+
+priv fn advisory_order(order: AdvisoryOrder) needs { Harness } {
     let root = poll_transport("")
     local_command(root,"init",0,"Initialized")
     let f = PollLab { root: root.clone(), db: db_open(root) }
@@ -16,26 +24,51 @@ fn stop_advisory() needs { Harness } {
     let _ = case_reply(root,["--session-test","watch","ses_target","ses_source"],"task_fix -","watching")
     let _ = case_reply(root,["--session-test","offer","ses_source","ses_target"],"task_fix","offered")
     let pin = case_pin(root)
+    // Flush saves one stop per turn. Queue unrelated stops ahead of
+    // the source so a split socket poll still observes the pending fence.
+    let first = if ref <= 3 { 4i64 } else { 1i64 }
+    let _ = case_reply(root,["chat","$first","18"],"other","queued")
+    let _ = case_reply(root,["chat","${first+1}","19"],"another","queued")
+    let _ = case_reply(root,["chat","${first+2}","20"],"independent","queued")
+    sql(f.db,"BEGIN IMMEDIATE")
+    for id in [first,first+1,first+2] {
+        let stop = case_socket(root)
+        send_bytes(stop,case_frame(pin,"stop",id,1))
+        check(string_field(received_json(read_bytes(stop,true)),"kind") == "admitted","missing stop")
+        Native.close(stop)
+    }
     let stop = case_socket(root)
     let note = case_socket(root)
     let status = case_socket(root)
-    // A status round trip lets the daemon consume all peer proofs before
-    // the stop and read become ready in the same poll.
+    // Let the daemon consume all peer proofs before queuing the frames.
     let _ = case_status(root,ref)
-    pause_child(app)
-    send_bytes(stop,case_frame(pin,"stop",ref,1))
+    let target = if order is .Unrelated { first+2 } else { ref }
+    if !(order is .Split) { pause_child(app) }
+    if !(order is .Unrelated) { send_bytes(stop,case_frame(pin,"stop",ref,1)) }
+    if order is .Split {
+        check(string_field(received_json(read_bytes(stop,true)),"kind") == "admitted","missing source stop")
+        pause_child(app)
+    }
     send_bytes(note,"session 1 {\"pin\":${std.json.encode(pin)},\"op\":\"note\",\"session\":\"ses_target\",\"message\":\"ses_source\",\"text\":\"\"}\n")
-    send_bytes(status,case_frame(pin,"status",ref,1))
+    send_bytes(status,case_frame(pin,"status",target,1))
+    sql(f.db,"ROLLBACK")
     resume_child(app)
-    check(string_field(received_json(read_bytes(stop,true)),"kind") == "admitted","missing stop")
+    if order is .Queued {
+        check(string_field(received_json(read_bytes(stop,true)),"kind") == "admitted","missing source stop")
+    }
+    Native.close(stop)
     let response = received_json(read_bytes(note,true))
     let snapshot = received_json(read_bytes(status,true))
     Native.close(status)
-    Native.close(stop)
     Native.close(note)
     kill(app)
     check(string_field(snapshot,"state") == "waiting_for_storage" && number(snapshot,"saved") == 0,
         "note read missed the interval before durable stop: ${snapshot.encode()}")
-    check(string_field(response,"kind") == "denied","advisory after stop: ${response.encode()}")
+    if order is .Unrelated {
+        check(string_field(response,"kind") == "note" && number(response,"reference") == ref,
+            "unrelated stop suppressed advice: ${response.encode()}")
+    } else {
+        check(string_field(response,"kind") == "denied","advisory after stop: ${response.encode()}")
+    }
     timeout_ms(60000)
 }
