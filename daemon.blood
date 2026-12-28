@@ -88,8 +88,15 @@ fn transact(c: Control, paired: bool) -> Answer needs { Storage } {
     let begin = Storage.step(if c.op == "status" || c.op == "turn" { "BEGIN" } else { "BEGIN IMMEDIATE" }, "", "")
     if begin == -2 { return c.answer("busy") }
     if begin != 0 { return c.answer("unavailable") }
+    let result = control_locked(c, paired)
+    if result.kind != "unavailable" && execute("COMMIT") { return result }
+    let _ = execute("ROLLBACK")
+    c.answer("unavailable")
+}
+
+fn control_locked(c: Control, paired: bool) -> Answer needs { Storage } {
     let run = scoped_run(c)
-    let result = if run < 0 { c.answer("unavailable") }
+    if run < 0 { c.answer("unavailable") }
         else if run == 0 { c.answer("denied") }
         else if paired && c.op == "stop" && Storage.step(r#"UPDATE turns SET stage='status',rechecks=0
             WHERE stage='unknown' AND prompt IS NOT NULL AND attempt IN (
@@ -108,9 +115,15 @@ fn transact(c: Control, paired: bool) -> Answer needs { Storage } {
             "SELECT count(*) FROM pair_context WHERE run=?1 AND idle IS NULL AND stage NOT IN ('abandoned','answered')",
             "$run", "") != 0 { c.answer("stale") }
         else { apply_control(c, run) }
-    if result.kind != "unavailable" && execute("COMMIT") { return result }
-    let _ = execute("ROLLBACK")
-    c.answer("unavailable")
+}
+
+fn Daemon.admit(mut d: Daemon, move c: Control, run: i64, case_id: i64) -> Answer needs { std.sys.Clock } {
+    if d.blocked(case_id, c.revision) { return c.answer("stopping") }
+    if d.fences.len() + d.interrupts.len() >= 256 { return c.answer("busy") }
+    let admitted = c.answer("admitted")
+    let deadline = std.sys.Clock.now() + 5000000000
+    d.fences.push_back(Fence { stop: c, run, case_id, deadline })
+    admitted
 }
 
 fn Daemon.transport(d: Daemon, c: Control, request: Answer) -> bool needs { Storage, std.os.Libc, std.sys.Clock, std.sys.Fs } {
@@ -148,15 +161,9 @@ fn Daemon.receive(mut d: Daemon, line: std.bytes.Bytes) -> bool needs { Storage,
             return false
         }
         let case_id = if c.id < 0 { -number } else { number }
+        if c.op == "stop" { return emit(d.admit(move c, run, case_id)) }
         if d.blocked(case_id, c.revision) { return emit(c.answer("stopping")) }
         if d.paired && c.op == "send" { return emit(c.answer("busy")) }
-        if c.op == "stop" {
-            if d.fences.len() + d.interrupts.len() >= 256 { return emit(c.answer("busy")) }
-            let admitted = c.answer("admitted")
-            let deadline = std.sys.Clock.now() + 5000000000
-            d.fences.push_back(Fence { stop: c, run, case_id, deadline })
-            return emit(admitted)
-        }
     }
     if (c.op == "think" || c.op == "nudge" || c.op == "send") && !d.helper_available() {
         let run = scoped_run(c)
@@ -194,14 +201,16 @@ fn Daemon.flush(mut d: Daemon) -> bool needs { Storage, std.os.Libc, std.sys.Clo
         let saved = transact(fence.stop, d.paired)
         if saved.kind == "busy" {
             if std.sys.Clock.now() >= fence.deadline {
-                let _ = emit(fence.stop.answer("unavailable"))
+                if d.local.listener < 0 { let _ = emit(fence.stop.answer("unavailable")) }
                 return false
             }
             d.fences.push_front(move fence)
         } else {
-            if !emit(saved) { return false }
-            if saved.kind == "saved" { d.interrupts.push_back(move fence) }
-            else if saved.kind != "stopped" { return false }
+            if d.local.listener < 0 {
+                if !emit(saved) { return false }
+                if saved.kind == "saved" { d.interrupts.push_back(move fence) }
+            }
+            if saved.kind != "saved" && saved.kind != "stopped" { return false }
         }
     }
     if d.interrupts.pop_front() is .Some(cursor) {
@@ -216,7 +225,7 @@ fn open_locked_writer(paired: bool) -> bool needs { Storage } {
         (paired || Storage.step("SELECT count(*) FROM sqlite_schema WHERE name='turns'", "", "") == 0)
 }
 
-fn daemon(binding: str, mode: str) needs { Storage, std.os.Libc, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sim.ClockCtrl, std.sys.Process } fails { std.sys.IoError } {
+fn daemon(binding: str, mode: str) needs { Storage, TerminalPeer, std.os.Libc, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sim.ClockCtrl, std.sys.Process } fails { std.sys.IoError } {
     let paired = mode == "--pair"
     defer Storage.close()
     if Storage.exclusive(0) != 1 || !open_locked_writer(paired) {
@@ -240,7 +249,7 @@ fn daemon(binding: str, mode: str) needs { Storage, std.os.Libc, std.sys.Stdio, 
     while writer.tick()? {}
 }
 
-fn Daemon.tick(mut d: Daemon) -> bool needs { Storage, std.os.Libc, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sim.ClockCtrl } fails { std.sys.IoError } {
+fn Daemon.tick(mut d: Daemon) -> bool needs { Storage, TerminalPeer, std.os.Libc, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sim.ClockCtrl } fails { std.sys.IoError } {
     if !d.flush() || (d.eof && !d.stops_pending()) { return false }
     let waiting = d.stops_pending() || std.sys.Clock.now() < d.retry_at
     let due = if d.controlled || waiting { 0 } else { d.due(d.seconds()) }
@@ -252,7 +261,7 @@ fn Daemon.tick(mut d: Daemon) -> bool needs { Storage, std.os.Libc, std.sys.Stdi
     let wait: i32 = if due > 0 || refresh > 0 { 0 } else if d.paired || waiting || refresh < 0 { 10 }
         else if d.controlled { -1 } else { 1000 }
     if d.local.listener >= 0 {
-        if !d.local.poll(d.owner, wait) { return false }
+        if !d.poll_local(wait) { return false }
     } else {
         if !d.read_pipe(wait)? { return false }
         if d.eof { return true }

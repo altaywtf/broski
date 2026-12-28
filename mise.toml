@@ -20,7 +20,10 @@ run = "python3 lab/integrated.py"
 
 [tasks.local]
 description = "Check the installed offline terminal and private daemon"
-run = "python3 lab/local.py"
+run = """
+python3 lab/local.py
+python3 lab/cases.py
+"""
 
 [tasks.coordination]
 description = "Exercise durable multi-case intake and commit failures"

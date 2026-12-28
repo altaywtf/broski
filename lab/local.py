@@ -1,6 +1,7 @@
 """Exercise installed offline commands in private synthetic instances."""
 
 from contextlib import closing, contextmanager, ExitStack
+from array import array
 import fcntl
 import json
 import os
@@ -60,6 +61,13 @@ def connect(root):
     client.settimeout(4)
     client.connect(str(root / "broski.sock"))
     return client
+
+
+def proof(root, client):
+    if sys.platform == "linux":
+        with (root / "broski.local").open("rb") as record:
+            assert client.sendmsg([b"!"], [(socket.SOL_SOCKET, socket.SCM_RIGHTS,
+                                            array("i", [record.fileno()]))]) == 1
 
 
 def line(client):
@@ -136,6 +144,7 @@ def mismatch(root, other):
 def exchange(root, request):
     with connect(root) as client:
         assert line(client).startswith(b"hello 1 ")
+        proof(root, client)
         client.sendall(request)
         return line(client)
 
@@ -224,9 +233,11 @@ def stalled_stdout(root, binary):
 def stalled(root, pin):
     with ExitStack() as stack:
         reader = stack.enter_context(connect(root))
+        proof(root, reader)
         reader.sendall(status(pin))
         partial = stack.enter_context(connect(root))
         assert line(partial).startswith(b"hello 1 ")
+        proof(root, partial)
         partial.sendall(b"status ")
         command(root, "status", 0, "snapshot age:")
         timer(root)
@@ -284,11 +295,12 @@ def exercise(binary):
             command(a, "doctor", 0, "Online")
             with connect(a) as client:
                 assert line(client) == status(pin).replace(b"status", b"hello")
+                proof(a, client)
                 client.sendall(b"sta")
                 client.sendall(status(pin)[3:])
                 assert abs(time()*1000 - json.loads(line(client))["observed_ms"]) < 3000
             for bad in [status(other), status(pin | {"owner": pin["owner"]+1}), b'{"op":"approve"}\n',
-                        b"\xff\n", b"x"*257, b"status\r\n", b"\n"]:
+                        b"\xff\n", b"x"*4097, b"status\r\n", b"\n"]:
                 assert not exchange(a, bad)
             path.rename(a / "saved")
             (b / "broski.sock").rename(path)

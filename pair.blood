@@ -45,6 +45,9 @@ fn pair_schema() -> bool needs { Storage } {
         FROM turns t JOIN attempts a USING(attempt) JOIN deliveries d USING(run)
         JOIN pair_principal p ON (p.source,p.account,p.principal,p.audience)=(d.source,d.account,d.principal,d.audience)
         CROSS JOIN identity i"#) &&
+    execute(r#"CREATE TEMP VIEW visible_turns AS SELECT *,
+        CASE WHEN stage='answered' AND eligible AND answered_input=intent THEN answer END AS visible_answer
+        FROM pair_context"#) &&
     execute(r#"CREATE TEMP VIEW active_pair AS SELECT * FROM pair_context
         WHERE stage NOT IN ('answered','reconciled','abandoned','idle')"#) &&
     execute(r#"CREATE TEMP VIEW pair_frames AS
@@ -105,8 +108,8 @@ fn pair_control(c: Control, run: i64) -> Answer needs { Storage } {
               WHEN stage IN ('stop','stop_sent','reconcile','reconcile_sent','status','status_sent') THEN 'helper'
               ELSE 'none' END,
             'interrupted',interrupted,'idle',idle,'cancelled',cancelled,'reconciled',reconciled,
-            'answer',CASE WHEN stage='answered' AND eligible AND answered_input=intent THEN answer END)
-            FROM pair_context WHERE run=?1 AND attempt=?2"#, run, c.attempt.to_i64()) else { return stale }
+            'answer',visible_answer)
+            FROM visible_turns WHERE run=?1 AND attempt=?2"#, run, c.attempt.to_i64()) else { return stale }
         let result = c.answer("turn")
         result.text = record
         return result
