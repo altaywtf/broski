@@ -61,9 +61,20 @@ fn Lab.private_incident(mut l: Lab) needs { TerminalLab } {
     let _ = l.progress("latest","completed","confirmed")
     assert l.db.num("SELECT count(*) FROM final_replies WHERE state='confirmed'") == 1
     l.end_paired(move checked)
+    // Only the original audience's trusted pipe may inspect the full status.
+    let event = l.db.num("SELECT event FROM deliveries WHERE source='telegram' AND case_id=41 AND revision=3")
+    assert event >= 4503599627370496
+    let instance = l.instance
+    l.app = Pipe { child: terminal_spawn(l.root,"--pair private","",true) }
+    l.ready()
+    assert l.instance == instance
+    let _ = l.status(event,3,r#"{"case_id":41,"state":"pending","effect":"proposed","attempt":0,"next":"operator"}"#)
+    let _ = l.status(42,1,r#"{"case_id":42,"next":"none"}"#)
+    l.shutdown()
     assert contents("${l.root}/other/requests") == requests && contents("${l.root}/other/accepted") == requests
     assert l.traffic(start) == ["investigate outage east","investigate outage west","finish"]
     l.done(Pipe { child: poller },0,3,true)
     l.done(Pipe { child: sink },0,3,true)
+    std.sys.Stdio.eprintln("Private status: withdrawn revision needs operator approval, confirmed reply needs no further action")
     std.sys.Stdio.eprintln("Private incident: duplicate, correction, withdrawal, two local interrupts, remote cessation unknown, original evidence retained. One unrelated confirmed reply including restart: $elapsed ns")
 }

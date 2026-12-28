@@ -218,6 +218,10 @@ After restart, a new dispatcher retains the original report, correction and
 withdrawal. An unrelated request receives one confirmed reply through the
 private sink. A second restart checks for replay. The single duration includes
 daemon startup, synthetic inference, delivery and the confirmation read.
+After the terminal dispatcher exits, the trusted private control pipe
+checks who acts next. The withdrawn revision has no attempt and requires
+operator approval. The confirmed reply needs no further action. The
+terminal's shared progress view stays unchanged.
 The `chosen` scenario separately exercises explicit status and stop from
 the private chat on a linked SDK session. That link grants no editing rights.
 
