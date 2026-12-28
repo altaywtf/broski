@@ -78,6 +78,10 @@ fn start_owner(binding: str, paired: bool, restoring: bool = false) -> i64 needs
         !execute(r#"CREATE TABLE IF NOT EXISTS stops(
         run INTEGER PRIMARY KEY REFERENCES runs, saved INTEGER NOT NULL, reason TEXT NOT NULL,
         ended INTEGER, proof TEXT) STRICT"#) ||
+        // Creating turns permanently closes the worker receipt path. Even
+        // a verified result can need cessation when a later revision stops.
+        (paired && Storage.step(r#"SELECT EXISTS(SELECT 1 FROM assignments JOIN attempts USING(attempt)
+            LEFT JOIN stops USING(run) WHERE resolved IS NULL OR ended IS NULL)"#,"","") != 0) ||
         !execute(r#"CREATE VIEW IF NOT EXISTS stop_scope AS
         SELECT d.run AS target,p.run AS member FROM deliveries d JOIN deliveries p
         USING(source,account,principal,audience,case_id) WHERE p.revision<=d.revision"#) ||
@@ -102,6 +106,12 @@ fn start_owner(binding: str, paired: bool, restoring: bool = false) -> i64 needs
         UPDATE owners SET active=0 WHERE (binding=new.binding OR (source=new.source AND account=new.account))
         AND active=1; END"#) ||
         !initialize_schedules() ||
+        !execute(r#"CREATE TEMP VIEW obsolete_lookups AS
+            SELECT w.attempt,w.run FROM binding_assignments w JOIN deliveries d USING(run)
+            WHERE EXISTS(SELECT 1 FROM deliveries n WHERE n.source=d.source AND n.account=d.account
+                AND n.case_id=d.case_id AND n.revision>d.revision)
+            OR EXISTS(SELECT 1 FROM occurrences x JOIN schedules t USING(slot)
+                WHERE x.run=d.run AND (t.revision>x.revision OR t.state='stopped'))"#) ||
         !execute(if paired { "CREATE TEMP VIEW reply_status AS SELECT run,state,attempt FROM final_replies" }
             else { "CREATE TEMP VIEW reply_status(run,state,attempt) AS SELECT NULL,NULL,NULL WHERE 0" }) ||
         !initialize_refreshes(paired) ||
@@ -156,9 +166,7 @@ fn status(c: Control, run: i64) -> Answer needs { Storage } {
               WHEN e.state='confirmed' THEN 'verified' ELSE 'unverified' END)
             END,
         'next',CASE WHEN assigned.attempt IS NOT NULL AND e.state='uncertain'
-          AND EXISTS(SELECT 1 FROM binding_assignments b WHERE b.attempt=a.attempt) AND EXISTS(
-            SELECT 1 FROM deliveries n WHERE n.source=d.source AND n.account=d.account
-              AND n.case_id=d.case_id AND n.revision>d.revision) THEN 'operator'
+          AND EXISTS(SELECT 1 FROM obsolete_lookups b WHERE b.attempt=a.attempt) THEN 'operator'
           WHEN w.report IS NOT NULL AND r.state='waiting' AND e.state='uncertain' THEN 'verifier'
           WHEN e.state='uncertain' OR EXISTS(SELECT 1 FROM reply_status WHERE run=d.run AND state='held')
           THEN 'receiver' WHEN r.state='stopping' THEN 'worker'
