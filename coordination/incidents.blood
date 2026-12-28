@@ -1,0 +1,40 @@
+namespace broski
+
+@derive(std.Json)
+struct Observation {
+    level: str
+    detail: str
+}
+
+// Only a dedicated incident source uses monotonically increasing event IDs.
+// The source owns required alarms. Collection grants no right to notify.
+fn collect_incident(binding: str, data: str, event: Delivery) -> Receipt needs { Storage } {
+    let invalid = Receipt { kind: "invalid" }
+    let observation = std.json.decode<Observation>(event.text) catch { std.json.Bad { .. } => return invalid }
+    let fields = std.json.decode<std.json.Value>(event.text) catch { std.json.Bad { .. } => return invalid }
+    if fields.len() != 2 || !valid_field(observation.detail) { return invalid }
+    match observation.level {
+        "routine" | "warning" | "critical" | "recovered" => {}
+        _ => return invalid
+    }
+    let result = record(binding,data,event)
+    if result.kind != "queued" && result.kind != "duplicate" { return result }
+    let id = event.id
+    if result.kind == "duplicate" {
+        let same = Storage.step(r#"SELECT count(*) FROM deliveries d JOIN provenance p USING(run)
+            JOIN grant_versions v USING(binding,generation) JOIN runs r USING(run)
+            WHERE p.binding=?1 AND d.source='incident' AND d.account=(?2->>'account')
+            AND d.event=(?2->>'id') AND d.case_id=(?2->>'case_id')
+            AND d.revision=(?2->>'expected')+1 AND d.body=(?2->>'text')
+            AND r.due=(?2->>'deadline')"#,binding,data)
+        if same < 0 { return Receipt { kind: "unavailable", id } }
+        return if same == 1 { result } else { Receipt { kind: "conflict", id } }
+    }
+    // The enclosing intake transaction rolls back the tentative revision on failure.
+    let newer = Storage.step(r#"SELECT EXISTS(SELECT 1 FROM deliveries
+        WHERE source='incident' AND account=?1 AND case_id=(?2->>'case_id')
+        AND revision=(?2->>'expected') AND event>(?2->>'id'))"#,event.account,data)
+    if newer < 0 { return Receipt { kind: "unavailable", id } }
+    if newer != 0 { return Receipt { kind: "stale", id } }
+    result
+}
