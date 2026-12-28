@@ -241,6 +241,27 @@ receipt from the frame's `attempt` field and empty `text`. Only the original wat
 can accept it. Retry the recovery check after confirmation. Without a
 complete frame, leave the hold unresolved and never replay the warning.
 
+### Optional incident history
+
+The unpaired dispatcher defaults to off. Use `explore_on` with the current
+incident event and revision, attempt zero, an empty destination and a
+positive daily start limit in `text`. This selects one incident at a time.
+The limit counts starts for that source account across selections and
+restarts, using UTC days. `explore_off` takes empty text and withdraws
+the selection. Re-enabling it preserves spent starts. Editing only the
+limit affects future starts and lets a reserved lookup finish.
+
+After an idle second, a current pending warning or critical observation
+can reserve one lookup. On a later idle turn the dispatcher checks the
+same selection, grant and revision before recording the last critical
+revision among the preceding 32 observations. Zero means no match.
+An unfinished lookup keeps its charge. This experiment updates a local
+journal only. It has no model, delivery or external tool path.
+
+`lab/native/lab exploration` compares identical feeds with the feature
+off and on, advances a controlled clock, then checks automatic processing
+with the ordinary daemon.
+
 ## Poll a synthetic private conversation
 
 Use the [fixture](lab/native/telegram/fixture.blood) in a fresh private directory. Assign one

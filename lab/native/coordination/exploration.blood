@@ -1,0 +1,192 @@
+namespace lab
+
+priv fn idle(c: Client) needs { Harness } {
+    write(c.app,"idle\n")
+    let _ = c.read("advanced",0)
+}
+
+priv fn compare_starts(enabled: bool) needs { Harness } {
+    let root = install()
+    clean_exit(writer(root,"first"))
+    let s = Scenario { root: root.clone(), db: db_open(root) }
+    defer s.finish()
+    sql(s.db,"INSERT INTO grants VALUES('first','incident','a','owner','private',1)")
+    let feed = writer(root,"first")
+    let c = s.controlled()
+    c.clock(1700000000)
+    let n = 0u64
+    for level in ["routine","warning","critical","recovered","warning"] {
+        n += 1
+        deliver(feed,observation(n,n-1,level),"queued",n)
+        if enabled && n == 1 { c.call("explore_on","enabled",1,1,0,"2") }
+        idle(c)
+        idle(c)
+    }
+    clean_exit(c.app)
+    clean_exit(feed)
+    s.rows("SELECT run,previous_critical FROM explorations ORDER BY run",if enabled { "[[2,0],[3,0]]" } else { "[]" })
+    s.rows("SELECT count(*) FROM attempts","[[0]]")
+    s.rows("SELECT count(*) FROM incident_notices","[[0]]")
+    s.rows("SELECT count(*) FROM effects WHERE state='proposed'","[[5]]")
+}
+
+priv fn boundary(replay: bool, due: bool, initial: str = "1") needs { Harness } {
+    let root = install()
+    clean_exit(writer(root,"first"))
+    let s = Scenario { root: root.clone(), db: db_open(root) }
+    defer s.finish()
+    sql(s.db,"INSERT INTO grants VALUES('first','incident','a','owner','private',1)")
+    let feed = writer(root,"first")
+    let c = s.controlled()
+    c.clock(1727999999)
+    deliver(feed,observation(1,0,"critical"),"queued",1)
+    c.call("explore_on","enabled",1,1,0,initial)
+    if due {
+        c.schedule(9,1727999999,0,1,"Etc/UTC","scheduled","priority")
+        idle(c)
+        s.rows("SELECT count(*) FROM explorations","[[0]]")
+        let _ = c.wake(9)
+    }
+    idle(c)
+    s.rows("SELECT day,previous_critical FROM explorations","[[19999,null]]")
+    if due {
+        let refresh = observation(2,0,"routine")
+        refresh.case_id = 74
+        refresh.deadline = 1728000000
+        deliver(feed,refresh,"queued",1)
+        c.call("authorize_refresh","authorized",2)
+        c.clock(1728000000)
+        idle(c)
+        s.rows("SELECT day,previous_critical FROM explorations","[[19999,null]]")
+        let updated = observation(3,1,"recovered")
+        updated.case_id = 74
+        deliver(feed,updated,"queued",2)
+    }
+    if replay { c.call("explore_on","enabled",1,1,0,"1") }
+    else { c.clock(1728000000) }
+    idle(c)
+    s.rows("SELECT day,previous_critical FROM explorations","[[19999,0]]")
+    if replay {
+        deliver(feed,observation(2,1,"warning"),"queued",2)
+        idle(c)
+        s.rows("SELECT count(*) FROM explorations","[[1]]")
+        c.call("explore_on","enabled",2,2,0,"2")
+        idle(c)
+        idle(c)
+        s.rows("SELECT day,previous_critical FROM explorations ORDER BY run","[[19999,0],[19999,1]]")
+    }
+    clean_exit(c.app)
+    clean_exit(feed)
+}
+
+priv fn history_window() needs { Harness } {
+    let root = install()
+    clean_exit(writer(root,"first"))
+    let s = Scenario { root: root.clone(), db: db_open(root) }
+    defer s.finish()
+    sql(s.db,"INSERT INTO grants VALUES('first','incident','a','owner','private',1)")
+    let feed = writer(root,"first")
+    let c = s.controlled()
+    c.clock(1700000000)
+    deliver(feed,observation(1,0,"critical"),"queued",1)
+    c.call("explore_on","enabled",1,1,0,"3")
+    idle(c)
+    let other = observation(2,0,"routine")
+    other.case_id = 74
+    deliver(feed,other,"queued",1)
+    c.call("explore_on","enabled",2,1,0,"3")
+    idle(c)
+    c.call("explore_on","enabled",1,1,0,"3")
+    idle(c)
+    for rev in 2u64..35 {
+        deliver(feed,observation(rev+1,rev-1,if rev < 33 { "routine" } else { "warning" }),"queued",rev)
+        idle(c)
+        idle(c)
+    }
+    s.rows("SELECT run,previous_critical FROM explorations ORDER BY run","[[1,null],[34,1],[35,0]]")
+    clean_exit(c.app)
+    clean_exit(feed)
+}
+
+fn exploration() needs { Harness } {
+    timeout_ms(15000)
+    history_window()
+    boundary(false,false)
+    boundary(true,false)
+    boundary(true,false,"2")
+    boundary(false,true)
+    compare_starts(false)
+    compare_starts(true)
+    let root = install()
+    clean_exit(writer(root,"first"))
+    let s = Scenario { root: root.clone(), db: db_open(root) }
+    defer s.finish()
+    sql(s.db,"INSERT INTO grants VALUES('first','incident','a','owner','private',1)")
+    let feed = writer(root,"first")
+    let c = s.controlled()
+    c.clock(1700000000)
+    deliver(feed,observation(1,0,"critical"),"queued",1)
+    idle(c)
+    idle(c)
+    s.rows("SELECT count(*) FROM explorations","[[0]]")
+    c.call("explore_on","denied",1,1,0,"0")
+    c.call("explore_on","denied",1,1,0,"write")
+    c.call("explore_on","enabled",1,1,0,"2")
+    idle(c)
+    let results = "SELECT run,previous_critical FROM explorations ORDER BY run"
+    s.rows(results,"[[1,null]]")
+    c.call("explore_off","disabled",1)
+    idle(c)
+    c.call("explore_on","enabled",1,1,0,"2")
+    idle(c)
+    s.rows(results,"[[1,null]]")
+    deliver(feed,observation(2,1,"routine"),"queued",2)
+    for i in 0u64..60 {
+        c.clock(1700000000+i)
+        idle(c)
+    }
+    s.rows(results,"[[1,null]]")
+    deliver(feed,observation(3,2,"warning"),"queued",3)
+    idle(c)
+    s.rows(results,"[[1,null],[3,null]]")
+    c.call("explore_on","enabled",3,3,0,"3")
+    idle(c)
+    s.rows(results,"[[1,null],[3,1]]")
+    c.call("explore_on","enabled",3,3,0,"2")
+    kill(c.app)
+    let resumed = s.controlled()
+    resumed.clock(1700000100)
+    deliver(feed,observation(4,3,"critical"),"queued",4)
+    idle(resumed)
+    idle(resumed)
+    s.rows(results,"[[1,null],[3,1]]")
+    resumed.clock(1700086400)
+    idle(resumed)
+    deliver(feed,observation(5,4,"recovered"),"queued",5)
+    idle(resumed)
+    s.rows(results,"[[1,null],[3,1],[4,null]]")
+    clean_exit(resumed.app)
+    clean_exit(feed)
+    sql(s.db,"UPDATE grants SET enabled=0; UPDATE grants SET enabled=1")
+    let fresh = writer(root,"first")
+    deliver(fresh,observation(6,5,"warning"),"queued",6)
+    clean_exit(fresh)
+    let rotated = s.controlled()
+    rotated.clock(1700172800)
+    idle(rotated)
+    idle(rotated)
+    s.rows(results,"[[1,null],[3,1],[4,null]]")
+    clean_exit(rotated.app)
+    let live = s.daemon()
+    live.call("explore_on","enabled",6,6,0,"4")
+    for i in 0..60 {
+        if query(s.db,"SELECT previous_critical FROM explorations WHERE run=6") == "[[0]]" { break }
+        sleep_ms(100)
+    }
+    s.rows(results,"[[1,null],[3,1],[4,null],[6,0]]")
+    clean_exit(live.app)
+    s.rows("SELECT count(*) FROM attempts","[[0]]")
+    s.rows("SELECT count(*) FROM incident_notices","[[0]]")
+    s.rows("SELECT count(*) FROM effects WHERE state<>'proposed'","[[0]]")
+    log("PASS exploration: off 0, idle 0, budget 2, one disabled, one superseded, automatic local lookup after renewed consent")
+}

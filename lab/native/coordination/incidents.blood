@@ -1,6 +1,6 @@
 namespace lab
 
-priv fn observation(id: u64, prior: u64, level: str) -> Event {
+fn observation(id: u64, prior: u64, level: str) -> Event {
     Event { source: "incident", id, case_id: 73, expected: prior,
         text: "{\"level\":\"$level\",\"detail\":\"synthetic outage\"}" }
 }
