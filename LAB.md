@@ -133,6 +133,26 @@ After `unavailable` or a missing reply, restart and resend the same event.
 account and may arrive out of order. `stale` means the case has a different
 revision. A rejected event creates no work.
 
+### Synthetic incident source
+
+`lab/native/lab incidents` runs a separate monitor with its own alarm
+journal. It records a required alarm while the assistant is down, then
+replays the event after restart. This lab uses no live services.
+
+The dedicated `incident` grant uses the same intake envelope. Its `text`
+is a JSON string containing an object with `level` (`routine`, `warning`,
+`critical` or `recovered`) and a nonempty `detail`. Use a stable case ID,
+the last committed revision in `expected` and increasing event IDs within
+each incident. Gaps are allowed. A late event cannot roll back a recovery.
+A retry must match the original case, prior revision, text, deadline and
+grant generation. A conflicting reuse returns `conflict`.
+
+Observations alone never authorize inference or delivery. The native test
+advances a controlled clock past a separate reminder. The Linux `due` suite
+kills the helper, collects updates and checks that the daemon queues an
+unrelated reminder automatically before restart. It counts requests at the
+synthetic provider through restart and a one-second idle window.
+
 ## Poll a synthetic private conversation
 
 Use the [fixture](lab/native/telegram/fixture.blood) in a fresh private directory. Assign one

@@ -126,7 +126,8 @@ fn intake(mut session: Session, binding: str, text: str) -> Receipt needs { Stor
     let begin = Storage.step("BEGIN IMMEDIATE", "", "")
     if begin == -2 { return Receipt { kind: "busy", id } }
     if begin != 0 { return unavailable }
-    let result = record(binding, data, event)
+    let result = if event.source == "incident" { collect_incident(binding, data, event) }
+        else { record(binding, data, event) }
     if result.kind == "queued" {
         let committed = commit_write()
         if committed == 0 { return result }
