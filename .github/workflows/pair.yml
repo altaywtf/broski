@@ -32,9 +32,9 @@ jobs:
         working-directory: helper
       - run: bun run launcher
         working-directory: helper
-      - run: sudo unshare -mnpf --mount-proc /tmp/installed-pair storage
+      - run: sudo /tmp/installed-pair storage
       - run: /tmp/installed-pair controls
         working-directory: helper
-      - run: sudo unshare -mnpf --mount-proc /tmp/installed-pair run
-      - run: sudo unshare -mnpf --mount-proc /tmp/installed-pair due
-      - run: sudo unshare -mnpf --mount-proc /tmp/installed-pair answers
+      - run: sudo /tmp/installed-pair run
+      - run: sudo /tmp/installed-pair due
+      - run: sudo /tmp/installed-pair answers

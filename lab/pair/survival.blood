@@ -89,13 +89,13 @@ fn Lab.queued_after_death(mut l: Lab) needs { Kernel, Linux, Sql, std.os.Libc, s
     assert Kernel.signal(l.pid, 9) == 0 && ready(fd, 3000)
     assert l.p.wait("disconnected", 3)
     single_write(l.app.child.input, raw)
-    l.stats.requests += 3
+    event("request 3")
     assert Kernel.signal(pid, 18) == 0
     close_fd(fd)
     l.p.set("release")
     for id in [6u64, 8, 7] {
         assert integer(l.read(if id == 6 { "stale" } else { "unavailable" }, false), "id") == id
-        l.stats.replies += 1
+        event("reply")
     }
     l.child_exit("eof", "signal:9")
     let _ = l.status(6, 1, r#"{"effect":"claimed","sent":null}"#)

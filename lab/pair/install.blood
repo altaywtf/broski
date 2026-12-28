@@ -58,7 +58,11 @@ fn Lab.ready(mut l: Lab) needs { Sql, std.os.Libc, std.sys.Clock } {
 }
 
 fn copy_binary(src: str, dst: str) needs { std.sys.Fs } {
-    assert (std.sys.Fs.copy_file(src, dst) ?? 0) > 0
+    let opts = std.sys.CopyOptions { mode: .Preserve }
+    assert (std.sys.Fs.copy_file_with(src, dst, opts) ?? 0) > 0
+    let source = std.sys.Fs.stat(src) catch { _ => { assert false; return } }
+    let target = std.sys.Fs.stat(dst) catch { _ => { assert false; return } }
+    assert (target.mode & 0o777) == (source.mode & 0o777) && (target.mode & 0o001) != 0
 }
 
 fn Lab.launch(mut l: Lab, fault: str, binding: str) -> u64 needs { Linux, std.os.Libc, std.sys.Fs, std.sys.Clock } {
@@ -72,14 +76,16 @@ fn Lab.launch(mut l: Lab, fault: str, binding: str) -> u64 needs { Linux, std.os
 fn Lab.daemon(mut l: Lab, fault: str, binding: str) needs { Linux, Sql, std.os.Libc, std.sys.Fs, std.sys.Clock } {
     let start = l.launch(fault, binding)
     l.ready()
-    l.stats.record("daemon ready", start)
+    record("daemon ready", start)
 }
 
 fn Lab.shutdown(mut l: Lab) needs { Linux, Sql, std.os.Libc, std.sys.Fs, std.sys.Clock } {
     let pipe = std.mem.replace(mut l.app, Pipe {})
     l.done(pipe, 0, 6, true)
     let outcome = l.db.one("SELECT outcome FROM children WHERE owner=${l.owner}")
-    assert outcome == "exit:0" || outcome == "signal:9"
+    let reason = l.db.one("SELECT reason FROM children WHERE owner=${l.owner}")
+    check(outcome == "exit:0" || outcome == "signal:9",
+        "helper pid=${l.pid} owner=${l.owner} reason=$reason outcome=$outcome")
     assert !exists("/proc/${l.pid}")
 }
 
@@ -105,13 +111,27 @@ fn Lab.unavailable(mut l: Lab) needs { Linux, std.os.Libc, std.sys.Clock } {
     l.done(pipe, 0, 6, true)
 }
 
-fn installation(move suite: Suite, binary: str, receiver: str) -> Lab needs { Kernel, Linux, Sql, std.os.Libc, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
-    let root = run("mktemp", ["-d", "/tmp/pair.XXXXXXXX"])
-    assert root.starts_with("/tmp/pair.")
+fn readable_fixture(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close(move fd)?
+    std.sys.set_file_mode(fd, 0o644)?
+    assert (std.sys.Fs.stat(path)?.mode & 0o777) == 0o644
+}
+
+fn installation(move suite: Suite, binary: str, receiver: str, sandbox: str) -> Lab needs { Kernel, Linux, Sql, std.os.Libc, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let root = run("mktemp", ["-d", "$sandbox/install.XXXXXXXX"])
+    assert root.starts_with("$sandbox/install.")
     let _ = run("chmod", ["755", root.clone()])
     install(root, "helper/broski-helper")
     let _ = run("cp", ["-p", "helper/broski-launcher", "$root/broski-launcher"])
     write_file("$root/etc/passwd", "lab:x:65534:65534::/nonexistent:/bin/false\n")
+    readable_fixture("$root/etc/passwd")?
+    for path in ["state", "state/workspace", "ambient"] {
+        let name = if path == "state/workspace" { "workspace" } else { path.clone() }
+        readable_fixture("$root/$path/.opencode/plugins/$name.js")?
+        readable_fixture("$root/$path/opencode.json")?
+    }
+    readable_fixture("$root/ambient/bunfig.toml")?
     let _ = run("cp", ["-p", binary.clone(), "$root/broski"])
     libraries(root, binary)
     let _ = run("chown", ["65534:65534", "$root/ambient"])
@@ -120,9 +140,10 @@ fn installation(move suite: Suite, binary: str, receiver: str) -> Lab needs { Ke
     cmd.cwd = root.clone()
     cmd.env = .Some([])
     std.sys.arg(mut cmd, "ledger")
-    suite.stats.start()
+    let stats = Meter {}
+    stats.start()
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
-    let l = Lab { root: root.clone(), p: move suite.p, stats: move suite.stats, receiver: move child }
+    let l = Lab { root: root.clone(), p: move suite.p, stats: move stats, receiver: move child }
     l.begin("first")
     l.feed(Delivery { id: 1, case_id: 1, text: "finish" }, "denied")
     assert (residents().bytes.get(l.intake.child.pid) ?? 0) > 0
@@ -148,7 +169,7 @@ fn Lab.cleanup(move l: Lab) -> Suite needs { Kernel, Sql, std.os.Libc, std.sys.P
     assert names("$root/tmp", "marker-").is_empty()
     let _ = run("umount", ["$root/proc"])
     let _ = run("rm", ["-rf", "--", root])
-    Suite { p, stats }
+    Suite { p }
 }
 
 fn Lab.child_exit(mut l: Lab, reason: str, outcome: str) needs { Sql, Linux, std.os.Libc, std.sys.Fs, std.sys.Clock } {

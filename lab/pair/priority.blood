@@ -53,10 +53,10 @@ struct Queue {
     start: u64 = 0
 }
 
-fn Queue.commit(mut q: Queue, mut stats: Stats, reply: std.json.Value) needs { std.os.Libc, std.sys.Clock } {
+fn Queue.commit(mut q: Queue, reply: std.json.Value) needs { std.os.Libc, std.sys.Clock } {
     let id = integer(reply, "id")
     q.saved.push(id)
-    if id == 1 { stats.record("backlog A through commit", q.start) }
+    if id == 1 { record("backlog A through commit", q.start) }
 }
 
 fn Lab.during(mut l: Lab, mut q: Queue, op: str, kind: str, id: u64, attempt: u64, body: str) -> std.json.Value needs { std.os.Libc, std.sys.Clock } {
@@ -64,16 +64,16 @@ fn Lab.during(mut l: Lab, mut q: Queue, op: str, kind: str, id: u64, attempt: u6
     let data = "${std.json.encode(frame)}\n"
     let began = now()
     single_write(l.app.child.input, data)
-    l.stats.requests += 1
+    event("request 1")
     loop {
         let reply = l.read(kind, true)
         if text(reply, "kind") == "saved" {
-            q.commit(mut l.stats, reply)
+            q.commit(reply)
             continue
         }
         assert integer(reply, "id") == id
-        l.stats.replies += 1
-        l.stats.record("backlog $op", began)
+        event("reply")
+        record("backlog $op", began)
         return reply
     }
 }
@@ -86,14 +86,14 @@ fn Lab.refill(mut l: Lab, mut q: Queue, fault: str, a: u64) -> bool needs { Sql,
         l.p.pump()
         if !observed && l.p.seen("disconnected") {
             observed = true
-            l.stats.record("backlog A observed disconnect", q.start)
+            record("backlog A observed disconnect", q.start)
         }
         if id < 171 { continue }
         let row = parse(l.db.one("SELECT json_object('stage',stage,'interrupted',interrupted) FROM turns WHERE attempt=$a"))
         let interrupted = present(row, "interrupted")
         if (fault == "lost" && observed) || (fault == "missing" && interrupted) { return observed }
         if fault == "" && observed && text(row, "stage") == "idle" && interrupted {
-            l.stats.record("backlog A verified idle", q.start)
+            record("backlog A verified idle", q.start)
             return true
         }
     }
@@ -139,7 +139,7 @@ fn Lab.priority(mut l: Lab, fault: str) needs { Kernel, Linux, Sql, std.os.Libc,
     for id in q.admitted {
         if id == 1 { q.start = now() }
         l.expect("stop", "admitted", id, 0, "cancel")
-        if id == 1 { l.stats.record("backlog A admission", q.start) }
+        if id == 1 { record("backlog A admission", q.start) }
     }
     l.expect("nudge", "stopping", 1, a, "late")
     if fault == "" {
@@ -155,7 +155,7 @@ fn Lab.priority(mut l: Lab, fault: str) needs { Kernel, Linux, Sql, std.os.Libc,
     assert !l.p.seen("disconnected")
     db.exec("ROLLBACK")
     let first = l.read("saved", false)
-    q.commit(mut l.stats, first)
+    q.commit(first)
     let _ = l.during(mut q, "think", "queued", 2, b, "")
     let observed = l.refill(mut q, fault, a)
     let status = parse(text(l.during(mut q, "status", "status", 2, 0, ""), "text"))
@@ -179,7 +179,7 @@ fn Lab.priority(mut l: Lab, fault: str) needs { Kernel, Linux, Sql, std.os.Libc,
     q.admitted.push(2)
     while q.saved.len() < q.admitted.len() {
         let reply = l.read("saved", false)
-        q.commit(mut l.stats, reply)
+        q.commit(reply)
     }
     assert q.saved == q.admitted
     let _ = l.wait(2, b, "abandoned", 1, r#"{"session":null,"prompt":null}"#)

@@ -86,6 +86,7 @@ fn Lab.installed(mut l: Lab, binary: str) needs { Kernel, Linux, Sql, std.sys.Fs
             rename_file("$root/lib", "$root/usr/lib")
             symlink("/usr/lib", "$root/lib")
         }
+        std.os.eprint("installed loader cycle $cycle\n") catch { _ => { assert false } }
         l.daemon("", "first")
         let proc = "/proc/${l.pid}"
         for part in [0i32, 3] {

@@ -70,7 +70,7 @@ fn Lab.conversations(mut l: Lab) needs { Kernel, Linux, Sql, std.os.Libc, std.sy
     let t = now()
     l.stop(3, 2)
     assert l.p.wait("disconnected", 4)
-    l.stats.record("provider disconnected", t)
+    record("provider disconnected", t)
     let idle = l.wait(BIG, a, "idle", 1, "{}")
     assert present(idle, "cancelled") && present(idle, "interrupted") && field(idle, "answer") is .Null
     let _ = l.status(BIG, 1, r#"{"state":"stopping","effect":"cancelled","ended":null,"superseded":1}"#)

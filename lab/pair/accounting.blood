@@ -38,16 +38,24 @@ fn residents() -> Residents needs { Kernel } {
 }
 
 @export("pair_sample")
-pub fn pair_sample() -> i64 needs { Kernel } {
-    residents().total
+pub fn pair_sample() -> i64 needs { Kernel, std.os.Libc } {
+    let rss = residents().total
+    event("usage $rss ${Kernel.cpu()}")
+    rss
+}
+
+@derive(Copy)
+struct Meter {
+    baseline: i64 = 0
+    ticks: i64 = 0
+    contender: i64 = -1
 }
 
 struct Stats {
     peak: i64 = 0
     cpu: i64 = 0
     baseline: i64 = 0
-    ticks: i64 = 0
-    contender: i64 = -1
+    current: i64 = 0
     requests: u64 = 0
     replies: u64 = 0
     timeouts: u64 = 0
@@ -55,20 +63,32 @@ struct Stats {
     samples: Map<str, Vec<u64>> = Map.new()
 }
 
-fn Stats.start(mut s: Stats) needs { Kernel } {
-    s.baseline = Kernel.cpu()
-    s.ticks = Kernel.ticks()
-    assert s.baseline >= 0 && s.ticks >= 0 && Kernel.start() == 0
+// Each event fits one atomic pipe write. The reader lives outside the PID namespace.
+fn event(line: str) needs { std.os.Libc } {
+    single_write(1, "$line\n")
 }
 
-fn Stats.finish(mut s: Stats) needs { Kernel, std.sys.Stdio } {
+fn timeout(message: str) needs { std.os.Libc } {
+    event("timeout")
+    check(false, message)
+}
+
+fn Meter.start(mut s: Meter) needs { Kernel, std.os.Libc } {
+    s.baseline = Kernel.cpu()
+    s.ticks = Kernel.ticks()
+    assert s.baseline >= 0 && s.ticks >= 0
+    event("start ${s.baseline}")
+    assert Kernel.start() == 0
+}
+
+fn Meter.finish(mut s: Meter) needs { Kernel, std.sys.Stdio, std.os.Libc } {
     assert residents().bytes.len() == 0
-    s.peak = Kernel.finish()
-    assert s.peak > 0
+    let peak = Kernel.finish()
+    assert peak > 0
     let spent = Kernel.cpu() - s.baseline
     let hz = Kernel.hz()
     assert spent >= 0 && hz > 0
-    s.cpu += spent
+    event("finish $peak $spent")
     let diff = spent * hz - (Kernel.ticks() - s.ticks) * 1000000
     assert diff >= -3000000 && diff <= 3000000
     if s.contender >= 0 {
@@ -80,11 +100,41 @@ fn Stats.finish(mut s: Stats) needs { Kernel, std.sys.Stdio } {
 
 fn now() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() }
 
-fn Stats.record(mut s: Stats, name: str, start: u64) needs { std.sys.Clock } {
+fn record(name: str, start: u64) needs { std.sys.Clock, std.os.Libc } {
     let elapsed = now() - start
+    event("latency $elapsed $name")
+}
+
+fn Stats.sample(mut s: Stats, name: str, elapsed: u64) {
     let data: Vec<u64> = s.samples.remove(name) ?? []
     data.push(elapsed)
     s.samples.insert(name.clone(), move data)
+}
+
+fn totals(log: str, failed: bool) -> Stats {
+    let s = Stats { errors: if failed { 1 } else { 0 } }
+    for line in log.lines() {
+        let parts = line.split(" ")
+        match parts[0] {
+            "request" => { s.requests += number(parts[1]) }
+            "reply" => { s.replies += 1 }
+            "timeout" => { s.timeouts += 1 }
+            "start" => { s.baseline = number(parts[1]).to_i64() }
+            "usage" => {
+                s.peak = std.num.max(s.peak, number(parts[1]).to_i64())
+                s.current = number(parts[2]).to_i64() - s.baseline
+            }
+            "finish" => {
+                s.peak = std.num.max(s.peak, number(parts[1]).to_i64())
+                s.cpu += number(parts[2]).to_i64()
+                s.current = 0
+            }
+            "latency" => s.sample(std.text.join(parts.slice(2, parts.len()), " "), number(parts[1]))
+            _ => { assert false }
+        }
+    }
+    s.cpu += s.current
+    s
 }
 
 fn Stats.report(s: Stats) needs { std.sys.Stdio } {

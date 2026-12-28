@@ -37,13 +37,55 @@ fn Lab.exercise(mut l: Lab, scenario: str) needs { Kernel, Linux, Sql, std.os.Li
     }
 }
 
+fn supervise(mode: str) needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.os.Libc } fails { std.sys.IoError } {
+    let sandbox = run("mktemp", ["-d", "/tmp/pair.XXXXXXXX"])
+    assert sandbox.starts_with("/tmp/pair.") && sandbox.len() == 18
+    let cmd = std.sys.command("unshare")
+    cmd.args = ["-mnpf", "--kill-child", "--mount-proc", "/tmp/installed-pair", mode.clone(), sandbox.clone()]
+    if mode != "report-control" { cmd.stderr = .Inherit }
+    let result = try std.sys.Process.run_status(cmd)
+    let cleanup = try std.sys.Fs.remove_tree(sandbox)
+    let output = match result {
+        .Ok(out) => move out
+        .Err(e) => {
+            totals("", true).report()
+            cleanup?
+            fail e
+        }
+    }
+    let ok = output.status is .Code(0) && cleanup.is_ok()
+    let stats = totals(output.stdout, !ok)
+    if mode == "report-control" {
+        cleanup?
+        assert !exists(sandbox) && output.status is .Code(1) && output.stderr.contains("deliberate timeout")
+        assert stats.errors == 1 && stats.timeouts == 1 && stats.requests == 1 && stats.replies == 0
+        std.sys.Stdio.eprintln("negative control: failed worker counted and sandbox removed")
+        return
+    }
+    stats.report()
+    cleanup?
+    check(ok, "pair $mode: ${output.status}")
+}
+
 pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
     provide { Kernel, Linux, Sql, std.os.Libc } {
         let args = std.os.args()
         assert args.len() >= 1
         if args[0] == "controls" { faults(); return }
+        if args.len() == 1 {
+            if args[0] == "storage" { supervise("report-control")? }
+            supervise(args[0])?
+            return
+        }
+        assert args.len() == 2 && args[1].starts_with("/tmp/pair.")
         check(Kernel.pid() == 1, "requires unshare -mnpf --mount-proc")
         isolate()
+        if args[0] == "report-control" {
+            write_file("${args[1]}/fixture", "synthetic")
+            event("request 1")
+            timeout("deliberate timeout")
+            return
+        }
         let scenarios: Vec<str> = match args[0] {
             "storage" => ["boundary", "installed"]
             "run" => ["priority", "lost", "missing", "fenced", "survival", "recovery", "backlog"]
@@ -57,11 +99,10 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, s
         let suite = Suite { p: if args[0] == "storage" { Provider {} } else { provider() } }
         for scenario in scenarios {
             std.sys.Stdio.eprintln("Starting $scenario")
-            let l = installation(move suite, "/tmp/broski", receiver)?
+            let l = installation(move suite, "/tmp/broski", receiver, args[1])?
             l.exercise(scenario)
             suite = l.cleanup()?
             std.sys.Stdio.eprintln("PASS $scenario")
         }
-        suite.stats.report()
     }
 }

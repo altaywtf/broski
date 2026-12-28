@@ -30,14 +30,13 @@ struct Pipe {
 
 struct Suite {
     p: Provider
-    stats: Stats = Stats {}
 }
 
 linear struct Lab {
     root: str = ""
     db: Db = Db { handle: 0 }
     p: Provider
-    stats: Stats = Stats {}
+    stats: Meter = Meter {}
     receiver: std.sys.IoChild
     app: Pipe = Pipe {}
     intake: Pipe = Pipe {}
@@ -72,7 +71,9 @@ fn Lab.reset(mut l: Lab) needs { std.os.Libc, std.sys.Clock } {
 
 fn Lab.pause(mut l: Lab, end: u64) needs { std.os.Libc, std.sys.Clock } {
     l.p.pump()
-    check(now() < end, "deadline exceeded; provider ${std.json.encode(l.p.requests)}")
+    if now() >= end {
+        timeout("deadline exceeded; provider ${std.json.encode(l.p.requests)}")
+    }
     std.sys.Clock.sleep(std.time.millis(10))
 }
 
@@ -82,14 +83,12 @@ fn single_write(fd: i32, raw: str) needs { std.os.Libc } {
     assert n == raw.len().to_i64()
 }
 
-fn receive(mut pipe: Pipe, mut p: Provider, mut stats: Stats, kind: str, saved: bool) -> std.json.Value needs { std.os.Libc, std.sys.Clock } {
+fn receive(mut pipe: Pipe, mut p: Provider, kind: str, saved: bool) -> std.json.Value needs { std.os.Libc, std.sys.Clock } {
     let end = deadline(8)
     while !pipe.buffered.contains("\n") {
         p.pump()
         if now() >= end {
-            stats.timeouts += 1
-            stats.errors += 1
-            check(false, "timeout reading $kind from ${pipe.child.pid}")
+            timeout("timeout reading $kind from ${pipe.child.pid}")
         }
         if !ready(pipe.child.output, 1) { continue }
         let data = std.bytes.Bytes.new()
@@ -121,9 +120,7 @@ fn Lab.evidence(mut l: Lab, frame: std.json.Value, kind: str) -> str needs { std
     loop {
         l.p.pump()
         if now() >= end {
-            l.stats.timeouts += 1
-            l.stats.errors += 1
-            check(false, "timeout awaiting $kind from ledger")
+            timeout("timeout awaiting $kind from ledger")
         }
         let n = l.receiver.read_stdout_within(mut data, 1000000) catch {
             std.sys.IoError { kind: .TimedOut, .. } => continue
@@ -151,7 +148,7 @@ fn Lab.inspect(mut l: Lab, request: std.json.Value) -> str needs { std.os.Libc, 
 }
 
 fn Lab.read(mut l: Lab, kind: str, saved: bool) -> std.json.Value needs { std.os.Libc, std.sys.Clock } {
-    let result = receive(mut l.app, mut l.p, mut l.stats, kind, saved)
+    let result = receive(mut l.app, mut l.p, kind, saved)
     if text(result, "kind") == "request" {
         let _ = l.evidence(result, "recorded")
         assert kind == "request"
@@ -161,13 +158,13 @@ fn Lab.read(mut l: Lab, kind: str, saved: bool) -> std.json.Value needs { std.os
 
 fn Lab.feed(mut l: Lab, input: Delivery, kind: str) needs { std.os.Libc, std.sys.Clock } {
     let start = now()
-    l.stats.requests += 1
+    event("request 1")
     single_write(l.intake.child.input, "${std.json.encode(input)}\n")
-    let reply = receive(mut l.intake, mut l.p, mut l.stats, kind, false)
+    let reply = receive(mut l.intake, mut l.p, kind, false)
     if text(reply, "kind") == "request" { let _ = l.evidence(reply, "recorded") }
     assert text(reply, "kind") == kind && integer(reply, "id") == input.id
-    l.stats.replies += 1
-    l.stats.record(kind, start)
+    event("reply")
+    record(kind, start)
 }
 
 fn Lab.deliver(mut l: Lab, id: u64, body: str) needs { std.os.Libc, std.sys.Clock } {
@@ -180,12 +177,12 @@ fn Lab.correct(mut l: Lab, id: u64, case_id: u64, expected: u64) needs { std.os.
 
 fn Lab.exchange(mut l: Lab, frame: Command, kind: str) -> std.json.Value needs { std.os.Libc, std.sys.Clock } {
     let start = now()
-    l.stats.requests += 1
+    event("request 1")
     single_write(l.app.child.input, "${std.json.encode(frame)}\n")
     let result = l.read(kind, false)
     assert integer(result, "id") == frame.id
-    l.stats.replies += 1
-    l.stats.record(frame.op, start)
+    event("reply")
+    record(frame.op, start)
     result
 }
 
@@ -224,7 +221,7 @@ fn Lab.wait(mut l: Lab, id: u64, attempt: u64, stage: str, rev: u64, fields: str
     loop {
         let turn = parse(text(l.exchange(frame, "turn"), "text"))
         if text(turn, "stage") == stage && matches(turn, expected) { return turn }
-        check(now() < end, "waiting for $stage $fields: ${turn.encode()}")
+        if now() >= end { timeout("waiting for $stage $fields: ${turn.encode()}") }
         l.pause(end)
     }
 }
@@ -241,5 +238,5 @@ fn Lab.stop(mut l: Lab, id: u64, rev: u64) needs { std.os.Libc, std.sys.Clock } 
     let frame = command(l.owner, "stop", id, 0, "cancel", rev)
     let _ = l.exchange(frame, "admitted")
     assert integer(l.read("saved", false), "id") == id
-    l.stats.record("stop through commit", start)
+    record("stop through commit", start)
 }

@@ -45,7 +45,7 @@ fn Lab.fault_checks(mut l: Lab) needs { Kernel, Linux, Sql, std.os.Libc, std.sys
     let _ = l.status(16, 1, r#"{"saved":null}"#)
     l.stop(16, 1)
     l.child_exit("crlf", "signal:9")
-    l.stats.record("live malformed through saved stop and reap", start)
+    record("live malformed through saved stop and reap", start)
     assert now() - start < 1000000000
     l.shutdown()
 }
