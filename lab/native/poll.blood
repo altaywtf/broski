@@ -54,6 +54,10 @@ fn poll_mixed(mut f: PollLab) needs { Harness } {
         poll_update(11).replace("\"body-11\"", "\"\"")], [10,11]))
     let invalid = f.outcome("committed")
     check(invalid.text_reads == 2 && invalid.decoded == 0 && invalid.rejected == 2 && f.work() == "[[3],[7]]", "invalid text counted as decoded")
+    let _ = f.request(105)
+    tls_reply(poll_batch([poll_update(12).replace("\"text\":\"body-12\",", "")], [12]))
+    let photo = f.outcome("committed")
+    check(photo.text_reads == 0 && photo.decoded == 0 && photo.rejected == 1 && f.work() == "[[3],[7]]", "photo counted as text")
     for file in entries(f.root) {
         if !file.name.starts_with("broski.db") { continue }
         let data = std.sys.Fs.read("${f.root}/${file.name}") catch { std.sys.IoError { .. } => { check(false, "database read"); return } }
