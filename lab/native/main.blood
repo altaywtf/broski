@@ -61,6 +61,7 @@ pub fn main() {
         check(!args.is_empty(), "expected a scenario")
         match args[0] {
             "sources" => log(std.json.encode(runtime_sources()))
+            "extensions" => extensions()
             "worker" => worker(args[1])
             "drop" => drop()
             "storage-errors" => storage_errors()

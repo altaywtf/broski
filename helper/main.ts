@@ -5,11 +5,18 @@ import {
 import { join } from "node:path"
 import { Database } from "bun:sqlite"
 
+declare const CHECKLIST_ARTIFACT: string
+declare const BRIEF_ARTIFACT: string
+
 function start() {
   process.umask(0o077)
   for (const key of Object.keys(process.env)) delete process.env[key]
   const [, , root, instance] = process.argv
-  const supervised = process.argv.length === 5 && process.argv[4] === "--supervised"
+  const extensions = process.argv[5] ?? "00"
+  const expected = (extensions[0] === "0" ? "" : CHECKLIST_ARTIFACT) +
+    (extensions[1] === "0" ? "" : BRIEF_ARTIFACT)
+  const supervised = (process.argv.length === 5 || process.argv.length === 6) &&
+    process.argv[4] === "--supervised" && /^[012][01]/.test(extensions) && extensions.slice(2) === expected
   const synthetic = supervised || (process.argv.length === 5 && process.argv[4] === "--synthetic")
   if ((!synthetic && process.argv.length !== 4) || !/^[A-Za-z0-9_-]{1,64}$/.test(instance)) throw Error()
   if (process.platform !== "linux" || lstatSync("/etc/opencode", { throwIfNoEntry: false })) throw Error()
@@ -71,7 +78,8 @@ function start() {
     XDG_DATA_HOME: join(home, "data"), XDG_CACHE_HOME: join(home, "cache"),
     XDG_STATE_HOME: join(home, "state"),
   })
-  return { home, instance, database, directory, synthetic, journal, ownerFile, supervised, lock }
+  return { home, instance, database, directory, synthetic, journal, ownerFile, supervised, lock,
+    checklistVersion: Number(extensions[0]), brief: extensions[1] === "1" }
 }
 
 async function main() {

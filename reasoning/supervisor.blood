@@ -19,7 +19,12 @@ fn Daemon.supervise(mut d: Daemon, instance: i64, parent: i32 = 0) needs { Stora
         let _ = d.supervisor_notice(instance, false)
         return
     }
-    let child = spawn_child(.Helper { instance }) catch {
+    let selection: Option<str> = if binding == "terminal" && !d.replies.enabled { extension_selection() } else { .Some("00") }
+    let .Some(extensions) = selection else {
+        let _ = d.supervisor_notice(instance, false)
+        return
+    }
+    let child = spawn_child(.Helper { instance, extensions }) catch {
         std.sys.IoError { .. } => {
             let _ = d.supervisor_notice(instance, false)
             return
@@ -47,6 +52,10 @@ fn Daemon.supervise(mut d: Daemon, instance: i64, parent: i32 = 0) needs { Stora
         }
         reason = "control"
         while d.tick() catch { std.sys.IoError { .. } => false } {
+            if d.local.restart_helper {
+                reason = "extensions"
+                break
+            }
             worker = d.observe_polling(move worker)
             if !d.helper_lost {
                 let status = child.try_wait() catch { std.sys.IoError { .. } => .Some(std.sys.Exit.Unknown) }
@@ -108,7 +117,7 @@ fn Daemon.supervise(mut d: Daemon, instance: i64, parent: i32 = 0) needs { Stora
 
 fn Daemon.helper_available(d: Daemon) -> bool needs { std.sys.Fs } {
     if !d.paired { return true }
-    if d.helper_lost { return false }
+    if d.helper_lost || d.local.restart_helper { return false }
     let stat = std.bytes.Bytes.new()
     std.sys.Fs.read_into("/proc/${d.helper_pid}/stat", mut stat) catch { std.sys.IoError { .. } => return false }
     // Linux stat field 3 follows the last ')' because the command name may contain parentheses.

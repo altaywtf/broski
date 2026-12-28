@@ -1,0 +1,83 @@
+namespace fixture
+
+priv fn configure(mut l: Lab, item: str, state: str, command: str) needs { TerminalLab } {
+    let seen = l.invoke("extension", "inspect $item", "extension")
+    check(text(seen, "state") == state, seen.encode())
+    let reference = text(seen, "reference")
+    let _ = l.invoke("extension $reference", command, "changed")
+    let end = deadline(6)
+    while l.db.num("SELECT count(*) FROM children WHERE pid=${l.pid} AND reason='extensions' AND ended IS NOT NULL") != 1 {
+        l.pause(end, "retiring changed extension")
+    }
+}
+
+priv fn checklist_approval(mut l: Lab) needs { TerminalLab } {
+    l.terminal_operator()
+    let attempt = l.think(15, "checklist_record", 1)
+    let _ = l.wait(15, attempt, "proposed", 1, "{}")
+    let scope = text(l.call("review_tool", "proposal", 15, attempt, ""), "text")
+    let action = parse(scope)
+    assert text(action, "tool") == "checklist_record" && text(action, "arguments") == "checklist_record"
+    assert integer(action, "extension_revision") > 0 && text(action, "artifact").len() == 64
+    l.expect("tool_callback", "denied", 15, attempt, text(action, "call"))
+    l.expect("approve_tool", "authorized", 15, attempt, scope)
+    l.db.exec("UPDATE extensions SET generation=NULL,revision=revision+1 WHERE name='checklist'")
+    l.expect("tool_callback", "denied", 15, attempt, text(action, "call"))
+    l.expect("send", "denied", 15, attempt, "checklist_record")
+    assert l.db.num("SELECT count(*) FROM attempts WHERE sent IS NOT NULL") == 0
+    l.p.set("release")
+    l.close_operator()
+    l.reset()
+}
+
+fn Lab.extensions(mut l: Lab) needs { TerminalLab } {
+    l.p.set("extensions")
+    let setup = l.paired()
+    configure(mut l, "brief 1", "absent", "enable brief 1 with instructions")
+    configure(mut l, "checklist 1", "absent", "enable checklist 1 with checklist")
+    l.end_paired(move setup)
+
+    let first = l.paired()
+    l.p.set("brief")
+    l.p.set("checklist")
+    let _ = l.invoke("chat 1 11 --think", "finish", "queued")
+    l.await_status(1, 1, r#"{"answer":"done"}"#)
+    let _ = l.invoke("chat 5 15", "checklist_record", "queued")
+    configure(mut l, "checklist 2", "enabled", "enable checklist 2 with checklist and checklist_record")
+    l.end_paired(move first)
+
+    l.p.set("checklist_record")
+    checklist_approval(mut l)
+    let revoked = l.paired()
+    configure(mut l, "checklist 2", "disabled", "enable checklist 2 with checklist and checklist_record")
+    l.end_paired(move revoked)
+    let second = l.paired()
+    let _ = l.invoke("chat 2 12 --think", "checklist_record", "queued")
+    l.await_status(2, 1, r#"{"turn":"proposed"}"#)
+    assert l.p.wait("received", 5)
+    assert l.db.num("SELECT count(DISTINCT checklist_revision) FROM turns") == 2
+    configure(mut l, "checklist 2", "enabled", "disable checklist")
+    configure(mut l, "brief 1", "enabled", "disable brief")
+    l.p.set("release")
+    l.end_paired(move second)
+
+    let disabled = l.paired()
+    for flag in ["brief","checklist","checklist_record","attempted"] { l.p.clear(flag) }
+    let _ = l.invoke("chat 3 13 --think", "checklist_record", "queued")
+    assert l.p.wait("attempted", 8)
+    assert l.p.wait("refused", 8)
+    l.await_status(3, 1, r#"{"answer":"done"}"#)
+    assert l.db.num("SELECT count(*) FROM turns WHERE call IS NOT NULL") == 2
+    assert l.db.num("SELECT count(*) FROM attempts WHERE sent IS NOT NULL") == 0
+    configure(mut l, "checklist 3", "disabled", "enable checklist 3 with none")
+    l.end_paired(move disabled)
+
+    let incompatible = l.paired()
+    let _ = l.invoke("chat 4 14 --think", "finish", "queued")
+    l.await_status(4, 1, r#"{"answer":"done"}"#)
+    configure(mut l, "checklist 3", "incompatible", "roll back checklist")
+    let result = l.invoke("extension", "inspect checklist 2", "extension")
+    assert text(result, "state") == "disabled" && integer(result, "selected") == 2
+    l.end_paired(move incompatible)
+    std.sys.Stdio.eprintln("extensions: skill, plugin upgrade, refusal after disable, incompatible restart and rollback")
+}

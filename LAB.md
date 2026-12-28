@@ -75,6 +75,33 @@ The driver edits the case between processes. A separate client reads before
 and after an edit without subscribing. These are client reads; internal
 daemon checks are separate. Neither path starts inference.
 
+## Review a bundled extension
+
+Inspect one version from the terminal before granting access:
+
+```sh
+printf '%s\n' 'inspect checklist 2' | broski extension
+printf '%s\n' 'enable checklist 2 with checklist and checklist_record' | broski extension REFERENCE
+```
+
+Replace `REFERENCE` with the value from inspection. Inspect again after
+a change, restart or lost reply. The response shows the requested version
+and its access alongside the selected version and its state. The
+[catalog](integrations/extensions.blood) lists the bundled choices.
+Chat cannot install code from a path or URL.
+
+Run `daemon --synthetic` in the installed Linux lab to load the selection.
+Changing the configuration retires that helper. Restart to use the new
+selection. Private polling runs without these terminal extensions.
+
+The brief skill adds instructions to a prompt. Checklist 1 lists fields to
+review. Version 2 can also propose a recording. The trusted launcher must
+approve each recording separately. Version 3 exercises the incompatible
+API check. Inspect it and send `roll back checklist` with the new reference
+to select the previous compatible version with access disabled.
+`disable checklist` keeps the selection. `remove checklist` clears it.
+Neither operation clears unresolved transport evidence.
+
 ## Accept synthetic events
 
 Start `broski --intake BINDING` in a private instance directory. The trusted

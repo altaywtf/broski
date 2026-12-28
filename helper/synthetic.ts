@@ -1,6 +1,9 @@
-import { Plugin } from "@opencode/plugin/effect"
-import { Model, Provider, type Session } from "@opencode/sdk/effect"
+import { Plugin, Skill } from "@opencode/plugin/effect"
+import { AbsolutePath, Model, Provider, type Session } from "@opencode/sdk/effect"
 import { Effect, Schema } from "effect"
+import { brief } from "./brief"
+
+export const briefID = Skill.ID.make("broski-brief")
 
 const catalog = [
   { provider: "synthetic", endpoint: "http://127.0.0.1:18473", models: ["fixture", "mini"] },
@@ -42,7 +45,11 @@ export const inputHeader = "x-broski-synthetic-input"
 export function synthetic(
   current: (session: string) => ReturnType<typeof select>,
   record: (session: Session.ID, call: string) => Effect.Effect<string>,
+  extensions: { checklistVersion: number; brief: boolean },
 ) {
+  const allowed = new Set(["record"])
+  if (extensions.checklistVersion) allowed.add("checklist")
+  if (extensions.checklistVersion === 2) allowed.add("checklist_record")
   return Plugin.define({
     id: "broski.synthetic",
     effect: ctx => Effect.gen(function* () {
@@ -76,10 +83,16 @@ export function synthetic(
         const input = context.messages.findLast(message => message.role === "user")?.id
         if (input) inputs.set(context.sessionID, input)
         else inputs.delete(context.sessionID)
-        for (const name of Object.keys(context.tools)) if (name !== "record") delete context.tools[name]
+        for (const name of Object.keys(context.tools)) if (!allowed.has(name)) delete context.tools[name]
       }))
+      if (extensions.brief) yield* ctx.skill.transform(skills => {
+        skills.add({
+          id: briefID, name: Skill.Name.make("brief"), description: "Summarize the outcome first.",
+          path: AbsolutePath.make(`skill://${briefID}`), content: brief,
+        })
+      })
       yield* ctx.tool.hook("execute.before", event =>
-        event.tool === "record" && !event.codemode ? Effect.void : Effect.die("unexpected tool"))
+        allowed.has(event.tool) && !event.codemode ? Effect.void : Effect.die("unexpected tool"))
       yield* ctx.provider.transform(providers => {
         for (const entry of catalog) {
           const providerID = Provider.ID.make(entry.provider)
@@ -95,7 +108,7 @@ export function synthetic(
         }
       })
       yield* ctx.tool.transform(tools => {
-        for (const tool of tools.list()) tools.remove(tool.id)
+        for (const tool of tools.list()) if (!allowed.has(tool.id)) tools.remove(tool.id)
         tools.add({
           name: "record",
           description: "Propose one synthetic recording.",

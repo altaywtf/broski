@@ -1,0 +1,44 @@
+namespace lab
+
+priv fn inspect(root: str, name: str, state: str) -> str needs { Harness } {
+    let result = case_reply(root, ["extension"], "inspect $name", "extension")
+    check(string_field(result, "state") == state && string_field(result, "source") == "bundled" &&
+        string_field(result, "review") == "package", result.encode())
+    string_field(result, "reference")
+}
+
+priv fn change(root: str, reference: str, text: str, allowed: bool = true) needs { Harness } {
+    let _ = case_reply(root, ["extension", reference.clone()], text,
+        if allowed { "changed" } else { "denied" }, if allowed { 0 } else { 2 })
+}
+
+fn extensions() needs { Harness } {
+    let root = install()
+    defer cleanup(root)
+    let _ = local_setup(root)
+    let first = local_daemon(root)
+    let skill = inspect(root, "brief 1", "absent")
+    let one = inspect(root, "checklist 1", "absent")
+    change(root, one, "enable checklist 2 with checklist and checklist_record", false)
+    change(root, skill, "enable brief 1 with instructions")
+    change(root, one, "enable checklist 1 with checklist")
+    change(root, one, "disable checklist", false)
+    let two = inspect(root, "checklist 2", "enabled")
+    change(root, two, "enable checklist 2 with checklist", false)
+    change(root, two, "enable checklist 2 with checklist and checklist_record")
+    let three = inspect(root, "checklist 3", "enabled")
+    change(root, three, "enable checklist 3 with none")
+    let _ = kill_output(first)
+    let second = local_daemon(root)
+    let failed = inspect(root, "checklist 3", "incompatible")
+    change(root, failed, "roll back checklist")
+    let rolled = inspect(root, "checklist 2", "disabled")
+    change(root, rolled, "enable checklist 2 with checklist and checklist_record")
+    let current = inspect(root, "checklist 2", "enabled")
+    change(root, current, "disable checklist")
+    change(root, inspect(root, "brief 1", "enabled"), "remove brief")
+    let _ = inspect(root, "brief 1", "absent")
+    let _ = inspect(root, "checklist 2", "disabled")
+    let _ = kill_output(second)
+    log("PASS extensions: separate access, stale request, incompatible restart, rollback without grants")
+}

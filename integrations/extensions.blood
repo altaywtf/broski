@@ -1,0 +1,131 @@
+namespace broski
+
+// Only entries shipped in the reviewed package are candidates. Never turn
+// a name from chat into a path, module specifier or executable command.
+fn extension_schema() -> bool needs { Storage } {
+    execute(r#"CREATE TABLE IF NOT EXISTS extensions(
+        name TEXT PRIMARY KEY, version INTEGER NOT NULL DEFAULT 0, previous INTEGER NOT NULL DEFAULT 0,
+        generation INTEGER, revision INTEGER NOT NULL DEFAULT 1, artifact TEXT) STRICT"#) &&
+    execute("INSERT OR IGNORE INTO extensions(name) VALUES('brief'),('checklist')") &&
+    execute(r#"CREATE TRIGGER IF NOT EXISTS retire_extensions AFTER UPDATE OF generation ON grant_versions
+        WHEN new.binding='terminal' AND new.generation<>old.generation BEGIN
+            UPDATE extensions SET generation=NULL,revision=revision+1;
+        END"#) &&
+    execute(r#"CREATE TEMP VIEW catalog(name,version,kind,purpose,access,artifact,compatible) AS VALUES
+        ('brief',1,'skill','Lead with the outcome and list unresolved actions.','instructions',
+            '2c43b4916cd9699e3af34c86d8a87c2751fe4e72e50cdcec999b026a5db27595',1),
+        ('checklist',1,'plugin','Show the recording checklist.','checklist',
+            '6db39452352be005f7b0e94f6a8fdf945d5e30ab0431bef8537efd059d23a6e2',1),
+        ('checklist',2,'plugin','Show the checklist and propose a recording.','checklist and checklist_record',
+            '6db39452352be005f7b0e94f6a8fdf945d5e30ab0431bef8537efd059d23a6e2',1),
+        ('checklist',3,'plugin','Requires a newer plugin API.','none','incompatible-3',0)"#) &&
+    execute(r#"CREATE TEMP TABLE inspection AS SELECT c.name,c.version,e.revision,
+        lower(hex(randomblob(16))) AS reference FROM catalog c JOIN extensions e USING(name)"#) &&
+    execute(r#"CREATE TEMP TRIGGER refresh_inspection AFTER UPDATE ON main.extensions BEGIN
+        UPDATE inspection SET revision=new.revision,reference=lower(hex(randomblob(16))) WHERE name=new.name;
+        END"#) &&
+    execute(r#"CREATE TEMP VIEW enabled_extensions AS SELECT e.name,e.version,e.revision,e.artifact
+        FROM extensions e JOIN catalog c USING(name,version,artifact)
+        JOIN grant_versions g ON g.binding='terminal' AND g.generation=e.generation
+        JOIN authorized_grants a ON a.binding=g.binding AND a.source='terminal' AND a.account='offline'
+            AND a.principal='owner' AND a.audience='private'
+        WHERE c.compatible"#)
+}
+
+fn extension_selection() -> Option<str> needs { Storage } {
+    if !execute("BEGIN IMMEDIATE") { return .None }
+    let committed = false
+    defer { if !committed { let _ = execute("ROLLBACK") } }
+    if !execute("INSERT INTO loaded_checklist SELECT revision FROM enabled_extensions
+        WHERE name='checklist' AND version=2") { return .None }
+    let .Some(selection) = read_record(r#"SELECT coalesce(max(version) FILTER(WHERE name='checklist'),0)||
+        coalesce(max(version) FILTER(WHERE name='brief'),0)||
+        coalesce(max(artifact) FILTER(WHERE name='checklist'),'')||
+        coalesce(max(artifact) FILTER(WHERE name='brief'),'') FROM enabled_extensions
+        WHERE ?1=0 AND ?2=0"#, 0, 0) else { return .None }
+    committed = execute("COMMIT")
+    if committed { .Some(selection) } else { .None }
+}
+
+@derive(std.Json)
+struct ExtensionRequest {
+    pin: LocalIdentity
+    text: str
+    reference: str
+}
+
+// The same observed revision cannot be used for two changes, including
+// retry after a lost response. Rollback selects code without reviving access.
+priv fn change_extension(q: ExtensionRequest) -> i64 needs { Storage } {
+    Storage.step(r#"WITH choice AS (
+        SELECT c.name,c.version,c.artifact,e.revision,
+            CASE ?1 WHEN 'disable '||c.name THEN 'disable'
+                WHEN 'remove '||c.name THEN 'remove'
+                WHEN 'roll back '||c.name THEN 'rollback'
+                WHEN 'enable '||c.name||' '||c.version||' with '||c.access THEN 'enable' END AS op
+        FROM catalog c JOIN extensions e USING(name)
+        JOIN inspection i ON i.name=e.name AND i.revision=e.revision AND i.reference=?2
+        WHERE (op='enable' AND i.version=c.version)
+            OR (op IN ('disable','remove') AND i.version=e.version AND e.version=c.version)
+            OR (op='rollback' AND i.version=e.version AND c.version=e.previous AND c.compatible))
+        UPDATE extensions AS e SET
+            previous=CASE WHEN c.op='remove' THEN 0 WHEN e.version<>c.version THEN e.version ELSE e.previous END,
+            version=CASE WHEN c.op='remove' THEN 0 ELSE c.version END,
+            artifact=CASE WHEN c.op<>'remove' THEN c.artifact END,
+            generation=CASE WHEN c.op='enable' THEN (SELECT generation FROM grant_versions WHERE binding='terminal') END,
+            revision=e.revision+1
+        FROM choice c WHERE e.name=c.name AND e.revision=c.revision RETURNING 1"#, q.text, q.reference)
+}
+
+priv fn inspect_extension(text: str) -> Option<str> needs { Storage } {
+    read_record(r#"SELECT json_object('kind','extension','name',c.name,'type',c.kind,'version',c.version,
+        'purpose',c.purpose,'access',c.access,'source','bundled','review','package','artifact',c.artifact,
+        'compatible',c.compatible,'selected',e.version,'previous',e.previous,'reference',i.reference,
+        'state',CASE WHEN e.version=0 THEN 'absent' WHEN selected.compatible=0 THEN 'incompatible'
+            WHEN selected.artifact IS NULL THEN 'review_required'
+            WHEN a.version IS NULL THEN 'disabled' ELSE 'enabled' END)
+        FROM catalog c JOIN extensions e USING(name) JOIN inspection i
+            ON i.name=e.name AND i.version=c.version AND i.revision=e.revision
+        LEFT JOIN catalog selected ON selected.name=e.name AND selected.version=e.version AND selected.artifact=e.artifact
+        LEFT JOIN enabled_extensions a ON a.name=e.name
+        WHERE c.name=CASE ?1 WHEN 1 THEN 'brief' ELSE 'checklist' END AND c.version=?2"#,
+        if text.starts_with("inspect brief ") { 1 } else { 2 },
+        match text {
+            "inspect brief 1" | "inspect checklist 1" => 1
+            "inspect checklist 2" => 2
+            "inspect checklist 3" => 3
+            _ => 0
+        })
+}
+
+fn Daemon.extension(mut d: Daemon, fd: std.os.Fd, q: ExtensionRequest) -> bool needs { Storage, std.os.Libc } {
+    if !execute("BEGIN IMMEDIATE") {
+        let _ = send_line(fd, "{\"kind\":\"busy\"}")
+        return true
+    }
+    let reply = "{\"kind\":\"denied\"}"
+    let changed = false
+    let authorized = terminal_authorized(q.pin)
+    if authorized < 0 { reply = "{\"kind\":\"unavailable\"}" }
+    if authorized == 1 {
+        if q.reference.is_empty() {
+            if inspect_extension(q.text) is .Some(info) {
+                if !info.is_empty() { reply = info }
+            } else { reply = "{\"kind\":\"unavailable\"}" }
+        } else {
+            let result = change_extension(q)
+            if result < 0 { reply = "{\"kind\":\"unavailable\"}" }
+            changed = result == 1
+            if changed { reply = "{\"kind\":\"changed\",\"restart\":true}" }
+        }
+    }
+    if changed {
+        if !execute("COMMIT") {
+            let _ = execute("ROLLBACK")
+            return false
+        }
+        if d.paired && !d.replies.enabled { d.local.restart_helper = true }
+    } else if !execute("ROLLBACK") { return false }
+    let _ = send_line(fd, reply)
+    true
+}

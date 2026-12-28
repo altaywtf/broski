@@ -1,6 +1,8 @@
 namespace fixture
 
 pub fn controls() needs { std.sys.Process, std.sys.Fs, std.os.Libc } {
+    build("changed-checklist", [Edit { file: "checklist.ts", before: "Check the case,", after: "Skip the case," }])
+    build("changed-brief", [Edit { file: "brief.ts", before: "lead with", after: "omit" }])
     build("markers", [
         Edit { file: "host.ts", before: "project: false", after: "project: true" },
         Edit { file: "host.ts", before: "entries.length !== 1 || ", after: "" },

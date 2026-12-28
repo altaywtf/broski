@@ -1,7 +1,7 @@
 namespace broski
 
 priv enum Child {
-    Helper { instance: i64 }
+    Helper { instance: i64, extensions: str }
     Reader { binding: str, private: bool }
     Poller { parent: i32 }
 }
@@ -24,7 +24,10 @@ priv fn spawn_child(role: Child) -> std.sys.IoChild needs { std.sys.Fs, std.os.L
     let cmd = std.sys.command(if role is .Helper { "/broski-launcher" } else { "/proc/self/exe" })
     cmd.env = .Some([])
     match role {
-        .Helper { instance } => cmd.args = ["/state", "i$instance", "--supervised"]
+        .Helper { instance, extensions } => {
+            cmd.args = ["/state", "i$instance", "--supervised"]
+            if extensions != "00" { cmd.args.push(extensions.clone()) }
+        }
         .Reader { binding, private } => cmd.args = [if private { "--context-private" } else { "--context" }, binding.clone()]
         .Poller { parent } => cmd.args = ["--loopback-poller", "$parent"]
     }
