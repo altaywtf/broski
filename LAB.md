@@ -543,10 +543,13 @@ They do not authenticate downloaded archives. No package is published.
 `helper/broski-inputs.json` lists the helper compiler's inputs. The Blood
 packager collects notices from those package directories, including nested
 dependencies, and verifies pinned upstream notices for missing files.
-This inventory still needs a redistribution review, including Bun's linked
-components and relinking requirements. `@npmcli/agent` 4.0.2 declares ISC
-but omits a copyright notice in the package and release tree. The inventory
-flags that gap. Keep this archive in the lab.
+`NOTICES` includes the complete, unmodified JavaScriptCore `COPYING.LIB`
+and TinyCC `COPYING` texts. After extraction, the lab checks each text
+against its pinned SHA3-256 digest. Review of individual file headers,
+relinking requirements and Bun's other native dependencies remains open.
+`@npmcli/agent` 4.0.2 declares ISC but omits a copyright notice in the
+package and release tree. The inventory flags that gap. Keep this archive
+in the lab. Do not redistribute it.
 
 ## Start with empty Linux state
 

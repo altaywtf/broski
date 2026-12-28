@@ -145,6 +145,31 @@ fn archive() needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sy
     std.sys.Fs.rename("$dir/bundle.tar","broski-linux-x86_64.tar")?
 }
 
+// Strip only the section separators. Hash final newlines and form feeds too.
+priv fn has_native_notice(text: str, title: str, expected: str) -> bool {
+    let section = std.text.split_once(text,"\n## $title\n\n") catch { std.NotFound { .. } => return false }
+    let body = std.text.split_once(section.after,"\n\n## ") catch { std.NotFound { .. } => return false }
+    notice_digest(body.before) == expected
+}
+
+priv fn has_native_notices(text: str, jsc_digest: str, tinycc_digest: str) -> bool {
+    has_native_notice(text,"JavaScriptCore (COPYING.LIB)",jsc_digest) &&
+        has_native_notice(text,"TinyCC (COPYING)",tinycc_digest)
+}
+
+test "extracted native notices reject omitted or truncated license texts" {
+    let jsc = "first page\n\x0csecond page\n"
+    let tinycc = "another license\nlast line\n"
+    let jsc_digest = notice_digest(jsc)
+    let tinycc_digest = notice_digest(tinycc)
+    let text = "Bun mentions JavaScriptCore and TinyCC\n${native_notices(jsc,tinycc)}\n## OpenCode\n"
+    assert has_native_notices(text,jsc_digest,tinycc_digest)
+    for bad in [text.replace(jsc,""),text.replace(tinycc,""),text.replace("second page\n",""),
+        text.replace("last line\n",""),text.replace("\x0c",""),text.replace(tinycc,tinycc.trim())] {
+        assert !has_native_notices(bad,jsc_digest,tinycc_digest)
+    }
+}
+
 // Only the archive just produced by this checkout is trusted. The checksum
 // file detects incomplete copies; it does not authenticate a publisher.
 fn check_archive() needs { std.sys.Process, std.sys.Fs, std.sys.Stdio }
@@ -161,8 +186,9 @@ fn check_archive() needs { std.sys.Process, std.sys.Fs, std.sys.Stdio }
         if (std.sys.Fs.stat("$dir/$exe")?.mode & 0o7777) != 0o755 { fail invalid(exe) }
     }
     let text = std.sys.Fs.read_text("$dir/NOTICES")?
+    if !has_native_notices(text,JSC_SHA3,TINYCC_SHA3) { fail invalid("JavaScriptCore or TinyCC in NOTICES") }
     for required in ["## @opencode/sdk@2.6.7 (MIT)","## effect@4.1.0 (MIT)","Copyright (c) 2025 opencode",
-        "Copyright (c) 2026 Anomaly","JavaScriptCore",sqlite_notice()] {
+        "Copyright (c) 2026 Anomaly",sqlite_notice()] {
         if !text.contains(required) { fail invalid(required) }
     }
     let versions = std.sys.Fs.read_text("$dir/VERSIONS")?
