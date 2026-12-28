@@ -512,6 +512,20 @@ components and relinking requirements. `@npmcli/agent` 4.0.2 declares ISC
 but omits a copyright notice in the package and release tree. The inventory
 flags that gap. Keep this archive in the lab.
 
+## Measure installed startup
+
+The Linux `storage` suite times the first paired launch and a restart of
+the same instance from spawn through the ready frame and helper PID lookup.
+The lab has initialized the intake database and grants. The first launch
+starts without a helper ownership database. Ready signals protocol
+ownership. SDK loading can continue afterwards. OS file caches may be warm.
+
+At each ready frame the lab sums resident bytes from `/proc/PID/statm`
+for the daemon, helper and context reader. It excludes the supervisor and
+synthetic receiver and checks the sum against the remaining namespace.
+These snapshots can count shared pages more than once. The suite's
+separate sampled peak includes the receiver and other storage scenarios.
+
 ## Check the installation switch
 
 The Linux `storage` suite stages two copies of the same archive in
