@@ -592,9 +592,16 @@ helper to exit. The restarted dispatcher must reject the old owner's
 command and the same claim under the new owner. Fresh approval permits
 one provider request. Rollback must finish one further request.
 
-This tests the launch order with a trusted supervisor, shared state and
-both roots retained. It does not test schema changes between releases,
-power loss, package authentication or removal of old roots.
+The lab keeps the staged copy while selected and while an intake still
+runs from it across rollback. After rollback and shutdown, the supervisor
+checks that it and the ledger receiver are alone in the private PID
+namespace. It unmounts the shared directories and removes only the staged
+copy. After restarting from `current`, the lab checks the saved answer
+through the daemon and in the helper journal, then finishes one fresh request.
+
+This exercise assumes a trusted supervisor that serializes launches.
+It does not test production cleanup, schema changes between releases,
+power loss or package authentication.
 
 ## Run the installed pair
 
