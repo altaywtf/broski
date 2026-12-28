@@ -90,6 +90,17 @@ pub fn Provider.pump(mut p: Provider) needs { std.os.Libc, std.sys.Clock } {
     }
 }
 
+pub fn Provider.finish(mut p: Provider) needs { std.os.Libc, std.sys.Clock } {
+    let requests = p.requests.len()
+    let traffic = p.traffic.len()
+    p.pump()
+    check(p.pending.is_empty(), "unresolved provider requests")
+    check(requests == p.requests.len() && traffic == p.traffic.len(), "late provider request")
+    for fd in [p.primary, p.alternate] {
+        check(fd < 0 || !ready(fd, 0), "queued provider connection")
+    }
+}
+
 fn header(headers: str, key: str) -> str {
     for line in std.text.split(headers, "\r\n") {
         let pair = std.text.split_once(line, ":") catch { std.NotFound { .. } => continue }

@@ -144,8 +144,7 @@ fn Lab.cleanup(move l: Lab) -> Suite needs { Kernel, Sql, std.os.Libc, std.sys.P
     let result = receiver.close()?
     assert result.status is .Code(0) && result.stdout == "" && result.stderr == ""
     stats.finish()
-    p.pump()
-    assert p.pending.is_empty()
+    p.finish()
     assert names("$root/tmp", "marker-").is_empty()
     let _ = run("umount", ["$root/proc"])
     let _ = run("rm", ["-rf", "--", root])

@@ -45,8 +45,7 @@ pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } 
         }
         let lab = Lab { root: root.clone(), p }
         lab.scenario(mode)
-        lab.p.pump()
-        check(lab.p.pending.len() == 0, "unresolved provider requests")
+        lab.p.finish()
         if mode != "markers" { check(markers(root).len() == 0, "ambient plugins loaded") }
         let _ = run("umount", ["$root/proc"])
         let _ = run("rm", ["-r", tmp])
