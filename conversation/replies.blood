@@ -126,26 +126,41 @@ fn Daemon.cancel_unsent(mut d: Daemon) -> bool needs { Storage } {
     saved == 1 || saved == -2
 }
 
-fn Daemon.dispatch_reply(mut d: Daemon) -> bool needs { Storage, std.os.Libc, std.sys.Clock, std.sys.Fs } {
-    if std.sys.Clock.now() < d.replies.reconnect_at { return true }
-    let waiting = if d.replies.choice { 0i64 } else { Storage.step(r#"SELECT EXISTS(SELECT 1 FROM pending_context c
-        JOIN pair_context t USING(attempt) WHERE c.attempt=?1 AND t.eligible)"#, "${d.replies.attempt}", "") }
-    if waiting != 0 { return waiting == 1 || waiting == -2 }
+fn Daemon.send_reply(mut d: Daemon, payload: str) needs { std.os.Libc, std.sys.Clock, std.sys.Fs } {
     let fd = std.os.unix_connect_nonblocking("reply.sock") catch {
         std.os.Errno { code } => {
             // A failed connect is proof that no bytes reached the receiver.
             // Keep the durable hold across the delay and any process death.
             if !d.replies.choices || d.replies.retries >= 2 ||
-                (code != std.os.ENOENT && code != std.os.ECONNREFUSED) { return d.cancel_unsent() }
+                (code != std.os.ENOENT && code != std.os.ECONNREFUSED) { return }
             let delay: u64 = if d.replies.retries == 0 { 250000000 } else { 750000000 }
             d.replies.reconnect_at = std.sys.Clock.now() + delay
             d.replies.retries += 1
-            return true
+            d.replies.phase = .Reserved
+            return
         }
     }
     let keep = false
     defer { if keep { d.replies.socket = std.os.into_raw(move fd) } else { std.os.close_quiet(move fd) } }
-    if !same_user(fd) { return d.cancel_unsent() }
+    if !same_user(fd) { return }
+    let request = reply_http(payload)
+    if (!d.controlled && !d.helper_available()) || d.stops_pending() { return }
+    let sent = std.os.send(fd, request) catch { std.os.Errno { .. } => 0 }
+    if sent > 0 { d.replies.phase = .Idle }
+    if sent == request.len() {
+        keep = true
+        d.replies.phase = .Receiving
+        d.replies.receipt = receipt_http(payload)
+        d.replies.received = 0
+        d.replies.deadline = std.sys.Clock.now() + 5000000000
+    }
+}
+
+fn Daemon.dispatch_reply(mut d: Daemon) -> bool needs { Storage, std.os.Libc, std.sys.Clock, std.sys.Fs } {
+    if std.sys.Clock.now() < d.replies.reconnect_at { return true }
+    let waiting = if d.replies.choice { 0i64 } else { Storage.step(r#"SELECT EXISTS(SELECT 1 FROM pending_context c
+        JOIN pair_context t USING(attempt) WHERE c.attempt=?1 AND t.eligible)"#, "${d.replies.attempt}", "") }
+    if waiting != 0 { return waiting == 1 || waiting == -2 }
     let begin = Storage.step("BEGIN IMMEDIATE", "", "")
     if begin != 0 { return begin == -2 }
     d.replies.phase = .Cancelling
@@ -166,24 +181,13 @@ fn Daemon.dispatch_reply(mut d: Daemon) -> bool needs { Storage, std.os.Libc, st
         body = .Some(std.json.encode(answer))
     }
     if body is .Some(payload) {
-        let request = reply_http(payload)
-        if (d.controlled || d.helper_available()) && !d.stops_pending() {
-            let sent = std.os.send(fd, request) catch { std.os.Errno { .. } => 0 }
-            if sent > 0 { d.replies.phase = .Idle }
-            keep = sent == request.len()
-        }
+        d.send_reply(payload)
     } else if !d.replies.choice && Storage.step(r#"SELECT EXISTS(SELECT 1 FROM pending_context c
         JOIN pair_context t USING(attempt) WHERE c.attempt=?1 AND t.eligible)"#, "${d.replies.attempt}", "") == 1 {
         d.replies.phase = .Reserved
     }
     if !execute("ROLLBACK") { return false }
     if d.replies.phase is .Cancelling { return d.cancel_unsent() }
-    if keep && body is .Some(payload) {
-        d.replies.phase = .Receiving
-        d.replies.receipt = receipt_http(payload)
-        d.replies.received = 0
-        d.replies.deadline = std.sys.Clock.now() + 5000000000
-    }
     true
 }
 

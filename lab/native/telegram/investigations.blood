@@ -123,6 +123,7 @@ priv fn private_retry_fence(change: str, cut: str = "") needs { Harness } {
         "unchanged" => (),
         "stop" => sql(f.db, "INSERT INTO stops(run,saved,reason) VALUES(1,1,'owner')"),
         "withdraw" => sql(f.db, "DELETE FROM private_consent"),
+        "during" => (),
         "evidence" => sql(f.db, "UPDATE input_context SET invalid=1 WHERE attempt=1"),
         "queued" | "backoff" => {
             sql(f.db, "UPDATE input_context SET deps='[]' WHERE attempt=1")
@@ -136,6 +137,23 @@ priv fn private_retry_fence(change: str, cut: str = "") needs { Harness } {
     }
     let listener = Native.unix("$root/reply.sock", true)
     if change != "queued" { sleep_ms(300) }
+    if change == "unchanged" || change == "during" {
+        sql(f.db, "BEGIN IMMEDIATE")
+        if change == "during" { sql(f.db, "DELETE FROM private_consent") }
+        let connections = 0u64
+        for _ in 0..4 {
+            step_investigation(c, "advance")
+            if Native.ready(listener, -1, 0) {
+                let fd = Native.accept(listener, true)
+                Native.close(fd)
+                connections += 1
+            }
+        }
+        sql(f.db, "COMMIT")
+        check(connections == 0, "opened $connections receiver connections under writer contention")
+        write(c.app, "retrying\n")
+        let _ = c.read("retrying", 1)
+    }
     step_investigation(c, "advance")
     if change == "unchanged" {
         check(drain_replies(root, listener) == 1, "unchanged private reply did not reach receiver")
@@ -150,6 +168,7 @@ priv fn private_retry_fence(change: str, cut: str = "") needs { Harness } {
         s.rows("SELECT count(*) FROM changed_investigations", "[[0]]")
         s.rows("SELECT state FROM final_replies", "[[\"held\"]]")
     } else {
+        if change == "during" { check(!Native.ready(listener, -1, 0), "connected after withdrawal") }
         s.rows("SELECT state FROM final_replies", "[[\"cancelled\"]]")
     }
     if change == "queued" || change == "backoff" {
@@ -195,7 +214,7 @@ priv fn private_retry_fence(change: str, cut: str = "") needs { Harness } {
 }
 
 priv fn investigation_recovery() needs { Harness } {
-    for change in ["unchanged","stop","correct","withdraw","evidence"] { private_retry_fence(change) }
+    for change in ["unchanged","stop","correct","withdraw","during","evidence"] { private_retry_fence(change) }
     for change in ["queued","backoff"] { private_retry_fence(change) }
     for cut in ["create","create_sent","withdraw","stop","edit","held","confirmed","rotate"] {
         private_retry_fence("queued", cut)
