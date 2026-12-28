@@ -180,6 +180,8 @@ Track macOS verification in [#36](https://github.com/altaywtf/broski/issues/36).
   the same fields to inspect the session, prompt, admission and result.
 - While `running`, `nudge` accepts one steering input in `text`. A durable
   correction still requires a new intake revision. Stop superseded work.
+  A pending model request can return `busy` before reservation. Check the
+  turn and retry the same nudge only if it is still running.
 - `proposed` permits the launcher to request `send` with the original
   approval. Verify the receiver record before `confirm` or `failed`.
   The daemon reconciles the helper call against that decision.

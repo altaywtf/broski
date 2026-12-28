@@ -5,12 +5,18 @@ const HIDDEN: str = r#"{"answer":null}"#
 const STOPPING: str = r#"{"state":"stopping","ended":null,"proof":null}"#
 const RECEIVER: str = r#"{"next":"receiver"}"#
 
-fn Lab.lost(mut l: Lab, event: u64) -> u64 needs { Sql, std.os.Libc, std.sys.Clock } {
+fn Lab.saved_answer(mut l: Lab, turn: std.json.Value) needs { Kernel, Sql, std.sys.Fs, std.os.Libc, std.sys.Clock } {
+    let session = text(turn, "session")
+    assert l.marker("completed-$session", 5) == "1"
+    let sdk = l.sdk("turns")
+    assert sdk.bind("SELECT answer FROM turns WHERE session=? AND phase='completed'", session, "") == "done"
+    sdk.close()
+}
+
+fn Lab.lost(mut l: Lab, event: u64) -> u64 needs { Kernel, Sql, std.sys.Fs, std.os.Libc, std.sys.Clock } {
     let attempt = l.think(event, "finish", 1)
     let turn = l.wait(event, attempt, "running", 1, HIDDEN)
-    let sdk = l.sdk("turns")
-    let _ = l.until(sdk, "SELECT 1 FROM turns WHERE session=? AND phase='completed' AND answer='done'", text(turn, "session"), "", 5)
-    sdk.close()
+    l.saved_answer(turn)
     attempt
 }
 

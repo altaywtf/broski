@@ -174,8 +174,14 @@ fn pair_control(c: Control, run: i64) -> Answer needs { Storage } {
         if added < 0 { return c.answer("unavailable") }
         if added == 0 { return stale }
     } else {
-        if Storage.step(r#"UPDATE turns SET stage='reserve',correction=?2,updated=unixepoch()
-            WHERE attempt=?1 AND stage='running' AND input IS NULL RETURNING 1"#, token, c.text) != 1 { return stale }
+        let reserved = Storage.step(r#"UPDATE turns SET stage='reserve',correction=?2,updated=unixepoch()
+            WHERE attempt=?1 AND stage='running' AND input IS NULL
+            AND NOT EXISTS(SELECT 1 FROM admissions WHERE attempt=?1) RETURNING 1"#, token, c.text)
+        if reserved < 0 { return c.answer("unavailable") }
+        if reserved == 0 {
+            let waiting = Storage.step("SELECT count(*) FROM turns WHERE attempt=?1 AND stage='running' AND input IS NULL", token, "")
+            return if waiting == 1 { c.answer("busy") } else { stale }
+        }
     }
     let fits = pair_frame_fits(run, c.attempt.to_i64())
     if fits != 1 {

@@ -193,7 +193,10 @@ fn Lab.child_exit(mut l: Lab, reason: str, outcome: str) needs { Sql, Linux, std
 fn Lab.marker(mut l: Lab, name: str, seconds: u64) -> str needs { Kernel, std.os.Libc, std.sys.Fs, std.sys.Clock } {
     let path = "${l.root}/state/$name"
     let end = deadline(seconds)
-    while Kernel.stat("$path\0", 2) <= 0 { l.pause(end) }
+    while Kernel.stat("$path\0", 2) <= 0 {
+        if now() >= end { timeout("waiting for marker $name") }
+        l.pause(end)
+    }
     contents(path)
 }
 

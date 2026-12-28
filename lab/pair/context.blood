@@ -114,9 +114,7 @@ fn Lab.context_order(mut l: Lab) needs { TerminalLab } {
     l.daemon("answered", "first")
     let a = l.think(3, "report", 1)
     let turn = l.wait(3, a, "running", 1, HIDDEN)
-    let sdk = l.sdk("turns")
-    let _ = l.until(sdk, "SELECT 1 FROM turns WHERE session=? AND phase='completed'", text(turn, "session"), "", 5)
-    sdk.close()
+    l.saved_answer(turn)
     let order = "SELECT json_group_array(value->>1 ORDER BY key) FROM input_context,json_each(deps) WHERE attempt="
     assert db.one("$order$a") == "[1,2]"
     l.crash()
@@ -181,13 +179,17 @@ fn Lab.context_transport(mut l: Lab) needs { TerminalLab } {
     l.expect("confirm", "confirmed", 2, b, receipt)
     let _ = l.wait(2, b, "reconciled", 1, "{\"evidence\":\"$receipt\"}")
     let _ = l.status(2, 1, "{\"effect\":\"confirmed\",\"evidence\":\"$receipt\",\"reply\":null}")
+    assert Kernel.signal(l.pid, 9) == 0
+    l.child_exit("eof", "signal:9")
+    let _ = l.status(2, 1, "{\"effect\":\"confirmed\",\"evidence\":\"$receipt\",\"reply\":null}")
     l.shutdown()
     l.app = Pipe { child: spawn(l.root, "/broski", "--daemon", "first", "pair") }
-    let ready = l.read("ready", false)
-    l.owner = integer(ready, "owner")
-    let _ = l.status(2, 1, "{\"effect\":\"confirmed\",\"evidence\":\"$receipt\",\"reply\":null}")
+    let _ = l.read("unavailable", false)
     let pipe = std.mem.replace(mut l.app, Pipe {})
     l.done(pipe, 0, 6, true)
+    l.daemon("", "first")
+    let _ = l.status(2, 1, "{\"effect\":\"confirmed\",\"evidence\":\"$receipt\",\"reply\":null}")
+    l.shutdown()
     l.sink(sent)
     assert l.traffic(start).len() == 6
     l.p.clear("context")

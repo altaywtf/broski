@@ -61,7 +61,7 @@ const reader = host<App, Action, null, { fresh: number[]; visible: boolean }>({
     for (const prefix of ["CREATE TABLE IF NOT EXISTS turns(", "CREATE TABLE IF NOT EXISTS context_versions(",
       "CREATE TABLE IF NOT EXISTS input_context(", "CREATE TEMP VIEW authorized_grants ", "CREATE TEMP VIEW schedule_owners ",
       "CREATE TEMP VIEW context_authority ", "CREATE TEMP VIEW fresh_context ", "CREATE TEMP VIEW pending_context ",
-      "CREATE TEMP TABLE pair_principal ", "CREATE TEMP VIEW pair_headers ", "CREATE TEMP VIEW pair_context ",
+      "CREATE TEMP TABLE admissions(", "CREATE TEMP TABLE pair_principal ", "CREATE TEMP VIEW pair_headers ", "CREATE TEMP VIEW pair_context ",
       "CREATE TEMP VIEW pair_frames ", "CREATE TEMP VIEW active_pair ", "CREATE TEMP VIEW visible_turns ",
       "CREATE TEMP TRIGGER attach_context "]) db.exec(statement(prefix))
     for (const trigger of sql.filter(s => s.startsWith("CREATE TRIGGER IF NOT EXISTS context_"))) db.exec(trigger)
@@ -73,6 +73,11 @@ const reader = host<App, Action, null, { fresh: number[]; visible: boolean }>({
     db.run(save, ["1", prompt])
     const frame = db.query<{ text: string }, []>("SELECT frame->>'text' AS text FROM pair_frames")
     if (!frame.get()?.text.includes("inspect draft")) throw new Error("dispatch")
+    const reserve = db.query(statement("UPDATE turns SET stage='reserve',correction="))
+    db.exec("UPDATE turns SET stage='running'; INSERT INTO admissions VALUES(1,1,'session','prompt','prompt')")
+    if (reserve.values(1, "report").length !== 0) throw new Error("steering overtook a pending request")
+    db.exec("DELETE FROM admissions")
+    if (reserve.values(1, "report")[0][0] !== 1) throw new Error("steering retry")
     db.exec("UPDATE turns SET stage='steer',correction='report',input='steer'")
     if (db.query(next).values(0, 0)[0][0] !== -1) throw new Error("steering job")
     const [, steer] = snapshot(root)

@@ -24,7 +24,10 @@ fn faults() needs { std.sys.Process, std.sys.Fs, std.os.Libc } {
       writeSync(1, '"event":"owned"}\n')
     }"# }])
     let answer = r#"send(frame, { event: "answer", text, input: input.id })"#
-    build("answered", [Edit { file: "turns.ts", before: answer.clone(), after: "return" }])
+    build("answered", [
+        Edit { file: "turns.ts", before: "import { writeSync }", after: "import { writeFileSync, writeSync }" },
+        Edit { file: "turns.ts", before: answer.clone(), after: r#"writeFileSync("/state/completed-" + sessionID, "1")"# }
+    ])
     build("history", [
         Edit { file: "host.ts", before: "import { join }", after: "import { appendFileSync } from \"node:fs\"\nimport { join }" },
         Edit { file: "host.ts", before: "const frame = next.value", after: r#"const frame = next.value
