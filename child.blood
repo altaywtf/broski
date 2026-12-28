@@ -44,6 +44,7 @@ fn Daemon.supervise(mut d: Daemon, instance: i64) needs { Storage, TerminalPeer,
             if !d.helper_lost {
                 let status = child.try_wait() catch { std.sys.IoError { .. } => .Some(std.sys.Exit.Unknown) }
                 d.helper_lost = status is .Some
+                if d.helper_lost { relay.close() }
             }
             let result = pipe.drain(mut child, d)
             if !result.is_empty() {

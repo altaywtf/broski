@@ -34,6 +34,7 @@ fn ModelPost.close(p: ModelPost) needs { std.os.Libc } {
 
 fn ModelRelay.close(mut r: ModelRelay) needs { std.os.Libc } {
     if r.listener >= 0 { std.os.close_quiet(std.os.from_raw(r.listener)) }
+    r.listener = -1
     while r.pending.pop_front() is .Some(p) { p.close() }
 }
 
