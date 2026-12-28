@@ -57,9 +57,10 @@ priv fn attempt_schema() -> bool needs { Storage } {
         execute("DROP TABLE prior_attempts") && Storage.step("SELECT count(*) FROM pragma_foreign_key_check", "", "") == 0))
 }
 
-fn start_owner(binding: str, paired: bool) -> i64 needs { Storage } {
+fn start_owner(binding: str, paired: bool, restoring: bool = false) -> i64 needs { Storage } {
     if !execute("BEGIN IMMEDIATE") { return -1 }
-    if !initialize_identity() ||
+    if Storage.step("SELECT count(*) FROM sqlite_schema WHERE name='restore_scope'","","") !=
+        (if restoring { 1 } else { 0 }) || !initialize_identity() ||
         !execute(r#"CREATE TABLE IF NOT EXISTS owners(
         owner INTEGER PRIMARY KEY, binding TEXT NOT NULL, source TEXT NOT NULL, account TEXT NOT NULL,
         principal TEXT NOT NULL, audience TEXT NOT NULL, opened INTEGER NOT NULL, active INTEGER NOT NULL) STRICT"#) ||

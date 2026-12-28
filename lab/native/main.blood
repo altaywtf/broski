@@ -87,6 +87,7 @@ pub fn main() {
             "recovery" => recovery()
             "workers" => workers()
             "incidents" => incidents()
+            "restore" => restore()
             "monitor" => monitor()
             "replies" => reply_orders()
             "approvals" => approval_orders()

@@ -103,7 +103,7 @@ blood check
 blood lint
 blood test
 mise run lab-build
-for scenario in run local cases integrated coordination poll resources extensions retrieval preferences recovery workers incidents replies due deadlines; do
+for scenario in run local cases integrated coordination poll resources extensions retrieval preferences recovery workers incidents restore replies due deadlines; do
   lab/native/lab "$scenario"
 done
 (cd lab/subscriber && blood --frozen build -o ../native/subscriber)
