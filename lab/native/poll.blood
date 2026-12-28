@@ -3,6 +3,7 @@ namespace lab
 @derive(std.Json)
 struct PollOutcome {
     kind: str
+    text_reads: u64 = 0
     decoded: u64
     rejected: u64
     loss: bool
@@ -43,7 +44,7 @@ fn poll_mixed(mut f: PollLab) needs { Harness } {
     let _ = f.request(102)
     tls_reply(mixed)
     let report = f.outcome("committed")
-    check(report.decoded == 2 && report.rejected == 5, "decoded rejected content")
+    check(report.text_reads == 2 && report.decoded == 2 && report.rejected == 5, "read unauthorized content")
     check(f.work() == "[[3],[7]]", "duplicate work after restart")
     check(query(f.db, "SELECT bot,start,elapsed,loss,rejected FROM poll_coverage") == "[[\"9\",102,102,0,10]]", "batch coverage")
     f.poll(poll_batch([], []), 103)
@@ -52,7 +53,7 @@ fn poll_mixed(mut f: PollLab) needs { Harness } {
     tls_reply(poll_batch([poll_update(10).replace("\"body-10\"", "42"),
         poll_update(11).replace("\"body-11\"", "\"\"")], [10,11]))
     let invalid = f.outcome("committed")
-    check(invalid.decoded == 0 && invalid.rejected == 2 && f.work() == "[[3],[7]]", "invalid text counted as decoded")
+    check(invalid.text_reads == 2 && invalid.decoded == 0 && invalid.rejected == 2 && f.work() == "[[3],[7]]", "invalid text counted as decoded")
     for file in entries(f.root) {
         if !file.name.starts_with("broski.db") { continue }
         let data = std.sys.Fs.read("${f.root}/${file.name}") catch { std.sys.IoError { .. } => { check(false, "database read"); return } }
@@ -136,7 +137,7 @@ fn poll_revoke(mut f: PollLab) needs { Harness } {
     sql(f.db, "UPDATE grants SET enabled=0; UPDATE grants SET enabled=1")
     tls_reply(poll_batch([poll_update(1)], [1]))
     let report = f.outcome("retired")
-    check(report.decoded == 0 && report.rejected == 0, "grant change allowed content decoding")
+    check(report.text_reads == 0 && report.decoded == 0 && report.rejected == 0, "grant change allowed content decoding")
     check(f.work() == "[]" && query(f.db, "SELECT * FROM poll_coverage") == "[]", "grant change committed")
     check(!silent(f.app, 2000) && finish(f.app, false, 0).is_empty(), "revoked poller retained ownership")
     f.start()

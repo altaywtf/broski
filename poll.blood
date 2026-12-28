@@ -24,6 +24,7 @@ struct PollTick {
 @derive(std.Json)
 struct PollReport {
     kind: str = "error"
+    text_reads: u64 = 0
     decoded: u64 = 0
     rejected: u64 = 0
     loss: bool = false
@@ -70,8 +71,9 @@ fn private_message(update: std.json.Cursor, cfg: PollConfig, start: i64, mut rep
         sender.field("id")?.as_u64()? != cfg.sender || chat.field("id")?.as_u64()? != cfg.chat ||
         sender.field("is_bot")?.as_bool()? { return .None }
     let id = message.field("message_id")?.as_u64()?
-    let .Some(content) = message.get_field("text")? else { return .None }
     if id == 0 || id > 9223372036854775807 { return .None }
+    report.text_reads += 1
+    let .Some(content) = message.get_field("text")? else { return .None }
     let text = content.as_str()?
     if !valid_field(text) || text.len() > 16384 { return .None }
     report.decoded += 1

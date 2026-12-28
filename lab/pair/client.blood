@@ -69,10 +69,10 @@ fn Lab.reset(mut l: Lab) needs { std.os.Libc, std.sys.Clock } {
     l.p.set("admit")
 }
 
-fn Lab.pause(mut l: Lab, end: u64) needs { std.os.Libc, std.sys.Clock } {
+fn Lab.pause(mut l: Lab, end: u64, waiting: str = "") needs { std.os.Libc, std.sys.Clock } {
     l.p.pump()
     if now() >= end {
-        timeout("deadline exceeded; provider ${std.json.encode(l.p.requests)}")
+        timeout("deadline exceeded $waiting; provider ${std.json.encode(l.p.requests)}")
     }
     std.sys.Clock.sleep(std.time.millis(10))
 }
@@ -222,7 +222,7 @@ fn Lab.wait(mut l: Lab, id: u64, attempt: u64, stage: str, rev: u64, fields: str
         let turn = parse(text(l.exchange(frame, "turn"), "text"))
         if text(turn, "stage") == stage && matches(turn, expected) { return turn }
         if now() >= end { timeout("waiting for $stage $fields: ${turn.encode()}") }
-        l.pause(end)
+        l.pause(end, "event $id attempt $attempt waiting for $stage $fields: ${turn.encode()}")
     }
 }
 
