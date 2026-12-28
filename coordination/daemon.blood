@@ -209,6 +209,17 @@ fn Daemon.transport(d: Daemon, c: Control, request: Answer) -> bool needs { Stor
 fn Daemon.receive(mut d: Daemon, line: std.bytes.Bytes) -> bool needs { Storage, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sim.ClockCtrl } {
     if d.controlled && d.replies.enabled {
         let text = line.to_str() catch { std.Malformed { .. } => return false }
+        if d.replies.choices && text == "investigate" {
+            return !d.stops_pending() && claim_investigation(d.owner) && emit(Answer { kind: "advanced" })
+        }
+        if d.replies.choices && text.starts_with("preflight ") {
+            let job = replacement_job()
+            return job > 0 && check_replacement(job, text[10..].clone()) && emit(Answer { kind: "advanced" })
+        }
+        if d.replies.choices && text.starts_with("retire ") {
+            let attempt = std.json.decode<i64>(text[7..]) catch { std.json.Bad { .. } => return false }
+            return attempt > 0 && save_context(attempt, "{\"retire\":true}") && emit(Answer { kind: "advanced" })
+        }
         if text == "advance" {
             return d.advance_reply() && emit(Answer { kind: "advanced" })
         }

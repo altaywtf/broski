@@ -36,18 +36,34 @@ fn initialize_identity() -> bool needs { Storage } {
         execute("INSERT INTO identity SELECT 1,(random() & 4503599627370495)+1 WHERE NOT EXISTS(SELECT 1 FROM identity)")
 }
 
+priv fn attempt_schema() -> bool needs { Storage } {
+    let legacy = Storage.step(r#"SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='attempts')
+        AND NOT EXISTS(SELECT 1 FROM pragma_table_info('attempts') WHERE name='previous')"#, "", "")
+    if legacy < 0 { return false }
+    // Rebuild the old UNIQUE(owner,run) constraint without renaming the
+    // table referenced by turns. start_owner owns the transaction.
+    if legacy == 1 && (!execute("PRAGMA defer_foreign_keys=ON") ||
+        !execute("CREATE TEMP TABLE prior_attempts AS SELECT attempt,owner,run,destination,arguments,action,
+            evidence_version,approved,claimed,sent,reply,replied,evidence,resolved FROM attempts") ||
+        !execute("DROP TABLE attempts")) { return false }
+    execute(r#"CREATE TABLE IF NOT EXISTS attempts(
+        attempt INTEGER PRIMARY KEY, owner INTEGER NOT NULL REFERENCES owners, run INTEGER NOT NULL REFERENCES runs,
+        destination TEXT NOT NULL, arguments TEXT NOT NULL, action TEXT NOT NULL, evidence_version INTEGER NOT NULL,
+        approved INTEGER NOT NULL, claimed INTEGER, sent INTEGER, reply TEXT, replied INTEGER,
+        evidence TEXT, resolved INTEGER, previous INTEGER UNIQUE REFERENCES attempts) STRICT"#) &&
+    execute("CREATE UNIQUE INDEX IF NOT EXISTS original_attempt ON attempts(owner,run) WHERE previous IS NULL") &&
+    execute("CREATE INDEX IF NOT EXISTS run_attempts ON attempts(run,attempt)") &&
+    (legacy == 0 || (execute("INSERT INTO attempts SELECT *,NULL FROM prior_attempts") &&
+        execute("DROP TABLE prior_attempts") && Storage.step("SELECT count(*) FROM pragma_foreign_key_check", "", "") == 0))
+}
+
 fn start_owner(binding: str, paired: bool) -> i64 needs { Storage } {
     if !execute("BEGIN IMMEDIATE") { return -1 }
     if !initialize_identity() ||
         !execute(r#"CREATE TABLE IF NOT EXISTS owners(
         owner INTEGER PRIMARY KEY, binding TEXT NOT NULL, source TEXT NOT NULL, account TEXT NOT NULL,
         principal TEXT NOT NULL, audience TEXT NOT NULL, opened INTEGER NOT NULL, active INTEGER NOT NULL) STRICT"#) ||
-        !execute(r#"CREATE TABLE IF NOT EXISTS attempts(
-        attempt INTEGER PRIMARY KEY, owner INTEGER NOT NULL REFERENCES owners, run INTEGER NOT NULL REFERENCES runs,
-        destination TEXT NOT NULL, arguments TEXT NOT NULL, action TEXT NOT NULL, evidence_version INTEGER NOT NULL,
-        approved INTEGER NOT NULL, claimed INTEGER, sent INTEGER, reply TEXT, replied INTEGER,
-        evidence TEXT, resolved INTEGER, UNIQUE(owner,run)) STRICT"#) ||
-        !execute("CREATE INDEX IF NOT EXISTS run_attempts ON attempts(run,attempt)") ||
+        !attempt_schema() ||
         !execute(r#"CREATE TABLE IF NOT EXISTS stops(
         run INTEGER PRIMARY KEY REFERENCES runs, saved INTEGER NOT NULL, reason TEXT NOT NULL,
         ended INTEGER, proof TEXT) STRICT"#) ||
@@ -192,7 +208,7 @@ fn save_stop(c: Control, key: str) -> Answer needs { Storage } {
     result
 }
 
-fn apply_control(c: Control, run: i64) -> Answer needs { Storage } {
+priv fn apply_control(c: Control, run: i64, previous: i64 = 0) -> Answer needs { Storage } {
     let key = "$run"
     let stale = c.answer("stale")
     let failed = c.answer("unavailable")
@@ -250,9 +266,9 @@ fn apply_control(c: Control, run: i64) -> Answer needs { Storage } {
         let changed = Storage.step("UPDATE effects SET state='ready' WHERE run=?1 AND state='proposed' RETURNING 1", key, "")
         if changed < 0 { return failed }
         if changed == 0 { return stale }
-        let id = Storage.step(r#"INSERT INTO attempts(owner,run,destination,arguments,action,evidence_version,approved)
-            SELECT ?1,run,audience,body,action,revision,unixepoch() FROM deliveries JOIN effects USING(run)
-            WHERE run=?2 RETURNING attempt"#,
+        let id = Storage.step("INSERT INTO attempts(owner,run,destination,arguments,action,evidence_version,approved,previous)
+            SELECT ?1,run,audience,body,action,revision,unixepoch(),nullif($previous,0) FROM deliveries JOIN effects USING(run)
+            WHERE run=?2 RETURNING attempt",
             "${c.owner}", key)
         if id <= 0 { return failed }
         let answer = c.answer("approved")

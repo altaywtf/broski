@@ -506,6 +506,7 @@ fn client_setup(stale: str) needs { Harness } {
 fn client_tests() needs { Harness } {
     timeout_ms(60000)
     interactive_pair()
+    investigation_recovery()
     for stale in ["terminal", "private", "unshared"] { client_setup(stale) }
     log("PASS synthetic private registration")
 }
