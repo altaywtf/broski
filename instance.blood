@@ -1,0 +1,92 @@
+namespace broski
+
+@derive(std.Json, Copy)
+struct LocalIdentity {
+    instance: i64
+    owner: u64
+}
+
+fn owned(path: str, kind: u16, optional: bool) -> bool needs { std.os.Libc } {
+    let .Some(uid) = std.os.current_euid() else { return false }
+    let st = std.os.lstat(path) catch { std.os.Errno { code } => return optional && code == std.os.ENOENT }
+    let mode = std.sys.stat_mode(st)
+    if std.sys.stat_uid(st) != uid || (mode & 0o170000) != kind { return false }
+    if kind == 0o040000 { return (mode & 0o777) == 0o700 }
+    std.sys.stat_nlink(st) == 1 && (mode & 0o077) == 0
+}
+
+fn local_files() -> bool needs { std.os.Libc } {
+    owned(".", 0o040000, false) && owned("broski.writer", 0o100000, true) &&
+        owned("broski.db", 0o100000, true) && owned("broski.db-wal", 0o100000, true) &&
+        owned("broski.db-shm", 0o100000, true) && owned("broski.db-journal", 0o100000, true) &&
+        owned("broski.local", 0o100000, true) && owned("broski.sock", 0o140000, true)
+}
+
+fn local_identity() -> Option<LocalIdentity> needs { std.os.Libc } {
+    let st = std.os.lstat("broski.local") catch { std.os.Errno { .. } => return .None }
+    if std.sys.stat_size(st) > 128 { return .None }
+    let bytes = std.bytes.Bytes.new()
+    std.os.read_file("broski.local", mut bytes) catch { std.os.Errno { .. } => return .None }
+    let text = bytes.to_str() catch { std.Malformed { .. } => return .None }
+    let pin = std.json.decode<LocalIdentity>(text) catch { std.json.Bad { .. } => return .None }
+    if pin.instance <= 0 || text != std.json.encode(pin) { return .None }
+    .Some(pin)
+}
+
+fn publish(pin: LocalIdentity) -> bool needs { std.sys.Fs } {
+    let file = std.sys.AtomicFile.create("broski.local", 0o600) catch { std.sys.IoError { .. } => return false }
+    file.write_all(std.json.encode(pin)) catch {
+        std.sys.IoError { .. } => {
+            file.abort()
+            return false
+        }
+    }
+    file.commit_durable(.Stable) catch { std.sys.IoError { .. } => return false }
+    true
+}
+
+fn local_grant() -> bool needs { Storage } {
+    Storage.step(r#"SELECT count(*) FROM authorized_grants WHERE binding='terminal'
+        AND source='terminal' AND account='offline' AND principal='owner' AND audience='private'"#, "", "") == 1
+}
+
+fn initialize_local() -> bool needs { Storage, std.sys.Fs } {
+    if !execute("BEGIN IMMEDIATE") { return false }
+    if !initialize_identity() ||
+        !execute("INSERT INTO grants VALUES('terminal','terminal','offline','owner','private',1)") ||
+        !execute("COMMIT") {
+        let _ = execute("ROLLBACK")
+        return false
+    }
+    let instance = Storage.step("SELECT instance FROM identity WHERE slot=1", "", "")
+    instance > 0 && publish(LocalIdentity { instance, owner: 0 })
+}
+
+fn report(message: str, code: u8) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("$message\n")?
+    code
+}
+
+fn terminal(op: str) -> u8 needs { Storage, std.os.Libc, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sim.ClockCtrl } fails { std.sys.IoError } {
+    if !local_files() { return report("Unsafe instance. Check directory ownership, mode 0700 and files.", 2)? }
+    let exists = owned("broski.db", 0o100000, false)
+    if op == "init" && !exists && !owned("broski.local", 0o100000, false) {
+        defer Storage.close()
+        if !open_writer(.Terminal) || !initialize_local() { return report("Initialization failed.", 2)? }
+        return report("Initialized offline.", 0)?
+    }
+    if !exists { return report("Missing database. Check the instance directory.", 2)? }
+    let .Some(pin) = local_identity() else { return report("Missing or invalid instance identity.", 2)? }
+    if op == "doctor" || op == "status" {
+        if op == "doctor" { std.sys.Stdio.write_out("Private directory and instance record present.\n")? }
+        return inspect_local(pin)?
+    }
+    defer Storage.close()
+    if !open_writer(.Terminal) { return report("Writer busy or database unavailable.", 2)? }
+    if Storage.step("SELECT instance FROM identity WHERE slot=1", "", "") != pin.instance {
+        return report("Instance mismatch.", 2)?
+    }
+    if !local_grant() { return report("Terminal grant unavailable.", 2)? }
+    if op == "init" { return report("Already initialized.", 0)? }
+    serve_local(pin.instance)?
+}

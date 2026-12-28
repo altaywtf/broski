@@ -18,6 +18,10 @@ run = "python3 lab/run.py"
 description = "Check native SQLite recovery and stalled workers"
 run = "python3 lab/integrated.py"
 
+[tasks.local]
+description = "Check the installed offline terminal and private daemon"
+run = "python3 lab/local.py"
+
 [tasks.coordination]
 description = "Exercise durable multi-case intake and commit failures"
 run = "python3 lab/coordination.py"
@@ -57,6 +61,7 @@ blood check
 blood lint
 blood test
 mise run lab
+mise run local
 mise run integrated
 mise run coordination
 mise run recovery

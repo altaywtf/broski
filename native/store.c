@@ -18,7 +18,8 @@ typedef struct {
 static sqlite3 *db;
 static int writer = -1;
 
-int32_t store_exclusive(void) {
+int32_t store_exclusive(int32_t local) {
+    if (local) umask(0077);
     writer = open("broski.writer", O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0600);
     return writer >= 0 && flock(writer, LOCK_EX | LOCK_NB) == 0;
 }
