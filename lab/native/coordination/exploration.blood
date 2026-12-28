@@ -49,6 +49,19 @@ priv fn boundary(replay: bool, due: bool) needs { Harness } {
     }
     idle(c)
     s.rows("SELECT day,previous_critical FROM explorations","[[19999,null]]")
+    if due {
+        let refresh = observation(2,0,"routine")
+        refresh.case_id = 74
+        refresh.deadline = 1728000000
+        deliver(feed,refresh,"queued",1)
+        c.call("authorize_refresh","authorized",2)
+        c.clock(1728000000)
+        idle(c)
+        s.rows("SELECT day,previous_critical FROM explorations","[[19999,null]]")
+        let updated = observation(3,1,"recovered")
+        updated.case_id = 74
+        deliver(feed,updated,"queued",2)
+    }
     if replay { c.call("explore_on","enabled",1,1,0,"1") }
     else { c.clock(1728000000) }
     idle(c)
