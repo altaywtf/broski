@@ -111,27 +111,13 @@ fn Lab.unavailable(mut l: Lab) needs { Linux, std.os.Libc, std.sys.Clock } {
     l.done(pipe, 0, 6, true)
 }
 
-fn readable_fixture(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let fd = std.sys.Fs.open(path, .Read)?
-    defer std.sys.Fs.close(move fd)?
-    std.sys.set_file_mode(fd, 0o644)?
-    assert (std.sys.Fs.stat(path)?.mode & 0o777) == 0o644
-}
-
 fn installation(move suite: Suite, binary: str, receiver: str, sandbox: str) -> Lab needs { Kernel, Linux, Sql, std.os.Libc, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let root = run("mktemp", ["-d", "$sandbox/install.XXXXXXXX"])
     assert root.starts_with("$sandbox/install.")
     let _ = run("chmod", ["755", root.clone()])
     install(root, "helper/broski-helper")
     let _ = run("cp", ["-p", "helper/broski-launcher", "$root/broski-launcher"])
-    write_file("$root/etc/passwd", "lab:x:65534:65534::/nonexistent:/bin/false\n")
-    readable_fixture("$root/etc/passwd")?
-    for path in ["state", "state/workspace", "ambient"] {
-        let name = if path == "state/workspace" { "workspace" } else { path.clone() }
-        readable_fixture("$root/$path/.opencode/plugins/$name.js")?
-        readable_fixture("$root/$path/opencode.json")?
-    }
-    readable_fixture("$root/ambient/bunfig.toml")?
+    write_decoy("$root/etc/passwd", "lab:x:65534:65534::/nonexistent:/bin/false\n")
     let _ = run("cp", ["-p", binary.clone(), "$root/broski"])
     libraries(root, binary)
     let _ = run("chown", ["65534:65534", "$root/ambient"])

@@ -32,9 +32,13 @@ jobs:
         working-directory: helper
       - run: bun run launcher
         working-directory: helper
-      - run: sudo /tmp/installed-pair storage
       - run: /tmp/installed-pair controls
+        id: controls
         working-directory: helper
+      - run: sudo /tmp/installed-pair storage
       - run: sudo /tmp/installed-pair run
+        if: ${{ !cancelled() && steps.controls.outcome == 'success' }}
       - run: sudo /tmp/installed-pair due
+        if: ${{ !cancelled() && steps.controls.outcome == 'success' }}
       - run: sudo /tmp/installed-pair answers
+        if: ${{ !cancelled() && steps.controls.outcome == 'success' }}
