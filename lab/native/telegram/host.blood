@@ -52,6 +52,39 @@ fn automatic_host() needs { Harness } {
     check(line(0).is_empty() && !Native.ready(Native.tls_fd(), -1, 0), "unexpected extra private traffic")
 }
 
+fn incident_host() needs { Harness } {
+    timeout_ms(60000)
+    serve_poll(".", "")
+    defer Native.tls_close(1)
+    log("ready")
+    for n in 0u64..2 {
+        check(tls_request("getMe").is_empty(), "incident bot verification")
+        tls_reply(r#"{"ok":true,"result":{"id":9,"is_bot":true}}"#)
+        if n == 0 {
+            check(tls_request("getUpdates") == "limit=1&timeout=5", "incident setup")
+            tls_reply(telegram([poll_update(1,99)]))
+        }
+    }
+    for n in 1u64..6 {
+        let prefix = if n == 1 { "" } else { "offset=$n&" }
+        check(Native.ready(Native.tls_fd(), -1, 20000), "missing incident poll")
+        check(tls_request("getUpdates") == "${prefix}limit=100&timeout=5", "incident offset")
+        let message = if n == 5 { 42u64 } else { 41u64 }
+        let body = match n {
+            1 | 2 => "/think investigate outage east"
+            3 => "/think investigate outage west"
+            4 => "Investigation withdrawn"
+            _ => "/think finish"
+        }
+        let row = poll_update(n,message).replace("body-$message",body)
+        if n == 3 || n == 4 {
+            row = row.replace("\"message\":{","\"edited_message\":{\"edit_date\":$n,")
+        }
+        tls_reply(telegram([row]))
+    }
+    check(line(0).is_empty() && !Native.ready(Native.tls_fd(),-1,0), "extra incident traffic")
+}
+
 fn chosen_host() needs { Harness } {
     timeout_ms(60000)
     serve_poll(".", "")

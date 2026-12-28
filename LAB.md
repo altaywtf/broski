@@ -200,6 +200,21 @@ count the retained serialized response and summary, excluding allocator
 overhead. One fixed-order run cannot establish a CPU advantage. This
 experiment leaves the runtime unchanged and measures no live model costs.
 
+### Private incident exercise
+
+The installed Linux `due` suite starts a fresh instance and pairs the
+loopback chat. The chat submits an outage twice, corrects the region while
+the first investigation stalls, then removes `/think` while the replacement
+stalls. The terminal follows the same reference without reading the report.
+The exercise checks both local interrupts and keeps remote cessation unknown.
+
+After restart, a new dispatcher retains the original report, correction and
+withdrawal. An unrelated request receives one confirmed reply through the
+private sink. A second restart checks for replay. The single duration includes
+daemon startup, synthetic inference, delivery and the confirmation read.
+The `chosen` scenario separately exercises explicit status and stop from
+the private chat on a linked SDK session. That link grants no editing rights.
+
 ### Incident notifications
 
 The trusted offline launcher uses `watch_incident` on the unpaired control

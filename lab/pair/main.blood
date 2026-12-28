@@ -34,6 +34,7 @@ fn Lab.exercise(mut l: Lab, scenario: str) needs { TerminalLab } {
         "replies" => l.final_replies()
         "follow" => l.private_cases()
         "chosen" => l.chosen()
+        "incident" => l.private_incident()
         "automatic" => l.automatic_cases()
         "context" => l.context_changes()
         "ordering" => l.context_order()
@@ -99,7 +100,7 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, s
         let scenarios: Vec<str> = match args[0] {
             "storage" => ["boundary", "installed"]
             "run" => ["priority", "lost", "missing", "fenced", "survival", "recovery", "backlog"]
-            "due" => ["due", "incidents"]
+            "due" => ["due", "incidents", "incident"]
             "answers" => ["answers", "history", "context", "ordering", "transport", "gate", "bypass", "replies"]
             "terminal" => ["terminal", "terminal-proposals", "terminal-pending", "terminal-workload", "follow", "automatic", "chosen"]
             "automatic" => ["automatic"]
@@ -112,15 +113,18 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, s
         let suite = Suite { p: provider() }
         for scenario in scenarios {
             std.sys.Stdio.eprintln("Starting $scenario")
-            let private = scenario == "follow" || scenario == "automatic" || scenario == "chosen"
-            let l = installation(move suite, "/tmp/broski", receiver, args[1], private, scenario == "automatic", scenario == "chosen")?
+            let host = match scenario {
+                "follow" | "automatic" | "chosen" | "incident" => "$scenario-host"
+                _ => "ledger"
+            }
+            let l = installation(move suite, "/tmp/broski", receiver, args[1], host)?
             if scenario == "chosen" { copy_binary("helper/broski-chosen", "${l.root}/broski-chosen") }
             if scenario == "incidents" {
                 let zone = "${l.root}/usr/share/zoneinfo/Etc"
                 let _ = run("mkdir",["-p",zone.clone()])
                 let _ = run("cp",["/usr/share/zoneinfo/Etc/UTC","$zone/UTC"])
             }
-            if scenario == "replies" || private {
+            if scenario == "replies" || host != "ledger" {
                 copy_binary(receiver, "${l.root}/reply-sink")
                 libraries(l.root, receiver)
             }
