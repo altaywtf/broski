@@ -1,0 +1,129 @@
+namespace broski
+
+// The offline launcher enrolls one exact operation before taking a snapshot.
+// Only the receiver database decides who can record it. Never copy that
+// database with the instance. A new process always starts without a lease.
+priv fn open_restore(receiver: str) -> i64 needs { Storage } {
+    if !receiver.starts_with("/") || Storage.exclusive(0) != 1 || Storage.identity() <= 0 ||
+        !open_locked_writer(false) || Storage.step("ATTACH DATABASE ?1 AS sink",receiver,"") != 0 { return 0 }
+    let .Some(binding) = read_record("SELECT h.binding FROM sink.authority h JOIN identity i USING(instance)
+        JOIN restore_scope k USING(operation) WHERE i.slot=?1 AND k.slot=?2",1,1) else { return 0 }
+    let owner = start_owner(binding,false,true)
+    if owner <= 0 ||
+        !execute(r#"CREATE TEMP VIEW restore_target AS
+            SELECT d.run,d.event,d.revision,d.body,d.audience,o.owner,v.generation,
+                h.epoch,h.holder,h.granted,h.serial
+            FROM restore_scope k JOIN identity i USING(slot)
+            JOIN sink.authority h USING(instance)
+            JOIN deliveries d USING(source,account,event,case_id,revision,principal,audience)
+            JOIN schedule_owners o USING(binding,source,account,principal,audience)
+            JOIN grant_versions v USING(binding)
+            WHERE k.slot=1 AND h.operation=k.operation AND h.body=d.body AND d.event>0"#) ||
+        Storage.step("SELECT count(*) FROM restore_target WHERE owner=?1","$owner","") != 1 { return 0 }
+    owner
+}
+
+struct Transfer {
+    owner: i64
+    epoch: i64 = -1
+    serial: i64 = -1
+    generation: i64 = -1
+    active: bool = false
+}
+
+priv fn Transfer.step(mut t: Transfer, raw: str, line: std.bytes.Bytes) -> str needs { Storage } {
+    let who = "${t.owner}"
+    let run = Storage.step("SELECT coalesce(max(run),0) FROM restore_target WHERE owner=?1",who,"")
+    if run <= 0 || current("$run") != 1 { return "denied" }
+    let epoch = Storage.step("SELECT epoch FROM restore_target","","")
+    let generation = Storage.step("SELECT generation FROM restore_target","","")
+    if epoch < 0 || generation <= 0 { return "unavailable" }
+    if raw == "refresh" {
+        // The trusted receiver operator grants this specific process, not
+        // the owner recorded in a backup.
+        if Storage.step("SELECT granted=?1 FROM restore_target",who,"") != 1 { return "denied" }
+        t.epoch = epoch
+        t.generation = generation
+        t.serial = -1
+        t.active = false
+        return "refreshed"
+    }
+    if generation != t.generation { return "denied" }
+    if raw == "reconcile" || raw == "activate" {
+        if epoch != t.epoch || Storage.step("SELECT granted=?1 FROM restore_target",who,"") != 1 { return "denied" }
+        if raw == "reconcile" {
+            t.serial = Storage.step("SELECT serial FROM restore_target","","")
+            let receipts = Storage.step("SELECT count(*) FROM sink.recordings JOIN sink.authority USING(operation,body)","","")
+            if t.serial != receipts || receipts < 0 || receipts > 1 { return "unavailable" }
+            return if receipts == 1 { "recorded" } else { "absent" }
+        }
+        let switched = Storage.step("UPDATE sink.authority SET holder=?1,epoch=epoch+1,granted=NULL
+            WHERE granted=?1 AND serial=?2 AND epoch=${t.epoch} RETURNING 1",who,"${t.serial}")
+        if switched < 0 { return "unavailable" }
+        t.active = switched == 1
+        return if t.active { "active" } else { "recheck" }
+    }
+    let .Some(c) = parse_control(line) else { return "denied" }
+    if !t.active || epoch != t.epoch+1 || c.owner.to_i64() != t.owner || scoped_run(c) != run ||
+        Storage.step("SELECT holder=?1 AND serial=0 FROM restore_target",who,"") != 1 { return "denied" }
+    if c.op != "approve" && c.op != "claim" && c.op != "send" { return "denied" }
+    let result = apply_control(c,run)
+    if result.kind == "unavailable" { return "unavailable" }
+    if result.kind != "request" {
+        // An earlier controller may have died after persisting the hold.
+        // Only the same approved attempt can be retried at this receiver,
+        // which enforces a single recording for the enrolled operation.
+        if c.op != "send" || result.kind != "stale" ||
+            Storage.step(r#"SELECT count(*) FROM attempts a JOIN effects e USING(run)
+                JOIN restore_target d USING(run)
+                WHERE a.run=?1 AND a.attempt=(?2->>'attempt') AND a.sent IS NOT NULL
+                  AND a.resolved IS NULL AND e.state='uncertain' AND a.action=e.action
+                  AND a.evidence_version=d.revision AND a.destination=d.audience AND a.arguments=d.body
+                  AND a.destination=(?2->>'destination') AND a.arguments=(?2->>'text')"#,
+                "$run",std.json.encode(c)) != 1 { return std.json.encode(result) }
+    }
+    // Commit the local hold before the receiver sees anything. Recheck the
+    // lease under the receiver's write lock, including after a late rollback.
+    // Each activation permits one handoff, even when the insert aborts.
+    t.active = false
+    if !execute("COMMIT") || !execute("BEGIN IMMEDIATE") { return "unavailable" }
+    if current("$run") != 1 { return "denied" }
+    let recorded = Storage.step("INSERT INTO sink.recordings(operation,owner,attempt,body)
+        SELECT operation,holder,?2,body FROM sink.authority WHERE holder=?1 AND serial=0
+        AND EXISTS(SELECT 1 FROM restore_target WHERE owner=?1 AND run=$run
+            AND generation=${t.generation} AND epoch=${t.epoch}+1)
+        RETURNING 1",who,"${c.attempt}")
+    if recorded < 0 { return "uncertain" }
+    if recorded == 0 { return "denied" }
+    if Storage.step("UPDATE sink.authority SET serial=serial+1 WHERE holder=?1 RETURNING 1",who,"") != 1 {
+        return "unavailable"
+    }
+    "recorded"
+}
+
+fn restore_pipe(receiver: str) needs { Storage, std.sys.Stdio, std.os.Libc, std.sys.Clock } fails { std.sys.IoError } {
+    defer Storage.close()
+    let owner = open_restore(receiver)
+    if owner <= 0 { let _ = emit(Answer { kind: "unavailable" }); return }
+    let instance = Storage.step("SELECT instance FROM identity","","")
+    if !emit(Answer { kind: "ready",owner: owner.to_u64(),instance: instance.to_u64() }) { return }
+    let transfer = Transfer { owner }
+    let chunk = std.bytes.Bytes.new()
+    let line = std.bytes.Bytes.new()
+    while std.sys.Stdio.read_in_max(mut chunk,4096)? > 0 {
+        for byte in chunk.view_of() {
+            if byte == 10 {
+                let raw = line.to_str() catch { std.Malformed { .. } => return }
+                if !execute("BEGIN IMMEDIATE") { return }
+                let reply = transfer.step(raw,line)
+                if reply == "unavailable" || !execute(if reply == "uncertain" { "ROLLBACK" } else { "COMMIT" }) { return }
+                std.sys.Stdio.write_out("$reply\n")?
+                line.clear()
+            } else {
+                if line.len() >= 4096 { return }
+                line.push_byte(byte)
+            }
+        }
+        chunk.clear()
+    }
+}
