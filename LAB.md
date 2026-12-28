@@ -544,9 +544,11 @@ They do not authenticate downloaded archives. No package is published.
 packager collects notices from those package directories, including nested
 dependencies, and verifies pinned upstream notices for missing files.
 `NOTICES` includes JavaScriptCore `COPYING.LIB`, TinyCC `COPYING`, lsquic
-`LICENSE` and `LICENSE.chrome`, and ls-qpack `LICENSE` in full. The packager
-verifies ls-qpack's complete `deps/xxhash/xxhash.c` and includes only its
-32-line license header. After extraction, the lab checks each text
+`LICENSE` and `LICENSE.chrome`, ls-qpack `LICENSE`, BoringSSL `LICENSE` and
+its `third_party/fiat/LICENSE` and `third_party/fiat/AUTHORS`, ICU 79.1
+`LICENSE`, and lol-html `LICENSE` in full. The packager verifies ls-qpack's complete
+`deps/xxhash/xxhash.c` and includes only its 32-line license header.
+After extraction, the lab checks each text
 against its pinned SHA3-256 digest. Review of individual file headers,
 relinking requirements and Bun's other native dependencies remains open.
 `@npmcli/agent` 4.0.2 declares ISC but omits a copyright notice in the
