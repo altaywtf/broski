@@ -26,7 +26,12 @@ fn stage_private_edit(binding: str, input: PrivateInput, update: i64) -> bool ne
     let key = "{\"message\":${input.event.id},\"edited\":${input.edit},\"update\":$update,\"body\":${std.json.encode(input.event.text)}}"
     Storage.step(r#"INSERT INTO private_edits(binding,generation,message,edited,update_id,body)
         SELECT binding,generation,?2->>'message',?2->>'edited',?2->>'update',?2->>'body'
-        FROM private_consent JOIN grant_versions USING(binding,generation) WHERE binding=?1
+        FROM private_consent c JOIN grant_versions USING(binding,generation)
+        JOIN authorized_grants g USING(binding) WHERE c.binding=?1
+        AND NOT EXISTS(SELECT 1 FROM deliveries d
+            WHERE d.source=g.source AND d.account=g.account AND d.event=(?2->>'message')
+            AND NOT EXISTS(SELECT 1 FROM provenance p WHERE p.run=d.run AND p.binding=c.binding
+                AND p.generation=c.generation AND d.principal=g.principal AND d.audience=g.audience))
         ON CONFLICT(binding,generation,message) DO UPDATE SET edited=excluded.edited,
             update_id=excluded.update_id,body=excluded.body
         WHERE (excluded.edited,excluded.update_id)>(private_edits.edited,private_edits.update_id)"#, binding, key) == 0

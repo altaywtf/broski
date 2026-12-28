@@ -486,6 +486,13 @@ fn client_setup(stale: str) needs { Harness } {
             "rotated preference replay created a case")
         check(query(f.db, "SELECT event,body,i.run IS NOT NULL FROM deliveries LEFT JOIN investigations i USING(run) WHERE case_id>=40 ORDER BY event") ==
             "[[40,\"finish\",1],[41,\"/think finish\",0]]", "rotated grant started work")
+        sql(f.db, "UPDATE private_consent SET generation=(SELECT generation FROM grant_versions WHERE binding='private')
+            WHERE binding='private'")
+        f.poll(telegram([poll_update(46, 22).replace("\"message\":{", "\"edited_message\":{\"edit_date\":241,")
+            .replace("body-22", "/think ignored"), poll_update(47, 27).replace("\"message\":{", "\"edited_message\":{\"edit_date\":242,")]), 122)
+        check(query(f.db, "SELECT message,body FROM private_edits WHERE body IS NOT NULL AND message IN (22,27)") ==
+            "[[27,\"body-27\"]]", "retained foreign edit or lost pending original")
+        check(query(f.db, "SELECT max(revision) FROM deliveries WHERE case_id=22") == "[[2]]", "new consent revived old case")
         clean_exit(f.app)
         f.app = 0
     }
