@@ -6,14 +6,23 @@ fn expect(actual: str, wanted: str) fails { std.sys.IoError } {
 
 fn call(mut db: std.sys.IoChild, op: str, sql: str = "", error: bool = false) -> str needs { std.sys.Clock } fails { std.sys.IoError } {
     let line = std.json.encode(Command { op: op.clone(), sql_text: sql.clone() })
+    exchange(mut db, line, error)?
+}
+
+fn exchange(mut db: std.sys.IoChild, line: str, error: bool) -> str needs { std.sys.Clock } fails { std.sys.IoError } {
     db.write_all("$line\n")?
     let buf = std.bytes.Bytes.new()
     let deadline = std.sys.Clock.now() + 5000000000
-    while buf.is_empty() || buf.view_of()[buf.len() - 1] != 10 {
+    while true {
+        let start = buf.len()
         let now = std.sys.Clock.now()
         if now >= deadline || db.read_stdout_within(mut buf, deadline - now)? == 0 {
             fail std.sys.io(.TimedOut, line)
         }
+        let lf = std.bytes.find_byte(buf.view_of(), start, buf.len(), 10)
+        if lf == buf.len() { continue }
+        if lf + 1 != buf.len() { fail std.sys.io(.Invalid, "extra writer output for $line") }
+        break
     }
     let text = buf.to_str() catch { std.Malformed { .. } => fail std.sys.io(.Invalid, line) }
     let reply = std.text.trim(text)
@@ -56,12 +65,15 @@ fn finish(mut db: std.sys.IoChild, cut: bool = false) needs { std.sys.Process } 
             std.os.Errno { code } => fail std.sys.io_of(code, "SIGKILL")
         }
     } else { db.close_stdin() }
-    match db.wait_within(5000000000)? {
-        .Some(.Signal { number }) => if cut && number == 9 { return }
-        .Some(.Code { code }) => if !cut && code == 0 { return }
-        _ => {}
+    let status = db.wait_within(5000000000)?
+    let expected = if cut { status is .Some(.Signal { number: 9 }) } else { status is .Some(.Code { code: 0 }) }
+    if !expected {
+        fail std.sys.io(.Invalid, "unexpected writer exit or timeout (cut=$cut)")
     }
-    fail std.sys.io(.Invalid, "unexpected writer exit or timeout (cut=$cut)")
+    let extra = std.bytes.Bytes.new()
+    if db.read_stdout_within(mut extra, 0)? != 0 {
+        fail std.sys.io(.Invalid, "extra writer output at exit")
+    }
 }
 
 fn intake(mut db: std.sys.IoChild, key: u64) needs { std.sys.Clock } fails { std.sys.IoError } {

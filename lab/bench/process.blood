@@ -97,7 +97,7 @@ struct Launch {
     timing: Timing
 }
 
-fn measure(cmd: std.sys.Command, opts: std.sys.SpawnOptions, data: str, delay: u64) -> Timing needs { Accounting, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+fn measure(cmd: std.sys.Command, opts: std.sys.SpawnOptions, data: str, delay: u64) -> (Timing, std.sys.Exit) needs { Accounting, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
     let cpu = Accounting.cpu(1)
     require(cpu >= 0, "getrusage")?
     let start = std.sys.Clock.now()
@@ -109,14 +109,15 @@ fn measure(cmd: std.sys.Command, opts: std.sys.SpawnOptions, data: str, delay: u
     if delay != 0 { std.sys.Clock.sleep(std.time.nanos(delay)) }
     if data.len() > 0 { child.write_all(data)? }
     child.close_stdin()
-    let status = child.wait_within(10000000000)?
-    require(status is .Some, "Broski exceeded 10 seconds")?
+    let status = match child.wait_within(10000000000)? {
+        .Some(exit) => exit
+        .None => fail std.sys.io(.TimedOut, "Broski exceeded 10 seconds")
+    }
     require(Accounting.gone(pid) == 1, "leftover process in Broski group")?
     let elapsed = std.sys.Clock.now() - start
-    require(status is .Some(.Code { code: 0 }), "nonzero exit")?
     let used = Accounting.cpu(1)
     require(used >= cpu, "getrusage")?
-    Timing { wall_ns: elapsed, tree_cpu_ns: used - cpu }
+    (Timing { wall_ns: elapsed, tree_cpu_ns: used - cpu }, status)
 }
 
 fn launch(binary: str, root: str, data: str, delay: u64 = 0, mode: str = "") -> Launch needs { Accounting, std.sys.Process, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
@@ -141,17 +142,22 @@ fn launch(binary: str, root: str, data: str, delay: u64 = 0, mode: str = "") -> 
     let result = try measure(cmd, opts, data, delay)
     let adopted = try reap()
     let signal = Accounting.restore()
-    if signal == 15 { fail std.sys.io(.Invalid, "SIGTERM") }
-    require(signal == 0, "restore sigaction")?
+    if signal == 15 && mode != "terminate" { fail std.sys.io(.Invalid, "SIGTERM") }
+    require(signal >= 0, "restore sigaction")?
     let abandoned = match adopted {
         .Ok(found) => found
         .Err(e) => fail e
     }
-    let timing = match result {
+    let (timing, status) = match result {
         .Ok(t) => t
         .Err(e) => fail e
     }
     require(!abandoned, "leftover process adopted by driver")?
+    if signal == 15 {
+        std.sys.write_text("$root/fixture-exit", "$status")?
+        fail std.sys.io(.Invalid, "SIGTERM")
+    }
+    require(status is .Code { code: 0 }, "nonzero exit: $status")?
     require(std.sys.Fs.read("$root/err")?.len() == 0, "unexpected stderr")?
     Launch { stdout: read("$root/out")?, timing }
 }

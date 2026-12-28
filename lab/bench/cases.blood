@@ -161,7 +161,13 @@ fn verify_process(root: str) needs { Accounting, std.sys.Process, std.sys.Clock,
         let _ = launch(fixture, root, "", 0, "deny")?
         std.sys.Stdio.write_out("PASS candidate fork denied\n")?
     }
-    reject("SIGTERM", "SIGTERM", try launch(fixture, root, "", 0, "terminate"))?
+    let driver = std.sys.command(fixture)
+    driver.args = ["--termination-driver", root.clone()]
+    driver.timeout_ns = 12000000000
+    let output = std.sys.Process.run_status(driver)?
+    require(!output.timed_out && output.status is .Code { code: 143 }, "expected driver exit 143, got ${output.status}: ${output.stderr}")?
+    let status = read("$root/fixture-exit")?
+    require(status == "signal(9)", "expected fixture SIGKILL, got $status")?
     require(Accounting.gone(number(read("$root/state/group")?)?) == 1, "SIGTERM left a running group")?
-    std.sys.Stdio.write_out("PASS SIGTERM cleanup\n")?
+    std.sys.Stdio.write_out("PASS SIGTERM cleanup: fixture SIGKILL, driver exit 143\n")?
 }
