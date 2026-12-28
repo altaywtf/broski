@@ -43,8 +43,8 @@ fn Lab.fenced_receipts(mut l: Lab) needs { Kernel, Linux, Sql, std.os.Libc, std.
     }
     let _ = l.wait(1, a, "reconciled", 1, "{\"evidence\":\"$proof\"}")
     let _ = l.wait(2, b, "idle", 1, "{\"prompt\":\"$prompt\",\"admitted\":null}")
-    assert l.p.requests == traffic && !exists("${l.root}/sink")
     l.shutdown()
+    assert l.p.requests == traffic && !exists("${l.root}/sink")
 }
 
 struct Queue {
@@ -203,5 +203,6 @@ fn Lab.priority(mut l: Lab, fault: str) needs { Kernel, Linux, Sql, std.os.Libc,
         assert present(l.wait(1, a, "idle", 1, HIDDEN), "interrupted")
     }
     l.shutdown()
+    assert l.p.requests == traffic && !exists("${l.root}/sink")
     std.sys.Stdio.eprintln("stop priority $fault: $pending pending, FIFO saves, queued B never dispatched, disconnect $observed")
 }

@@ -64,6 +64,8 @@ fn Lab.survival(mut l: Lab) needs { Kernel, Linux, Sql, std.os.Libc, std.sys.Fs,
     l.expect("confirm", "confirmed", 2, b, proof)
     let _ = l.wait(2, b, "reconciled", 1, "{}")
     l.shutdown()
+    assert l.p.requests == before
+    l.sink(request)
 }
 
 fn Lab.queued_after_death(mut l: Lab) needs { Kernel, Linux, Sql, std.os.Libc, std.sys.Fs, std.sys.Clock } {

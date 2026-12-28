@@ -55,5 +55,6 @@ fn Lab.due(mut l: Lab) needs { Linux, Sql, std.os.Libc, std.sys.Clock, std.sys.F
     let _ = l.wait(2, stalled, "idle", 1, "{}")
     l.p.set("release")
     l.shutdown()
+    assert l.p.requests == traffic && !exists("${l.root}/sink")
     std.sys.Stdio.eprintln("PASS due: independent refresh during stall; dependent refresh waited for reconciliation")
 }
