@@ -66,6 +66,14 @@ fn Lab.installed(mut l: Lab, binary: str) needs { Kernel, Linux, Sql, std.sys.Fs
     assert l.db.num("SELECT reason='startup' AND outcome='exit:125' FROM children") == 1
     assert !exists("$state/ownership.db")
     rename_file(saved, launcher)
+    l.daemon("", "first")
+    let abandoned = l.home()
+    assert Kernel.signal(l.pid, 19) == 0
+    let end = deadline(3)
+    while !contents("/proc/${l.pid}/status").contains("State:\tT") { l.pause(end) }
+    l.shutdown()
+    assert l.db.num("SELECT ended>0 AND outcome='signal:9' AND reason='control' FROM children WHERE owner=${l.owner}") == 1
+    assert exists(abandoned) && l.home() == abandoned
     let original: Vec<i64> = []
     for cycle in 0..4 {
         if cycle == 1 {
@@ -91,6 +99,7 @@ fn Lab.installed(mut l: Lab, binary: str) needs { Kernel, Linux, Sql, std.sys.Fs
         let id = cycle+1
         l.single(id, "finish")
         l.daemon("", "first")
+        assert !exists(abandoned)
         let proc = "/proc/${l.pid}"
         for part in [0i32, 3] {
             let actual = Kernel.stat("$proc/exe\0", part)
