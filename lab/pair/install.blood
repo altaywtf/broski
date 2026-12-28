@@ -134,17 +134,28 @@ fn Lab.unavailable(mut l: Lab) needs { Linux, std.os.Libc, std.sys.Clock } {
     l.done(pipe, 0, 6, true)
 }
 
-fn installation(move suite: Suite, binary: str, receiver: str, sandbox: str, host: str) -> Lab needs { TerminalLab, std.sys.Process } fails { std.sys.IoError } {
+fn installation(move suite: Suite, binary: str, receiver: str, sandbox: str, host: str, clean: bool) -> Lab needs { TerminalLab, std.sys.Process } fails { std.sys.IoError } {
     let private = host != "ledger"
     let root = run("mktemp", ["-d", "$sandbox/install.XXXXXXXX"])
     assert root.starts_with("$sandbox/install.")
     let _ = run("chmod", ["755", root.clone()])
-    install(root, "helper/broski-helper")
+    if clean {
+        assert !private && names(root, "").is_empty()
+        copy_binary("helper/broski-helper", "$root/broski-helper")
+        libraries(root, "helper/broski-helper")
+        let _ = run("mkdir", ["$root/proc", "$root/etc", "$root/tmp"])
+        let _ = run("chmod", ["1777", "$root/tmp"])
+        let _ = run("mkdir", ["-m", "700", "$root/state", "$root/other"])
+        nobody("$root/state")
+        nobody("$root/other")
+    } else {
+        install(root, "helper/broski-helper")
+        let _ = run("chown", ["65534:65534", "$root/ambient"])
+    }
     let _ = run("cp", ["-p", "helper/broski-launcher", "$root/broski-launcher"])
     write_decoy("$root/etc/passwd", "lab:x:65534:65534::/nonexistent:/bin/false\n")
     let _ = run("cp", ["-p", binary.clone(), "$root/broski"])
     libraries(root, binary)
-    let _ = run("chown", ["65534:65534", "$root/ambient"])
     let _ = run("mount", ["-t", "proc", "proc", "$root/proc"])
     let cmd = std.sys.command(receiver)
     cmd.cwd = if private { sandbox.clone() } else { root.clone() }
@@ -154,6 +165,7 @@ fn installation(move suite: Suite, binary: str, receiver: str, sandbox: str, hos
     stats.start()
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
     let l = Lab { root: root.clone(), p: move suite.p, stats: move stats, receiver: move child }
+    if clean { return move l }
     if private {
         assert names("$root/other", "").is_empty()
         assert l.terminal_output(terminal_spawn(root, "init"), 0, 5) == "Initialized offline.\n"
