@@ -1,13 +1,22 @@
 namespace broski
 
-fn Daemon.supervise(mut d: Daemon, instance: i64) needs { Storage, std.os.Libc, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sim.ClockCtrl, std.sys.Process } fails { std.sys.IoError } {
+fn Daemon.supervisor_notice(d: Daemon, instance: i64, ready: bool) -> bool needs { std.os.Libc, std.sys.Clock, std.sys.Fs } {
+    if d.local.listener >= 0 {
+        if !ready { return false }
+        return d.local_ready()
+    }
+    if !ready { return emit(Answer { kind: "unavailable" }) }
+    emit(Answer { kind: "ready", owner: d.owner, instance: instance.to_u64() })
+}
+
+fn Daemon.supervise(mut d: Daemon, instance: i64) needs { Storage, TerminalPeer, std.os.Libc, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sim.ClockCtrl, std.sys.Process } fails { std.sys.IoError } {
     if !pair_schema() {
-        let _ = emit(Answer { kind: "unavailable" })
+        let _ = d.supervisor_notice(instance, false)
         return
     }
     let child = pair_spawn(instance) catch {
         std.sys.IoError { .. } => {
-            let _ = emit(Answer { kind: "unavailable" })
+            let _ = d.supervisor_notice(instance, false)
             return
         }
     }
@@ -15,7 +24,7 @@ fn Daemon.supervise(mut d: Daemon, instance: i64) needs { Storage, std.os.Libc, 
     let reason = "startup"
     if Storage.step("INSERT INTO children(owner,pid,started) VALUES(?1,?2,unixepoch())", "${d.owner}", "${child.pid()}") == 0 &&
         pair_owned(mut child) && recover_turns() && execute("PRAGMA busy_timeout=0") &&
-        emit(Answer { kind: "ready", owner: d.owner, instance: instance.to_u64() }) {
+        d.supervisor_notice(instance, true) {
         d.helper_pid = child.pid()
         reason = "control"
         while d.tick() catch { std.sys.IoError { .. } => false } {
@@ -28,13 +37,17 @@ fn Daemon.supervise(mut d: Daemon, instance: i64) needs { Storage, std.os.Libc, 
                 reason = result
                 break
             }
+            if !d.helper_lost && d.local.listener >= 0 && !d.stops_pending() && !d.resume_correction() {
+                reason = "storage"
+                break
+            }
             if !d.helper_lost && !pair_write(mut child, d.owner, d.stops_pending()) {
                 reason = "write"
                 break
             }
         }
     } else {
-        let _ = emit(Answer { kind: "unavailable" })
+        let _ = d.supervisor_notice(instance, false)
     }
     d.helper_lost = reason != "control" && reason != "startup"
     let outcome = pair_close(move child, if d.helper_lost { 50000000 } else { 2000000000 })
@@ -49,7 +62,7 @@ fn Daemon.supervise(mut d: Daemon, instance: i64) needs { Storage, std.os.Libc, 
         if saved == 1 { return }
     }
     if Storage.step("PRAGMA busy_timeout=3000", "", "") != 3000 || record_exit(d.owner, exit) != 1 {
-        let _ = emit(Answer { kind: "unavailable" })
+        let _ = d.supervisor_notice(instance, false)
     }
 }
 

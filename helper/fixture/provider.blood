@@ -143,7 +143,10 @@ fn Provider.advance(mut p: Provider, mut c: Connection) -> bool needs { std.os.L
     let path = words[1].clone()
     if path == "/initial" {
         if p.alternate >= 0 { p.traffic.push("${c.provider}:initial:") }
-        if pair.after == p.held_prompt && p.held_prompt != "" {
+        if p.seen("hold_first_initial") && !p.seen("initial") {
+            p.set("initial")
+            c.hold("allow_initial", 12)
+        } else if pair.after == p.held_prompt && p.held_prompt != "" {
             p.set("initial")
             c.hold("allow_initial", 30)
         }
@@ -216,14 +219,18 @@ fn Provider.turn(mut p: Provider, mut c: Connection, body: std.json.Value) needs
         c.hold("answer", 30)
     } else if prompt == "stall" {
         p.set("stalled")
-        c.hold("release", 15)
+        c.hold("release", if p.seen("terminal_workload") { 360 } else { 15 })
         answer = "obsolete"
     } else if text(last, "role") == "tool" {
         check(std.text.contains(prompt, "Proposal received"), "tool result: $prompt")
         p.set("received")
         c.hold("release", 15)
         return
-    } else { check(prompt == "finish" || prompt == "record", "unexpected prompt $prompt") }
+    } else {
+        let escaped = p.seen("escaped_dispatch") &&
+            (prompt == std.text.repeat("\"", 1730) || prompt == std.text.repeat("\"", 1800))
+        check(prompt == "finish" || prompt == "record" || escaped, "unexpected prompt $prompt")
+    }
     c.response = completion("fixture", answer, true, prompt == "record")
 }
 
