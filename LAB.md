@@ -1,0 +1,328 @@
+# Broski lab
+
+Use synthetic data in a fresh directory for each test. For an interactive
+session, follow the [terminal guide](CLI.md).
+
+## Run the lab
+
+Install [mise](https://mise.jdx.dev/), `curl`, `unzip` and `ar`.
+The lab targets these [Blood 0.0.25 platforms](https://github.com/anomalyco/blood/blob/v0.0.25/README.md):
+
+- macOS 15+ on Apple Silicon with Xcode Command Line Tools.
+- Linux with glibc 2.27+ and Clang 16+. Default x86-64 builds require
+  Intel Haswell, AMD Zen or newer. Default arm64 builds require AWS
+  Graviton2, Raspberry Pi 5 or newer. For older CPUs, set `BLOOD_CPU=generic`.
+
+Review `mise.toml` before trusting it. Run once per checkout with network access:
+
+```sh
+mise trust
+mise install
+mise run setup
+```
+
+[SQLite setup](lab/setup_sqlite.blood) checks the SQLite 3.55.0 archive against its
+published SHA3-256 and builds a static library with FTS5 and mutexes.
+`mise run setup` also fetches Blood's locked `time` package and installs
+the locked replay tools. Install system `tzdata` for named zones. Repeat setup after changing
+the compiler, SQLite pin or replay lockfile.
+
+## Verify the build
+
+The test harness requires Python 3.11+ with SQLite 3.38+ for `unixepoch()`.
+Run `mise run verify` offline. It checks the Blood package, lint, unit tests,
+isolated processes, SQLite recovery, work counts and receipt replay.
+
+- `mise run lab` installs two copies in temporary directories. One worker
+  answers while the other stalls. The driver checks stop and status after
+  killing the worker, then verifies late answers stay stale after restart.
+  It also checks malformed input and the frame limit.
+- `mise run integrated` exercises [crash cuts and revocation](lab/integrated.md).
+  The installed executable uses stdio and its own `broski.db`. Python
+  supplies synthetic input and recording workers. Bun runs Tear separately.
+- `mise run coordination` checks [multi-case intake](lab/coordination.py),
+  including concurrent redelivery, a failed commit and a lost acknowledgment.
+- `mise run recovery` runs the [daemon crash tests](lab/recovery.py) with
+  a separate recording receiver. It times admission, persistence and
+  confirmed cessation from the same stop command.
+
+## Accept synthetic events
+
+Start `broski --intake BINDING` in a private instance directory. The trusted
+launcher selects the binding and connects one source to the private stdin
+pipe. Possession of the pipe authenticates that source. Keep the launcher,
+arguments and database under operator control. A binding name is public.
+Never share the pipe between accounts or expose it as a network endpoint.
+
+The first launch creates an empty `grants` table. The [offline fixture](lab/coordination.py)
+provisions a synthetic source, account, principal and audience. Use a new
+binding for each identity. The launcher may provision an enabled grant on
+an open pipe only when both the binding and the source/account pair are
+new. Disable a grant with `enabled=0`. After changing,
+replacing or re-enabling a grant, open a fresh pipe. A pipe opened while
+disabled stays unauthorized after re-enabling. The first
+accepted event pins the principal and audience for that source and account.
+Changing either blocks further intake, including receipt lookup. The no-argument lab
+protocol is separate and cannot submit intake events.
+
+Send one JSON object per line. All seven fields are required. `deadline`
+is an absolute Unix time in seconds. Start a case with `expected` set to
+zero. Use the returned revision for the next change to that case.
+
+```json
+{"source":"pipe","account":"a","id":90,"case_id":1,"expected":0,"deadline":1900000000,"text":"check rain"}
+```
+
+`queued` means the receipt, revision, pending run, deadline and proposed
+investigation committed together. Nothing dispatches in this mode.
+SQLite serializes writers. If the write lock stays busy for 500 ms before
+the transaction starts, `busy` means you can retry on the same pipe.
+After `unavailable` or a missing reply, restart and resend the same event.
+`duplicate` returns its original revision. IDs are unique per source and
+account and may arrive out of order. `stale` means the case has a different
+revision. A rejected event creates no work.
+
+## Control synthetic work
+
+Start one `broski --daemon BINDING` in the instance directory after
+provisioning the grant. Keep `broski.writer` in place. A process lock
+excludes other dispatchers. Intake pipes can still deliver corrections.
+
+Only the trusted launcher may use the control pipe. It supplies approvals
+and independent observations from the synthetic receiver. Never forward
+worker output directly to this pipe. The recording receiver exercises the
+transport boundary.
+
+Read `ready` and use its `owner` for this connection only. Send one JSON
+object per line, at most 4096 bytes before LF. Drain stdout continuously.
+The daemon allows five seconds for startup lock contention. It gives
+control replies one second to drain after a short write. A transport
+write never waits inside the final authority check. After a disconnect,
+check `status` before issuing any commands that change work.
+
+```json
+{"v":1,"op":"status","owner":123,"id":90,"revision":1,"attempt":0,"destination":"","text":""}
+```
+
+All fields are required. Use the intake event ID and returned revision.
+The [controller](lab/recovery.py) shows each exchange.
+
+- `status` includes up to 64 pending entries in revision order. If the page
+  is full, add `after` with the last listed revision to get the next page.
+- `approve` names the exact destination and input text for one investigation.
+  Use the returned `attempt` for `claim` and `send`. Repeat the approved
+  destination and text on `send`. The `request` frame is the transport.
+  Its instance, owner, case, revision, event and attempt identify the work.
+  The synthetic receiver uses one session per attempt and the revision
+  as the evidence version.
+- `stop` takes a reason and attempt zero. `admitted` blocks the scoped case
+  through the requested revision in memory. `saved` commits cancellation.
+  The daemon waits up to five seconds for the write lock. Forward each
+  `interrupt` to its original receiver. Check `status.pending` in the
+  decoded status text after disconnect. Report `ended` for each original
+  event, revision and attempt with distinct evidence of local and remote
+  cessation. Pending entries with attempt zero represent local queues.
+  These include approvals and claims that never reached `send`. They
+  receive no interrupt. Report `ended` for each in revision order,
+  after proving all earlier revisions have stopped.
+- `reply` records a current worker response. Only `confirm` or `failed`
+  with independent receiver evidence resolves an uncertain transport.
+  Inspect `status` for the original attempt, next owner and evidence.
+  Stopping work leaves its transport outcome intact.
+  Startup rejects contradictory attempt and effect records.
+- A correction advances the case revision. An unresolved earlier transport
+  blocks further dispatch for that case. Other cases can proceed.
+  Restart discards unused approvals and claims. Require fresh intent
+  before approving again. Never replay queued commands after a crash.
+
+## Refresh a due commitment
+
+On the trusted control pipe, send `authorize_refresh` with the same fields
+as `status` for a current intake event. Use attempt zero and empty
+`destination` and `text`. The event must have no previous attempt.
+`authorized` replaces the proposed investigation with a private local
+refresh. Message text and deadlines alone cannot authorize work.
+
+After the deadline, the daemon can finish the refresh across restarts.
+At commit it checks the original grant generation, revision, stops,
+unresolved transports and helper proposals. A correction or grant loss
+invalidates pending authorization. Use a new revision and authorize it
+explicitly. Completed results remain available for review after corrections.
+
+Read `refresh` in the decoded `status` text for the authorizing owner,
+time and grant generation. Its `result` stays null until completion.
+The result references the commitment by event and revision within this
+account. It records current and previous deadlines, seconds overdue,
+observation time and completing owner.
+`next` names the daemon while queued, the receiver for an uncertain
+transport, or the operator to review the completed refresh.
+No model, notification or external write starts on a deadline.
+Run `mise run recovery` for the [restart fixtures](lab/due.py).
+
+## Run the installed pair
+
+Use `broski --pair BINDING` only in the [isolated Linux lab](lab/pair/run.py).
+Install the [launcher and helper](helper/README.md) at `/broski-launcher`
+and `/broski-helper` in the disposable root. Reserve
+`/state` for it, owned by the service user with mode `0700`. Keep the daemon
+database in a separate private working directory. Mount procfs in a fresh
+PID namespace and expose only loopback. Use synthetic data and the
+`synthetic/fixture` provider. Keep using paired mode for that database.
+
+The [launcher](helper/launcher.c) requires Linux x86-64, Landlock ABI 3
+or newer and seccomp filters. Policy setup failure reports `unavailable`
+before the SDK starts. Only `/state` permits file writes. Keep authority
+files, receiver evidence and all aliases to them outside the helper state
+and runtime paths. See the [boundary and limits](helper/README.md#supervised-storage).
+Track macOS verification in [#36](https://github.com/altaywtf/broski/issues/36).
+
+- After `claim`, send `think` with the same attempt and empty destination
+  and text. `queued` means the daemon saved the request. Use `turn` with
+  the same fields to inspect the session, prompt, admission and result.
+- While `running`, `nudge` accepts one steering input in `text`. A durable
+  correction still requires a new intake revision. Stop superseded work.
+- `proposed` permits the launcher to request `send` with the original
+  approval. Verify the receiver record before `confirm` or `failed`.
+  The daemon reconciles the helper call against that decision.
+- `idle` records local SDK clearance. Supply independent cessation evidence
+  through `ended`. A live helper holds an exclusive lock. If restart returns
+  `unavailable`, check the old process before retrying. Restart inspects
+  unfinished prompts and cancels them without resubmission.
+- If the helper exits or sends malformed output after `ready`, keep the
+  original control pipe open. Read `status` and `turn` or request `stop`.
+  Wait for `saved` before treating an admitted stop as durable. While the
+  helper is absent, `think` and `nudge` return `unavailable` and `send`
+  returns `stale`. Restart in paired mode to recover. A child exit proves
+  neither remote cessation nor a receiver outcome.
+- A recovered proposal blocks approval until reconciliation. If the daemon
+  never marked transport started, verify the receiver independently. Send
+  `absent` with the original attempt and proof in `text`. An empty inbox or
+  missing receipt cannot prove nonexecution. Check `turn` for `reconciled`.
+
+## Recover deadlines
+
+Use the trusted daemon pipe to set a schedule. Start with revision 1.
+Each edit must supply the next revision. Use the current `ready.owner`.
+
+```json
+{"v":1,"op":"schedule","owner":123,"id":7,"revision":1,"zone":"Australia/Lord_Howe","local":1775353500,"period":86400,"text":"inspect"}
+```
+
+`local` encodes the requested calendar fields as Unix seconds **as if UTC**.
+The example means April 5, 2026 at 01:45 in Lord Howe. Blood resolves
+the earlier instant in a fold. It moves a missing time forward by the
+actual gap (02:15 becomes 02:45 there). The next day uses the original
+local time. Missing or invalid zone data returns `zone_error`. Restore
+the database and submit a new revision if a wake entered that state.
+
+- `period` zero runs once. Values below 86400 count elapsed seconds.
+  Whole days up to 365 follow the local calendar. After sleep, each
+  recurring schedule queues only its latest due occurrence.
+- Use `schedule_status` or `schedule_wake` with the `status` frame fields
+  and positive schedule ID and revision. Decode the status `text` for
+  `due`, `cursor`, `held` and the current revision's `event`, if any.
+  `last_event` retains the latest work ID across edits for reconciliation.
+  Use the negative event ID and `serial` as the work ID and revision.
+  Scheduled cases use negative IDs to keep intake cases separate.
+- Send `schedule_stop` with the `schedule_status` fields and exact
+  schedule revision, even when `event` is null. `schedule_stopped`
+  disables future wakes and dispatch for that revision. To interrupt
+  a worker and verify cessation, use `stop` on its work ID. Stopping
+  work from an earlier revision cannot cancel a later schedule.
+- A wake commits the occurrence, pending work and cursor together. Only
+  the latest work for the current schedule revision can enter dispatch.
+  Approval, claim and send still apply. An uncertain send holds that
+  schedule across edits until the receiver supplies evidence. A confirmed
+  instant advances the cursor without queuing another run, even after
+  edits. Unsent work can still be rescheduled. Each wake checks the
+  principal and audience pinned by the account's first delivery. Stopping
+  its latest work also stops recurrence for that revision.
+- The daemon checks the control pipe before each automatic wake and
+  defers wakes while saving stops. It rechecks persisted deadlines at
+  least once per second when idle. `--daemon-test` disables automatic
+  wakes and accepts a test `clock` frame with Unix seconds in `now`.
+  See [the clock fixtures](lab/deadlines.py) and run `mise run deadlines`.
+
+## Replay a receipt
+
+Run `mise run replay` to exercise the packaged binary with [Tear](https://github.com/anomalyco/tear).
+The intake model reopens the writer between deliveries and changes grant
+availability. Its negative control deletes the proposed effect. Keep the
+`intake:` prefix when replaying that model.
+The `recovery:` model reorders sends, replies, stops, corrections and
+restarts. Its negative control erases the unresolved transport.
+The `deadlines:` model mixes jumps, rollbacks, edits, wakes and restarts.
+Its negative control deletes a committed occurrence.
+The `due:` model reorders authorizations, corrections, stops, grant
+restoration and restarts. Its negative control erases a completed result.
+
+The original lab model uses the no-argument protocol.
+Each trial uses one synthetic message and a fresh working directory.
+Use a separate directory per instance. Message IDs must increase from
+1 through 2⁶³−1. Intake commits the latest receipt and work together.
+Repeating that ID returns `duplicate`, even after restart. Unsent work
+reopens as `pending` and can resume with `wake`. An uncertain send reopens
+as `hold` and blocks dispatch. Late completions return `stale`. The lab
+checks process termination with OS caches intact. Power loss is untested.
+
+If the receipt is invalid or a write fails, status reports `unavailable`.
+The process refuses requests until you repair the fixture and restart it.
+
+Tear reorders delivery, worker completion and `SIGKILL` followed by restart.
+It checks the client responses, the worker's recorded requests and the ID
+reported by the reopened process. The negative control deletes the SQLite
+receipt row after the kill and checks that the work row survives. CI
+requires Tear to shrink the failure to delivery and restart,
+reproduce it twice and pass the same sequence with the receipt intact.
+
+Use `mise run replay TOKEN` with the token printed for a failure.
+Keep the `drop:` prefix to repeat the deletion. Remove it to test the intact database.
+Exit codes: `0` passed, `1` failed, `2` unavailable (including invalid tokens).
+
+## Benchmark the installed binary
+
+`mise run verify` checks [work budgets](lab/bench/run.py) and exact stdio
+responses in CI. Empty startup reads EOF. Intake accepts one synthetic message,
+completes it and checks idle status. Restart includes intake, then reopens the
+same directory, reads the receipt, repeats the message and checks idle status.
+The repeated message must return `duplicate` without another request.
+Controls corrupt captured frames, including duplicate JSON keys and non-LF
+separators. They also check SIGTERM cleanup and compare measured CPU with
+the CPU time a waited child reports for itself.
+
+On a quiet machine, save the JSON report outside the checkout:
+
+```sh
+mise run bench > /tmp/calibration.json
+mise run bench ./baseline ./candidate > /tmp/comparison.json
+```
+
+Tool versions describe the local environment. Set `BLOOD_CC` to select a
+Clang executable. Unavailable versions appear as `null` in the report.
+
+Calibration installs two copies of one build. It first expects no regression,
+then holds the candidate's stdin open for 50 ms before sending input or EOF
+on each launch. All three cases must detect the delay. A comparison exits 1
+if the candidate loses at least 11 of 12 pairs in any case and its median
+paired wall-time ratio is at least 1.15. Hosted CI skips timing decisions.
+
+Each round checks both executables before alternating AB and BA. Each sample
+uses fresh state. Wall time sums launch through process group exit for each
+start. Installation, fixture preparation and response checks are outside the
+timer. Invalid samples abort the run before it prints timings.
+
+Use trusted offline builds only. Each launch starts a new session and process
+group. Helpers must stay in that group and their parents must wait for them.
+The driver checks the launch IDs, rejects leftover processes and kills the
+group on interruption. `starts` counts Broski launches. `RUSAGE_CHILDREN`
+reports aggregate user and system CPU, including waited descendants.
+
+- Linux requires `/proc/thread-self/children` and child subreaper support.
+  The driver adopts, kills and rejects abandoned descendants, including ones
+  that changed sessions. It cannot observe every transient group change or
+  count individual helpers already reaped by their parents.
+- macOS supports single-process candidates only. `/usr/bin/sandbox-exec`
+  denies child creation. Both wall and CPU measurements include this launcher.
+  Run `verify` and `bench` outside any other `sandbox-exec` invocation.
+  Nested launchers can exit with status 71.
+  Compare binaries on the same machine with the same launcher.

@@ -7,7 +7,7 @@ controls are outside this offline test.
 Run `broski` in a terminal for usage. Empty stdin exits without creating
 state. Nonempty piped input with no arguments selects the legacy lab.
 
-Follow the [lab setup](README.md#run-the-lab). From the checkout:
+Follow the [build instructions](README.md#try-it-offline). From the checkout:
 
 ```sh
 mise exec -- blood build -o broski

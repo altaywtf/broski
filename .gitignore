@@ -1,3 +1,5 @@
 .blood/
 /broski
+/offline/
+/lab/native/sqlite/
 __pycache__/

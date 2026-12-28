@@ -1,0 +1,44 @@
+fn run(program: str, args: Vec<str>, cwd: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command(program)
+    cmd.args = args.clone()
+    cmd.cwd = cwd.clone()
+    cmd.stderr = .Inherit
+    cmd.timeout_ns = 120000000000
+    std.sys.Process.run(cmd)?.stdout
+}
+
+pub fn main() fails { std.sys.IoError, std.sys.Nonzero } {
+    provide { std.sys.Host } {
+        let name = "sqlite-amalgamation-3550000"
+        let expected = "d1ae05ff834bde94ce8d795034d3727ea12fae09711b96703539ba580b824214"
+        let dest = "native/sqlite"
+        std.sys.Fs.make_dir_all(dest)?
+        let work = run("mktemp", ["-d", "$dest/build.XXXXXXXX"], "")?.trim()
+        defer {
+            std.sys.Fs.remove_tree(work) catch {
+                std.sys.IoError { .. } => std.sys.Stdio.eprintln("Could not remove SQLite build directory: $work")
+            }
+        }
+        let _ = run("curl", ["-q", "-fsS", "--max-time", "60", "-o", "sqlite.zip", "https://www.sqlite.org/2026/$name.zip"], work)?
+        let archive = std.sys.Fs.read("$work/sqlite.zip")?
+        let digest = std.crypto.sha3_256(archive.view_of())
+        let actual = ""
+        std.enc.push_hex(mut actual, digest, 32)
+        if actual != expected {
+            std.sys.Stdio.eprintln("SQLite archive failed SHA3-256 verification. The installed library is unchanged.")
+            fail std.sys.IoError { kind: .Invalid, path: "sqlite.zip" }
+        }
+        let _ = run("unzip", ["-jq", "sqlite.zip", "$name/sqlite3.c", "$name/sqlite3.h"], work)?
+        let flags: Vec<str> = ["-O2", "-fPIC", "-DSQLITE_ENABLE_FTS5", "-DSQLITE_THREADSAFE=1",
+            "-DSQLITE_OMIT_LOAD_EXTENSION", "-c", "sqlite3.c"]
+        if !std.os.linux() { flags.push("-mmacosx-version-min=15.0") }
+        let _ = run(std.sys.Env.var("BLOOD_CC") ?? "clang", flags, work)?
+        let _ = run("ar", ["rcs", "libbroski_sqlite.a", "sqlite3.o"], work)?
+        let lab = "lab/native/sqlite"
+        std.sys.Fs.make_dir_all(lab)?
+        for file in ["sqlite3.h", "libbroski_sqlite.a"] {
+            std.sys.Fs.rename("$work/$file", "$dest/$file")?
+            std.sys.Fs.write("$lab/$file", std.sys.Fs.read("$dest/$file")?)?
+        }
+    }
+}
