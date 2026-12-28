@@ -92,20 +92,33 @@ fn Lab.chosen(mut l: Lab) needs { TerminalLab } {
     assert l.p.wait("disconnected", 5)
     l.private_poll(poller)
     l.p.set("release")
+    l.done(Pipe { child: poller }, 0, 3, true)
     l.end_paired(move app)
     let restarted = l.paired("--synthetic-private")
     let opened = parse(l.terminal_output(terminal_spawn(l.root, "chosen reopen $session"), 0, 10))
     assert text(opened,"session") == session
-    assert integer(opened,"reference") == ref && text(opened,"state") == "stopping" && text(opened,"remote") == "unknown"
+    assert integer(opened,"reference") == ref && integer(opened,"revision") == 1
+    assert text(opened,"state") == "stopping" && text(opened,"remote") == "unknown"
     assert parse(l.terminal_output(terminal_spawn(l.root, "chosen reopen $session"), 0, 10)) == opened
     let _ = l.invoke("--session-test investigate $session $message", task, "denied", 2)
+    assert l.db.num("SELECT count(*) FROM choice_replies") == 2
+    l.receiver.write_all("reopened\n") catch { _ => { assert false } }
+    let resumed = terminal_spawn(l.root, "--poll-test private", "", true)
+    terminal_line(resumed.output, 5, "ready\n")
+    l.private_poll(resumed, 2)
+    l.control_reply(sink, 3, "Case $ref, revision 1: stopping. Remote cessation unknown.")
+    assert l.db.num("SELECT count(*) FROM choice_messages WHERE id=3 AND message=4 AND op='status'") == 1
     let _ = l.invoke("--session-test remove $session", "", "removed")
     let _ = l.invoke("--session-test status $session", "", "denied", 2)
+    l.receiver.write_all("removed\n") catch { _ => { assert false } }
+    l.private_poll(resumed)
+    assert l.db.num("SELECT count(*) FROM control_messages WHERE message=5") == 1
+    assert l.db.num("SELECT count(*) FROM choice_messages WHERE message=5") == 0
     assert l.db.num("SELECT count(*) FROM attempts JOIN stops USING(run) JOIN turns USING(attempt)") == 1
-    assert l.db.num("SELECT count(*) FROM choice_replies") == 2
+    assert l.db.num("SELECT count(*) FROM choice_replies") == 3
     assert l.traffic(start) == ["Investigate the synthetic incident\nSymptom: stall"]
     l.end_paired(move restarted)
-    l.done(Pipe { child: poller }, 0, 3, true)
+    l.done(Pipe { child: resumed }, 0, 3, true)
     l.done(Pipe { child: sink }, 0, 3, true)
-    std.sys.Stdio.eprintln("Chosen session: one investigation, private status and stop, remote cessation unknown after restart")
+    std.sys.Stdio.eprintln("Chosen session: one investigation, replayed stop ignored, SDK and private status agree after restart, remote cessation unknown, unlinked status silent")
 }
