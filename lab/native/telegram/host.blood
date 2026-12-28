@@ -52,19 +52,36 @@ fn automatic_host() needs { Harness } {
     check(line(0).is_empty() && !Native.ready(Native.tls_fd(), -1, 0), "unexpected extra private traffic")
 }
 
-fn incident_host() needs { Harness } {
-    timeout_ms(60000)
+priv fn private_host_setup() needs { Harness } {
     serve_poll(".", "")
-    defer Native.tls_close(1)
     log("ready")
     for n in 0u64..2 {
-        check(tls_request("getMe").is_empty(), "incident bot verification")
+        check(tls_request("getMe").is_empty(), "private bot verification")
         tls_reply(r#"{"ok":true,"result":{"id":9,"is_bot":true}}"#)
         if n == 0 {
-            check(tls_request("getUpdates") == "limit=1&timeout=5", "incident setup")
+            check(tls_request("getUpdates") == "limit=1&timeout=5", "private setup")
             tls_reply(telegram([poll_update(1,99)]))
         }
     }
+}
+
+fn complete_host() needs { Harness } {
+    timeout_ms(180000)
+    private_host_setup()
+    defer Native.tls_close(1)
+    for id in 1u64..21 {
+        let prefix = if id == 1 { "" } else { "offset=$id&" }
+        check(Native.ready(Native.tls_fd(),-1,20000),"missing reply sample")
+        check(tls_request("getUpdates") == "${prefix}limit=100&timeout=5","reply sample offset")
+        tls_reply(telegram([poll_update(id).replace("body-$id","/think finish")]))
+    }
+    check(line(0).is_empty() && !Native.ready(Native.tls_fd(),-1,0),"extra reply sample")
+}
+
+fn incident_host() needs { Harness } {
+    timeout_ms(60000)
+    private_host_setup()
+    defer Native.tls_close(1)
     for n in 1u64..6 {
         let prefix = if n == 1 { "" } else { "offset=$n&" }
         check(Native.ready(Native.tls_fd(), -1, 20000), "missing incident poll")
@@ -87,17 +104,8 @@ fn incident_host() needs { Harness } {
 
 fn chosen_host() needs { Harness } {
     timeout_ms(60000)
-    serve_poll(".", "")
+    private_host_setup()
     defer Native.tls_close(1)
-    log("ready")
-    for n in 0u64..2 {
-        check(tls_request("getMe").is_empty(), "chosen bot verification")
-        tls_reply(r#"{"ok":true,"result":{"id":9,"is_bot":true}}"#)
-        if n == 0 {
-            check(tls_request("getUpdates") == "limit=1&timeout=5", "chosen setup")
-            tls_reply(telegram([poll_update(1, 99)]))
-        }
-    }
     let reference = line(0).trim().clone()
     for n in 1u64..4 {
         let prefix = if n == 1 { "" } else { "offset=$n&" }

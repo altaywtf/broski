@@ -35,6 +35,7 @@ fn Lab.exercise(mut l: Lab, scenario: str) needs { TerminalLab } {
         "follow" => l.private_cases()
         "chosen" => l.chosen()
         "incident" => l.private_incident()
+        "complete" => l.complete_replies()
         "automatic" => l.automatic_cases()
         "context" => l.context_changes()
         "ordering" => l.context_order()
@@ -101,6 +102,7 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, s
             "storage" => ["boundary", "installed", "update"]
             "run" => ["priority", "lost", "missing", "fenced", "survival", "recovery", "backlog"]
             "due" => ["due", "incidents", "incident"]
+            "complete" => ["complete"]
             "answers" => ["answers", "history", "context", "ordering", "transport", "gate", "bypass", "replies"]
             "terminal" => ["terminal", "terminal-proposals", "terminal-pending", "terminal-workload", "follow", "automatic", "chosen"]
             "automatic" => ["automatic"]
@@ -114,7 +116,7 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, s
         for scenario in scenarios {
             std.sys.Stdio.eprintln("Starting $scenario")
             let host = match scenario {
-                "follow" | "automatic" | "chosen" | "incident" => "$scenario-host"
+                "follow" | "automatic" | "chosen" | "incident" | "complete" => "$scenario-host"
                 _ => "ledger"
             }
             let l = installation(move suite, "/tmp/broski", receiver, args[1], host)?

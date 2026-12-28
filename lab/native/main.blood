@@ -81,6 +81,7 @@ pub fn main() {
             "follow-host" => follow_host()
             "chosen-host" => chosen_host()
             "incident-host" => incident_host()
+            "complete-host" => complete_host()
             "automatic-host" => automatic_host()
             "integrated" => integrated()
             "retrieval" => retrieval()
