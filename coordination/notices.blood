@@ -9,7 +9,9 @@ fn notice_schema() -> bool needs { Storage } {
         UNIQUE(binding,account,case_id)) STRICT"#) &&
     execute(r#"CREATE TABLE IF NOT EXISTS incident_notices(
         run INTEGER PRIMARY KEY REFERENCES deliveries, watch INTEGER NOT NULL, sender INTEGER NOT NULL REFERENCES owners,
-        level TEXT NOT NULL, prior INTEGER NOT NULL, handed INTEGER) STRICT"#) &&
+        level TEXT NOT NULL, prior INTEGER NOT NULL, handed INTEGER, receipt INTEGER) STRICT"#) &&
+    (Storage.step("SELECT count(*) FROM pragma_table_info('incident_notices') WHERE name='receipt'","","") == 1 ||
+        execute("ALTER TABLE incident_notices ADD COLUMN receipt INTEGER")) &&
     execute(r#"CREATE TEMP VIEW incident_stages AS
         SELECT d.*,p.binding,p.generation,d.body->>'level' AS level,
           coalesce((SELECT max(n.revision) FROM deliveries n
@@ -41,6 +43,16 @@ fn notice_schema() -> bool needs { Storage } {
 fn incident_control(c: Control, run: i64) -> Answer needs { Storage } {
     let key = "$run"
     let denied = c.answer("denied")
+    if c.op == "confirm_notice" {
+        // An alert may already have been superseded by its recovery. Match
+        // the original receipt and current watch without reopening the alert.
+        let saved = Storage.step(r#"UPDATE incident_notices SET handed=coalesce(handed,unixepoch())
+            WHERE run=?1 AND receipt=(?2->>'attempt') AND watch IN (
+                SELECT watch FROM eligible_notices WHERE run=?1 AND audience=(?2->>'destination'))
+            RETURNING 1"#,key,std.json.encode(c))
+        if saved < 0 { return c.answer("unavailable") }
+        return if saved == 1 { c.answer("confirmed") } else { denied }
+    }
     if c.op == "quiet_incident" {
         let removed = Storage.step(r#"DELETE FROM incident_watches WHERE watch IN (
             SELECT watch FROM incident_stages JOIN incident_watches USING(binding,generation,account,case_id,audience)
@@ -57,15 +69,17 @@ fn incident_control(c: Control, run: i64) -> Answer needs { Storage } {
             WHERE incident_watches.generation<>excluded.generation RETURNING 1"#,key,c.destination)
         return if saved == 1 { c.answer("watching") } else { denied }
     }
-    let saved = Storage.step(r#"INSERT INTO incident_notices(run,watch,sender,level,prior)
-        SELECT i.run,i.watch,?2->>'owner',i.level,i.prior FROM eligible_notices i
+    let saved = Storage.step(r#"INSERT INTO incident_notices(run,watch,sender,level,prior,receipt)
+        SELECT i.run,i.watch,?2->>'owner',i.level,i.prior,(random() & 4503599627370495)+1 FROM eligible_notices i
         WHERE i.run=?1 AND i.audience=(?2->>'destination') AND NOT EXISTS(
           SELECT 1 FROM incident_notices n JOIN deliveries d USING(run)
           WHERE d.source=i.source AND d.account=i.account AND d.case_id=i.case_id
-            AND n.level=i.level AND n.prior=i.prior) RETURNING 1"#,key,std.json.encode(c))
+            AND n.level=i.level AND n.prior=i.prior) RETURNING receipt"#,key,std.json.encode(c))
     if saved < 0 { return c.answer("unavailable") }
     if saved == 0 { return c.answer("silent") }
-    c.answer("notice")
+    let result = c.answer("notice")
+    result.attempt = saved.to_u64()
+    result
 }
 
 fn Daemon.handoff_notice(d: Daemon, c: Control, result: Answer) -> bool needs { Storage, std.os.Libc, std.sys.Clock } {
