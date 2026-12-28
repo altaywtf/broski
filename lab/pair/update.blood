@@ -15,6 +15,20 @@ priv fn same_executable(pid: i32, path: str) -> bool needs { Kernel } {
     true
 }
 
+// Between launches in this private PID namespace, only the supervisor
+// (excluded by residents) and the original root's ledger receiver may remain.
+priv fn Lab.retire_staged(l: Lab, base: str, original: str) -> bool needs { Kernel, std.sys.Fs, std.sys.Process, std.os.Libc } {
+    if link_target("$base/current") != original { return false }
+    let live = residents()
+    if live.bytes.len() != 1 || !live.bytes.contains(l.receiver.pid().to_i32()) { return false }
+
+    let staged = "$base/staged"
+    assert names("$staged/tmp","marker-").is_empty()
+    for path in ["proc","state","ambient"] { let _ = run("umount",["$staged/$path"]) }
+    std.sys.Fs.remove_tree(staged) catch { _ => { assert false } }
+    true
+}
+
 fn Lab.update_order(mut l: Lab, base: str) needs { TerminalLab, std.sys.Process } {
     let old = l.root.clone()
     let new = "$base/staged"
@@ -52,8 +66,23 @@ fn Lab.update_order(mut l: Lab, base: str) needs { TerminalLab, std.sys.Process 
     let instance = l.instance
     let _ = l.finish(1,1)
     l.shutdown()
-    for id in [2u64,3] {
-        if id == 3 { select_root(base,old) }
+    let staged_attempt = 0u64
+    for id in [2u64,3,4] {
+        if id == 3 {
+            // Even idle, the selected copy must stay. Pin it across rollback
+            // with one intake that has already answered from the staged root.
+            assert !l.retire_staged(base,old)
+            l.begin("first")
+            l.feed(Delivery { id: 2, case_id: 2, text: "finish" }, "duplicate")
+            select_root(base,old)
+            assert link_target(current) == old && !l.retire_staged(base,old)
+            assert same_executable(l.intake.child.pid,"$new/broski")
+            l.end()
+        }
+        if id == 4 {
+            assert l.retire_staged(base,old)
+            assert !exists(new) && link_target(current) == old
+        }
         l.reset()
         l.single(id,"finish")
         let traffic = l.p.requests.len()
@@ -77,14 +106,20 @@ fn Lab.update_order(mut l: Lab, base: str) needs { TerminalLab, std.sys.Process 
             l.expect("think","stale",id,attempt,"")
             assert l.db.num("SELECT count(*) FROM turns WHERE attempt=$attempt") == 0
         }
-        let _ = l.finish(id,1)
+        if id == 4 {
+            let saved = l.wait(2,staged_attempt,"answered",1,DONE)
+            let sdk = l.sdk("turns")
+            assert sdk.bind("SELECT answer FROM turns WHERE session=? AND phase='completed'",text(saved,"session"),"") == "done"
+            sdk.close()
+        }
+        let turn = l.finish(id,1)
+        if id == 2 { staged_attempt = integer(turn,"attempt") }
         l.shutdown()
         l.p.finish()
         assert l.traffic(traffic) == ["finish"]
     }
-    assert names("$new/tmp","marker-").is_empty()
-    for path in ["proc","state","ambient"] { let _ = run("umount",["$new/$path"]) }
     l.root = old.clone()
     std.sys.Stdio.eprintln("Update: partial stage ignored, delayed helper pinned, restart and rollback shared one instance")
     std.sys.Stdio.eprintln("Interrupted first launch: stale claim rejected, one fresh request after recovery and one after rollback")
+    std.sys.Stdio.eprintln("Retirement: staged copy retained while selected or pinned; restart read its saved answer and finished one fresh request")
 }
