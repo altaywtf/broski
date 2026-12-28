@@ -2,6 +2,7 @@ namespace broski
 
 struct Daemon {
     owner: u64
+    local: LocalServer = LocalServer {}
     controlled: bool
     paired: bool
     helper_pid: u32 = 0
@@ -210,14 +211,15 @@ fn Daemon.flush(mut d: Daemon) -> bool needs { Storage, std.os.Libc, std.sys.Clo
     true
 }
 
+fn open_locked_writer(paired: bool) -> bool needs { Storage } {
+    !(reopen(5000).state is .Unavailable) && initialize_intake() == 0 &&
+        (paired || Storage.step("SELECT count(*) FROM sqlite_schema WHERE name='turns'", "", "") == 0)
+}
+
 fn daemon(binding: str, mode: str) needs { Storage, std.os.Libc, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sim.ClockCtrl, std.sys.Process } fails { std.sys.IoError } {
     let paired = mode == "--pair"
     defer Storage.close()
-    if Storage.exclusive() != 1 || reopen(5000).state is .Unavailable || initialize_intake() != 0 {
-        let _ = emit(Answer { kind: "unavailable" })
-        return
-    }
-    if !paired && Storage.step("SELECT count(*) FROM sqlite_schema WHERE name='turns'", "", "") != 0 {
+    if Storage.exclusive(0) != 1 || !open_locked_writer(paired) {
         let _ = emit(Answer { kind: "unavailable" })
         return
     }
@@ -244,18 +246,44 @@ fn Daemon.tick(mut d: Daemon) -> bool needs { Storage, std.os.Libc, std.sys.Stdi
     let due = if d.controlled || waiting { 0 } else { d.due(d.seconds()) }
     let refresh = if d.controlled || waiting { 0 } else { d.refreshes.select(d.seconds()) }
     if due < 0 || refresh == -1 || refresh == -2 {
-        let _ = emit(Answer { kind: "unavailable" })
+        if d.local.listener < 0 { let _ = emit(Answer { kind: "unavailable" }) }
         return false
     }
     let wait: i32 = if due > 0 || refresh > 0 { 0 } else if d.paired || waiting || refresh < 0 { 10 }
         else if d.controlled { -1 } else { 1000 }
+    if d.local.listener >= 0 {
+        if !d.local.poll(d.owner, wait) { return false }
+    } else {
+        if !d.read_pipe(wait)? { return false }
+        if d.eof { return true }
+    }
+    if due > 0 && !d.stops_pending() {
+        let result = wake(d.owner, due, 0, d.seconds(), false)
+        if result.kind == "busy" { d.retry_at = std.sys.Clock.now() + 10000000 }
+        if result.kind == "unavailable" || result.kind == "zone_error" {
+            if d.local.listener < 0 && !emit(result) { return false }
+            if result.kind == "unavailable" { return false }
+        }
+    }
+    if refresh > 0 && !d.stops_pending() {
+        let saved = finish_refresh(refresh, d.owner, d.seconds())
+        if saved == -2 { d.retry_at = std.sys.Clock.now() + 10000000 }
+        else if saved < 0 {
+            if d.local.listener < 0 { let _ = emit(Answer { kind: "unavailable" }) }
+            return false
+        } else { d.refreshes.after = refresh }
+    }
+    true
+}
+
+fn Daemon.read_pipe(mut d: Daemon, wait: i32) -> bool needs { Storage, std.os.Libc, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sim.ClockCtrl } fails { std.sys.IoError } {
     let fds = std.os.poll_batch(if d.eof { -1 } else { 0 }, std.os.POLLIN)
     let ready = std.os.Libc.poll(mut fds, std.ffi.CNfds.from_u64(1), wait) catch {
         std.os.Errno { .. } => return false
     }
-    if ready == 0 && due == 0 && refresh <= 0 { return true }
+    if ready == 0 { return true }
     let chunk = std.bytes.Bytes.new()
-    if ready > 0 && std.sys.Stdio.read_in_max(mut chunk, 4096)? == 0 {
+    if std.sys.Stdio.read_in_max(mut chunk, 4096)? == 0 {
         d.eof = true
         return true
     }
@@ -267,21 +295,6 @@ fn Daemon.tick(mut d: Daemon) -> bool needs { Storage, std.os.Libc, std.sys.Stdi
             if byte == 13 || d.line.len() >= 4096 { return false }
             d.line.push_byte(byte)
         }
-    }
-    if due > 0 && !d.stops_pending() {
-        let result = wake(d.owner, due, 0, d.seconds(), false)
-        if result.kind == "busy" { d.retry_at = std.sys.Clock.now() + 10000000 }
-        if result.kind == "unavailable" || result.kind == "zone_error" {
-            if !emit(result) || result.kind == "unavailable" { return false }
-        }
-    }
-    if refresh > 0 && !d.stops_pending() {
-        let saved = finish_refresh(refresh, d.owner, d.seconds())
-        if saved == -2 { d.retry_at = std.sys.Clock.now() + 10000000 }
-        else if saved < 0 {
-            let _ = emit(Answer { kind: "unavailable" })
-            return false
-        } else { d.refreshes.after = refresh }
     }
     true
 }

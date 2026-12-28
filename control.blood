@@ -31,10 +31,14 @@ fn Control.answer(c: Control, kind: str) -> Answer {
     Answer { kind: kind.clone(), id: c.id, revision: c.revision, attempt: c.attempt, owner: c.owner }
 }
 
+fn initialize_identity() -> bool needs { Storage } {
+    execute("CREATE TABLE IF NOT EXISTS identity(slot INTEGER PRIMARY KEY CHECK(slot=1), instance INTEGER NOT NULL) STRICT") &&
+        execute("INSERT INTO identity SELECT 1,(random() & 4503599627370495)+1 WHERE NOT EXISTS(SELECT 1 FROM identity)")
+}
+
 fn start_owner(binding: str, paired: bool) -> i64 needs { Storage } {
     if !execute("BEGIN IMMEDIATE") { return -1 }
-    if !execute("CREATE TABLE IF NOT EXISTS identity(slot INTEGER PRIMARY KEY CHECK(slot=1), instance INTEGER NOT NULL) STRICT") ||
-        !execute("INSERT INTO identity SELECT 1,(random() & 4503599627370495)+1 WHERE NOT EXISTS(SELECT 1 FROM identity)") ||
+    if !initialize_identity() ||
         !execute(r#"CREATE TABLE IF NOT EXISTS owners(
         owner INTEGER PRIMARY KEY, binding TEXT NOT NULL, source TEXT NOT NULL, account TEXT NOT NULL,
         principal TEXT NOT NULL, audience TEXT NOT NULL, opened INTEGER NOT NULL, active INTEGER NOT NULL) STRICT"#) ||
