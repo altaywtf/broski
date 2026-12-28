@@ -1,15 +1,15 @@
 # Private reply preferences
 
-Run `mise run preferences` after setup. The [offline fixture](native/preferences.blood)
+Run `mise run preferences` after setup. The [offline fixture](native/memory/preferences.blood)
 installs two independent agents and opens two private clients for one owner.
-The [Blood service](../preferences.blood) handles one preference: reply
+The [Blood service](../memory/preferences.blood) handles one preference: reply
 length. It renders a synthetic draft status. Required review text stays
 visible at every length. The standalone pipe runs without inference or dispatch.
 
-The [paired fixture](pair/follow.blood) uses the same rules after explicit
+The [paired fixture](pair/clients/follow.blood) uses the same rules after explicit
 permission to share preferences. It checks a private `/think draft status`
 answer and a terminal backup report before and after undo. The
-[renderer](../choices.blood) selects the length at delivery or display.
+[renderer](../conversation/render.blood) selects the length at delivery or display.
 The synthetic provider marks structured answers with `broski.reply.v1:`
 and supplies a summary, context, detail and required text. Every length
 includes the summary and required text. Standard adds context. Detailed
@@ -91,8 +91,8 @@ the printed token when repeating a failure with `mise run replay TOKEN`.
 
 ## Installed clients
 
-Run `mise run poll` for [paired client checks](native/clients.blood).
+Run `mise run poll` for [paired client checks](native/telegram/clients.blood).
 The poller records the preference and confirmation in the same transaction.
 The terminal and the private sender need separate, current grants.
 Sharing progress alone does not authorize preference changes. The
-[Linux fixture](pair/follow.blood) checks the installed helper and receiver.
+[Linux fixture](pair/clients/follow.blood) checks the installed helper and receiver.

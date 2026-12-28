@@ -1,0 +1,17 @@
+namespace broski
+
+test "only the entire acceptance for this audience confirms a reply" {
+    let body = r#"{"audience":"private","text":"done"}"#
+    let receipt = receipt_http(body)
+    for invalid in [receipt_http(r#"{"audience":"other","text":"done"}"#), "$receipt!", "HTTP/1.1 200 OK"] {
+        let w = ReplyWorker { phase: .Receiving, receipt: receipt.clone() }
+        w.consume(invalid)
+        if w.phase is .Receiving { w.consume("") }
+        assert w.phase is .Idle
+    }
+    let w = ReplyWorker { phase: .Receiving, receipt: receipt.clone() }
+    w.consume(receipt)
+    assert w.phase is .Receiving
+    w.consume("")
+    assert w.phase is .Confirming
+}

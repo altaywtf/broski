@@ -127,15 +127,15 @@ from the pending queue. If status warns about missing messages, check
 the original chat. A successful poll cannot recover expired updates.
 After consent withdrawal, use `broski daemon --synthetic` for local
 commands. Pairing by phrase requires a new instance.
-The [installed test](lab/pair/automatic.blood) keeps the HTTPS
+The [installed test](lab/pair/clients/automatic.blood) keeps the HTTPS
 fixture and recording receiver outside the daemon.
 
 ### Manual clock tests
 
-The [installed fixture](lab/native/clients.blood) runs `broski init`, then
+The [installed fixture](lab/native/telegram/clients.blood) runs `broski init`, then
 `broski daemon --setup-synthetic`. Setup holds the writer and polling locks.
 It verifies the loopback bot and the first pending private update against
-the [fixture configuration](lab/native/poll_fixture.blood). It leaves the
+the [fixture configuration](lab/native/telegram/fixture.blood). It leaves the
 update pending. A foreign first update blocks setup.
 
 Check the target in `poll.json` before running `broski pair --synthetic`
@@ -199,7 +199,7 @@ Use `broski follow latest` to get the newest shared case. Use
 `broski follow REFERENCE` to check the same case again. The reference
 only works in this instance. Discard incomplete output lines.
 
-The [Linux fixture](lab/pair/follow.blood) starts `daemon --synthetic-private`
+The [Linux fixture](lab/pair/clients/follow.blood) starts `daemon --synthetic-private`
 after pairing. The registered sender requests one synthetic investigation
 with `/think TEXT` in the verified private chat. Ordinary messages create
 pending cases. Preference commands use the same recording receiver
@@ -214,7 +214,7 @@ receiver. Restarting the daemon alone does not restart these processes.
 
 ## Synthetic Linux lab
 
-Use `broski daemon --synthetic` only in the [isolated installation](lab/pair/terminal.blood)
+Use `broski daemon --synthetic` only in the [isolated installation](lab/pair/clients/terminal.blood)
 with the [confined helper](helper/README.md) and loopback fixture.
 Restart a paired database in the same mode. Request one synthetic turn
 by appending `--think` to `chat` or `correct`:
@@ -240,7 +240,7 @@ a handoff and lacks the outcome. Both block further approvals in the case.
 Keep the original attempt and receiver records. Never resend to check.
 
 The terminal cannot send or supply evidence. In the isolated lab, stop
-the daemon and use the [operator recovery fixture](lab/pair/terminal.blood)
+the daemon and use the [operator recovery fixture](lab/pair/clients/terminal.blood)
 with the original instance and the `terminal` binding. For an unsent
 attempt, verify the receiver sealed its absence. For a handoff, inspect
 the receiver ledger for the original outcome. Reconcile the exact attempt
@@ -272,4 +272,4 @@ and access to the private directory share your authority.
 Run `mise run local` and `mise run cases` from the checkout to exercise the installed commands.
 `mise run replay` includes the terminal disconnect and restart model.
 Keep the `terminal:` prefix when replaying a failure.
-The [foreign peer fixture](lab/native/local_peer.blood) runs only in disposable Linux CI.
+The [foreign peer fixture](lab/native/terminal/peer.blood) runs only in disposable Linux CI.

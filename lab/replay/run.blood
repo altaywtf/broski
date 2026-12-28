@@ -17,7 +17,17 @@ fn trial(root: str, model: str, fault: bool, token: str) -> std.json.Value
     fails { std.sys.IoError, std.json.Bad, std.NotFound } {
     let cmd = std.sys.command("bun")
     cmd.cwd = "$root/lab/replay"
-    cmd.env = .Some(["PATH=${std.sys.Env.var("PATH") ?? ""}", "BROSKI=$root/broski", "LAB=$root/lab/native/lab"])
+    let env: Vec<str> = ["PATH=${std.sys.Env.var("PATH") ?? ""}", "BROSKI=$root/broski", "LAB=$root/lab/native/lab"]
+    if model == "context" {
+        let sources = std.sys.command("$root/lab/native/lab")
+        sources.cwd = root.clone()
+        sources.args = ["sources"]
+        sources.stderr = .Inherit
+        let result = std.sys.Process.run_status(sources)?
+        require(result.status == .Code { code: 0 }, "Cannot list Broski sources")
+        env.push("BROSKI_SOURCES=${result.stdout.trim()}")
+    }
+    cmd.env = .Some(move env)
     cmd.stderr = .Inherit
     cmd.timeout_ns = 90000000000
     cmd.args = ["node_modules/.bin/tear", "test", "$model.tear.ts", "--json", if fault { "--plant-bug" } else { "--fixed" }]

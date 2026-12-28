@@ -42,11 +42,11 @@ isolated processes, SQLite recovery, work counts and receipt replay.
 - `mise run integrated` exercises [crash cuts and revocation](lab/integrated.md).
   The installed executable uses stdio and its own `broski.db`. Blood
   supplies synthetic input and recording workers. Bun runs Tear separately.
-- `mise run coordination` checks [multi-case intake](lab/native/coordination.blood),
+- `mise run coordination` checks [multi-case intake](lab/native/coordination/intake.blood),
   including concurrent redelivery, a failed commit and a lost acknowledgment.
-- `mise run poll` checks [synthetic private intake](lab/native/poll.blood)
+- `mise run poll` checks [synthetic private intake](lab/native/telegram/poll.blood)
   over loopback HTTPS. `mise run replay` also varies [poll order](lab/replay/poll.tear.ts).
-- `mise run recovery` runs the [daemon crash tests](lab/native/recovery.blood) with
+- `mise run recovery` runs the [daemon crash tests](lab/native/coordination/recovery.blood) with
   a separate recording receiver. It times admission, persistence and
   confirmed cessation from the same stop command.
 
@@ -58,7 +58,7 @@ pipe. Possession of the pipe authenticates that source. Keep the launcher,
 arguments and database under operator control. A binding name is public.
 Never share the pipe between accounts or expose it as a network endpoint.
 
-The first launch creates an empty `grants` table. The [offline fixture](lab/native/coordination.blood)
+The first launch creates an empty `grants` table. The [offline fixture](lab/native/coordination/intake.blood)
 provisions a synthetic source, account, principal and audience. Use a new
 binding for each identity. The launcher may provision an enabled grant on
 an open pipe only when both the binding and the source/account pair are
@@ -88,7 +88,7 @@ revision. A rejected event creates no work.
 
 ## Poll a synthetic private conversation
 
-Use the [fixture](lab/native/poll_fixture.blood) in a fresh private directory. Assign one
+Use the [fixture](lab/native/telegram/fixture.blood) in a fresh private directory. Assign one
 synthetic bot to one instance. Keep `broski.poll` in place. It excludes a second
 poller independently of the dispatcher. The fixture creates a temporary CA,
 `poll-ca.pem`, and a canonical `poll.json` with `port`, `bot`, `sender` and
@@ -141,7 +141,7 @@ check `status` before issuing any commands that change work.
 ```
 
 All fields are required. Use the intake event ID and returned revision.
-The [controller](lab/native/recovery.blood) shows each exchange.
+The [controller](lab/native/coordination/recovery.blood) shows each exchange.
 
 - `status` includes up to 64 pending entries in revision order. If the page
   is full, add `after` with the last listed revision to get the next page.
@@ -193,7 +193,7 @@ observation time and completing owner.
 `next` names the daemon while queued, the receiver for an uncertain
 transport, or the operator to review the completed refresh.
 No model, notification or external write starts on a deadline.
-Run `mise run recovery` for the [restart fixtures](lab/native/due.blood).
+Run `mise run recovery` for the [restart fixtures](lab/native/coordination/due.blood).
 
 ## Run the installed pair
 
@@ -239,9 +239,9 @@ Track macOS verification in [#36](https://github.com/altaywtf/broski/issues/36).
 
 ## Final reply recovery
 
-`mise run recovery` runs the [installed receiver](lab/native/replies.blood).
+`mise run recovery` runs the [installed receiver](lab/native/coordination/replies.blood).
 `mise run replay` generates [delivery orders](lab/replay/replies.tear.ts).
-The Linux [paired answers suite](lab/pair/replies.blood) runs the packaged
+The Linux [paired answers suite](lab/pair/coordination/replies.blood) runs the packaged
 helper against the synthetic provider. It delays acceptance across a
 restart and returns an old receipt on a different connection.
 Use only synthetic data in a private directory. The receiver listens on
@@ -311,7 +311,7 @@ the database and submit a new revision if a wake entered that state.
   defers wakes while saving stops. It rechecks persisted deadlines at
   least once per second when idle. `--daemon-test` disables automatic
   wakes and accepts a test `clock` frame with Unix seconds in `now`.
-  See [the clock fixtures](lab/native/deadlines.blood) and run `mise run deadlines`.
+  See [the clock fixtures](lab/native/coordination/deadlines.blood) and run `mise run deadlines`.
 
 ## Replay a receipt
 

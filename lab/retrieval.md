@@ -1,6 +1,6 @@
 # Retrieve synthetic evidence
 
-Run `mise run retrieval` after setup. The [fixture](native/retrieval.blood) installs
+Run `mise run retrieval` after setup. The [fixture](native/memory/retrieval.blood) installs
 the binary in disposable directories. Use only private lab pipes and
 synthetic intake events. Run `broski --retrieve BINDING` in the same
 instance directory after provisioning intake. The reader opens an existing
@@ -11,7 +11,7 @@ Send one UTF-8 phrase per line, up to 256 bytes before LF. Uppercase
 ` OR ` separates alternatives. Send an empty line for constraints alone.
 For example, `amber OR indigo` requests either word.
 
-The [reader](../retrieval.blood) returns one JSON object per line.
+The [reader](../memory/retrieval.blood) returns one JSON object per line.
 `results` includes the source, account, principal, audience, binding and
 original grant generation shared by every item. Each item identifies its
 event, case and revision. `received` records local intake time. The trusted
@@ -46,7 +46,7 @@ Each nonempty lookup rebuilds a private in-memory index. The reader compares all
 eligible versions again after assembling the response. A concurrent
 change can return `unavailable`. The last check precedes the pipe write.
 For [active sessions](https://github.com/altaywtf/broski/issues/22),
-the [paired reader](../context.blood) uses each input as a phrase query.
+the [paired reader](../memory/context.blood) uses each input as a phrase query.
 It excludes the current delivery and exact copies of the input from the
 optional corpus. Mandatory items always apply. A pending replacement or
 an oversized context blocks handoff. Use a new intake after restoring a
@@ -88,4 +88,4 @@ Keep the `retrieval:` prefix when replaying a token. The
 negative control rewrites old provenance to the restored generation.
 The `context:` replay checks both inputs and plants reuse of obsolete
 evidence. The installed pair's `answers` suite also runs the
-[handoff, restart and receiver scenarios](pair/context.blood).
+[handoff, restart and receiver scenarios](pair/reasoning/context.blood).
