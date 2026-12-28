@@ -1,55 +1,68 @@
-import { choice, expect, host, test } from '@anomaly/tear/mbt'
-import { Schema } from 'effect'
-import { batch, fixture, update, type Update } from './poll'
+import { choice, expect, host, test } from "@anomaly/tear/mbt"
+import { Schema } from "effect"
+import { spawn } from "node:child_process"
+import { once } from "node:events"
+import { dirname } from "node:path"
+import { createInterface } from "node:readline"
 
-type Action = { op: 'receive' | 'during' | 'after' | 'lost' | 'empty' | 'restart' }
-type Lab = { f: ReturnType<typeof fixture>, pending: Update[], serial: number }
-type History = { committed: number[], next: number | null }
-const decode = Schema.decodeUnknownSync(Schema.NullOr(Schema.Struct({
-  offset: Schema.NullOr(Schema.Number), offered: Schema.Array(Schema.Number),
-})))
+type Action = { op: "receive" | "during" | "after" | "lost" | "empty" | "restart" }
+type History = { committed: number[], pending: number[], serial: number, next: number }
+const reply = Schema.Struct({
+  offset: Schema.Number, offered: Schema.Array(Schema.Number), work: Schema.Array(Schema.Tuple([Schema.Number])),
+})
+const parse = Schema.decodeUnknownSync(Schema.fromJsonString(reply))
+const decode = Schema.decodeUnknownSync(reply)
 
-const bot = host<Lab, Action, ReturnType<typeof decode>, number[]>({
-  async open() {
-    const f = fixture()
-    await f.ready()
-    return { f, pending: [], serial: 0 }
-  },
+async function open() {
+  const lab = Schema.decodeUnknownSync(Schema.String)(process.env.LAB)
+  const cwd = dirname(Schema.decodeUnknownSync(Schema.String)(process.env.BROSKI))
+  const child = spawn(lab, ["poll-host"], { cwd, env: { PATH: process.env.PATH }, stdio: ["pipe", "pipe", "inherit"] })
+  const exit = once(child, "close")
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
+  if ((await lines.next()).value !== "ready") {
+    child.stdin.end()
+    await exit
+    throw new Error("poll fixture startup")
+  }
+  return { child, lines, exit, work: new Array<number>() }
+}
+
+const bot = host<Awaited<ReturnType<typeof open>>, Action, ReturnType<typeof decode>, number[]>({
+  open,
   async act(lab, { op }, ctx) {
-    const { f, pending } = lab
-    if (op === 'restart') { await f.restart(); return null }
-    if (op !== 'empty') pending.push(update(++lab.serial), update(++lab.serial))
-    const offered: number[] = []
-    await f.poll(() => {
-      const offset = f.offsets.at(-1) ?? 0
-      while (pending.length && pending[0].update_id < offset) pending.shift()
-      const prefix = pending.slice(0, 100)
-      if (op === 'lost') return new Response('')
-      offered.push(...prefix.map(x => x.update_id))
-      return new Response(batch(prefix.reverse(), offered))
-    }, 100, op === 'during' || op === 'after' ? op : '')
-    if (ctx.bug === 'lose-work') f.db.run('DELETE FROM effects')
-    return { offset: f.offsets.at(-1) ?? null, offered }
+    lab.child.stdin.write(JSON.stringify({ op, drop: ctx.bug === "lose-work" }) + "\n")
+    const result = parse((await lab.lines.next()).value)
+    lab.work = result.work.map(([id]) => id)
+    return result
   },
-  observe: ({ f }) => f.work(),
-  close: ({ f }) => f.close(),
+  observe: lab => lab.work,
+  async close(lab) {
+    lab.child.stdin.end()
+    if ((await lab.exit)[0] !== 0) throw new Error("poll fixture exit")
+  },
 })
 
 export default test<Action, History, { bot: typeof bot }>({
-  id: 'poll', bug: 'lose-work', maxSteps: 10, hosts: { bot },
-  state: () => ({ committed: [], next: null }),
+  id: "poll", bug: "lose-work", maxSteps: 10, hosts: { bot },
+  state: () => ({ committed: [], pending: [], serial: 0, next: 0 }),
   choices() {
-    const ops: Action['op'][] = ['receive', 'during', 'after', 'lost', 'empty', 'restart']
+    const ops: Action["op"][] = ["receive", "during", "after", "lost", "empty", "restart"]
     return ops.map(op => choice<Action>({ op }))
   },
   act(w, a) { w.hosts.bot.send(a) },
-  reply({ state }, { action }, raw) {
+  reply({ state }, { action: { op } }, raw) {
     const result = decode(raw)
-    if (result) expect(result.offset, 'fresh-offset').toEqual(state.next)
-    state.next = null
-    if (!result || action.op === 'during' || !result.offered.length) return
-    state.committed = Array.from(new Set([...state.committed, ...result.offered]))
-    if (action.op !== 'after') state.next = Math.max(...result.offered) + 1
+    const offset = op === "restart" ? 0 : state.next
+    expect(result.offset, "fresh-offset").toEqual(offset)
+    state.next = 0
+    if (op === "restart") return
+    if (op !== "empty") state.pending.push(++state.serial, ++state.serial)
+    state.pending = state.pending.filter(id => id >= offset)
+    const prefix = op === "lost" ? [] : state.pending.slice(0, 3)
+    expect([...result.offered], "pending-prefix").toEqual(prefix)
+    if (op === "during" || !prefix.length) return
+    state.committed = Array.from(new Set([...state.committed, ...prefix]))
+    if (op !== "after") state.next = Math.max(...prefix) + 1
   },
-  check(w) { expect(w.snapshots.bot, 'durable-private-work').toEqual([...w.state.committed]) },
+  check(w) { expect(w.snapshots.bot, "durable-private-work").toEqual([...w.state.committed]) },
 })

@@ -1,0 +1,193 @@
+namespace lab
+
+@derive(std.Json)
+struct PollOutcome {
+    kind: str
+    decoded: u64
+    rejected: u64
+    loss: bool
+}
+
+fn PollLab.outcome(f: PollLab, kind: str, loss: bool = false) -> PollOutcome needs { Harness } {
+    let raw = line(f.app)
+    let reply = std.json.decode<PollOutcome>(raw) catch {
+        std.json.Bad { .. } => { check(false, "invalid poll reply"); return PollOutcome { kind: "", decoded: 0, rejected: 0, loss: false } }
+    }
+    check(raw == "${std.json.encode(reply)}\n" && reply.kind == kind && reply.loss == loss, "expected $kind loss=$loss, got $raw")
+    check(Native.tls_fd() < 0 || !Native.ready(Native.tls_fd(), -1, 0), "unexpected retry or redirect")
+    reply
+}
+
+fn PollLab.poll(mut f: PollLab, body: str, start: u64 = 100, kind: str = "committed", loss: bool = false,
+    status: i32 = 200, awake: u64 = 0) needs { Harness } {
+    let _ = f.request(start, "", awake)
+    tls_reply(body, status)
+    let _ = f.outcome(kind, loss)
+}
+
+fn poll_mixed(mut f: PollLab) needs { Harness } {
+    clean_exit(f.spawn())
+    check(!Native.ready(Native.tls_fd(), -1, 0), "second poller reached getMe")
+    let mixed = poll_batch([poll_update(7), poll_update(4, 41, 11, 22, "group"), poll_update(5, 51, 12),
+        poll_update(6, 61, 11, 23), poll_update(3), poll_update(8, 81), poll_update(9, 91)], [3,4,5,6,7,8,9])
+        .replace("\"message_id\":81", "\"from\":{\"id\":12},\"message_id\":81")
+        .replace("\"message_id\":91", "\"ch\\u0061t\":{\"id\":23},\"message_id\":91")
+    let _ = f.request(100, "during")
+    tls_reply(mixed)
+    f.cut("during")
+    check(f.work() == "[]", "partial work after crash")
+    let _ = f.request(101, "after")
+    tls_reply(mixed)
+    f.cut("after")
+    check(f.work() == "[[3],[7]]", "missing durable work after crash")
+    let _ = f.request(102)
+    tls_reply(mixed)
+    let report = f.outcome("committed")
+    check(report.decoded == 2 && report.rejected == 5, "decoded rejected content")
+    check(f.work() == "[[3],[7]]", "duplicate work after restart")
+    check(query(f.db, "SELECT bot,start,elapsed,loss,rejected FROM poll_coverage") == "[[\"9\",102,102,0,10]]", "batch coverage")
+    f.poll(poll_batch([], []), 103)
+    check(f.offsets == [0,0,0,10], "premature acknowledgment")
+    for file in entries(f.root) {
+        if !file.name.starts_with("broski.db") { continue }
+        let data = std.sys.Fs.read("${f.root}/${file.name}") catch { std.sys.IoError { .. } => { check(false, "database read"); return } }
+        for marker in ["body-41", "body-51", "body-61", "body-81", "body-91", "discard-photo", "LAB_ONLY"] {
+            check(std.bytes.rfind(data, marker).is_none(), "private content persisted")
+        }
+    }
+}
+
+fn telegram(items: Vec<str>) -> str {
+    "{\"ok\":true,\"result\":[${std.text.join(items, ",")}]}"
+}
+
+fn poll_prefix(mut f: PollLab) needs { Harness } {
+    f.poll(telegram([poll_update(3), poll_update(7)]))
+    check(f.work() == "[[3],[7]]", "short Telegram prefix")
+    check(f.request(101) == 8, "offset skipped pending tail")
+    tls_reply(telegram([poll_update(11)]))
+    let _ = f.outcome("committed")
+    check(f.work() == "[[3],[7],[11]]", "missing pending tail")
+    check(f.request(102) == 12, "tail acknowledgment")
+    tls_reply(telegram([poll_update(13), poll_update(14, 7).replace("body-7", "changed")]))
+    let _ = f.outcome("error")
+    check(f.work() == "[[3],[7],[11]]" && query(f.db, "SELECT start FROM poll_coverage") == "[[101]]", "conflicting replay committed")
+    f.poll(telegram([poll_update(13), poll_update(14, 7)]), 103)
+    check(f.offsets == [0,8,12,0] && f.work() == "[[3],[7],[11],[13]]", "conflict acknowledged or replay duplicated")
+}
+
+fn poll_errors(mut f: PollLab) needs { Harness } {
+    f.poll(poll_batch([poll_update(7), poll_update(3)], [3,7]))
+    let body = poll_batch([poll_update(11)], [11])
+    for bad in [poll_batch([poll_update(11)], [10,11]), body.replace("\"update_id\":11", "\"update_id\":4,\"update_id\":11"),
+        "${body}x"] {
+        f.poll(bad, 101, "error")
+    }
+    for code in [302i32, 503i32] { f.poll("", 101, "error", false, code) }
+    check(f.work() == "[[3],[7]]" && f.offsets == [0,8,0,0,0,0], "failed poll advanced")
+    f.poll(poll_batch([], []), 86500, "committed", true)
+}
+
+fn poll_large(mut f: PollLab) needs { Harness } {
+    f.poll(telegram([poll_update(7)]))
+    let body = telegram([poll_update(11)])
+    f.poll(body.concat(std.text.repeat(" ", 1048576)), 101, "error")
+    check(f.work() == "[[7]]", "oversize response committed")
+    check(f.request(102, "", 0, 1) == 0, "oversize response advanced")
+    tls_reply(body.concat(std.text.repeat(" ", 4194304)))
+    let _ = f.outcome("error")
+    check(f.request(103, "", 0, 1) == 0, "single-item cap advanced")
+    tls_reply(body.concat(std.text.repeat(" ", 1048576)))
+    let _ = f.outcome("committed")
+    f.poll(telegram([]), 104)
+    check(f.offsets == [0,8,0,0,12] && f.work() == "[[7],[11]]", "single update recovery")
+}
+
+fn poll_initial_outage(mut f: PollLab) needs { Harness } {
+    f.poll("", 100, "error", false, 503)
+    clean_exit(f.app)
+    f.start()
+    f.poll("", 86500, "error", true, 503)
+    clean_exit(f.app)
+    f.start()
+    f.poll(telegram([]), 86501, "committed", true)
+    check(f.offsets == [0,0,0] && f.work() == "[]", "initial outage acknowledged")
+}
+
+fn poll_outage(mut f: PollLab) needs { Harness } {
+    f.poll(poll_batch([poll_update(9)], [9]))
+    f.poll("", 101, "error", false, 0)
+    check(f.offsets == [0,10], "disconnect after acknowledgment")
+    Native.tls_close(1)
+    for start in [86499u64,86500u64] {
+        write(f.app, "{\"start\":$start,\"elapsed\":$start,\"awake\":$start}\n")
+        let _ = f.outcome("error", start == 86500)
+    }
+    check(query(f.db, "SELECT start,loss FROM poll_coverage") == "[[100,1]]", "outage changed coverage or lost warning")
+}
+
+fn poll_revoke(mut f: PollLab) needs { Harness } {
+    let _ = f.request(100)
+    sql(f.db, "UPDATE grants SET enabled=0; UPDATE grants SET enabled=1")
+    tls_reply(poll_batch([poll_update(1)], [1]))
+    let report = f.outcome("error")
+    check(report.decoded == 0 && report.rejected == 0, "grant change allowed content decoding")
+    check(f.work() == "[]" && query(f.db, "SELECT * FROM poll_coverage") == "[]", "grant change committed")
+}
+
+fn poll_commit(mut f: PollLab) needs { Harness } {
+    sql(f.db, r#"CREATE TABLE fail_commit(id INTEGER REFERENCES deliveries(run) DEFERRABLE INITIALLY DEFERRED);
+        CREATE TRIGGER fail_poll AFTER INSERT ON poll_coverage BEGIN INSERT INTO fail_commit VALUES(-1); END;"#)
+    let body = poll_batch([poll_update(7), poll_update(3)], [3,7])
+    f.poll(body, 100, "error")
+    check(f.work() == "[]" && query(f.db, "SELECT * FROM poll_coverage") == "[]", "failed commit survived")
+    sql(f.db, "DROP TRIGGER fail_poll")
+    f.poll(body)
+    check(f.work() == "[[3],[7]]" && f.offsets == [0,0], "failed commit advanced")
+}
+
+fn poll_quiet(mut f: PollLab) needs { Harness } {
+    f.poll(poll_batch([poll_update(700)], [700]))
+    for day in 0..9 { f.poll(poll_batch([], []), 101 + day * 86399) }
+    f.poll(poll_batch([poll_update(3), poll_update(700, 4), poll_update(5, 700)], [3,5,700]), 691300)
+    check(f.work() == "[[3],[4],[700]]" && f.offsets == [0,701,0,0,0,0,0,0,0,0,0], "random update ID after quiet week")
+}
+
+fn poll_clocks(mut f: PollLab) needs { Harness } {
+    f.poll(poll_batch([poll_update(100)], [100]))
+    f.poll(poll_batch([poll_update(99)], [99]), 110, "committed", false, 200, 101)
+    f.poll(poll_batch([poll_update(98)], [98]), 141, "committed", false, 200, 132)
+    f.poll(poll_batch([poll_update(97)], [97]), 140, "committed", true)
+    clean_exit(f.app)
+    f.start()
+    f.poll(poll_batch([], []), 141, "committed", true)
+    check(f.offsets == [0,0,0,0,0], "stale offset survived clock change")
+}
+
+fn poll_tests() needs { Harness } {
+    timeout_ms(60000)
+    for mode in ["bot", "chain", "mismatch"] {
+        let f = poll_fixture(mode)
+        defer f.close()
+        f.start(mode)
+    }
+    for scenario in ["mixed", "errors", "outage", "revoke", "commit", "quiet", "clocks", "prefix", "large", "initial"] {
+        let f = poll_fixture()
+        defer f.close()
+        f.start()
+        match scenario {
+            "mixed" => poll_mixed(mut f)
+            "errors" => poll_errors(mut f)
+            "outage" => poll_outage(mut f)
+            "revoke" => poll_revoke(mut f)
+            "commit" => poll_commit(mut f)
+            "quiet" => poll_quiet(mut f)
+            "clocks" => poll_clocks(mut f)
+            "prefix" => poll_prefix(mut f)
+            "large" => poll_large(mut f)
+            "initial" => poll_initial_outage(mut f)
+            _ => check(false, "unknown poll scenario")
+        }
+    }
+    log("PASS private polling")
+}

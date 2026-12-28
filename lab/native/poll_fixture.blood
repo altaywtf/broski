@@ -1,0 +1,148 @@
+namespace lab
+
+struct PollLab {
+    root: str
+    db: i32
+    app: i32 = 0
+    offsets: Vec<u64> = []
+}
+
+fn openssl(root: str, args: Vec<str>) needs { Harness } {
+    let cmd = std.sys.command("openssl")
+    cmd.cwd = root.clone()
+    cmd.args = args.clone()
+    cmd.timeout_ns = 5000000000
+    let _ = std.sys.Process.run(cmd) catch {
+        std.sys.Nonzero { .. } => { check(false, "openssl ${args[0]} failed"); return }
+        std.sys.IoError { kind, .. } => { check(false, "openssl: ${kind.message()}"); return }
+    }
+}
+
+fn test_ca(root: str) needs { Harness } {
+    openssl(root, ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+        "-subj", "/CN=Lab", "-keyout", "ca.key", "-out", "poll-ca.pem", "-addext", "basicConstraints=critical,CA:TRUE"])
+}
+
+fn poll_fixture(mode: str = "") -> PollLab needs { Harness } {
+    let root = install()
+    test_ca(root)
+    openssl(root, ["req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+        "-subj", "/CN=Fixture", "-keyout", "server.key", "-out", "request"])
+    let address = if mode == "mismatch" { "127.0.0.2" } else { "127.0.0.1" }
+    save_file("$root/ext", "subjectAltName=IP:$address\nextendedKeyUsage=serverAuth\n")
+    openssl(root, ["x509", "-req", "-in", "request", "-CA", "poll-ca.pem", "-CAkey", "ca.key",
+        "-set_serial", "1", "-extfile", "ext", "-out", "server.pem"])
+    if mode == "chain" { test_ca(root) }
+    let port = Native.tls_listen("$root/server.pem\0", "$root/server.key\0")
+    check(port >= 1024, "loopback TLS listener")
+    save_file("$root/poll.json", "{\"port\":$port,\"bot\":9,\"sender\":11,\"chat\":22}")
+    clean_exit(writer(root, "private"))
+    let db = db_open(root)
+    sql(db, "INSERT INTO grants VALUES('private','telegram','9','11','22',1)")
+    PollLab { root, db }
+}
+
+fn PollLab.close(f: PollLab) needs { Harness } {
+    if f.app != 0 { clean_exit(f.app) }
+    Native.tls_close(1)
+    db_close(f.db)
+    cleanup(f.root)
+}
+
+fn poll_number(text: str) -> u64 needs { Harness } {
+    std.num.parse_u64(text) catch {
+        std.Malformed { .. } => { check(false, "invalid poll number"); return 0 }
+        std.Overflow { .. } => { check(false, "poll number overflow"); return 0 }
+    }
+}
+
+fn tls_request(method: str, rejected: bool = false) -> str needs { Harness } {
+    check(Native.ready(Native.tls_fd(), -1, 4000), "missing $method")
+    let connected = Native.tls_accept()
+    if rejected && connected == 0 { return "" }
+    check(connected == 1, "TLS handshake")
+    let request = ""
+    let buf = std.bytes.Bytes.zeroed(4096)
+    while request.len() < 8192 {
+        let n = Native.tls_read(mut buf.slice_mut(0, 4096))
+        if rejected { check(n <= 0, "HTTP sent despite invalid certificate"); return "" }
+        check(n > 0, "missing request")
+        let chunk = buf.to_str_range(0, n.to_u64()) catch { std.Malformed { .. } => { check(false, "invalid HTTP"); return "" } }
+        request.push(chunk)
+        let parts = request.split("\r\n\r\n")
+        if parts.len() < 2 { continue }
+        check(parts.len() == 2 && parts[0].starts_with("POST /botLAB_ONLY/$method HTTP/1.1\r\n"), "wrong method or path")
+        let length = parts[0].split("\r\nContent-Length: ")
+        check(length.len() == 2, "missing content length")
+        let size = poll_number(length[1].split("\r\n")[0])
+        if parts[1].len() == size { return parts[1].clone() }
+    }
+    check(false, "oversize request")
+    ""
+}
+
+fn tls_reply(body: str, status: i32 = 200) needs { Harness } {
+    defer Native.tls_close(0)
+    if status == 0 { return }
+    let extra = if status == 302 { "Location: /botLAB_ONLY/getMe\r\n" } else { "" }
+    let header = "HTTP/1.1 $status Fixture\r\n${extra}Content-Length: ${body.len()}\r\nConnection: close\r\n\r\n"
+    check(Native.tls_write(header) == header.len().to_i32(), "response header")
+    if !body.is_empty() {
+        let n = Native.tls_write(body)
+        check(n == body.len().to_i32() || body.len() > 1048576, "response body")
+    }
+}
+
+fn PollLab.spawn(f: PollLab) -> i32 needs { Harness } {
+    Native.spawn(f.root, "${f.root}/broski", "--poll-test", "private", 32)
+}
+
+fn PollLab.start(mut f: PollLab, mode: str = "") needs { Harness } {
+    f.app = f.spawn()
+    let rejected = mode == "chain" || mode == "mismatch"
+    check(tls_request("getMe", rejected).is_empty(), "identity parameters")
+    if rejected { Native.tls_close(0) } else {
+        let id: u64 = if mode == "bot" { 8 } else { 9 }
+        tls_reply("{\"ok\":true,\"result\":{\"id\":$id,\"is_bot\":true}}")
+    }
+    if mode.is_empty() { check(line(f.app) == "ready\n", "bot identity"); return }
+    check(finish(f.app, false, 0).is_empty(), "invalid bot admitted")
+    f.app = 0
+    check(!Native.ready(Native.tls_fd(), -1, 0), "unexpected poll after identity rejection")
+}
+
+fn PollLab.work(f: PollLab) -> str needs { Harness } {
+    query(f.db, r#"SELECT event FROM deliveries JOIN provenance USING(run) JOIN runs USING(run)
+        JOIN effects USING(run) WHERE principal='11' AND audience='22' AND body='body-'||event
+        AND revision=1 AND generation=1 AND runs.state='pending' AND effects.state='proposed' ORDER BY event"#)
+}
+
+fn PollLab.request(mut f: PollLab, start: u64, cut: str = "", awake: u64 = 0, limit: u64 = 100) -> u64 needs { Harness } {
+    let uptime = if awake == 0 { start } else { awake }
+    write(f.app, "{\"start\":$start,\"elapsed\":$start,\"awake\":$uptime,\"cut\":\"$cut\"}\n")
+    let form = tls_request("getUpdates")
+    let offset: u64 = 0
+    if form.starts_with("offset=") {
+        offset = poll_number(form.split("&")[0].split("=")[1])
+        check(offset > 0, "unexpected zero offset")
+    }
+    let prefix = if offset == 0 { "" } else { "offset=$offset&" }
+    check(form == "${prefix}limit=$limit&timeout=5", "expected limit $limit and timeout 5")
+    f.offsets.push(offset)
+    offset
+}
+
+fn PollLab.cut(mut f: PollLab, cut: str) needs { Harness } {
+    let code: i32 = if cut == "during" { 71 } else { 72 }
+    check(finish(f.app, false, code).is_empty(), "unexpected crash receipt")
+    f.start()
+}
+
+fn poll_update(id: u64, message: u64 = 0, sender: u64 = 11, chat: u64 = 22, kind: str = "private") -> str {
+    let key = if message == 0 { id } else { message }
+    "{\"update_id\":$id,\"message\":{\"text\":\"body-$key\",\"photo\":[{\"file_id\":\"discard-photo\"}],\"message_id\":$key,\"from\":{\"id\":$sender,\"is_bot\":false},\"chat\":{\"id\":$chat,\"type\":\"$kind\"}}}"
+}
+
+fn poll_batch(items: Vec<str>, prefix: Vec<u64>) -> str {
+    "{\"ok\":true,\"result\":[${std.text.join(items, ",")}],\"lab_pending_prefix\":${std.json.encode(prefix)}}"
+}

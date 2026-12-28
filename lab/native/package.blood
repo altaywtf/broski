@@ -6,10 +6,11 @@ Package {
     ffi: Ffi {
         symbols: ["lab_*", "sqlite3_*"]
         common: Link {
-            c_sources: ["posix.c", "sqlite.c"]
+            c_sources: ["posix.c", "sqlite.c", "tls.c"]
             lib_dirs: ["sqlite"]
-            libs: ["broski_sqlite"]
+            libs: ["broski_sqlite", "ssl", "crypto"]
         }
         linux: Link { libs: ["m", "util"], ld_flags: ["-pthread"] }
+        macos: Link { c_flags: ["-I/opt/homebrew/include"], ld_flags: ["-L/opt/homebrew/lib"] }
     }
 }

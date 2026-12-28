@@ -3,6 +3,12 @@ namespace lab
 bundle Harness = { Native, Sqlite, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.SystemEnv }
 
 extern service Native {
+    fn tls_listen(@ptr cert: [u8], @ptr key: [u8]) -> i32 = "lab_tls_listen"
+    fn tls_fd() -> i32 = "lab_tls_fd"
+    fn tls_accept() -> i32 = "lab_tls_accept"
+    fn tls_read(mut data: [u8]) -> i32 = "lab_tls_read"
+    fn tls_write(data: [u8]) -> i32 = "lab_tls_write"
+    fn tls_close(stop: i32) = "lab_tls_close"
     fn pid(app: i32) -> i32 = "lab_pid"
     fn shutdown_write(fd: i32) = "lab_shutdown_write"
     fn proof(fd: i32, path: [u8]) = "lab_proof"
@@ -64,6 +70,8 @@ pub fn main() {
             "peer-server" => peer_server()
             "run" | "lab" => run_pipes()
             "coordination" => coordination()
+            "poll" => poll_tests()
+            "poll-host" => poll_host()
             "integrated" => integrated()
             "retrieval" => retrieval()
             "recovery" => recovery()

@@ -64,7 +64,7 @@ run = "lab/native/lab deadlines"
 [tasks.poll]
 description = "Check private intake over synthetic loopback HTTPS"
 depends = ["lab-build"]
-run = 'BROSKI="$PWD/broski" bun test lab/replay/poll.test.ts --timeout 20000'
+run = "lab/native/lab poll"
 
 [tasks.replay-setup]
 dir = "lab/replay"
@@ -95,8 +95,7 @@ blood check
 blood lint
 blood test
 mise run lab-build
-BROSKI="$PWD/broski" bun test lab/replay/poll.test.ts --timeout 20000
-for scenario in run local cases integrated coordination retrieval recovery due deadlines; do
+for scenario in run local cases integrated coordination poll retrieval recovery due deadlines; do
   lab/native/lab "$scenario"
 done
 (cd lab/bench && blood build -o bench)
