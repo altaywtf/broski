@@ -72,6 +72,12 @@ struct Notices {
     drizzle: str
 }
 
+const SQLITE_VERSIONS: str = "SQLite 3.55.0 (broski daemon)\nSQLite 3.54.1 (bundled with Bun in broski-helper)\n"
+
+fn sqlite_notice() -> str {
+    "${SQLITE_VERSIONS}Both versions of SQLite are in the public domain.\nhttps://sqlite.org/copyright.html\n"
+}
+
 fn notice(dir: str, p: Component, pinned: Notices) -> str
     needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     let files: Vec<str> = []
@@ -167,7 +173,7 @@ pub fn main() fails { std.sys.IoError, std.sys.Nonzero, std.Malformed } {
             !dirs.contains("node_modules/@opencode/core") || !dirs.contains("node_modules/effect") {
             fail invalid("missing helper dependencies")
         }
-        let output = "Blood 0.0.25\n$blood\nSQLite 3.55.0 (public domain)\nhttps://sqlite.org/copyright.html\n\nBun 1.5.0\n$bun\n"
+        let output = "Blood 0.0.25\n$blood\n${sqlite_notice()}\nBun 1.5.0\n$bun\n"
         output.push("\nOpenCode core includes the local private-mode patch in helper/patches/opencode-core-2.6.7.patch.\n")
         for dir in dirs {
             let path = "$dir/package.json"

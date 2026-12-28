@@ -48,13 +48,61 @@ priv fn requirements(exe: str, report: str) -> str fails { std.sys.IoError } {
     result
 }
 
-priv fn runtime_versions(dir: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
-    let result = ""
+// SQLITE_SOURCE_ID in sqlite-amalgamation-3550000 and Bun 9749a871a's
+// src/jsc/bindings/sqlite/sqlite3.c, respectively.
+const DAEMON_SOURCE_ID: str = "2026-12-07 14:18:39 c63252be05c68d554991a6c822b67595ea358916c16f2c27d1c611000e56a985"
+const HELPER_SOURCE_ID: str = "2026-10-16 14:45:20 555e07ef33f69a0957d24d8e555b702464a131d6f1607f4c3c1e4551e8e6ca76"
+
+priv fn verify_sqlite(path: str, source: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path,.Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    // Match the standalone C string, not the copy in the "fts5: ..." string.
+    let needle = "\0$source\0"
+    let chunk = std.bytes.Bytes.with_capacity(65536 + needle.len())
+    while std.sys.Fs.read_some_max(fd,mut chunk,65536)? != 0 {
+        if std.bytes.find(chunk.view_of(),0,chunk.len(),needle) < chunk.len() { return }
+        // Keep every possible prefix split across reads.
+        if chunk.len() >= needle.len() { chunk.consume(chunk.len()-needle.len()+1) }
+    }
+    std.sys.Stdio.eprintln("Missing pinned SQLite source ID in $path: $source")
+    fail invalid(path)
+}
+
+priv fn sqlite_versions(dir: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    verify_sqlite("$dir/broski",DAEMON_SOURCE_ID)?
+    verify_sqlite("$dir/broski-helper",HELPER_SOURCE_ID)?
+    SQLITE_VERSIONS
+}
+
+priv fn runtime_versions(dir: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError, std.sys.Nonzero } {
+    let result = sqlite_versions(dir)?
     for exe in ["broski","broski-helper"] {
         let report = run("env",["LC_ALL=C","readelf","-WdV",exe.clone()],dir)?
         result.push(requirements(exe,report)?)
     }
     result
+}
+
+test "SQLite pins belong to their binaries and must match across reads" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null } {
+        let daemon = "\0$DAEMON_SOURCE_ID\0"
+        let helper = "${std.text.repeat("x",65500)}\0$HELPER_SOURCE_ID\0"
+        std.sys.write_text("/broski",daemon)?
+        std.sys.write_text("/broski-helper",helper)?
+        let versions = sqlite_versions("")?
+        assert versions.contains("SQLite 3.55.0 (broski daemon)")
+        assert versions.contains("SQLite 3.54.1 (bundled with Bun in broski-helper)")
+        assert sqlite_notice().contains(versions)
+        std.sys.write_text("/broski",helper)?
+        assert (sqlite_versions("") ?? "") == ""
+        std.sys.write_text("/broski",daemon)?
+        for wrong in [daemon,helper.replace("e8e6ca76","e8e6ca77"),
+            "3.54.1\0fts5: $HELPER_SOURCE_ID\0","\0${HELPER_SOURCE_ID}extra\0"] {
+            std.sys.write_text("/broski-helper",wrong)?
+            assert (sqlite_versions("") ?? "") == ""
+        }
+    }
 }
 
 test "record imported symbol versions separately from exports" {
@@ -87,7 +135,7 @@ fn archive() needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sy
     let _ = run("chmod",["0755","broski","broski-helper","broski-launcher"],dir)?
     let revision = run("git",["rev-parse","HEAD"])?
     let runtime = runtime_versions(dir)?
-    write("$dir/VERSIONS","Broski $revision\nLinux x86_64\nBlood 0.0.25\nBun 1.5.0+9749a871a\nOpenCode 2.6.7\nSQLite 3.55.0\n$runtime")?
+    write("$dir/VERSIONS","Broski $revision\nLinux x86_64\nBlood 0.0.25\nBun 1.5.0+9749a871a\nOpenCode 2.6.7\n$runtime")?
     files.push("VERSIONS")
     let checks = run("sha256sum",files,dir)?
     write("$dir/SHA256SUMS","$checks\n")?
@@ -114,11 +162,11 @@ fn check_archive() needs { std.sys.Process, std.sys.Fs, std.sys.Stdio }
     }
     let text = std.sys.Fs.read_text("$dir/NOTICES")?
     for required in ["## @opencode/sdk@2.6.7 (MIT)","## effect@4.1.0 (MIT)","Copyright (c) 2025 opencode",
-        "Copyright (c) 2026 Anomaly","JavaScriptCore","SQLite 3.55.0"] {
+        "Copyright (c) 2026 Anomaly","JavaScriptCore",sqlite_notice()] {
         if !text.contains(required) { fail invalid(required) }
     }
     let versions = std.sys.Fs.read_text("$dir/VERSIONS")?
-    if !versions.ends_with(runtime_versions(dir)?) { fail invalid("archived ELF requirements") }
+    if !versions.ends_with(runtime_versions(dir)?) { fail invalid("archived runtime versions") }
     std.sys.Stdio.write_out(versions)?
     // Supply the existing installed-pair fixture only with extracted binaries.
     let _ = run("cp",["-p","$dir/broski","/tmp/broski"])?
