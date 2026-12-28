@@ -275,10 +275,12 @@ async def measure(root, binary, db):
 async def run(binary):
     print(f"installed_bytes={binary.stat().st_size}")
     with install(binary) as (root, installed):
-        async with reader(root, installed) as app:
+        pristine = root / "empty"
+        pristine.mkdir()
+        async with reader(pristine, installed) as app:
             assert json.loads(await app.stdout.readline()) == {"kind": "unavailable"}
             await clean_exit(app)
-        assert list(root.iterdir()) == [installed]
+        assert list(pristine.iterdir()) == []
     for scenario in (ranking, shared_control, constraints, replacements, provenance, limits, measure):
         with install(binary) as (root, installed):
             async with writer(root, installed) as app:
