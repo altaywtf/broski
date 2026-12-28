@@ -536,6 +536,12 @@ then releases the writer. It compares the running helper's device and
 inode with the original file. Restart and rollback must select both
 executables together, keep the same instance and finish a fresh request.
 
+On the first launch from the newly selected root, the test kills the
+dispatcher after it claims work and before inference. It waits for the
+helper to exit. The restarted dispatcher must reject the old owner's
+command and the same claim under the new owner. Fresh approval permits
+one provider request. Rollback must finish one further request.
+
 This tests the launch order with a trusted supervisor, shared state and
 both roots retained. It does not test schema changes between releases,
 power loss, package authentication or removal of old roots.
