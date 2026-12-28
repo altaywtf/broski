@@ -1,0 +1,74 @@
+namespace lab
+
+bundle Harness = { Native, Sqlite, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Random.Live, std.sys.SystemEnv }
+
+extern service Native {
+    fn error(app: i32) -> i32 = "lab_error"
+    fn chmod(path: [u8], mode: i32) = "lab_chmod"
+    fn timer(ms: u64) = "lab_timer"
+    fn civil(t: u64, zone: [u8]) -> u64 = "lab_civil"
+    fn spawn(root: [u8], program: [u8], a: [u8], b: [u8], flags: i32) -> i32 = "lab_spawn"
+    fn input(app: i32) -> i32 = "lab_input"
+    fn output(app: i32) -> i32 = "lab_output"
+    fn close_input(app: i32) = "lab_close_input"
+    fn running(app: i32) -> bool = "lab_running"
+    fn pause(app: i32, stop: bool) = "lab_pause"
+    fn wait(app: i32, kill: bool) -> i32 = "lab_wait"
+    fn release(app: i32) = "lab_release"
+    fn fill(app: i32, block: [u8], retain: bool) -> u64 = "lab_fill"
+    fn blocking(app: i32) -> bool = "lab_blocking"
+    fn send(fd: i32, data: [u8]) -> i64 = "lab_send"
+    fn parallel_write(fd: i32, data: [u8], mut counts: [i64]) = "lab_parallel_write"
+    fn read(fd: i32, mut data: [u8], until_lf: bool) -> u64 = "lab_read"
+    fn ready(fd: i32, other: i32, ms: i32) -> bool = "lab_ready"
+    fn close(fd: i32) = "lab_close"
+    fn unix(path: [u8], listen: bool) -> i32 = "lab_unix"
+    fn accept(fd: i32, allow_reset: bool) -> i32 = "lab_accept"
+    fn lock(path: [u8]) -> i32 = "lab_lock"
+    fn namespace_root() -> bool = "lab_namespace_root"
+    fn tmpfs(path: [u8], mount: bool) = "lab_tmpfs"
+    fn chown(path: [u8], uid: i32) = "lab_chown"
+    fn quit(code: i32) = "lab_quit"
+}
+
+fn now_ns() -> u64 needs { Harness } { std.sys.Clock.now() }
+fn epoch() -> u64 needs { Harness } { std.sys.Clock.wall().ns.to_u64() / 1000000000 }
+fn sleep_ms(ms: u64) needs { Harness } { std.sys.Clock.sleep(std.time.Duration { ns: ms.to_i64() * 1000000 }) }
+fn timeout_ms(ms: u64) needs { Harness } { Native.timer(ms) }
+fn civil_at(t: u64, zone: str) -> u64 needs { Harness } { Native.civil(t, zone) }
+
+fn check(ok: bool, message: str) needs { Harness } {
+    if !ok {
+        std.sys.Stdio.eprintln("FAIL: $message")
+        std.sys.Process.exit(1)
+    }
+}
+
+fn log(message: str) needs { Harness } { write(0, "$message\n") }
+
+pub fn main() {
+    provide { Harness } {
+        let args = std.os.args()
+        check(!args.is_empty(), "expected a scenario")
+        match args[0] {
+            "worker" => worker(args[1])
+            "drop" => drop()
+            "storage-errors" => storage_errors()
+            "local" => local()
+            "spill" => spill()
+            "peer" => local_peer()
+            "peer-server" => peer_server()
+            "run" | "lab" => run_pipes()
+            "coordination" => coordination()
+            "integrated" => integrated()
+            "retrieval" => retrieval()
+            "preferences" => preferences()
+            "recovery" => recovery()
+            "deadlines" => deadlines()
+            "due" => due()
+            "receiver" => receiver()
+            "ledger" => ledger()
+            _ => check(false, "unknown scenario")
+        }
+    }
+}

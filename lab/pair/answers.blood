@@ -1,0 +1,291 @@
+namespace fixture
+
+const DONE: str = r#"{"answer":"done"}"#
+const HIDDEN: str = r#"{"answer":null}"#
+const STOPPING: str = r#"{"state":"stopping","ended":null,"proof":null}"#
+const RECEIVER: str = r#"{"next":"receiver"}"#
+
+fn Lab.lost(mut l: Lab, event: u64) -> u64 needs { Sql, std.os.Libc, std.sys.Clock } {
+    let attempt = l.think(event, "finish", 1)
+    let turn = l.wait(event, attempt, "running", 1, HIDDEN)
+    let sdk = l.sdk("turns")
+    let _ = l.until(sdk, "SELECT 1 FROM turns WHERE session=? AND phase='completed' AND answer='done'", text(turn, "session"), "", 5)
+    sdk.close()
+    attempt
+}
+
+fn Lab.retry(mut l: Lab) needs { Kernel, Linux, Sql, std.os.Libc, std.sys.Clock, std.sys.Fs } {
+    l.daemon("answered", "first")
+    let owner = l.owner
+    let current = l.lost(1)
+    let corrected = l.lost(2)
+    l.expect("nudge", "queued", 2, corrected, "replace")
+    l.crash()
+    assert l.db.one("SELECT correction FROM turns WHERE attempt=$corrected") == "replace"
+    l.daemon("", "first")
+    let _ = l.wait(2, corrected, "idle", 1, HIDDEN)
+    let _ = l.wait(1, current, "answered", 1, "{\"answer\":\"done\",\"owner\":$owner}")
+    l.expect("send", "stale", 2, corrected, "finish")
+    l.shutdown()
+    l.daemon("", "first")
+    let _ = l.wait(1, current, "answered", 1, DONE)
+    let next = integer(l.call("approve", "approved", 1, 0, "finish"), "attempt")
+    assert next != current
+    let _ = l.wait(1, current, "answered", 1, HIDDEN)
+    l.expect("claim", "claimed", 1, next, "")
+    l.expect("think", "queued", 1, next, "")
+    let _ = l.wait(1, next, "answered", 1, DONE)
+    let _ = l.wait(1, current, "answered", 1, HIDDEN)
+    l.shutdown()
+    assert l.p.requests == ["finish", "finish", "finish"]
+}
+
+fn Lab.stopped_answer(mut l: Lab, id: u64, attempt: u64, rev: u64) needs { std.os.Libc, std.sys.Clock } {
+    let _ = l.wait(id, attempt, "answered", rev, r#"{"answer":null,"next":"none","idle":null,"interrupted":null,"cancelled":null}"#)
+    let _ = l.status(id, rev, STOPPING)
+}
+
+fn history_rows(db: Db) -> str needs { Sql } {
+    let columns = db.one("SELECT group_concat(name,',') FROM pragma_table_info('turns')")
+    db.one("SELECT json_group_array(json_array($columns)) FROM (SELECT * FROM turns WHERE stage='answered' ORDER BY attempt)")
+}
+
+fn stages(db: Db) -> str needs { Sql } {
+    db.one("SELECT json_group_object(stage,n) FROM (SELECT stage,count(*) n FROM turns GROUP BY stage ORDER BY stage)")
+}
+
+fn Lab.history(mut l: Lab) needs { Kernel, Linux, Sql, std.os.Libc, std.sys.Clock, std.sys.Fs } {
+    l.reset()
+    let offset = l.p.requests.len()
+    let frames = "${l.root}/state/frames"
+    let db = l.db
+    l.daemon("history", "first")
+    l.begin("first")
+    let last = 0u64
+    for rev in 1..34 {
+        l.correct(rev, 1, rev-1)
+        last = l.think(rev, "finish", rev)
+        let _ = l.wait(rev, last, "answered", rev, DONE)
+    }
+    l.deliver(34, "finish")
+    let settled = l.think(34, "finish", 1)
+    let _ = l.wait(34, settled, "answered", 1, DONE)
+    l.feed(Delivery { id: 35, case_id: 34, expected: 1, text: "stall" }, "queued")
+    l.deliver(36, "finish")
+    l.end()
+    let live = l.think(35, "stall", 2)
+    let _ = l.wait(35, live, "running", 2, "{}")
+    assert l.p.wait("stalled", 5)
+    let saved = history_rows(db)
+    assert parse(saved).len() == 34
+    let size = contents(frames).len()
+    l.stop(35, 2)
+    assert l.p.wait("disconnected", 4)
+    assert present(l.wait(35, live, "status_sent", 2, r#"{"idle":null}"#), "interrupted")
+    l.stop(33, 33)
+    l.stop(33, 33)
+    let before = stages(db)
+    l.stopped_answer(33, last, 33)
+    assert history_rows(db) == saved
+    l.crash()
+    write_file("${l.root}/state/restarted", "")
+    l.daemon("history", "first")
+    assert before == r#"{"answered":34,"status_sent":1}"#
+    let _ = l.wait(35, live, "status_sent", 2, "{}")
+    assert stages(db) == before && history_rows(db) == saved
+    l.stopped_answer(33, last, 33)
+    l.stopped_answer(34, settled, 1)
+    l.stop(35, 2)
+    let other = l.think(36, "finish", 1)
+    let _ = l.wait(35, live, "status_sent", 2, "{}")
+    assert history_rows(db) == saved
+    write_file("${l.root}/state/resume", "")
+    let _ = l.wait(35, live, "idle", 2, HIDDEN)
+    let _ = l.status(35, 2, STOPPING)
+    let _ = l.wait(36, other, "answered", 1, DONE)
+    l.shutdown()
+    let log = contents(frames)
+    let seen = Set.new<str>()
+    for line in log[size..log.len()].lines() { let _ = seen.insert(line.split(" ")[0].clone()) }
+    assert seen.len() == 2 && seen.contains("a$live") && seen.contains("a$other")
+    let traffic = Vec.filled<str>(34, "finish")
+    traffic.push("stall")
+    traffic.push("finish")
+    assert l.traffic(offset) == traffic && !exists("${l.root}/sink")
+}
+
+fn Lab.steer(mut l: Lab, id: u64, correction: str) needs { Linux, Sql, std.os.Libc, std.sys.Clock, std.sys.Fs } {
+    l.reset()
+    let start = l.p.requests.len()
+    l.p.clear("concurrent")
+    l.p.clear("answer")
+    l.daemon("", "first")
+    let owner = l.owner
+    let a = l.think(id, "concurrent", 1)
+    assert l.p.wait("concurrent", 5)
+    let _ = l.wait(id, a, "running", 1, "{}")
+    l.expect("nudge", "queued", id, a, correction)
+    let _ = l.wait(id, a, "running", 1, "{}")
+    l.p.set("answer")
+    if correction == "finish" {
+        let _ = l.wait(id, a, "answered", 1, DONE)
+        assert l.db.num("SELECT input=answered_input FROM turns WHERE attempt=$a") == 1
+    } else {
+        let _ = l.wait(id, a, "idle", 1, r#"{"answer":null,"next":"receiver"}"#)
+        l.expect("send", "stale", id, a, "concurrent")
+        l.p.set("release")
+    }
+    l.shutdown()
+    assert l.p.requests[start] == "concurrent" && l.p.requests[start+1] == correction
+    l.daemon("", "first")
+    if correction == "finish" {
+        let _ = l.wait(id, a, "answered", 1, DONE)
+        l.stop(id, 1)
+        l.stopped_answer(id, a, 1)
+    } else {
+        l.expect("approve", "stale", id, 0, "concurrent")
+        let proof = l.seal(owner, id, a)
+        l.expect("absent", "absent", id, a, proof)
+        let _ = l.wait(id, a, "reconciled", 1, "{\"evidence\":\"$proof\"}")
+        l.stop(id, 1)
+        l.stop(id, 1)
+        let _ = l.wait(id, a, "reconciled", 1, "{\"evidence\":\"$proof\"}")
+    }
+    l.shutdown()
+}
+
+fn Lab.before_acceptance(mut l: Lab) needs { Linux, Sql, std.os.Libc, std.sys.Clock, std.sys.Fs } {
+    l.reset()
+    l.p.clear("admit")
+    l.p.clear("submitting")
+    l.p.set("hold")
+    let start = l.p.requests.len()
+    l.daemon("", "first")
+    let owner = l.owner
+    let a = l.think(11, "record", 1)
+    assert l.p.wait("waiting", 5)
+    let _ = l.wait(11, a, "running", 1, "{}")
+    l.expect("nudge", "queued", 11, a, "finish")
+    assert l.p.wait("submitting", 5)
+    let turn = l.wait(11, a, "steer_sent", 1, "{}")
+    l.p.set("proceed")
+    let _ = l.wait(11, a, "stop_sent", 1, HIDDEN)
+    let sdk = l.sdk("turns")
+    let call = sdk.bind("SELECT call FROM turns WHERE session=?", text(turn, "session"), "")
+    assert call != "" && call != "<none>" && call != "<null>"
+    sdk.close()
+    l.p.set("admit")
+    l.p.set("release")
+    let _ = l.wait(11, a, "idle", 1, "{\"answer\":null,\"call\":\"$call\",\"next\":\"receiver\"}")
+    l.expect("send", "stale", 11, a, "record")
+    l.shutdown()
+    l.daemon("", "first")
+    l.expect("approve", "stale", 11, 0, "record")
+    let proof = l.seal(owner, 11, a)
+    l.expect("absent", "absent", 11, a, proof)
+    let _ = l.wait(11, a, "reconciled", 1, "{\"call\":\"$call\",\"evidence\":\"$proof\"}")
+    l.shutdown()
+    let traffic = l.traffic(start)
+    let records = traffic.filter { s => s == "record" }
+    assert records.len() == 1 && !traffic.contains("finish") && !exists("${l.root}/sink")
+}
+
+fn revoke(db: Db) needs { Sql } {
+    db.exec("UPDATE grants SET enabled=0 WHERE binding='first'")
+    db.exec("UPDATE grants SET enabled=1 WHERE binding='first'")
+}
+
+fn legacy(root: str) needs { Sql } {
+    let sdk = database("$root/state/turns.db", 2)
+    sdk.exec("ALTER TABLE turns DROP COLUMN answered_input")
+    sdk.close()
+}
+
+fn Lab.restored(mut l: Lab) needs { Kernel, Linux, Sql, std.os.Libc, std.sys.Clock, std.sys.Fs } {
+    l.daemon("answered", "first")
+    let a = l.lost(12)
+    l.crash()
+    let before = l.p.requests.clone()
+    legacy(l.root)
+    l.daemon("", "first")
+    let _ = l.wait(12, a, "idle", 1, HIDDEN)
+    assert l.db.num("SELECT generation IS NOT NULL AND answer IS NULL FROM turns WHERE attempt=$a") == 1
+    l.shutdown()
+    assert before == l.p.requests
+    l.daemon("", "first")
+    let saved = l.think(5, "finish", 1)
+    let _ = l.wait(5, saved, "answered", 1, DONE)
+    l.shutdown()
+    l.daemon("answered", "first")
+    let missing = l.lost(6)
+    l.crash()
+    let traffic = l.p.requests.clone()
+    revoke(l.db)
+    l.daemon("", "first")
+    let _ = l.wait(5, saved, "answered", 1, HIDDEN)
+    let _ = l.wait(6, missing, "idle", 1, HIDDEN)
+    assert l.db.one("SELECT answer FROM turns WHERE attempt=$missing") == "<null>"
+    l.shutdown()
+    assert traffic == l.p.requests
+}
+
+fn Lab.upgrade(mut l: Lab) needs { Kernel, Linux, Sql, std.os.Libc, std.sys.Clock, std.sys.Fs } {
+    l.reset()
+    l.daemon("", "first")
+    let owner = l.owner
+    let old = l.think(7, "finish", 1)
+    let _ = l.wait(7, old, "answered", 1, DONE)
+    let sent = l.proposal(8, 5)
+    l.p.clear("received")
+    let request = l.call("send", "request", 8, sent, "record")
+    let pending = l.think(9, "record", 1)
+    let call = text(l.wait(9, pending, "proposed", 1, "{}"), "call")
+    assert l.p.wait("received", 5)
+    l.crash()
+    l.p.set("release")
+    l.p.finish()
+    let before = l.p.requests.clone()
+    l.db.exec("ALTER TABLE turns DROP COLUMN generation")
+    l.db.exec("ALTER TABLE turns DROP COLUMN answered_input")
+    legacy(l.root)
+    l.daemon("", "first")
+    let _ = l.wait(7, old, "answered", 1, HIDDEN)
+    let _ = l.wait(9, pending, "idle", 1, "{\"call\":\"$call\",\"next\":\"receiver\"}")
+    l.expect("approve", "stale", 9, 0, "record")
+    l.expect("send", "stale", 9, pending, "record")
+    let proof = l.seal(owner, 9, pending)
+    l.expect("absent", "absent", 9, pending, proof)
+    let _ = l.wait(9, pending, "reconciled", 1, "{\"evidence\":\"$proof\"}")
+    let _ = l.wait(8, sent, "idle", 1, RECEIVER)
+    let _ = l.status(8, 1, "{\"effect\":\"uncertain\",\"owner\":$owner}")
+    let receipt = l.inspect(request)
+    l.expect("confirm", "confirmed", 8, sent, receipt)
+    let _ = l.wait(8, sent, "reconciled", 1, "{\"evidence\":\"$receipt\"}")
+    l.shutdown()
+    revoke(l.db)
+    l.daemon("", "first")
+    let _ = l.status(8, 1, "{\"effect\":\"confirmed\",\"owner\":$owner,\"evidence\":\"$receipt\"}")
+    let _ = l.wait(9, pending, "reconciled", 1, "{\"evidence\":\"$proof\"}")
+    l.expect("send", "stale", 8, sent, "record")
+    assert before == l.p.requests
+    let next = l.think(10, "finish", 1)
+    let _ = l.wait(10, next, "answered", 1, DONE)
+    l.shutdown()
+    assert l.traffic(before.len()) == ["finish"]
+    l.sink(request)
+}
+
+fn Lab.answers(mut l: Lab) needs { Kernel, Linux, Sql, std.os.Libc, std.sys.Clock, std.sys.Fs } {
+    l.reset()
+    l.begin("first")
+    let inputs = ["finish", "finish", "concurrent", "concurrent", "finish", "finish",
+        "finish", "record", "record", "finish", "record", "finish"]
+    for i in 0..inputs.len() { l.deliver(i+1, inputs[i]) }
+    l.end()
+    l.retry()
+    l.steer(3, "finish")
+    l.steer(4, "record")
+    l.before_acceptance()
+    l.restored()
+    l.upgrade()
+}

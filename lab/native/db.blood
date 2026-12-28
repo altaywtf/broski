@@ -1,0 +1,49 @@
+namespace lab
+
+extern service Sqlite {
+    fn open(path: [u8], readonly: bool) -> i32 = "lab_open"
+    fn close(db: i32) = "lab_close_db"
+    fn exec(db: i32, script: [u8]) -> i32 = "lab_exec"
+    fn prepare(db: i32, script: [u8]) -> u64 = "lab_prepare"
+    fn step(stmt: u64) -> i32 = "sqlite3_step"
+    fn count(stmt: u64) -> i32 = "sqlite3_column_count"
+    fn kind(stmt: u64, column: i32) -> i32 = "sqlite3_column_type"
+    fn bytes(stmt: u64, column: i32) -> i32 = "sqlite3_column_bytes"
+    fn value(stmt: u64, column: i32, mut data: [u8]) = "lab_column"
+    fn finish(stmt: u64) -> i32 = "sqlite3_finalize"
+}
+
+fn db_open(root: str) -> i32 needs { Harness } { Sqlite.open("$root/broski.db", false) }
+fn db_close(db: i32) needs { Harness } { Sqlite.close(db) }
+fn quote(text: str) -> str { "'${text.replace("'", "''")}'" }
+
+fn sql(db: i32, script: str) needs { Harness } {
+    let code = Sqlite.exec(db, script)
+    check(code == 0, "SQLite $code: $script")
+}
+
+fn query(db: i32, script: str) -> str needs { Harness } {
+    let stmt = Sqlite.prepare(db, script)
+    let result = "["
+    let width = Sqlite.count(stmt)
+    while Sqlite.step(stmt) == 100 {
+        if result.len() > 1 { result.push(",") }
+        result.push("[")
+        for i in 0..width {
+            if i > 0 { result.push(",") }
+            let kind = Sqlite.kind(stmt, i)
+            if kind == 5 { result.push("null"); continue }
+            check(kind != 4, "BLOB in $script")
+            let bytes = Vec.filled<u8>(Sqlite.bytes(stmt, i).to_u64(), 0)
+            Sqlite.value(stmt, i, mut bytes)
+            let value = std.text.from_utf8(bytes) catch {
+                std.Malformed { at } => { check(false, "SQLite text: invalid UTF-8 at byte $at"); return "" }
+            }
+            result.push(if kind == 3 { std.json.encode(value) } else { value.clone() })
+        }
+        result.push("]")
+    }
+    check(Sqlite.finish(stmt) == 0, "SQLite step: $script")
+    result.push("]")
+    result
+}

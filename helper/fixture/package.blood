@@ -1,0 +1,9 @@
+Package {
+    name: "fixture"
+    entry: "fixture.main"
+    caps: [.Stdio, .Env, .Clock, .Fs, .Process]
+    ffi: Ffi {
+        symbols: ["fixture_loopback", "fixture_spawn", "fixture_wait"]
+        linux: Link { c_sources: ["linux.c"] }
+    }
+}

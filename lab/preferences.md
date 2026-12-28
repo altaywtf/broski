@@ -69,7 +69,8 @@ The preference journal is separate from work intake and the search index.
 
 The [Tear model](replay/preferences.tear.ts) reopens the executable between
 actions and observations. Its control deletes a committed rejection.
-Use `mise run replay TOKEN` with the printed token to replay it.
+Run `mise run replay` to check the model. Keep the `preferences:` prefix on
+the printed token when repeating a failure with `mise run replay TOKEN`.
 
 ## Before closing [memory](https://github.com/altaywtf/broski/issues/19)
 

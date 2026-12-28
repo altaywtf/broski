@@ -1,0 +1,172 @@
+namespace fixture
+
+extern service Kernel {
+    fn pid() -> i32 = "getpid"
+    fn signal(pid: i32, sig: i32) -> i32 = "kill"
+    fn chown(@ptr path: [u8], uid: u32, gid: u32) -> i32 = "chown"
+    fn pidfd(pid: i32) -> i32 = "pair_pidfd"
+    fn stopped(pid: i32) -> i32 = "pair_stopped"
+    fn pipe(path: [u8], size: i32) -> i32 = "pair_pipe"
+    fn cpu() -> i64 = "pair_cpu"
+    fn ticks() -> i64 = "pair_ticks"
+    fn hz() -> i64 = "pair_hz"
+    fn rss(mut pids: [i32], mut sizes: [i64]) -> i64 = "pair_rss"
+    fn start() -> i32 = "pair_start"
+    fn finish() -> i64 = "pair_finish"
+    fn stat(path: [u8], field: i32) -> i64 = "pair_stat"
+    fn link(path: [u8], mut out: [u8]) -> i32 = "pair_link"
+}
+
+struct Residents {
+    bytes: Map<i32, i64> = Map.new()
+    total: i64 = 0
+}
+
+fn residents() -> Residents needs { Kernel } {
+    let pids = [0i32; 4096]
+    let sizes = [0i64; 4096]
+    let n = Kernel.rss(mut pids, mut sizes)
+    assert n >= 0
+    let result = Residents {}
+    for i in 0..n.to_u64() {
+        if pids[i] != 1 {
+            result.bytes.insert(pids[i], sizes[i])
+            result.total += sizes[i]
+        }
+    }
+    result
+}
+
+@export("pair_sample")
+pub fn pair_sample() -> i64 needs { Kernel, std.os.Libc } {
+    let rss = residents().total
+    event("usage $rss ${Kernel.cpu()}")
+    rss
+}
+
+@derive(Copy)
+struct Meter {
+    baseline: i64 = 0
+    ticks: i64 = 0
+    contender: i64 = -1
+}
+
+struct Stats {
+    peak: i64 = 0
+    cpu: i64 = 0
+    baseline: i64 = 0
+    current: i64 = 0
+    requests: u64 = 0
+    replies: u64 = 0
+    timeouts: u64 = 0
+    errors: u64 = 0
+    samples: Map<str, Vec<u64>> = Map.new()
+}
+
+// Each event fits one atomic pipe write. The reader lives outside the PID namespace.
+fn event(line: str) needs { std.os.Libc } {
+    single_write(1, "$line\n")
+}
+
+fn timeout(message: str) needs { std.os.Libc } {
+    event("timeout")
+    check(false, message)
+}
+
+fn Meter.start(mut s: Meter) needs { Kernel, std.os.Libc } {
+    s.baseline = Kernel.cpu()
+    s.ticks = Kernel.ticks()
+    assert s.baseline >= 0 && s.ticks >= 0
+    event("start ${s.baseline}")
+    assert Kernel.start() == 0
+}
+
+fn Meter.finish(mut s: Meter) needs { Kernel, std.sys.Stdio, std.os.Libc } {
+    assert residents().bytes.len() == 0
+    let peak = Kernel.finish()
+    assert peak > 0
+    let spent = Kernel.cpu() - s.baseline
+    let hz = Kernel.hz()
+    assert spent >= 0 && hz > 0
+    event("finish $peak $spent")
+    let diff = spent * hz - (Kernel.ticks() - s.ticks) * 1000000
+    assert diff >= -3000000 && diff <= 3000000
+    if s.contender >= 0 {
+        assert diff + s.contender * hz > 3000000
+        std.sys.Stdio.eprintln("negative control: double counting contender exceeded namespace CPU ticks")
+        s.contender = -1
+    }
+}
+
+fn now() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() }
+
+fn record(name: str, start: u64) needs { std.sys.Clock, std.os.Libc } {
+    let elapsed = now() - start
+    event("latency $elapsed $name")
+}
+
+fn Stats.sample(mut s: Stats, name: str, elapsed: u64) {
+    let data: Vec<u64> = s.samples.remove(name) ?? []
+    data.push(elapsed)
+    s.samples.insert(name.clone(), move data)
+}
+
+fn totals(log: str, failed: bool) -> Stats {
+    let s = Stats { errors: if failed { 1 } else { 0 } }
+    for line in log.lines() {
+        let parts = line.split(" ")
+        match parts[0] {
+            "request" => { s.requests += number(parts[1]) }
+            "reply" => { s.replies += 1 }
+            "timeout" => { s.timeouts += 1 }
+            "start" => { s.baseline = number(parts[1]).to_i64() }
+            "usage" => {
+                s.peak = std.num.max(s.peak, number(parts[1]).to_i64())
+                s.current = number(parts[2]).to_i64() - s.baseline
+            }
+            "finish" => {
+                s.peak = std.num.max(s.peak, number(parts[1]).to_i64())
+                s.cpu += number(parts[2]).to_i64()
+                s.current = 0
+            }
+            "latency" => s.sample(std.text.join(parts.slice(2, parts.len()), " "), number(parts[1]))
+            _ => { assert false }
+        }
+    }
+    s.cpu += s.current
+    s
+}
+
+fn Stats.report(s: Stats) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("Linux namespace excluding PID 1: peak RSS MiB ${s.peak.to_f64()/1048576.0}, CPU seconds ${s.cpu.to_f64()/1000000.0}")
+    std.sys.Stdio.eprintln("requests ${s.requests} replies ${s.replies} timeouts ${s.timeouts} errors ${s.errors}")
+    for name in s.samples.keys_view() {
+        let data = s.samples.get(name) ?? []
+        data.sort()
+        let n = data.len()
+        let p95 = data[(95*n-1)/100].to_f64()/1000000.0
+        std.sys.Stdio.eprintln("$name n $n p95/max ms $p95 ${data[n-1].to_f64()/1000000.0}")
+    }
+}
+
+fn link_target(path: str) -> str needs { Kernel } {
+    let data = [0u8; 4096]
+    let n = Kernel.link("$path\0", mut data)
+    if n == -2 { return "" }
+    assert n >= 0 && n < 4096
+    std.text.from_utf8_slice(data[0..n.to_u64()]) catch { _ => { assert false; "" } }
+}
+
+fn exists(path: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists(path) catch { _ => { assert false; false } }
+}
+
+fn names(path: str, prefix: str) -> Vec<str> needs { std.sys.Fs } {
+    let result: Vec<str> = []
+    let entries = std.sys.Fs.list(path) catch { _ => { assert false; return [] } }
+    for e in entries {
+        if e.name.starts_with(prefix) { result.push(e.name.clone()) }
+    }
+    result.sort()
+    result
+}

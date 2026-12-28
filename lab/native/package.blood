@@ -1,0 +1,15 @@
+Package {
+    name: "lab"
+    version: "0.0.0"
+    entry: "lab.main"
+    caps: [.Stdio, .Fs, .Env, .Clock, .Process, .Random]
+    ffi: Ffi {
+        symbols: ["lab_*", "sqlite3_*"]
+        common: Link {
+            c_sources: ["posix.c", "sqlite.c"]
+            lib_dirs: ["sqlite"]
+            libs: ["broski_sqlite"]
+        }
+        linux: Link { libs: ["m", "util"], ld_flags: ["-pthread"] }
+    }
+}

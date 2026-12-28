@@ -1,16 +1,7 @@
 # Native SQLite lab
 
-Use macOS or Linux, Clang, `ar`, Python 3.11+ with SQLite 3.37+ and
-[mise](https://mise.jdx.dev/). Review the checkout before trusting it.
-From the repository root:
-
-```sh
-mise trust
-mise install
-mise run setup
-```
-
-[Setup](setup_sqlite.py) verifies the SHA3-256 of the
+Follow the [lab setup](../LAB.md#run-the-lab) first.
+The [build script](setup_sqlite.blood) verifies the SHA3-256 of the
 [SQLite 3.55.0 amalgamation](https://www.sqlite.org/2026/sqlite-amalgamation-3550000.zip)
 before extraction. It builds a static library with FTS5 and serialized
 mutexes. Repeat setup on each host or after changing compilers.
@@ -18,8 +9,8 @@ mutexes. Repeat setup on each host or after changing compilers.
 Run `mise run integrated` offline for these scenarios alone.
 `mise run verify` runs them alongside the work counts and Tear replay.
 
-The [driver](integrated.py) copies the executable into an empty directory.
-The application gets only `HOME` and pipes. Python runs the fixtures and
+The [driver](native/integrated.blood) copies the executable into an empty directory.
+The application gets only `HOME` and pipes. Blood runs the fixtures and
 injects faults separately. Bun runs Tear during replay. The executable
 opens `broski.db` itself. [Storage](../native/store.c) checks the SQLite
 version, mutex build, WAL, FULL synchronization, foreign keys and macOS
@@ -60,12 +51,11 @@ decides when to accept, dispatch, stop or reject a request.
   intake. Reject any disclosure of the synthetic marker. Revocation
   does not securely erase disk pages.
 - Damage the database, hold a writer lock or corrupt the saved state.
-  Require `unavailable` and a responsive status pipe. [Replay](replay/drop.py)
+  Require `unavailable` and a responsive status pipe. [Replay](native/replay.blood)
   deletes the receipt after `SIGKILL` and checks the separate work row.
   Also truncate a revoked database and try an empty SQLite schema.
   The same minimized sequence must pass with the receipt intact.
 
-Local platform: macOS 27.3.1 arm64, Apple Clang 21, Blood 0.0.25 and
-Python 3.15.3. These cuts exercise process termination with OS caches
+These cuts exercise process termination with OS caches
 intact. Power loss, real accounts, provider delivery and live cancellation
 remain untested. Use fresh directories; there is no legacy file migration.

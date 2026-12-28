@@ -1,0 +1,29 @@
+namespace fixture
+
+pub struct Edit {
+    file: str
+    before: str
+    after: str
+}
+
+pub fn build(name: str, edits: [Edit]) needs { std.sys.Process, std.sys.Fs, std.os.Libc } {
+    let stage = run("mktemp", ["-d"])
+    let cwd = run("pwd", [])
+    let _ = run("mkdir", ["-p", "controls"])
+    let files = std.sys.Fs.list(".") catch { std.sys.IoError { .. } => { check(false, "list helper"); return } }
+    for file in files {
+        if std.text.ends_with(file.name, ".ts") {
+            let _ = run("cp", [file.name.clone(), stage.clone()])
+        }
+    }
+    let _ = run("ln", ["-s", "$cwd/node_modules", "$stage/node_modules"])
+    for edit in edits {
+        let path = "$stage/${edit.file}"
+        let source = read_file(path)
+        check(std.text.split(source, edit.before).len() == 2, "update $name control: ${edit.before}")
+        write_file(path, std.text.replace(source, edit.before, edit.after))
+    }
+    let _ = run_in(stage, "bun", ["build.ts"])
+    let _ = run("cp", ["$stage/broski-helper", "controls/$name"])
+    let _ = run("rm", ["-r", stage])
+}

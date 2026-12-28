@@ -1,0 +1,367 @@
+namespace lab
+
+const FOLD_UTC: u64 = 1775313900
+const DAY_SECONDS: u64 = 86400
+const LORD_HOWE: str = "Australia/Lord_Howe"
+
+fn Scenario.controlled(s: Scenario) -> Client needs { Harness } {
+    connected(child(s.root, "broski", "--daemon-test", "first"))
+}
+
+fn Client.clock(c: Client, now: u64, kind: str = "clock") needs { Harness } {
+    write(c.app, "{\"v\":1,\"op\":\"clock\",\"owner\":${c.owner},\"now\":$now}\n")
+    let _ = c.read(kind, 0)
+}
+
+fn Client.schedule(c: Client, id: i64, local: u64, period: u64 = 0, rev: i64 = 1,
+    zone: str = "Etc/UTC", kind: str = "scheduled", text: str = "") needs { Harness } {
+    let body = if text.is_empty() { Event {}.text.clone() } else { text.clone() }
+    let fields = "\"v\":1,\"op\":\"schedule\",\"owner\":${c.owner},\"id\":$id,\"revision\":$rev"
+    write(c.app, "{$fields,\"zone\":\"$zone\",\"local\":$local,\"period\":$period,\"text\":${std.json.encode(body)}}\n")
+    let _ = c.read(kind, id)
+}
+
+fn Client.timer(c: Client, id: i64, rev: i64 = 1) -> std.json.Value needs { Harness } {
+    c.send_frame("schedule_status", id, rev, 0, "")
+    received_json(string_field(c.read("schedule_status", id), "text"))
+}
+
+fn Client.wake(c: Client, id: i64, rev: i64 = 1) -> i64 needs { Harness } {
+    c.send_frame("schedule_wake", id, rev, 0, "")
+    let result = received_json(line(c.app))
+    let event = number(result, "id")
+    check(string_field(result, "kind") == "queued" && event < 0 && number(result, "case_id") == -id, result.encode())
+    event
+}
+
+fn Scenario.occurrences(s: Scenario, id: i64) -> str needs { Harness } {
+    let stmt = r#"SELECT o.revision,o.intended,o.civil,o.zone,d.event
+        FROM occurrences o JOIN schedules s USING(slot) JOIN deliveries d ON d.run=o.run
+        JOIN runs r ON r.run=o.run JOIN effects e ON e.run=o.run
+        WHERE s.account='a' AND r.due=o.intended AND d.case_id=-s.schedule"#
+    query(s.db, "$stmt AND s.schedule=$id ORDER BY o.run")
+}
+
+fn howe_instants(civil: u64) -> Vec<u64> needs { Harness } {
+    let result: Vec<u64> = []
+    for offset in [39600u64, 37800u64] {
+        let instant = civil - offset
+        if civil_at(instant, LORD_HOWE) == civil { result.push(instant) }
+    }
+    result
+}
+
+fn zones(s: Scenario) needs { Harness } {
+    let fold = 1775353500u64
+    let gap = 1791080100u64
+    let base = FOLD_UTC
+    let folds = howe_instants(fold)
+    check(folds.len() == 2 && folds[0] == base && folds[1] == base + 1800 && howe_instants(gap).is_empty(),
+        "zoneinfo differs from the Lord Howe fixture")
+    let shifted_times = howe_instants(gap + 1800)
+    let next_times = howe_instants(gap + DAY_SECONDS)
+    check(shifted_times.len() == 1 && next_times.len() == 1, "ambiguous gap adjustment")
+    let shifted = shifted_times[0]
+    let a = s.controlled()
+    a.schedule(8, base, 0, 1, "Missing/Zone", "zone_error")
+    a.schedule(8, base, 0, 1, "../UTC", "zone_error")
+    s.rows("SELECT count(*) FROM schedules", "[[0]]")
+    a.schedule(1, fold, 0, 1, LORD_HOWE)
+    a.schedule(2, gap - DAY_SECONDS, DAY_SECONDS, 1, LORD_HOWE)
+    a.schedule(3, fold - 10 * DAY_SECONDS, DAY_SECONDS, 1, LORD_HOWE)
+    a.clock(base - 1)
+    a.call("schedule_wake", "idle", 1)
+    kill(a.app)
+    let b = s.controlled()
+    b.clock(base)
+    let first = b.wake(1)
+    b.clock(base + 1200)
+    let daily = b.wake(3)
+    check(s.occurrences(3) == "[[1,$base,$fold,\"$LORD_HOWE\",$daily]]", "second fold coalesced to yesterday")
+    b.call("schedule_wake", "idle", 3)
+    for now in [base + 1800, base - DAY_SECONDS, base + 10 * DAY_SECONDS] {
+        b.clock(now)
+        b.call("schedule_wake", "idle", 1)
+    }
+    b.clock(shifted)
+    let second = b.wake(2)
+    b.call("schedule_wake", "idle", 2)
+    let timer = b.timer(2)
+    check(number(timer, "due") == next_times[0].to_i64() && number(timer, "local") == (gap + DAY_SECONDS).to_i64(), timer.encode())
+    check(s.occurrences(1) == "[[1,$base,$fold,\"$LORD_HOWE\",$first]]" &&
+        s.occurrences(2) == "[[1,$shifted,$gap,\"$LORD_HOWE\",$second]]", "wrong intended local date or deadline")
+    clean_exit(b.app)
+}
+
+fn sleep_edit(s: Scenario) needs { Harness } {
+    let base = FOLD_UTC
+    let a = s.controlled()
+    a.schedule(1, base, 60)
+    a.schedule(2, base + 1)
+    a.schedule(3, base + 2)
+    a.schedule(3, base + 900, 0, 2)
+    a.schedule(3, base + 5, 0, 2, "Etc/UTC", "stale")
+    kill(a.app)
+    let b = s.controlled()
+    b.clock(base + 610)
+    b.call("schedule_wake", "stale", 3)
+    b.call("schedule_wake", "idle", 3, 2)
+    let event = b.wake(1)
+    let once = b.wake(2)
+    b.call("schedule_wake", "idle", 1)
+    let status = b.status(event)
+    fields_are(status, "", "proposed")
+    check(number(status, "case_id") == -1 && number(b.status(1), "case_id") == 1, "timer case collision")
+    b.call("claim", "stale", event, 1, 1)
+    let attempt = b.claim(event)
+    b.schedule(1, base + 700, 60, 2)
+    b.call("send", "stale", event, 1, attempt)
+    kill(b.app)
+    let c = s.controlled()
+    c.clock(base + 900)
+    c.call("schedule_wake", "stale", 1)
+    c.call("schedule_wake", "idle", 2)
+    let _ = c.wake(3, 2)
+    let changed = c.wake(1, 2)
+    c.clock(base - DAY_SECONDS)
+    c.call("schedule_wake", "idle", 1, 2)
+    c.clock(base + 900)
+    c.call("schedule_wake", "idle", 1, 2)
+    clean_exit(c.app)
+    let first = base + 600
+    let second = base + 880
+    check(s.occurrences(1) == "[[1,$first,$first,\"Etc/UTC\",$event],[2,$second,$second,\"Etc/UTC\",$changed]]", "incorrect coalescing")
+    check(s.occurrences(2) == "[[1,${base+1},${base+1},\"Etc/UTC\",$once]]" && received_json(s.occurrences(3)).len() == 1,
+        "lost one-time commitment or ran an obsolete revision")
+}
+
+fn authority(s: Scenario) needs { Harness } {
+    let base = FOLD_UTC
+    let a = s.controlled()
+    a.schedule(1, base, 60)
+    a.schedule(2, base + 1)
+    a.clock(base)
+    let event = a.wake(1)
+    let attempt = a.claim(event)
+    a.call("send", "request", event, 1, attempt)
+    kill(a.app)
+    let b = s.controlled()
+    b.clock(base + 600)
+    b.call("schedule_wake", "hold", 1)
+    b.schedule(1, base, 60, 2)
+    b.call("schedule_wake", "hold", 1, 2)
+    let _ = b.wake(2)
+    fields_are(b.status(event), "", "uncertain", "receiver")
+    b.call("send", "stale", event, 1, attempt)
+    b.call("confirm", "confirmed", event, 1, attempt, "receiver proof")
+    let fresh = b.wake(1, 2)
+    b.call("stop", "admitted", fresh, 2, 0, "cancel reminders")
+    let _ = b.read("saved", fresh)
+    let _ = b.read("interrupt", event)
+    b.clock(base + 900)
+    b.call("schedule_wake", "idle", 1, 2)
+    b.schedule(3, base)
+    sql(s.db, "UPDATE schedules SET zone='Missing/Zone' WHERE schedule=3")
+    b.call("schedule_wake", "zone_error", 3)
+    check(string_field(b.timer(3), "state") == "zone_error", "missing zone silently changed the deadline")
+    b.schedule(3, base, 0, 2)
+    sql(s.db, "UPDATE grants SET enabled=0")
+    b.call("schedule_wake", "denied", 3, 2)
+    b.schedule(4, base, 0, 1, "Etc/UTC", "denied")
+    clean_exit(b.app)
+    check(received_json(s.occurrences(1)).len() == 2 && s.occurrences(3) == "[]", "wake renewed authority")
+}
+
+fn stop_edited(s: Scenario) needs { Harness } {
+    let base = FOLD_UTC
+    let a = s.controlled()
+    a.clock(base)
+    a.schedule(1, base, 60)
+    let original = a.wake(1)
+    let attempt = a.claim(original)
+    a.call("send", "request", original, 1, attempt)
+    a.call("confirm", "confirmed", original, 1, attempt, "accepted")
+    a.schedule(1, base, 60, 2, "Etc/UTC", "scheduled", "edited")
+    a.call("schedule_wake", "idle", 1, 2)
+    let latest = a.timer(1, 2)
+    check(member(latest, "event").is_null() && number(latest, "last_event") == original, latest.encode())
+    a.call("stop", "admitted", original, 1, 0, "cancel earlier work")
+    let _ = a.read("saved", original)
+    let _ = a.read("interrupt", original)
+    a.call("ended", "stopped", original, 1, attempt, "receiver ended")
+    a.call("schedule_stop", "stale", 1)
+    check(string_field(a.timer(1, 2), "state") == "active", "stale stop cancelled the edit")
+    a.call("schedule_stop", "schedule_stopped", 1, 2)
+    kill(a.app)
+    let b = s.controlled()
+    b.clock(base + 60)
+    b.call("schedule_wake", "idle", 1, 2)
+    check(string_field(b.timer(1, 2), "state") == "stopped", "recurrence survived stop")
+    b.schedule(1, base + 60, 0, 3)
+    b.call("schedule_stop", "stale", 1, 2)
+    let current = b.wake(1, 3)
+    check(number(b.timer(1, 3), "event") == current, "status lost the current event")
+    let claim = b.claim(current, 2)
+    b.call("schedule_stop", "schedule_stopped", 1, 3)
+    b.call("send", "stale", current, 2, claim)
+    clean_exit(b.app)
+}
+
+fn confirmed_edit(s: Scenario) needs { Harness } {
+    let base = epoch() - 3600
+    let a = s.controlled()
+    a.clock(base)
+    for i in 1i64..4 {
+        let period = if i == 2 { 60u64 } else { 0u64 }
+        a.schedule(i, base, period)
+        let event = a.wake(i)
+        let attempt = a.claim(event)
+        if i != 3 { a.call("send", "request", event, 1, attempt) }
+        a.schedule(i, base, period, 2, "Etc/UTC", "scheduled", "edited")
+        if i != 3 {
+            a.call("schedule_wake", "hold", i, 2)
+            a.clock(base - 1)
+            a.call("confirm", "confirmed", event, 1, attempt, "accepted")
+            a.clock(base)
+        } else {
+            a.call("send", "stale", event, 1, attempt)
+        }
+    }
+    kill(a.app)
+    let b = s.controlled()
+    b.clock(base)
+    for i in 1i64..3 {
+        let due_at = if i == 1 { 0i64 } else { base.to_i64() + 60 }
+        b.call("schedule_wake", "idle", i, 2)
+        b.call("schedule_wake", "idle", i, 2)
+        check(number(b.timer(i, 2), "due") == due_at && received_json(s.occurrences(i)).len() == 1, "confirmed instant still due")
+    }
+    let fresh = b.wake(3, 2)
+    b.call("approve", "approved", fresh, 2, 0, "edited")
+    b.clock(base + 60)
+    let event = b.wake(2, 2)
+    b.call("approve", "approved", event, 2, 0, "edited")
+    b.call("schedule_wake", "idle", 1, 2)
+    b.schedule(1, base, 0, 3)
+    b.schedule(4, base + 1)
+    clean_exit(b.app)
+    let c = s.daemon()
+    let start = now_ns()
+    while s.occurrences(4) == "[]" {
+        check(now_ns() - start < 4000000000, "automatic wake timeout")
+        sleep_ms(10)
+    }
+    check(string_field(c.timer(1, 3), "state") == "complete" && received_json(s.occurrences(1)).len() == 1,
+        "automatic wake reopened confirmed work")
+    clean_exit(c.app)
+}
+
+fn replaced_pin(s: Scenario) needs { Harness } {
+    let base = epoch() - 60
+    for i in 1i64..3 {
+        let account = "unseen$i"
+        let original = "principal='owner',audience='private'"
+        let changed = if i == 1 { "principal='other',audience='private'" } else { "principal='owner',audience='other'" }
+        sql(s.db, "UPDATE grants SET account='$account',$original")
+        let a = s.controlled()
+        a.schedule(i, base)
+        clean_exit(a.app)
+        sql(s.db, "UPDATE grants SET $changed")
+        let intake = writer(s.root, "first")
+        deliver(intake, Event { account: account.clone() }, "queued", 1)
+        clean_exit(intake)
+        sql(s.db, "UPDATE grants SET $original")
+        let b = s.controlled()
+        b.clock(base)
+        b.call("schedule_wake", "denied", i)
+        b.call("schedule_stop", "denied", i)
+        clean_exit(b.app)
+        let c = s.daemon()
+        c.call("status", "denied", 90)
+        clean_exit(c.app)
+        let scope = "FROM occurrences JOIN schedules USING(slot) WHERE account='$account'"
+        s.rows("SELECT count(*) $scope", "[[0]]")
+        sql(s.db, "UPDATE grants SET $changed")
+        let eligible = s.daemon()
+        eligible.schedule(10, base + 1)
+        let start = now_ns()
+        while query(s.db, "SELECT 1 $scope AND schedule=10") == "[]" {
+            check(now_ns() - start < 4000000000, "eligible schedule timeout")
+            sleep_ms(10)
+        }
+        clean_exit(eligible.app)
+    }
+}
+
+fn atomic_cursor(s: Scenario) needs { Harness } {
+    let a = s.controlled()
+    a.schedule(1, FOLD_UTC)
+    a.clock(FOLD_UTC)
+    sql(s.db, "CREATE TRIGGER fail_cursor BEFORE UPDATE OF cursor ON schedules BEGIN SELECT RAISE(ABORT,'lost cursor'); END;")
+    a.call("schedule_wake", "unavailable", 1)
+    clean_exit(a.app)
+    for table in ["deliveries", "runs", "effects"] { s.rows("SELECT count(*) FROM $table", "[[9]]") }
+    s.rows("SELECT count(*) FROM occurrences", "[[0]]")
+    s.rows("SELECT cursor,latest,serial FROM schedules", "[[null,null,0]]")
+    sql(s.db, "DROP TRIGGER fail_cursor")
+    let b = s.controlled()
+    b.clock(FOLD_UTC)
+    let _ = b.wake(1)
+    clean_exit(b.app)
+}
+
+fn live_loop(s: Scenario) needs { Harness } {
+    let now = epoch()
+    let a = s.controlled()
+    for i in 1i64..33 { a.schedule(i, now + DAY_SECONDS) }
+    clean_exit(a.app)
+    sql(s.db, r#"CREATE TABLE ordering(remaining INTEGER);
+        CREATE TRIGGER stop_order AFTER INSERT ON stops BEGIN
+          INSERT INTO ordering SELECT count(*) FROM schedules WHERE due<=unixepoch() AND cursor IS NULL;
+        END;"#)
+    let b = s.daemon()
+    b.clock(now + DAY_SECONDS, "invalid")
+    pause_child(b.app)
+    let past = now - 60
+    sql(s.db, "UPDATE schedules SET origin=$past,local=$past,due=$past")
+    b.send_frame("stop", 1, 1, 0, "control before catch-up")
+    let start = now_ns()
+    resume_child(b.app)
+    let _ = b.read("admitted", 1)
+    let admitted = now_ns()
+    let _ = b.read("saved", 1)
+    let saved = now_ns()
+    s.rows("SELECT remaining FROM ordering", "[[32]]")
+    log("Live stop us: admitted ${(admitted-start)/1000}, saved ${(saved-start)/1000}, 32 overdue schedules left")
+    b.schedule(33, epoch() + 2)
+    let waiting = now_ns()
+    while query(s.db, "SELECT count(*)>=33 FROM occurrences") != "[[1]]" {
+        check(now_ns() - waiting < 6000000000, "live schedule backlog timeout")
+        sleep_ms(20)
+    }
+    fields_are(b.status(1), "stopping")
+    clean_exit(b.app)
+    s.rows("SELECT count(*) FROM attempts", "[[0]]")
+    s.rows("SELECT count(*) FROM occurrences o JOIN deliveries d USING(run) WHERE d.received<o.intended", "[[0]]")
+}
+
+fn deadlines() needs { Harness } {
+    timeout_ms(25000)
+    for name in ["zones", "sleep_edit", "authority", "stop_edited", "confirmed_edit", "replaced_pin", "atomic", "live_loop"] {
+        let s = seeded(install())
+        match name {
+            "zones" => zones(s)
+            "sleep_edit" => sleep_edit(s)
+            "authority" => authority(s)
+            "stop_edited" => stop_edited(s)
+            "confirmed_edit" => confirmed_edit(s)
+            "replaced_pin" => replaced_pin(s)
+            "atomic" => atomic_cursor(s)
+            "live_loop" => live_loop(s)
+            _ => check(false, name)
+        }
+        s.finish()
+        log("PASS deadlines: $name")
+    }
+    timeout_ms(0)
+}
