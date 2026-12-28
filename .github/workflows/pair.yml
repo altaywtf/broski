@@ -33,6 +33,8 @@ jobs:
         working-directory: helper
       - run: bun run build
         working-directory: helper
+      - run: bun build.ts --chosen
+        working-directory: helper
       - run: bun run launcher
         working-directory: helper
       - run: /tmp/installed-pair controls
