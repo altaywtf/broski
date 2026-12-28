@@ -1,0 +1,100 @@
+namespace broski
+
+fn open_reader(binding: str) -> bool needs { Storage } {
+    let session = reopen(500)
+    if session.state is .Unavailable { return false }
+    execute("PRAGMA temp_store=MEMORY") &&
+    authorized_grants() &&
+    execute("CREATE TEMP TABLE reader(binding TEXT PRIMARY KEY, generation INTEGER) STRICT") &&
+    Storage.step(r#"INSERT INTO reader SELECT binding,generation FROM authorized_grants
+        JOIN grant_versions USING(binding) WHERE binding=?1"#, binding, "") == 0 &&
+    execute(r#"CREATE TEMP VIEW permitted AS SELECT * FROM reader
+        JOIN grant_versions USING(binding,generation) JOIN authorized_grants USING(binding)"#) &&
+    execute(r#"CREATE TEMP VIEW eligible AS
+        SELECT d.run,d.case_id,d.revision,d.event,d.received,d.body,p.observed,p.expires,p.mandatory
+        FROM permitted g JOIN deliveries d USING(source,account,principal,audience)
+        JOIN provenance p USING(run,binding,generation)
+        WHERE d.event>0 AND d.case_id>0
+        AND (p.observed IS NULL OR p.observed<=unixepoch())
+        AND (p.expires IS NULL OR p.expires>unixepoch())
+        AND NOT EXISTS(SELECT 1 FROM deliveries newer WHERE newer.source=d.source
+            AND newer.account=d.account AND newer.case_id=d.case_id AND newer.revision>d.revision)"#) &&
+    execute("CREATE TEMP TABLE corpus AS SELECT * FROM eligible WHERE 0") &&
+    execute("CREATE UNIQUE INDEX temp.corpus_run ON corpus(run)") &&
+    execute("CREATE TEMP TABLE hits(run INTEGER PRIMARY KEY, score REAL NOT NULL) STRICT")
+}
+
+fn rank_evidence(query: str) -> bool needs { Storage } {
+    if !execute("DELETE FROM hits") || !execute("DELETE FROM corpus") ||
+        !execute("INSERT INTO corpus SELECT * FROM eligible") { return false }
+    if query.is_empty() { return true }
+    execute("CREATE VIRTUAL TABLE temp.terms USING fts5(body)") &&
+    execute("INSERT INTO terms(rowid,body) SELECT run,body FROM corpus WHERE mandatory=0") &&
+    Storage.step(r#"INSERT INTO hits SELECT terms.rowid,rank FROM terms
+        JOIN corpus c ON c.run=terms.rowid
+        WHERE terms MATCH '"'||replace(replace(?1,'"','""'),' OR ','" OR "')||'"'
+        ORDER BY rank,c.case_id,c.revision LIMIT 5"#, query, "") == 0 &&
+    execute("DROP TABLE temp.terms")
+}
+
+fn lookup(query: str) -> str needs { Storage } {
+    let unavailable = "{\"kind\":\"unavailable\"}"
+    let allowed = Storage.step("SELECT count(*) FROM permitted", "", "")
+    if allowed == 0 { return "{\"kind\":\"denied\"}" }
+    if allowed != 1 || !rank_evidence(query) { return unavailable }
+    let size = Storage.step(r#"SELECT coalesce(sum(length(CAST(body AS BLOB))+1),0)
+        FROM corpus LEFT JOIN hits USING(run) WHERE mandatory=1 OR score IS NOT NULL"#, "", "")
+    if size < 0 || size > 65536 { return unavailable }
+    let .Some(result) = read_record(r#"WITH items AS (
+        SELECT mandatory,score,case_id,json_object('case_id',case_id,'revision',revision,'event',event,
+            'received',received,'observed',observed,'expires',expires,'body',body,'score',score) AS item
+        FROM corpus LEFT JOIN hits USING(run) WHERE mandatory=1 OR score IS NOT NULL)
+        SELECT json_object('kind','results','source',source,'account',account,'principal',principal,
+            'audience',audience,'binding',binding,'generation',generation,
+            'constraints',json((SELECT json_group_array(json(item) ORDER BY case_id) FROM items WHERE mandatory=1)),
+            'matches',json((SELECT json_group_array(json(item) ORDER BY score,case_id) FROM items WHERE mandatory=0)))
+        FROM permitted WHERE ?1=0 AND ?2=0"#, 0, 0) else { return unavailable }
+    let current = Storage.step(r#"SELECT EXISTS(SELECT 1 FROM permitted)
+        AND NOT EXISTS(SELECT * FROM eligible EXCEPT SELECT * FROM corpus)
+        AND NOT EXISTS(SELECT * FROM corpus EXCEPT SELECT * FROM eligible)"#, "", "")
+    if current != 1 { return unavailable }
+    result
+}
+
+fn retrieve(binding: str) needs { std.sys.Stdio, Storage } fails { std.sys.IoError } {
+    let ready = open_reader(binding)
+    defer Storage.close()
+    if !ready {
+        std.sys.Stdio.write_out("{\"kind\":\"unavailable\"}\n")?
+        return
+    }
+    let chunk = std.bytes.Bytes.new()
+    let line = std.bytes.Bytes.new()
+    while std.sys.Stdio.read_in_max(mut chunk, 4096)? > 0 {
+        for byte in chunk.view_of() {
+            if byte == 10 {
+                let query = line.to_str() catch {
+                    std.Malformed { .. } => {
+                        std.sys.Stdio.write_out("{\"kind\":\"invalid\"}\n")?
+                        return
+                    }
+                }
+                if !query.is_empty() && !valid_field(query) {
+                    std.sys.Stdio.write_out("{\"kind\":\"invalid\"}\n")?
+                    return
+                }
+                let result = lookup(query)
+                std.sys.Stdio.write_out("$result\n")?
+                if result == "{\"kind\":\"unavailable\"}" { return }
+                line.clear()
+            } else {
+                if line.len() == 256 {
+                    std.sys.Stdio.write_out("{\"kind\":\"too_large\"}\n")?
+                    return
+                }
+                line.push_byte(byte)
+            }
+        }
+        chunk.clear()
+    }
+}
