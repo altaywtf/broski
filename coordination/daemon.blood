@@ -322,7 +322,7 @@ fn daemon(binding: str, mode: str) needs { Storage, TerminalPeer, std.os.Libc, s
         if private && (!client_schema() || !initialize_preferences(binding, true)) { return }
         if !pair_schema(private) || !reply_schema(true, private) || !execute("PRAGMA busy_timeout=0") { return }
     } else if paired {
-        writer.supervise(instance)?
+        writer.supervise(instance)
         return
     }
     if !emit(Answer { kind: "ready", owner: writer.owner, instance: instance.to_u64() }) { return }

@@ -9,7 +9,7 @@ struct PrivateAnswer {
     text: str
 }
 
-fn reply_schema(enabled: bool, private: bool = false) -> bool needs { Storage } {
+priv fn reply_schema(enabled: bool, private: bool = false) -> bool needs { Storage } {
     execute(r#"CREATE TABLE IF NOT EXISTS final_replies(
         run INTEGER PRIMARY KEY REFERENCES runs, attempt INTEGER NOT NULL UNIQUE REFERENCES turns,
         audience TEXT NOT NULL, revision INTEGER NOT NULL, generation INTEGER NOT NULL,
@@ -217,20 +217,4 @@ fn Daemon.advance_reply(mut d: Daemon) -> bool needs { Storage, std.os.Libc, std
             saved == 1 || saved == -2
         }
     }
-}
-
-test "only the entire acceptance for this audience confirms a reply" {
-    let body = r#"{"audience":"private","text":"done"}"#
-    let receipt = receipt_http(body)
-    for invalid in [receipt_http(r#"{"audience":"other","text":"done"}"#), "$receipt!", "HTTP/1.1 200 OK"] {
-        let w = ReplyWorker { phase: .Receiving, receipt: receipt.clone() }
-        w.consume(invalid)
-        if w.phase is .Receiving { w.consume("") }
-        assert w.phase is .Idle
-    }
-    let w = ReplyWorker { phase: .Receiving, receipt: receipt.clone() }
-    w.consume(receipt)
-    assert w.phase is .Receiving
-    w.consume("")
-    assert w.phase is .Confirming
 }

@@ -8,8 +8,9 @@ import { join } from "node:path"
 import { intake, start } from "./control"
 
 const binary = Schema.decodeUnknownSync(Schema.String)(process.env.BROSKI)
-const sql = ["context", "pair", "intake", "deadlines", "poll"].flatMap(name =>
-  readFileSync(new URL(`../../${name}.blood`, import.meta.url), "utf8").split('r#"').slice(1).map(s => s.split('"#')[0]))
+const sources = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Array(Schema.String)))(process.env.BROSKI_SOURCES)
+const sql = sources.map(path => readFileSync(join(import.meta.dirname, "../..", path), "utf8"))
+  .flatMap(body => body.split('r#"').slice(1).map(s => s.split('"#')[0]))
 function statement(prefix: string) {
   const matches = sql.filter(s => s.startsWith(prefix))
   if (matches.length !== 1) throw new Error(prefix)

@@ -1,0 +1,50 @@
+namespace broski
+
+fn connect_loopback(instance: i64, port: u64) -> u8 needs { Storage, Poll, std.sys.Stdio } fails { std.sys.IoError } {
+    if port < 1024 || port > 65535 || !client_schema() || !follow_schema(false) ||
+        Storage.step("SELECT count(*) FROM client_registrations", "", "") != 0 || Poll.owner() != 1 {
+        return report("Pairing unavailable. Use a new instance and a loopback port from 1024 to 65535.", 2)?
+    }
+    let owner = start_owner("terminal", false)
+    let .Some(phrase) = read_record("SELECT 'pair '||lower(hex(randomblob(12))) WHERE ?1>0 AND ?2=0", owner, 0)
+        else { return report("Pairing unavailable.", 2)? }
+    std.sys.Stdio.write_out("Send this phrase in the synthetic private chat: $phrase\n")?
+    std.sys.Stdio.write_out("To share revision, progress and delivery state for new cases with this terminal, type share progress. To also let both clients read, change and undo reply preferences, type share progress and preferences. Messages and answers stay private.\n")?
+    let consent = message()?
+    if consent != "share progress" && consent != "share progress and preferences" { return report("Pairing cancelled.", 2)? }
+    let target = discover_target(port.to_i32(), phrase) catch { std.json.Bad { .. } => .None }
+    let .Some(cfg) = target else { return report("Private conversation unverified. No update acknowledged.", 2)? }
+    if !register_clients(LocalIdentity { instance, owner: owner.to_u64() }, cfg, consent == "share progress and preferences", true) { return report("Pairing unconfirmed.", 2)? }
+    report("Paired. Start broski daemon --synthetic-private. Send new requests after this second.", 0)?
+}
+
+@derive(std.Json, Copy)
+struct PairPreview {
+    pin: LocalIdentity
+    bot: u64
+    sender: u64
+    chat: u64
+}
+
+fn pair_preview(pin: LocalIdentity, cfg: PollConfig) -> str {
+    std.json.encode(PairPreview { pin, bot: cfg.bot, sender: cfg.sender, chat: cfg.chat })
+}
+
+fn setup_current(cfg: PollConfig) -> bool needs { std.sys.Fs } {
+    let .Some(current) = poll_config() else { return false }
+    std.json.encode(current) == std.json.encode(cfg)
+}
+
+fn pair_cli(pin: LocalIdentity) -> u8 needs { std.os.Libc, std.sys.Fs, std.sys.Stdio, std.sys.Clock, TerminalPeer } fails { std.sys.IoError } {
+    let .Some(cfg) = poll_config() else { return report("Invalid synthetic configuration.", 2)? }
+    let preview = pair_preview(pin, cfg)
+    if exchange(pin, "pair 1 ${std.json.encode(pin)}") != preview {
+        return report("Start broski daemon --setup-synthetic with a pending private update.", 2)?
+    }
+    std.sys.Stdio.write_out("Verified the private conversation configured in poll.json.\n")?
+    std.sys.Stdio.write_out("Share revision, progress and delivery state for new cases? Type share progress. To also let both clients read, change and undo reply preferences, type share progress and preferences. Messages and answers stay private. Only messages dated after the relevant confirmation second can start work or change preferences.\n")?
+    let consent = message()?
+    if consent != "share progress" && consent != "share progress and preferences" { return report("Pairing cancelled.", 2)? }
+    if exchange(pin, "$consent 1 $preview") != "paired 1 $preview" { return report("Pairing unconfirmed.", 2)? }
+    report(if consent == "share progress" { "Paired. Progress sharing confirmed." } else { "Paired. Progress and preferences shared." }, 0)?
+}

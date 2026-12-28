@@ -1,0 +1,24 @@
+namespace broski
+
+@repr(C)
+@derive(Copy, Eq)
+struct Snapshot {
+    id: u64 = 0
+    phase: i32 = 0
+    revoked: i32 = 0
+}
+
+extern service Storage {
+    fn gate(presenting: i32) -> i32 = "store_gate"
+    fn ungate() = "store_ungate"
+    fn exclusive(local: i32) -> i32 = "store_exclusive"
+    fn identity() -> i64 = "store_identity"
+    fn reader() -> i32 = "store_reader"
+    fn observer() -> i32 = "store_observer"
+    fn read(sql: [u8], key: i64, after: i64, mut bytes: [u8]) -> i32 = "store_read"
+    fn step(sql: [u8], binding: [u8], payload: [u8]) -> i64 = "store_step"
+    fn open(mut snapshot: Snapshot, mut body: [u8], busy_ms: i32) -> i32 = "lab_open"
+    fn save(before: Snapshot, after: Snapshot, body: [u8]) -> i32 = "lab_save"
+    fn find(term: [u8]) -> i32 = "lab_find"
+    fn close() = "lab_close"
+}

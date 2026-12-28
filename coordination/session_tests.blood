@@ -1,0 +1,14 @@
+namespace broski
+
+test "a disconnected attempt cannot reply to the next message" {
+    let session = Session {}
+    assert session.receive(Input { kind: "message", id: 1, text: "one" }).kind == "request"
+    assert session.receive(Input { kind: "disconnected", id: 1 }).kind == "hold"
+    assert session.receive(Input { kind: "stop", id: 1 }).kind == "hold"
+    assert session.receive(Input { kind: "message", id: 2, text: "two" }).kind == "busy"
+    assert session.receive(Input { kind: "killed", id: 1 }).kind == "stopped"
+    assert session.receive(Input { kind: "message", id: 1, text: "one" }).kind == "duplicate"
+    assert session.receive(Input { kind: "message", id: 2, text: "two" }).kind == "request"
+    assert session.receive(Input { kind: "completed", id: 1, text: "late" }).kind == "stale"
+    assert session.receive(Input { kind: "completed", id: 2, text: "current" }).text == "current"
+}

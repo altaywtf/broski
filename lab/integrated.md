@@ -9,7 +9,7 @@ mutexes. Repeat setup on each host or after changing compilers.
 Run `mise run integrated` offline for these scenarios alone.
 `mise run verify` runs them alongside the work counts and Tear replay.
 
-The [driver](native/integrated.blood) copies the executable into an empty directory.
+The [driver](native/coordination/integrated.blood) copies the executable into an empty directory.
 The application gets only `HOME` and pipes. Blood runs the fixtures and
 injects faults separately. Bun runs Tear during replay. The executable
 opens `broski.db` itself. [Storage](../native/store.c) checks the SQLite
@@ -25,7 +25,7 @@ Use one process and one synthetic source per directory. Only a missing
 the database also removes the record of revocation. Existing empty files
 and databases without the schema fail closed. The lab keeps only the
 latest ID and work item. Message IDs increase from 1 through 2⁶³−1.
-[Blood](../main.blood)
+[Blood](../coordination/session.blood)
 decides when to accept, dispatch, stop or reject a request.
 
 - Intake commits the receipt, work and index together. `enqueue` stops

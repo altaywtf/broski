@@ -60,6 +60,7 @@ pub fn main() {
         let args = std.os.args()
         check(!args.is_empty(), "expected a scenario")
         match args[0] {
+            "sources" => log(std.json.encode(runtime_sources()))
             "worker" => worker(args[1])
             "drop" => drop()
             "storage-errors" => storage_errors()

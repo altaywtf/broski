@@ -53,8 +53,8 @@ fn fence_steps(db: Db, lookup: str, attempt: u64, run: str) -> i64 needs { Sql }
 }
 
 fn fence_cost(db: Db, attempt: u64) needs { Sql, std.sys.Fs, std.sys.Stdio } {
-    let _ = views(db, ["intake", "deadlines", "pair"])
-    let body = contents("child.blood").split("fn Daemon.accept_reply(")
+    let _ = views(db, ["coordination/intake", "coordination/deadlines", "reasoning/turns"])
+    let body = contents("reasoning/transport.blood").split("fn Daemon.accept_reply(")
     let lookup = body[1].split("r#\"")[1].split("\"#")[0].clone()
     let run = db.one("SELECT run FROM attempts WHERE attempt=$attempt")
     let _ = fence_steps(db, lookup, attempt, run)
@@ -137,7 +137,7 @@ fn history_cost(source: Db, candidate: u64) needs { Sql, std.sys.Fs, std.sys.Std
     let db = database(":memory:", 6)
     defer db.close()
     assert Sql.backup(db.handle, source.handle) == 0
-    let all = views(db, ["intake", "deadlines", "refresh", "pair"])
+    let all = views(db, ["coordination/intake", "coordination/deadlines", "coordination/refresh", "reasoning/turns"])
     let page = statement(all, "WITH page AS MATERIALIZED")
     let recover = statement(all, "UPDATE turns SET updated=unixepoch(),rechecks=0")
     let admit = statement(all, "INSERT OR IGNORE INTO turns")

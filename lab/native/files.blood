@@ -78,6 +78,33 @@ fn entries(path: str) -> Vec<std.sys.DirEntry> needs { Harness } {
     }
 }
 
+@derive(std.Json)
+priv struct Definition {
+    name: str
+    kind: str
+    file: str
+}
+
+priv fn runtime_sources() -> Vec<str> needs { Harness } {
+    let cmd = std.sys.command("blood")
+    cmd.args = ["--json", "map", "--all", "--names"]
+    let result = std.sys.Process.run(cmd) catch {
+        std.sys.Nonzero { output } => { check(false, "blood map: ${output.stdout} ${output.stderr}"); return [] }
+        std.sys.IoError { kind, path } => { check(false, "map at $path: ${kind.message()}"); return [] }
+    }
+    let definitions = std.json.decode<Vec<Definition>>(result.stdout) catch {
+        std.json.Bad { .. } => { check(false, "invalid Blood source map"); return [] }
+    }
+    let paths: Vec<str> = []
+    for item in definitions {
+        if !item.name.starts_with("broski.") || paths.contains(item.file) { continue }
+        check(item.file.ends_with(".blood") && !item.file.starts_with("/") && !item.file.contains(".."), "invalid source path")
+        paths.push(item.file.clone())
+    }
+    check(paths.contains("main.blood"), "missing Broski entry")
+    paths
+}
+
 fn probe_install(injection: str, fixed_owners: bool = false) -> str needs { Harness } {
     let base = std.sys.Fs.resolve(".") catch {
         std.sys.IoError { kind, path: target } => { check(false, "checkout: ${kind.message()} ($target)"); return "" }
@@ -91,10 +118,15 @@ fn probe_install(injection: str, fixed_owners: bool = false) -> str needs { Harn
     std.sys.Fs.make_dir_all("$stage/native/sqlite") catch {
         std.sys.IoError { kind, path: target } => check(false, "stage SQLite: ${kind.message()} ($target)")
     }
-    for file in entries(".") {
-        if file.name.ends_with(".blood") || file.name == "package.lock" {
-            copy_file(file.name, "$stage/${file.name}", 384)
+    for file in ["package.blood", "package.lock"] {
+        copy_file(file, "$stage/$file", 384)
+    }
+    for path in runtime_sources() {
+        let dir = std.path.parent(path) ?? ""
+        std.sys.Fs.make_dir_all("$stage/$dir") catch {
+            std.sys.IoError { kind, path: target } => check(false, "stage sources: ${kind.message()} ($target)")
         }
+        copy_file(path, "$stage/$path", 384)
     }
     for file in ["sqlite3.h", "libbroski_sqlite.a"] {
         copy_file("native/sqlite/$file", "$stage/native/sqlite/$file", 384)
@@ -102,10 +134,10 @@ fn probe_install(injection: str, fixed_owners: bool = false) -> str needs { Harn
     copy_file("native/peer.c", "$stage/native/peer.c", 384)
     copy_file("native/poll.c", "$stage/native/poll.c", 384)
     if fixed_owners {
-        let source = read_file("control.blood")
+        let source = read_file("coordination/control.blood")
         let anchor = "(random() & 4503599627370495)+1,binding"
         check(source.split(anchor).len() == 2, "owner probe anchor")
-        save_file("$stage/control.blood", source.replace(anchor,
+        save_file("$stage/coordination/control.blood", source.replace(anchor,
             "CASE WHEN EXISTS(SELECT 1 FROM owners) THEN 4503599627370496 ELSE 1 END,binding"))
         copy_file("native/store.c", "$stage/native/store.c", 384)
     } else {
