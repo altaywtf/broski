@@ -44,6 +44,7 @@ fn Lab.exercise(mut l: Lab, scenario: str) needs { TerminalLab } {
         "history" => l.history()
         "boundary" => l.boundary("/tmp/storage-probe")
         "installed" => l.installed("/tmp/storage-probe")
+        "startup" => l.startup()
         "terminal" | "terminal-proposals" | "terminal-pending" | "terminal-workload" => l.terminal(scenario)
         _ => check(false, "unknown scenario $scenario")
     }
@@ -99,7 +100,7 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, s
             return
         }
         let scenarios: Vec<str> = match args[0] {
-            "storage" => ["boundary", "installed", "update"]
+            "storage" => ["boundary", "installed", "startup", "update"]
             "run" => ["priority", "lost", "missing", "fenced", "survival", "recovery", "backlog"]
             "due" => ["due", "incidents", "incident"]
             "complete" => ["complete"]

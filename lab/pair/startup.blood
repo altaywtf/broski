@@ -1,0 +1,46 @@
+namespace fixture
+
+priv fn only_reader(rss: Residents, receiver: i32, daemon: i32, helper: i32) -> i32 {
+    let reader = 0i32
+    for pid in rss.bytes.keys_view() {
+        if pid == receiver || pid == daemon || pid == helper { continue }
+        if reader != 0 { return 0 }
+        reader = pid
+    }
+    reader
+}
+
+fn Lab.startup(mut l: Lab) needs { TerminalLab } {
+    let receiver = l.receiver.pid().to_i32()
+    let instance = 0u64
+    assert !exists("${l.root}/state/ownership.db")
+    for phase in ["first launch", "restart"] {
+        let before = residents()
+        assert before.bytes.len() == 1 && before.bytes.contains(receiver)
+        let start = now()
+        l.app = Pipe { child: spawn(l.root, "/broski", "--pair", "first", "pair") }
+        l.ready()
+        record("$phase to ready", start)
+        if phase == "first launch" { instance = l.instance }
+        assert instance > 0 && l.instance == instance
+
+        let daemon = l.app.child.pid
+        let rss = residents()
+        let fixture = rss.bytes.get(receiver) ?? 0
+        let writer = rss.bytes.get(daemon) ?? 0
+        let helper = rss.bytes.get(l.pid) ?? 0
+        assert fixture > 0 && writer > 0 && helper > 0
+        let pid = only_reader(rss, receiver, daemon, l.pid)
+        assert pid > 1 && contents("/proc/$pid/status").contains("\nPPid:\t$daemon\n")
+        assert contents("/proc/$pid/cmdline") == "/proc/self/exe\0--context\0first\0"
+        let reader = rss.bytes.get(pid) ?? 0
+        let total = writer + helper + reader
+        assert reader > 0 && total == rss.total - fixture
+        // A second reader would still balance the namespace byte sum.
+        rss.bytes.insert(2147483647i32, reader)
+        rss.total += reader
+        assert only_reader(rss, receiver, daemon, l.pid) == 0
+        std.sys.Stdio.eprintln("$phase ready RSS bytes: daemon $writer helper $helper context $reader total $total")
+        l.shutdown()
+    }
+}
