@@ -154,7 +154,8 @@ fn status(c: Control, run: i64) -> Answer needs { Storage } {
             CASE WHEN s.ended IS NOT NULL THEN 'retired' WHEN w.report IS NULL THEN 'assigned'
               WHEN e.state='confirmed' THEN 'verified' ELSE 'unverified' END)
             END,
-        'next',CASE WHEN w.attempt IS NOT NULL AND e.state='uncertain' AND EXISTS(
+        'next',CASE WHEN assigned.attempt IS NOT NULL AND e.state='uncertain'
+          AND EXISTS(SELECT 1 FROM binding_assignments b WHERE b.attempt=a.attempt) AND EXISTS(
             SELECT 1 FROM deliveries n WHERE n.source=d.source AND n.account=d.account
               AND n.case_id=d.case_id AND n.revision>d.revision) THEN 'operator'
           WHEN w.report IS NOT NULL AND r.state='waiting' AND e.state='uncertain' THEN 'verifier'
