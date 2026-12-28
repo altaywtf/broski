@@ -46,6 +46,9 @@ environment. Never fall back to direct execution after a startup failure.
 - Landlock leaves metadata such as known paths, file sizes, timestamps
   and link targets visible. Seccomp blocks path-based mode, ownership,
   timestamp and extended attribute changes, hard links and io_uring.
+  The [pinned SDK patch](patches/opencode-core-2.6.7.patch) applies `0600`
+  to SQLite files through a descriptor opened for writing under Landlock.
+  Recheck this step on SDK updates.
   Keep sensitive data out of names and metadata. This boundary does not
   isolate CPU, memory, signals or networking. Keep the private PID,
   mount and loopback-only network namespaces.

@@ -24,13 +24,6 @@ jobs:
         working-directory: helper
       - run: bun run launcher
         working-directory: helper
-      - working-directory: helper
-        run: |
-          mkdir diagnostic
-          cp *.ts diagnostic/
-          ln -s ../node_modules diagnostic/node_modules
-          sed -i 's/then(() => process.exit(0), () => {/then(() => process.exit(0), error => { console.error(error)/' diagnostic/main.ts
-          bun run --cwd diagnostic build.ts
       - run: sudo unshare -mnpf --mount-proc python3 -u lab/pair/storage.py /tmp/broski /tmp/storage-probe
       - run: python3 ../lab/pair/controls.py
         working-directory: helper
