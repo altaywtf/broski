@@ -5,14 +5,14 @@ fn follow_host() needs { Harness } {
     serve_poll(".", "")
     defer Native.tls_close(1)
     log("ready")
-    for id in 0u64..5 {
+    for id in 0u64..11 {
         if id <= 1 {
             check(Native.ready(Native.tls_fd(), -1, 15000), "missing private identity request")
             check(tls_request("getMe").is_empty(), "unexpected identity parameters")
             tls_reply(r#"{"ok":true,"result":{"id":9,"is_bot":true}}"#)
         }
-        let message = std.num.max(id, 1)
-        let prompt = if message == 1 || message == 4 { "stall" } else { "finish" }
+        let message = if id == 10 { 13u64 } else { std.num.max(id, 1) }
+        let prompt = if message == 1 || message == 13 { "stall" } else { "finish" }
         let update = poll_update(if id >= 2 { id+3 } else { 2 }, message).replace("body-$message", "/think $prompt")
         let form = match id {
             0 => "limit=1&timeout=5"
@@ -30,6 +30,16 @@ fn follow_host() needs { Harness } {
             let long = std.text.repeat("x", 2049)
             tls_reply(telegram([poll_update(3, 10).replace("body-10", "/think $escaped"),
                 poll_update(4, 11).replace("body-11", "/think $long"), update]))
+        } else if id >= 4 && id <= 9 {
+            let text = match id {
+                4 | 6 => "Use short replies for this agent."
+                5 | 8 => "/think draft status"
+                9 => "/think backup status"
+                7 => "Make this reply detailed."
+                _ => "Show a reply."
+            }
+            let original = if id == 6 { 4u64 } else { id }
+            tls_reply(telegram([poll_update(id+3, original).replace("body-$original", text)]))
         } else { tls_reply(telegram([update])) }
     }
     check(line(0).is_empty() && !Native.ready(Native.tls_fd(), -1, 0), "extra private traffic")

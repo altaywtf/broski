@@ -222,6 +222,10 @@ fn Provider.turn(mut p: Provider, mut c: Connection, body: std.json.Value) needs
     if prompt == "concurrent" {
         p.set("concurrent")
         c.hold("answer", 30)
+    } else if prompt == "draft status" {
+        answer = r#"broski.reply.v1:{"summary":"Draft ready.","context":"Nothing sent.","detail":"The recipient list is unchanged.","required":"Review required."}"#
+    } else if prompt == "backup status" {
+        answer = r#"broski.reply.v1:{"summary":"Backup finished.","context":"One archive saved.","detail":"The next backup is tomorrow.","required":"Restore untested."}"#
     } else if prompt == "stall" {
         p.set("stalled")
         c.hold("release", if p.seen("terminal_workload") { 360 } else { 15 })

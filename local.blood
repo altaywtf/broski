@@ -52,10 +52,11 @@ fn serve_local(instance: i64, paired: bool, setup: Option<PollConfig>, private: 
     defer std.os.close_quiet(move socket)
     std.os.set_nonblocking(socket) catch { std.os.Errno { .. } => return writer_notice("Cannot configure listener.", 2) }
     if !client_schema() || !follow_schema(paired) { return writer_notice("Registration unavailable.", 2) }
+    if !initialize_preferences("terminal", true) { return writer_notice("Preferences unavailable.", 2) }
     let owner = start_owner("terminal", paired)
     if owner <= 0 || !case_views(paired) || (!paired && !execute("PRAGMA busy_timeout=0")) { return writer_notice("Startup failed.", 2) }
     let writer = Daemon { owner: owner.to_u64(), controlled: false, paired,
-        replies: ReplyWorker { enabled: private },
+        replies: ReplyWorker { enabled: private, choices: private },
         local: LocalServer { listener: socket.borrow().raw_fd(), instance, setup } }
     if paired { writer.supervise(instance)? }
     else if writer.local_ready() { while writer.tick()? {} }

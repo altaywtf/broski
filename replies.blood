@@ -1,5 +1,14 @@
 namespace broski
 
+@derive(std.Json)
+struct PrivateAnswer {
+    instance: i64
+    attempt: i64
+    revision: i64
+    audience: str
+    text: str
+}
+
 fn reply_schema(enabled: bool, private: bool = false) -> bool needs { Storage } {
     execute(r#"CREATE TABLE IF NOT EXISTS final_replies(
         run INTEGER PRIMARY KEY REFERENCES runs, attempt INTEGER NOT NULL UNIQUE REFERENCES turns,
@@ -8,6 +17,7 @@ fn reply_schema(enabled: bool, private: bool = false) -> bool needs { Storage } 
         state TEXT NOT NULL CHECK(state IN ('queued','held','confirmed','cancelled')),
         sender INTEGER REFERENCES owners, receipt TEXT) STRICT"#) &&
     execute("CREATE INDEX IF NOT EXISTS queued_replies ON final_replies(attempt) WHERE state='queued'") &&
+    (!private || choice_delivery()) &&
     execute(if private {
         "CREATE TEMP VIEW reply_targets AS SELECT i.run,i.attempt FROM investigations i JOIN deliveries d USING(run) JOIN pair_grants g USING(source,account,principal,audience) WHERE g.delegated"
     } else {
@@ -45,6 +55,8 @@ enum ReplyPhase {
 
 struct ReplyWorker {
     enabled: bool = false
+    choices: bool = false
+    choice: bool = false
     phase: ReplyPhase = .Idle
     attempt: i64 = 0
     socket: i32 = -1
@@ -53,7 +65,26 @@ struct ReplyWorker {
     received: u64 = 0
 }
 
+fn ReplyWorker.reserve_choice(mut w: ReplyWorker, owner: u64) -> bool needs { Storage } {
+    let next = Storage.step("SELECT coalesce(min(id),0) FROM choice_replies WHERE state='queued'", "", "")
+    if next <= 0 { return next == 0 || next == -2 }
+    let held = Storage.step(r#"UPDATE choice_replies SET sender=?2,state=CASE
+        WHEN EXISTS(SELECT 1 FROM sendable_choices WHERE id=?1) THEN 'held' ELSE 'cancelled' END
+        WHERE id=?1 AND state='queued' RETURNING state='held'"#, "$next", "$owner")
+    if held == 1 {
+        w.choice = true
+        w.attempt = next
+        w.phase = .Reserved
+    }
+    held >= 0 || held == -2
+}
+
 fn ReplyWorker.reserve(mut w: ReplyWorker, owner: u64) -> bool needs { Storage } {
+    if w.choices && !w.choice {
+        if !w.reserve_choice(owner) { return false }
+        if w.phase is .Reserved { return true }
+    }
+    w.choice = false
     let next = Storage.step(r#"SELECT coalesce(min(f.attempt),0) FROM final_replies f
         JOIN reply_targets USING(run,attempt)
         JOIN attempts a USING(attempt) JOIN owners original ON original.owner=a.owner
@@ -84,15 +115,16 @@ fn receipt_http(body: str) -> str {
 
 fn Daemon.cancel_unsent(mut d: Daemon) -> bool needs { Storage } {
     d.replies.phase = .Cancelling
-    let saved = Storage.step(r#"UPDATE final_replies SET state='cancelled'
-        WHERE attempt=?1 AND sender=?2 AND state='held' RETURNING 1"#, "${d.replies.attempt}", "${d.owner}")
+    let target = if d.replies.choice { "choice_replies SET state='cancelled' WHERE id" }
+        else { "final_replies SET state='cancelled' WHERE attempt" }
+    let saved = Storage.step("UPDATE $target=?1 AND sender=?2 AND state='held' RETURNING 1", "${d.replies.attempt}", "${d.owner}")
     if saved == 1 { d.replies.phase = .Idle }
     saved == 1 || saved == -2
 }
 
 fn Daemon.dispatch_reply(mut d: Daemon) -> bool needs { Storage, std.os.Libc, std.sys.Clock, std.sys.Fs } {
-    let waiting = Storage.step(r#"SELECT EXISTS(SELECT 1 FROM pending_context c
-        JOIN pair_context t USING(attempt) WHERE c.attempt=?1 AND t.eligible)"#, "${d.replies.attempt}", "")
+    let waiting = if d.replies.choice { 0i64 } else { Storage.step(r#"SELECT EXISTS(SELECT 1 FROM pending_context c
+        JOIN pair_context t USING(attempt) WHERE c.attempt=?1 AND t.eligible)"#, "${d.replies.attempt}", "") }
     if waiting != 0 { return waiting == 1 || waiting == -2 }
     let fd = std.os.unix_connect_nonblocking("reply.sock") catch {
         std.os.Errno { .. } => return d.cancel_unsent()
@@ -103,9 +135,22 @@ fn Daemon.dispatch_reply(mut d: Daemon) -> bool needs { Storage, std.os.Libc, st
     let begin = Storage.step("BEGIN IMMEDIATE", "", "")
     if begin != 0 { return begin == -2 }
     d.replies.phase = .Cancelling
-    let body = read_record(r#"SELECT json_object('instance',instance,'attempt',attempt,
+    let query = if d.replies.choice {
+        r#"SELECT json_object('instance',instance,'preference',id,
+        'revision',revision,'audience',audience,'text',body) FROM sendable_choices
+        WHERE id=?1 AND sender=?2 AND state='held'"#
+    } else { r#"SELECT json_object('instance',instance,'attempt',attempt,
         'revision',revision,'audience',audience,'text',body) FROM sendable
-        WHERE attempt=?1 AND sender=?2 AND state='held'"#, d.replies.attempt, d.owner.to_i64())
+        WHERE attempt=?1 AND sender=?2 AND state='held'"# }
+    let body = read_record(query, d.replies.attempt, d.owner.to_i64())
+    if d.replies.choices && !d.replies.choice && body is .Some(raw) {
+        let answer = std.json.decode<PrivateAnswer>(raw) catch { std.json.Bad { .. } => {
+            let _ = execute("ROLLBACK")
+            return false
+        } }
+        answer.text = render_answer(answer.text, "private")
+        body = .Some(std.json.encode(answer))
+    }
     if body is .Some(payload) {
         let request = reply_http(payload)
         if (d.controlled || d.helper_available()) && !d.stops_pending() {
@@ -113,7 +158,7 @@ fn Daemon.dispatch_reply(mut d: Daemon) -> bool needs { Storage, std.os.Libc, st
             if sent > 0 { d.replies.phase = .Idle }
             keep = sent == request.len()
         }
-    } else if Storage.step(r#"SELECT EXISTS(SELECT 1 FROM pending_context c
+    } else if !d.replies.choice && Storage.step(r#"SELECT EXISTS(SELECT 1 FROM pending_context c
         JOIN pair_context t USING(attempt) WHERE c.attempt=?1 AND t.eligible)"#, "${d.replies.attempt}", "") == 1 {
         d.replies.phase = .Reserved
     }
@@ -165,8 +210,9 @@ fn Daemon.advance_reply(mut d: Daemon) -> bool needs { Storage, std.os.Libc, std
         .Cancelling => d.cancel_unsent()
         .Receiving => { d.replies.receive(); true }
         .Confirming => {
-            let saved = Storage.step(r#"UPDATE final_replies SET state='confirmed',receipt=?2
-                WHERE attempt=?1 AND state='held' RETURNING 1"#, "${d.replies.attempt}", d.replies.receipt)
+            let target = if d.replies.choice { "choice_replies SET state='confirmed',receipt=?2 WHERE id" }
+                else { "final_replies SET state='confirmed',receipt=?2 WHERE attempt" }
+            let saved = Storage.step("UPDATE $target=?1 AND state='held' RETURNING 1", "${d.replies.attempt}", d.replies.receipt)
             if saved == 1 { d.replies.phase = .Idle }
             saved == 1 || saved == -2
         }

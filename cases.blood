@@ -198,6 +198,8 @@ fn Daemon.case_status(d: Daemon, q: CaseCommand, run: i64) -> CaseReply needs { 
     if d.blocked(q.case_id.to_i64(), q.revision) {
         result.answer = ""
         if result.saved == 0 { result.state = "waiting_for_storage" }
+    } else if !result.answer.is_empty() {
+        result.answer = render_answer(result.answer, "terminal")
     }
     result
 }
@@ -226,6 +228,12 @@ fn Daemon.local_request(mut d: Daemon, fd: std.os.Fd, line: std.bytes.Bytes, pin
         local_status(fd, line, pin)
         return true
     }
+    if text.starts_with("preference 1 ") {
+        let q = std.json.decode<ChoiceRequest>(text[13..text.len()]) catch { std.json.Bad { .. } => return true }
+        if q.pin.instance != pin.instance || q.pin.owner != pin.owner ||
+            text != "preference 1 ${std.json.encode(q)}" || !q.valid() { return true }
+        return terminal_preference(fd, q)
+    }
     if text.starts_with("follow 1 ") {
         let request = std.json.decode<FollowRequest>(text[9..text.len()]) catch { std.json.Bad { .. } => return true }
         if request.reference < -4503599627370496 || request.reference > 4503599627370496 ||
@@ -239,8 +247,9 @@ fn Daemon.local_request(mut d: Daemon, fd: std.os.Fd, line: std.bytes.Bytes, pin
             if terminal_authorized(pin) == 1 && setup_current(cfg) { let _ = send_line(fd, preview) }
             return true
         }
-        if text == "share progress 1 $preview" {
-            let paired = setup_current(cfg) && register_clients(pin, cfg)
+        let preferences = text == "share progress and preferences 1 $preview"
+        if text == "share progress 1 $preview" || preferences {
+            let paired = setup_current(cfg) && register_clients(pin, cfg, preferences)
             let _ = send_line(fd, if paired { "paired 1 $preview" } else { "denied" })
             return true
         }

@@ -4,7 +4,18 @@ Run `mise run preferences` after setup. The [offline fixture](native/preferences
 installs two independent agents and opens two private clients for one owner.
 The [Blood service](../preferences.blood) handles one preference: reply
 length. It renders a synthetic draft status. Required review text stays
-visible at every length. No model, tool, approval or dispatch runs.
+visible at every length. The standalone pipe runs without inference or dispatch.
+
+The [paired fixture](pair/follow.blood) uses the same rules after explicit
+permission to share preferences. It checks a private `/think draft status`
+answer and a terminal backup report before and after undo. The
+[renderer](../choices.blood) selects the length at delivery or display.
+The synthetic provider marks structured answers with `broski.reply.v1:`
+and supplies a summary, context, detail and required text. Every length
+includes the summary and required text. Standard adds context. Detailed
+adds both context and detail. Plain answers and unrecognized formats pass
+through unchanged. The private chat can also request `Show a reply.`
+without inference. See [terminal commands](../CLI.md#reply-length).
 
 ## Conversation
 
@@ -78,17 +89,10 @@ actions and observations. Its control deletes a committed rejection.
 Run `mise run replay` to check the model. Keep the `preferences:` prefix on
 the printed token when repeating a failure with `mise run replay TOKEN`.
 
-## Before closing [memory](https://github.com/altaywtf/broski/issues/19)
+## Installed clients
 
-1. Connect the [terminal](https://github.com/altaywtf/broski/issues/69)
-   after operator authentication. Route recognized owner messages through
-   the same decision service before queuing work. Preserve the original
-   event identity on retries. Keep the lab pipe private.
-2. Connect [Telegram](https://github.com/altaywtf/broski/issues/17)
-   after verifying sender and private chat. Apply the normalized action in
-   the batch transaction before advancing the offset. Preserve the original
-   case across edits and forwards. Never count a relay as new feedback.
-3. Run both installed clients against one synthetic agent. Change, explain,
-   restart and undo across clients. Check a second agent and a revoked
-   source. [Revalidate](https://github.com/altaywtf/broski/issues/22)
-   before using a choice in a queued prompt or delivering a reply.
+Run `mise run poll` for [paired client checks](native/clients.blood).
+The poller records the preference and confirmation in the same transaction.
+The terminal and the private sender need separate, current grants.
+Sharing progress alone does not authorize preference changes. The
+[Linux fixture](pair/follow.blood) checks the installed helper and receiver.
