@@ -1,0 +1,173 @@
+namespace bench
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields: true)
+struct Frame {
+    kind: str
+    id: u64
+    text: str
+}
+
+@derive(std.Json, Eq, Copy)
+struct Budget {
+    starts: u64 = 0
+    inputs: u64 = 0
+    requests: u64 = 0
+    replies: u64 = 0
+    statuses: u64 = 0
+}
+
+struct Run {
+    data: str
+    frames: Vec<Frame>
+}
+
+fn frame(kind: str, id: u64, text: str = "") -> Frame {
+    Frame { kind: kind.clone(), id, text: text.clone() }
+}
+
+fn cases(name: str) -> Vec<Run> {
+    if name == "empty" { return [Run { data: "", frames: [] }] }
+    let message = "{\"kind\": \"message\", \"id\": 1, \"text\": \"hello\"}\n"
+    let done = "{\"kind\": \"completed\", \"id\": 1, \"text\": \"ready\"}\n"
+    let receipt = "{\"kind\": \"receipt\", \"id\": 3, \"text\": \"\"}\n"
+    let status = "{\"kind\": \"status\", \"id\": 2, \"text\": \"\"}\n"
+    let runs: Vec<Run> = [Run {
+        data: "$message$done$status"
+        frames: [frame("request", 1, "hello"), frame("reply", 1, "ready"), frame("status", 2, "idle")]
+    }]
+    if name == "restart" {
+        runs.push(Run {
+            data: "$receipt$message$status"
+            frames: [frame("receipt", 1), frame("duplicate", 1), frame("status", 2, "idle")]
+        })
+    }
+    move runs
+}
+
+fn counts(runs: Vec<Run>) -> Budget {
+    let b = Budget { starts: runs.len() }
+    for run in runs {
+        b.inputs += run.data.lines().len()
+        for item in run.frames {
+            match item.kind {
+                "request" => b.requests += 1
+                "reply" => b.replies += 1
+                "status" => b.statuses += 1
+                _ => {}
+            }
+        }
+    }
+    b
+}
+
+fn check(name: str, runs: Vec<Run>) fails { std.sys.IoError } {
+    let expected = cases(name)
+    let actual = counts(runs)
+    let budget = counts(expected)
+    require(actual == budget, "$name counts: expected ${std.json.encode(budget)}, got ${std.json.encode(actual)}")?
+    for i in 0..runs.len() {
+        require(runs[i].frames == expected[i].frames,
+            "$name output: expected ${std.json.encode(expected[i].frames)}, got ${std.json.encode(runs[i].frames)}")?
+    }
+}
+
+fn decode(output: str) -> Vec<Frame> fails { std.sys.IoError } {
+    require(output == "" || (output.ends_with("\n") && !output.contains("\r")), "expected LF framing")?
+    let frames: Vec<Frame> = []
+    for line in output.lines() {
+        let item = std.json.decode<Frame>(line) catch {
+            std.json.Bad { expected, .. } => fail std.sys.io(.Invalid, "invalid frame: expected $expected in $line")
+        }
+        frames.push(move item)
+    }
+    move frames
+}
+
+fn temp() -> str needs { std.os.Libc, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let root = std.os.temp_dir(std.sys.temp_dir(), "broski-bench") catch {
+        std.os.Errno { code } => fail std.sys.io_of(code, "temp directory")
+    }
+    std.sys.Fs.create_dir("$root/state")?
+    move root
+}
+
+fn sample(binary: str, name: str, delay: u64 = 0) -> Timing needs { Accounting, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, std.os.Libc } fails { std.sys.IoError } {
+    let root = temp()?
+    defer { let _ = try std.sys.Fs.remove_tree(root) }
+    let runs: Vec<Run> = []
+    let total = Timing {}
+    for run in cases(name) {
+        let result = launch(binary, root, run.data, delay)?
+        total.wall_ns += result.timing.wall_ns
+        total.tree_cpu_ns += result.timing.tree_cpu_ns
+        runs.push(Run { data: run.data.clone(), frames: decode(result.stdout)? })
+    }
+    check(name, runs)?
+    total
+}
+
+fn reject<T>(label: str, reason: str, result: std.Result<T, std.sys.IoError>) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    match result {
+        .Err(e) => if !e.path.starts_with(reason) { fail e.clone() }
+        .Ok(_) => fail std.sys.io(.Invalid, "missed negative control: $label")
+    }
+    std.sys.Stdio.write_out("PASS rejected $label\n")?
+}
+
+fn fault(label: str, reason: str, frames: Vec<Frame>) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let run = Run { data: cases("intake")[0].data.clone(), frames: frames.clone() }
+    reject(label, "intake $reason:", try check("intake", [run]))?
+}
+
+fn controls() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let frames = cases("intake")[0].frames.clone()
+    let request = frames[0].clone()
+    let reply = frames[1].clone()
+    let status = frames[2].clone()
+    fault("extra request", "counts", [request.clone(), request.clone(), reply.clone(), status.clone()])?
+    fault("wrong answer at equal counts", "output", [request.clone(), frame("reply", 1, "wrong"), status.clone()])?
+    fault("missing status", "counts", [request.clone(), reply.clone()])?
+    fault("extra frame", "output", [request.clone(), reply.clone(), status.clone(), frame("unexpected", 3)])?
+    let line = std.json.encode(request)
+    let tail = "${std.json.encode(reply)}\n${std.json.encode(status)}\n"
+    let invalid = line.replace("\"id\":1", "\"id\":true")
+    reject("boolean ID", "invalid frame:", try decode("$invalid\n$tail"))?
+    let duplicate = line.replace("\"id\":1", "\"id\":0,\"id\":1")
+    reject("duplicate key", "invalid frame: expected a unique field", try decode("$duplicate\n$tail"))?
+    reject("CR separator", "expected LF", try decode("$line\r$tail"))?
+}
+
+fn check_cpu(measured: i64, reported: i64) fails { std.sys.IoError } {
+    require(reported > 0 && measured >= reported, "missing descendant CPU: $measured ns for $reported ns reported")?
+}
+
+fn verify_process(root: str) needs { Accounting, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    require(version("$root/missing-compiler", ["--version"]) is .None, "expected unavailable compiler metadata")?
+    let fixture = std.sys.Process.self_path()?
+    let result = launch(fixture, root, "", 0, "wait")?
+    let lines = result.stdout.lines()
+    require(lines.len() == 2, "missing CPU times")?
+    let reported = number(lines[0])?.to_i64()
+    let parent = number(lines[1])?.to_i64()
+    let cpu = result.timing.tree_cpu_ns
+    check_cpu(cpu - parent, reported)?
+    std.sys.Stdio.write_out("PASS waited descendant: $reported ns of $cpu ns total CPU\n")?
+    reject("omitted child CPU", "missing descendant CPU", try check_cpu(cpu - parent - reported, reported))?
+    reject("abandoned child", "leftover process", try launch(fixture, root, "", 0, "leak"))?
+    if std.os.linux() {
+        reject("escaped child", "leftover process adopted", try launch(fixture, root, "", 0, "escape"))?
+    } else {
+        let _ = launch(fixture, root, "", 0, "deny")?
+        std.sys.Stdio.write_out("PASS candidate fork denied\n")?
+    }
+    let driver = std.sys.command(fixture)
+    driver.args = ["--termination-driver", root.clone()]
+    driver.timeout_ns = 12000000000
+    let output = std.sys.Process.run_status(driver)?
+    require(!output.timed_out && output.status is .Code { code: 143 }, "expected driver exit 143, got ${output.status}: ${output.stderr}")?
+    let status = read("$root/fixture-exit")?
+    require(status == "signal(9)", "expected fixture SIGKILL, got $status")?
+    require(Accounting.gone(number(read("$root/state/group")?)?) == 1, "SIGTERM left a running group")?
+    std.sys.Stdio.write_out("PASS SIGTERM cleanup: fixture SIGKILL, driver exit 143\n")?
+}

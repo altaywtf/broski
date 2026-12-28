@@ -36,11 +36,11 @@ function start(cwd: string) {
   }
 }
 
+const lab = Schema.decodeUnknownSync(Schema.String)(process.env.LAB)
+
 function callWorker(root: string, input: Frame) {
   const cwd = mkdtempSync(join(root, "worker-"))
-  const python = Schema.decodeUnknownSync(Schema.String)(process.env.PYTHON)
-  const script = Schema.decodeUnknownSync(Schema.String)(process.env.WORKER)
-  const worker = spawnSync(python, ["-I", script, "fast"], {
+  const worker = spawnSync(lab, ["worker", "fast"], {
     cwd, env: { HOME: cwd }, input: JSON.stringify(input) + "\n",
     encoding: "utf8", timeout: 3000,
   })
@@ -58,8 +58,7 @@ const broski = host<App, Action, Frame, Frame[]>({
     if (action.op === "restart") {
       await app.process.kill()
       if (ctx.bug === "drop-receipt") {
-        const python = Schema.decodeUnknownSync(Schema.String)(process.env.PYTHON)
-        const fault = spawnSync(python, ["-I", join(import.meta.dir, "drop.py")], {
+        const fault = spawnSync(lab, ["drop"], {
           cwd: app.root, env: { HOME: app.root }, encoding: "utf8", timeout: 3000,
         })
         if (fault.status !== 0) throw fault.error ?? new Error(fault.stderr)

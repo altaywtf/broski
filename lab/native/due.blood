@@ -1,0 +1,334 @@
+namespace lab
+
+fn due_item(app: i32, base: u64, id: u64, case_id: u64, rev: u64, text: str) needs { Harness } {
+    deliver(app, Event { id: id, case_id: case_id, expected: rev-1, deadline: base+id, text: text.clone() }, "queued", rev)
+}
+
+fn Scenario.queue(s: Scenario, base: u64, id: u64, case_id: u64, rev: u64, text: str) needs { Harness } {
+    let intake = writer(s.root, "first")
+    due_item(intake, base, id, case_id, rev, text)
+    clean_exit(intake)
+}
+
+fn Scenario.completed(s: Scenario, event: i64) -> std.json.Value needs { Harness } {
+    let stmt = r#"SELECT q.result FROM refreshes q JOIN deliveries d USING(run)
+        JOIN runs r USING(run) JOIN effects e USING(run)
+        WHERE r.state='completed' AND e.action='refresh' AND e.state='completed'"#
+    let start = now_ns()
+    while now_ns() - start < 5000000000 {
+        let rows = query(s.db, "$stmt AND d.event=$event")
+        if rows != "[]" {
+            let result = item_at(item_at(received_json(rows), 0), 0)
+            if result.as_str() is .Some(raw) { return received_json(raw) }
+            check(false, rows)
+        }
+        sleep_ms(10)
+    }
+    check(false, "timeout waiting for refresh $event")
+    std.json.Value.from_u64(0)
+}
+
+fn autonomous(s: Scenario, base: u64) needs { Harness } {
+    s.queue(base, 10, 10, 1, Event {}.text)
+    let a = s.controlled()
+    let sink = child(s.root, "lab", "receiver", "")
+    let attempt = a.claim(10)
+    a.accept(sink, 10, 1, attempt, 10)
+    clean_exit(sink)
+    let intake = writer(s.root, "first")
+    due_item(intake, base, 11, 10, 2, "review after receipt")
+    due_item(intake, base, 12, 12, 1, "review the forecast")
+    due_item(intake, base, 13, 12, 2, "check flood warning")
+    due_item(intake, base, 14, 14, 1, Event {}.text)
+    due_item(intake, base, 15, 15, 1, "authorize_refresh")
+    clean_exit(intake)
+    a.call("authorize_refresh", "authorized", 11, 2)
+    fields_are(a.status(11, 2), "", "", "receiver")
+    a.call("authorize_refresh", "stale", 12)
+    a.call("authorize_refresh", "invalid", 13, 2, 0, "not allowed")
+    a.call("authorize_refresh", "stale", 13, 2, 0, "", a.owner+1)
+    a.call("authorize_refresh", "authorized", 13, 2)
+    a.call("authorize_refresh", "stale", 13, 2)
+    a.call("approve", "denied", 13, 2, 0, "check flood warning")
+    fields_are(a.status(13, 2), "", "", "daemon")
+    let claimed = a.claim(14)
+    a.call("authorize_refresh", "stale", 14)
+    sql(s.db, "BEGIN IMMEDIATE")
+    a.call("stop", "admitted", 14, 1, 0, "withdraw")
+    kill(a.app)
+    sql(s.db, "ROLLBACK")
+    sql(s.db, r#"CREATE TABLE completions(run INTEGER PRIMARY KEY);
+        CREATE TRIGGER record_refresh AFTER UPDATE OF result ON refreshes
+        BEGIN INSERT INTO completions VALUES(new.run); END;"#)
+    let b = s.daemon()
+    let result = s.completed(13)
+    kill(b.app)
+    let c = s.daemon()
+    let prior_attempt = c.status(10)
+    fields_are(prior_attempt, "", "uncertain", "receiver")
+    check(number(prior_attempt, "attempt") == attempt && number(prior_attempt, "owner") == a.owner, prior_attempt.encode())
+    let blocked = c.status(11, 2)
+    fields_are(blocked, "", "", "receiver")
+    check(member(member(blocked, "refresh"), "result").is_null(), blocked.encode())
+    let status = c.status(13, 2)
+    fields_are(status, "completed", "completed", "operator")
+    check(number(status, "attempt") == 0, status.encode())
+    let refresh = member(status, "refresh")
+    let as_of = number(result, "as_of")
+    check(number(refresh, "authorized_by") == a.owner && number(refresh, "generation") == 1 &&
+        number(refresh, "authorized") <= as_of && member(refresh, "result").encode() == result.encode(), refresh.encode())
+    let overdue = as_of - base.to_i64() - 13
+    check(result.len() == 8 && number(result, "event") == 13 && number(result, "revision") == 2 &&
+        number(result, "due") == base.to_i64()+13 && number(result, "previous_due") == base.to_i64()+12 &&
+        number(result, "overdue_seconds") == overdue && overdue > 0 && number(result, "completed_by") == b.owner &&
+        string_field(result, "next") == "operator", result.encode())
+    let lost = c.status(14)
+    fields_are(lost, "", "proposed", "operator")
+    check(member(lost, "saved").is_null() && member(lost, "sent").is_null(), lost.encode())
+    c.call("send", "stale", 14, 1, claimed)
+    let plain = c.status(15)
+    fields_are(plain, "", "proposed", "operator")
+    check(member(plain, "refresh").is_null(), plain.encode())
+    let run = number(status, "run")
+    s.rows("SELECT run FROM completions", "[[$run]]")
+    s.rows("SELECT count(*) FROM attempts", "[[2]]")
+    s.sink("[$attempt]")
+    c.call("confirm", "confirmed", 10, 1, attempt, "receiver ledger")
+    check(number(s.completed(11), "previous_due") == base.to_i64()+10, "wrong previous due after receipt")
+    clean_exit(c.app)
+    s.queue(base, 16, 12, 3, "recheck flood warning")
+    let d = s.controlled()
+    let prior = d.status(13, 2)
+    fields_are(prior, "completed", "", "operator")
+    check(number(prior, "superseded") == 1 && member(prior, "refresh").encode() == refresh.encode(), prior.encode())
+    d.call("authorize_refresh", "authorized", 16, 3)
+    d.call("stop", "admitted", 16, 3, 0, "withdraw case")
+    let _ = d.read("saved", 16)
+    let earlier = d.status(13, 2)
+    fields_are(earlier, "stopping", "completed", "worker")
+    check(member(earlier, "refresh").encode() == refresh.encode() && string_field(earlier, "reason") == "withdraw case", earlier.encode())
+    clean_exit(d.app)
+}
+
+fn invalidated(s: Scenario, base: u64) needs { Harness } {
+    let intake = writer(s.root, "first")
+    for i in 10u64..48 { due_item(intake, base, i, i, 1, "private") }
+    clean_exit(intake)
+    let a = s.controlled()
+    for i in 10i64..43 { a.call("authorize_refresh", "authorized", i) }
+    kill(a.app)
+    sql(s.db, "BEGIN; UPDATE grants SET enabled=0; UPDATE grants SET enabled=1; COMMIT")
+    let b = s.controlled()
+    for i in 43i64..48 { b.call("authorize_refresh", "authorized", i) }
+    b.call("stop", "admitted", 43, 1, 0, "cancel")
+    let _ = b.read("saved", 43)
+    let future = writer(s.root, "first")
+    deliver(future, Event { id: 49, case_id: 49, deadline: 7258118400 }, "queued", 1)
+    clean_exit(future)
+    b.call("authorize_refresh", "authorized", 49)
+    s.queue(base, 48, 44, 2, "corrected")
+    for i in 1i64..9 { b.schedule(i, base) }
+    kill(b.app)
+    sql(s.db, r#"CREATE TABLE progress(timers INTEGER);
+        CREATE TRIGGER observe_refresh AFTER UPDATE OF result ON refreshes
+        BEGIN INSERT INTO progress SELECT count(*) FROM occurrences; END;"#)
+    let c = s.daemon()
+    let _ = s.completed(47)
+    fields_are(c.status(43), "", "cancelled", "worker")
+    let obsolete = c.status(44)
+    fields_are(obsolete, "", "", "none")
+    check(number(obsolete, "superseded") == 1, obsolete.encode())
+    let corrected = c.status(48, 2)
+    fields_are(corrected, "", "", "operator")
+    check(member(corrected, "refresh").is_null(), corrected.encode())
+    fields_are(c.status(10), "", "", "operator")
+    fields_are(c.status(49), "pending", "", "daemon")
+    let start = now_ns()
+    while query(s.db, "SELECT count(*) FROM occurrences") != "[[8]]" {
+        check(now_ns() - start < 5000000000, "refresh starved timers")
+        fields_are(c.status(45), "", "", "operator")
+    }
+    s.rows("SELECT event FROM refreshes JOIN deliveries USING(run) WHERE result IS NOT NULL ORDER BY event", "[[45],[46],[47]]")
+    s.rows("SELECT 0<a.timers AND a.timers<b.timers AND b.timers<c.timers AND c.timers<8 FROM progress a,progress b,progress c WHERE a.rowid=1 AND b.rowid=2 AND c.rowid=3", "[[1]]")
+    s.rows("SELECT 1 FROM attempts", "[]")
+    clean_exit(c.app)
+}
+
+fn atomic_refresh(s: Scenario, base: u64) needs { Harness } {
+    s.queue(base, 10, 10, 1, "private")
+    let a = s.controlled()
+    a.call("authorize_refresh", "authorized", 10)
+    kill(a.app)
+    for fault in ["UPDATE grants SET enabled=0; UPDATE grants SET enabled=1;", "SELECT RAISE(ABORT,'lost completion');"] {
+        sql(s.db, "CREATE TRIGGER change_before_commit AFTER UPDATE OF result ON refreshes BEGIN $fault END;")
+        let b = s.daemon()
+        let _ = b.read("unavailable", 0)
+        clean_exit(b.app)
+        s.rows("SELECT result,r.state,e.state FROM refreshes JOIN runs r USING(run) JOIN effects e USING(run)", "[[null,\"pending\",\"proposed\"]]")
+        sql(s.db, "DROP TRIGGER change_before_commit")
+    }
+    let c = s.daemon()
+    let _ = s.completed(10)
+    clean_exit(c.app)
+}
+
+fn large_commitments(s: Scenario, base: u64) needs { Harness } {
+    let intake = writer(s.root, "first")
+    let id = 10u64
+    for ch in ["x", "\"", "\x01"] {
+        let event = Event { id: id, case_id: id, deadline: base, text: "" }
+        let width = std.json.encode(ch).len() - 2
+        let remaining = 65536 - std.json.encode(event).len()
+        event.text = std.text.repeat(ch, remaining / width).concat(std.text.repeat("x", remaining % width))
+        check(std.json.encode(event).len() == 65536, "incorrect maximum frame length")
+        deliver(intake, event, "queued", 1)
+        id += 1
+    }
+    clean_exit(intake)
+    let a = s.controlled()
+    for event in 10i64..13 { a.call("authorize_refresh", "authorized", event) }
+    clean_exit(a.app)
+    let b = s.daemon()
+    let _ = s.completed(12)
+    for event in 10i64..13 {
+        let status = b.status(event)
+        fields_are(status, "completed", "", "operator")
+        let result = member(member(status, "refresh"), "result")
+        check(number(result, "event") == event && number(result, "revision") == 1, result.encode())
+        let encoded = status.encode()
+        let spaced = encoded.replace(",", ", ").replace(":", ": ")
+        check(spaced.len() < 2048, "unbounded status for event $event")
+    }
+    fields_are(b.status(1), "pending")
+    clean_exit(b.app)
+}
+
+const REFRESH_PROBE: str = r#"
+    static int inject;
+    int steps = s ? sqlite3_stmt_status(s, SQLITE_STMTSTATUS_VM_STEP, 0) : 0;
+    int rc = sqlite3_finalize(s);
+    if (len >= 9 && !memcmp(sql, "WITH page", 9) && result > 0) {
+        dprintf(1, "selected %lld %d\n", (long long)result, steps);
+        char gate;
+        if (read(0, &gate, 1) != 1) return -1;
+        inject = gate == 'R';
+    }
+    if (len >= 20 && !memcmp(sql, "UPDATE refreshes AS ", 20)) {
+        dprintf(1, "result %lld %d\n", (long long)result, steps);
+        if (inject) dprintf(1, "{\"v\":1,\"kind\":\"request\"}\n");
+    }
+"#
+
+struct Observation {
+    value: u64
+    steps: u64
+}
+
+fn Client.observation(c: Client, label: str) -> Observation needs { Harness } {
+    let start = now_ns()
+    check(!silent(c.app, 4000), "$label timeout")
+    let raw = line(c.app)
+    check(now_ns() - start < 4000000000, "$label timeout")
+    let parts = std.text.split_whitespace(raw)
+    check(parts.len() == 3 && parts[0] == label, raw)
+    let value = std.num.parse_u64(parts[1]) catch {
+        std.Malformed { at } => { check(false, "invalid integer at byte $at: $raw"); 0u64 }
+        std.Overflow { .. } => { check(false, "integer overflow: $raw"); 0u64 }
+    }
+    let steps = std.num.parse_u64(parts[2]) catch {
+        std.Malformed { at } => { check(false, "invalid integer at byte $at: $raw"); 0u64 }
+        std.Overflow { .. } => { check(false, "integer overflow: $raw"); 0u64 }
+    }
+    Observation { value: value, steps: steps }
+}
+
+fn committed_change(s: Scenario, base: u64) needs { Harness } {
+    s.queue(base, 10, 10, 1, "private")
+    let a = s.controlled()
+    a.call("authorize_refresh", "authorized", 10)
+    clean_exit(a.app)
+    let b = s.daemon()
+    check(b.observation("selected").value == 10, "unexpected refresh selection")
+    sql(s.db, "UPDATE grants SET enabled=0")
+    sql(s.db, "UPDATE grants SET enabled=1")
+    write(b.app, "G")
+    check(b.observation("result").value == 0, "grant change failed to fence refresh")
+    clean_exit(b.app)
+    let c = s.daemon()
+    let status = c.status(10)
+    fields_are(status, "pending", "", "operator")
+    let refresh = member(status, "refresh")
+    check(number(refresh, "generation") == 1 && member(refresh, "result").is_null(), refresh.encode())
+    s.rows("SELECT generation FROM grant_versions WHERE binding='first'", "[[3]]")
+    clean_exit(c.app)
+}
+
+struct RefreshCost {
+    selection: u64
+    update: u64
+}
+
+fn measure_refresh(s: Scenario, event: i64, rev: i64, gate: str) -> RefreshCost needs { Harness } {
+    let a = s.controlled()
+    a.call("authorize_refresh", "authorized", event, rev)
+    clean_exit(a.app)
+    let b = s.daemon()
+    let selected = b.observation("selected")
+    s.rows("SELECT run FROM deliveries WHERE event=$event", "[[${selected.value}]]")
+    write(b.app, gate)
+    let changed = b.observation("result")
+    check(changed.value == 1, "refresh did not commit")
+    let _ = s.completed(event)
+    let tail = kill_output(b.app)
+    if gate == "R" {
+        check(tail == "{\"v\":1,\"kind\":\"request\"}\n", "missed injected request: $tail")
+        log("PASS due: caught injected request on restart")
+    } else {
+        check(tail.is_empty(), "unexpected output before SIGKILL: $tail")
+    }
+    RefreshCost { selection: selected.steps, update: changed.steps }
+}
+
+fn measured_refresh(s: Scenario, base: u64) needs { Harness } {
+    s.queue(base, 10, 10, 1, "short")
+    let short = measure_refresh(s, 10, 1, "R")
+    let intake = writer(s.root, "first")
+    for i in 1u64..1002 {
+        deliver(intake, Event { id: 10000+i, case_id: 11, expected: i-1, deadline: base }, "queued", i)
+        deliver(intake, Event { id: 20000+i, case_id: 20000+i, deadline: base }, "queued", 1)
+    }
+    clean_exit(intake)
+    let long = measure_refresh(s, 11001, 1001, "G")
+    log("Refresh SQLite VM steps (selection, result), short / 1001 revisions + 1001 unrelated: (${short.selection}, ${short.update}) (${long.selection}, ${long.update})")
+    check(long.selection < 2*short.selection && long.update < 2*short.update, "refresh cost doubled")
+}
+
+fn due() needs { Harness } {
+    let base = epoch() - 3600
+    timeout_ms(30000)
+    for name in ["autonomous", "invalidated", "atomic_refresh", "large_commitments"] {
+        let s = seeded(install())
+        match name {
+            "autonomous" => autonomous(s, base)
+            "invalidated" => invalidated(s, base)
+            "atomic_refresh" => atomic_refresh(s, base)
+            "large_commitments" => large_commitments(s, base)
+            _ => check(false, name)
+        }
+        s.finish()
+        log("PASS due: $name")
+    }
+    timeout_ms(0)
+    let probe = probe_install(REFRESH_PROBE)
+    timeout_ms(45000)
+    for name in ["committed_change", "measured_refresh"] {
+        let root = temp_root()
+        copy_file("$probe/broski", "$root/broski", 493)
+        let s = seeded(root)
+        if name == "committed_change" { committed_change(s, base) } else { measured_refresh(s, base) }
+        s.finish()
+        log("PASS due: $name")
+    }
+    timeout_ms(0)
+    cleanup(probe)
+}

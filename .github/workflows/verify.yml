@@ -13,5 +13,4 @@ jobs:
       - uses: jdx/mise-action@5228313ee0372e111a38da051671ca30fc5a96db
       - run: mise run setup
       - run: mise run verify
-      - run: blood build -o broski
-      - run: sudo unshare -mnpf --mount-proc python3 -I lab/local_peer.py
+      - run: sudo unshare -mnpf --mount-proc lab/native/lab peer

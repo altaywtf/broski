@@ -1,0 +1,63 @@
+namespace fixture
+
+fn faults() needs { std.sys.Process, std.sys.Fs, std.os.Libc } {
+    controls()
+    build("split", [Edit { file: "main.ts",
+        before: r#"if (state.supervised) writeSync(1, '{"v":1,"event":"owned"}\n')"#,
+        after: r#"if (state.supervised) {
+      writeSync(1, '{"v":1,')
+      await Bun.write("/state/partial", "sent")
+      while (!(await Bun.file("/state/resume").exists())) await Bun.sleep(10)
+      writeSync(1, '"event":"owned"}\n')
+    }"# }])
+    let answer = r#"send(frame, { event: "answer", text, input: input.id })"#
+    build("answered", [Edit { file: "turns.ts", before: answer.clone(), after: "return" }])
+    build("history", [
+        Edit { file: "host.ts", before: "import { join }", after: "import { appendFileSync } from \"node:fs\"\nimport { join }" },
+        Edit { file: "host.ts", before: "const frame = next.value", after: r#"const frame = next.value
+      appendFileSync("/state/frames", `${frame.attempt} ${frame.op}\n`)
+      if (frame.op === "status") {
+        if (!(yield* Effect.promise(() => Bun.file("/state/restarted").exists()))) continue
+        while (!(yield* Effect.promise(() => Bun.file("/state/resume").exists()))) yield* Effect.sleep(5)
+      }"# }
+    ])
+    build("buffered", [
+        Edit { file: "turns.ts", before: "import { writeSync }", after: "import { writeFileSync, writeSync }" },
+        Edit { file: "turns.ts", before: answer.clone(), after: r#"for (let i = 0; i < 5; i++)
+      send({ ...frame, audience: "foreign" }, { event: "answer", text: "obsolete", input: input.id })
+    send(frame, { event: "answer", text, input: input.id })
+    writeFileSync("/state/answered", frame.prompt)"# }
+    ])
+    build("live", [Edit { file: "main.ts", before: "await run(state)", after: r#"writeSync(1, "{}\r\n")
+    await Bun.write("/state/malformed", "sent")
+    await Bun.sleep(60000)"# }])
+    let prepared = r#"return send(frame, { event: "prepared", session, prompt })"#
+    build("prepared", [Edit { file: "turns.ts", before: prepared.clone(), after: "return" }])
+    build("fenced", [
+        Edit { file: "turns.ts", before: prepared.clone(), after: r#"yield* Effect.promise(() => Bun.write("/state/prepared", prompt))
+      return"# },
+        Edit { file: "turns.ts", before: r#"return send(frame, { event: "reconciled", call: frame.call, receipt: frame.receipt })"#,
+            after: r#"while (!(yield* Effect.promise(() => Bun.file("/state/resume").exists()))) yield* Effect.sleep(5)
+      send(frame, { event: "reconciled", call: frame.call, receipt: frame.receipt })
+      yield* Effect.promise(() => Bun.write("/state/replied", frame.receipt))
+      return"# }
+    ])
+    build("undelivered", [Edit { file: "turns.ts", before: r#"send(active.frame, { event: "proposal", tool: "record", call })"#, after: "" }])
+    build("lost", [Edit { file: "turns.ts", before: r#"send(frame, { event: "interrupt", interrupted: first.interrupted })"#,
+        after: r#"send({ ...frame, request: "dispatch" + frame.attempt.slice(1) },
+              { event: "answer", text: "obsolete" })
+        yield* Effect.never"# }])
+    build("foreign", [Edit { file: "turns.ts", before: r#"send(frame, { event: "accepted", input: id })"#,
+        after: r#"send(frame, { event: "accepted", input: id })
+        send({ ...frame, audience: "foreign" }, { event: "answer", text: "obsolete" })
+        send(frame, { event: "confirmed", receipt: "forged" })"# }])
+    for name in ["eof", "crlf", "truncated", "oversized"] {
+        let line = match name {
+            "eof" => ""
+            "crlf" => "{}\\r\\n"
+            "truncated" => "{"
+            _ => std.text.repeat("x", 4096)
+        }
+        build(name, [Edit { file: "main.ts", before: "await run(state)", after: "writeSync(1, \"$line\"); process.exit(0)" }])
+    }
+}

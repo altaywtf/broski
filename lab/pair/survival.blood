@@ -1,0 +1,200 @@
+namespace fixture
+
+fn Lab.survival(mut l: Lab) needs { Kernel, Linux, Sql, std.os.Libc, std.sys.Fs, std.sys.Clock } {
+    l.reset()
+    l.begin("first")
+    l.deliver(1, "stall")
+    l.deliver(2, "record")
+    l.end()
+    l.daemon("", "first")
+    let db = l.db
+    let owner = l.owner
+    let instance = l.instance
+    let a = l.think(1, "stall", 1)
+    assert l.p.wait("stalled", 8)
+    let prompt = text(l.wait(1, a, "running", 1, "{}"), "prompt")
+    let b = l.proposal(2, 5)
+    let request = l.call("send", "request", 2, b, "record")
+    let before = l.p.requests.clone()
+    assert Kernel.signal(l.pid, 9) == 0
+    assert l.p.wait("disconnected", 4)
+    l.p.set("release")
+    l.child_exit("eof", "signal:9")
+    let _ = l.status(1, 1, "{\"owner\":$owner,\"effect\":\"claimed\",\"saved\":null,\"ended\":null}")
+    let _ = l.status(2, 1, r#"{"effect":"uncertain","evidence":null,"next":"receiver","resolved":null}"#)
+    l.expect("nudge", "unavailable", 1, a, "late")
+    l.stop(1, 1)
+    assert present(l.status(1, 1, r#"{"state":"stopping","effect":"cancelled","ended":null,"proof":null}"#), "saved")
+    l.expect("ended", "stale", 1, 0, "child reaped")
+    let _ = l.wait(1, a, "stop", 1, r#"{"idle":null,"interrupted":null}"#)
+    l.single(3, "finish")
+    let c = l.claim(3, "finish", 1)
+    l.expect("think", "unavailable", 3, c, "")
+    l.expect("send", "stale", 3, c, "finish")
+    let _ = l.status(3, 1, r#"{"effect":"claimed","sent":null}"#)
+    l.stop(3, 1)
+    assert present(l.status(3, 1, r#"{"state":"stopping","effect":"cancelled"}"#), "saved")
+    assert db.one("SELECT 1 FROM turns WHERE attempt=$c") == "<none>"
+    let due = overdue()
+    l.begin("first")
+    l.feed(Delivery { id: 9, case_id: 9, deadline: due, text: "review" }, "queued")
+    l.end()
+    let run_id = integer(l.status(9, 1, r#"{"state":"pending","refresh":null}"#), "run")
+    l.expect("authorize_refresh", "authorized", 9, 0, "")
+    let _ = l.until(db, "SELECT 1 FROM refreshes WHERE run=$run_id AND result IS NOT NULL", "", "", 5)
+    let refresh = field(l.status(9, 1, r#"{"state":"completed","effect":"completed","attempt":0,"sent":null,"next":"operator"}"#), "refresh")
+    let result = field(refresh, "result")
+    assert integer(refresh, "authorized_by") == owner && integer(result, "completed_by") == owner
+    assert integer(result, "event") == 9 && integer(result, "revision") == 1 && integer(result, "due") == due
+    assert integer(result, "as_of") > due && integer(result, "overdue_seconds") == integer(result, "as_of") - due
+    let rss = residents()
+    assert rss.bytes.len() == 2 && rss.bytes.contains(l.app.child.pid) && rss.bytes.contains(l.receiver.pid().to_i32())
+    assert l.p.requests == before
+    l.sink(request)
+    l.shutdown()
+    l.daemon("", "first")
+    assert l.instance == instance && l.owner != owner
+    let _ = l.wait(1, a, "idle", 1, "{\"prompt\":\"$prompt\",\"answer\":null}")
+    assert present(l.status(1, 1, STOPPING), "saved")
+    let _ = l.status(2, 1, "{\"effect\":\"uncertain\",\"owner\":$owner,\"evidence\":null,\"resolved\":null}")
+    let _ = l.wait(2, b, "idle", 1, RECEIVER)
+    assert l.p.requests == before
+    l.sink(request)
+    let proof = l.inspect(request)
+    l.expect("confirm", "confirmed", 2, b, proof)
+    let _ = l.wait(2, b, "reconciled", 1, "{}")
+    l.shutdown()
+    assert l.p.requests == before
+    l.sink(request)
+}
+
+fn Lab.queued_after_death(mut l: Lab) needs { Kernel, Linux, Sql, std.os.Libc, std.sys.Fs, std.sys.Clock } {
+    l.reset()
+    l.begin("first")
+    l.deliver(6, "record")
+    l.deliver(7, "stall")
+    l.deliver(8, "finish")
+    l.end()
+    l.daemon("", "first")
+    let a = l.proposal(6, 5)
+    let b = l.stall(7)
+    let c = l.claim(8, "finish", 1)
+    let before = contents("${l.root}/sink")
+    let raw = ""
+    for frame in [command(l.owner, "send", 6, a, "record", 1), command(l.owner, "think", 8, c, "", 1),
+        command(l.owner, "nudge", 7, b, "late", 1)] {
+        raw.push("${std.json.encode(frame)}\n")
+    }
+    let fd = Kernel.pidfd(l.pid)
+    let pid = l.app.child.pid
+    assert fd >= 0 && Kernel.signal(pid, 19) == 0 && Kernel.stopped(pid) == 1
+    assert Kernel.signal(l.pid, 9) == 0 && ready(fd, 3000)
+    assert l.p.wait("disconnected", 3)
+    single_write(l.app.child.input, raw)
+    event("request 3")
+    assert Kernel.signal(pid, 18) == 0
+    close_fd(fd)
+    l.p.set("release")
+    for id in [6u64, 8, 7] {
+        assert integer(l.read(if id == 6 { "stale" } else { "unavailable" }, false), "id") == id
+        event("reply")
+    }
+    l.child_exit("eof", "signal:9")
+    let _ = l.status(6, 1, r#"{"effect":"claimed","sent":null}"#)
+    assert contents("${l.root}/sink") == before
+    assert l.db.one("SELECT 1 FROM turns WHERE attempt=$c") == "<none>"
+    assert l.db.one("SELECT correction FROM turns WHERE attempt=$b") == "<null>"
+    l.shutdown()
+}
+
+fn Lab.busy_death(mut l: Lab) needs { Kernel, Linux, Sql, std.os.Libc, std.sys.Fs, std.sys.Clock } {
+    l.reset()
+    l.p.clear("concurrent")
+    l.p.clear("answer")
+    l.begin("first")
+    l.deliver(4, "stall")
+    l.deliver(5, "concurrent")
+    l.end()
+    l.daemon("buffered", "first")
+    let a = l.stall(4)
+    let b = l.think(5, "concurrent", 1)
+    assert l.p.wait("concurrent", 5)
+    let running = l.wait(5, b, "running", 1, "{}")
+    l.db.exec("BEGIN IMMEDIATE")
+    l.expect("stop", "admitted", 4, 0, "busy")
+    l.p.set("answer")
+    assert l.marker("answered", 3) == text(running, "prompt")
+    assert Kernel.signal(l.pid, 9) == 0 && l.p.wait("disconnected", 3)
+    let end = deadline(2)
+    while exists("/proc/${l.pid}") { l.pause(end) }
+    l.expect("status", "stopping", 4, 0, "")
+    let _ = l.status(5, 1, r#"{"saved":null}"#)
+    l.expect("nudge", "unavailable", 5, b, "late")
+    let _ = l.wait(5, b, "running", 1, HIDDEN)
+    assert l.db.one("SELECT 1 FROM stops JOIN deliveries USING(run) WHERE event=4") == "<none>"
+    l.db.exec("ROLLBACK")
+    let saved = l.read("saved", false)
+    assert integer(saved, "owner") == l.owner && integer(saved, "id") == 4
+    l.child_exit("eof", "signal:9")
+    let _ = l.wait(5, b, "answered", 1, DONE)
+    let _ = l.wait(4, a, "stop", 1, r#"{"idle":null,"answer":null}"#)
+    assert present(l.status(4, 1, r#"{"state":"stopping","reason":"busy","ended":null,"proof":null}"#), "saved")
+    l.expect("ended", "stale", 4, 0, "no proof")
+    l.shutdown()
+    l.daemon("", "first")
+    let _ = l.wait(4, a, "idle", 1, HIDDEN)
+    let _ = l.wait(5, b, "answered", 1, DONE)
+    assert present(l.status(4, 1, r#"{"state":"stopping","reason":"busy","ended":null}"#), "saved")
+    l.shutdown()
+}
+
+fn journal(state: str) -> Vec<Vec<u8>> needs { std.sys.Fs } {
+    let data: Vec<Vec<u8>> = []
+    for file in names(state, "turns.db") {
+        data.push(std.bytes.of_str(file))
+        let bytes = std.sys.Fs.read("$state/$file") catch { _ => { assert false; return [] } }
+        data.push(move bytes)
+    }
+    data
+}
+
+fn Lab.orphan(mut l: Lab) needs { Kernel, Linux, Sql, std.os.Libc, std.sys.Fs, std.sys.Clock } {
+    l.reset()
+    l.single(9, "stall")
+    l.daemon("", "first")
+    let a = l.stall(9)
+    assert Kernel.signal(l.pid, 19) == 0
+    l.kill_app()
+    let state = "${l.root}/state"
+    let marker = contents("$state/active-home")
+    let home = l.home()
+    let original = Kernel.stat("$home\0", 0)
+    let saved = journal(state)
+    let start = Kernel.cpu()
+    l.app = Pipe { child: spawn(l.root, "/broski", "--pair", "first", "pair") }
+    let _ = l.read("unavailable", false)
+    let contender = std.mem.replace(mut l.app, Pipe {})
+    l.done(contender, 0, 6, false)
+    close_fd(contender.child.input)
+    l.stats.contender = Kernel.cpu() - start
+    assert l.stats.contender >= 0 && original > 0
+    assert contents("$state/active-home") == marker && Kernel.stat("$home\0", 0) == original
+    assert saved == journal(state)
+    l.p.pump()
+    assert !l.p.seen("disconnected")
+    let rss = residents()
+    assert (rss.bytes.get(l.pid) ?? 0) > 0 && rss.bytes.contains(l.receiver.pid().to_i32()) && !rss.bytes.contains(1)
+    let rest = 0i64
+    for pid in rss.bytes.keys_view() {
+        if pid != l.pid { rest += rss.bytes.get(pid) ?? 0 }
+    }
+    assert rss.total > rest && l.db.one("SELECT idle FROM turns WHERE attempt=$a") == "<null>"
+    assert Kernel.signal(l.pid, 9) == 0
+    let child = Child { pid: l.pid }
+    assert l.reap(child, 4) == -9 && l.p.wait("disconnected", 4)
+    l.daemon("", "first")
+    let _ = l.wait(9, a, "idle", 1, "{}")
+    assert !exists(home)
+    let _ = l.status(9, 1, r#"{"ended":null,"proof":null}"#)
+    l.shutdown()
+}

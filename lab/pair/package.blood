@@ -1,0 +1,9 @@
+Package {
+    name: "fixture"
+    entry: "fixture.main"
+    caps: [.Stdio, .Db, .Env, .Clock, .Fs, .Process]
+    ffi: Ffi {
+        symbols: ["pair_*", "fixture_*", "getpid", "kill", "chown"]
+        linux: Link { c_sources: ["sqlite.c", "linux.c", "shared/linux.c"], libs: ["sqlite3"], ld_flags: ["-pthread"] }
+    }
+}

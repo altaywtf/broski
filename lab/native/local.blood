@@ -1,0 +1,237 @@
+namespace lab
+
+fn remove_path(path: str) needs { Harness } {
+    std.sys.Fs.remove(path) catch {
+        std.sys.IoError { kind, path: target } => check(false, "remove $path: ${kind.message()} ($target)")
+    }
+}
+
+fn rename_path(from_path: str, to_path: str) needs { Harness } {
+    std.sys.Fs.rename(from_path, to_path) catch {
+        std.sys.IoError { kind, path: target } => check(false, "rename $from_path to $to_path: ${kind.message()} ($target)")
+    }
+}
+
+fn private_mode(path: str) needs { Harness } {
+    let info = std.sys.Fs.stat(path) catch {
+        std.sys.IoError { kind, path: target } => { check(false, "stat $path: ${kind.message()} ($target)"); return }
+    }
+    check(info.mode % 512 == 384, "expected mode 0600: $path")
+}
+
+fn marker(root: str) -> std.json.Value needs { Harness } {
+    received_json(read_file("$root/broski.local"))
+}
+
+fn cli(root: str, op: str, flags: i32 = 0) -> i32 needs { Harness } {
+    Native.spawn(root, "$root/broski", op, "", 4 + 32 + flags)
+}
+
+fn local_command(root: str, op: str, code: i32, message: str) needs { Harness } {
+    let app = cli(root, op)
+    close_input(app)
+    timeout_ms(5000)
+    let output = finish(app, false, code)
+    timeout_ms(0)
+    check(output.contains(message), "$op: expected $message, got $output")
+}
+
+fn invocation() needs { Harness } {
+    let root = temp_root()
+    defer cleanup(root)
+    timeout_ms(3000)
+    let tty = Native.spawn(root, "./broski", "", "", 4 + 8 + 32)
+    check(finish(tty, false, 0).contains("Usage:"), "interactive usage")
+    clean_exit(Native.spawn(root, "./broski", "", "", 4 + 32))
+    let typo = Native.spawn(root, "./broski", "typo", "", 4 + 32)
+    check(finish(typo, false, 2).contains("Usage:"), "unknown command")
+    check(entries(root).is_empty(), "usage created state")
+    let init = Native.spawn(root, "./broski", "init", "", 4 + 32)
+    check(finish(init, false, 0).contains("Initialized"), "empty directory init")
+    timeout_ms(0)
+}
+
+fn local_daemon(root: str, flags: i32 = 0) -> i32 needs { Harness } {
+    let app = cli(root, "daemon", flags)
+    close_input(app)
+    check(!silent(app, 6000) && line(app) == "Ready.\n", "daemon readiness")
+    app
+}
+
+fn stalled_stdout() needs { Harness } {
+    let root = install()
+    defer cleanup(root)
+    let _ = local_setup(root)
+    let app = cli(root, "daemon", 2 + 64)
+    close_input(app)
+    let limit = now_ns() + 5000000000
+    while number(marker(root), "owner") == 0 {
+        check(running(app) && now_ns() < limit, "full stdout blocked startup")
+        sleep_ms(10)
+    }
+    local_command(root, "status", 0, "Online")
+    local_timer(root)
+    let db = db_open(root)
+    sql(db, "DROP TABLE schedules")
+    db_close(db)
+    timeout_ms(4000)
+    check(Native.wait(app, false) == 2 && Native.blocking(app), "full stdout shutdown")
+    Native.release(app)
+    timeout_ms(0)
+    let fresh = local_daemon(root)
+    local_command(root, "status", 0, "Online")
+    kill(fresh)
+}
+
+fn connect_local(root: str) -> i32 needs { Harness } { Native.unix("$root/broski.sock", false) }
+
+fn greeting(fd: i32) needs { Harness } {
+    check(read_bytes(fd, true).starts_with("hello 1 "), "missing greeting")
+}
+
+fn refused(root: str, data: [u8]) needs { Harness } {
+    let fd = connect_local(root)
+    defer Native.close(fd)
+    greeting(fd)
+    send_bytes(fd, data)
+    check(read_bytes(fd, true).is_empty(), "unexpected reply")
+}
+
+fn stalled(root: str, pin: str) needs { Harness } {
+    timeout_ms(4000)
+    let reader_fd = connect_local(root)
+    send_bytes(reader_fd, "status 1 $pin\n")
+    let partial = connect_local(root)
+    greeting(partial)
+    send_bytes(partial, "status ")
+    local_command(root, "status", 0, "snapshot age:")
+    timeout_ms(4000)
+    local_timer(root)
+    timeout_ms(4000)
+    greeting(reader_fd)
+    let observed = number(received_json(read_bytes(reader_fd, true)), "observed_ms")
+    check(observed <= std.sys.Clock.wall().ns / 1000000, "future snapshot")
+    check(read_bytes(partial, true).is_empty(), "partial request")
+    Native.close(reader_fd)
+    Native.close(partial)
+    let clients: Vec<i32> = []
+    for _ in 0..15 {
+        let fd = connect_local(root)
+        greeting(fd)
+        clients.push(fd)
+    }
+    let extra = connect_local(root)
+    check(read_bytes(extra, true).is_empty(), "over capacity")
+    Native.close(extra)
+    for fd in clients { Native.close(fd) }
+    timeout_ms(0)
+}
+
+fn stale_listener(root: str, pin: str) needs { Harness } {
+    let path = "$root/broski.sock"
+    remove_path(path)
+    let listener = Native.unix(path, true)
+    Native.chmod(path, 384)
+    let before = std.sys.Fs.stat(path) catch {
+        std.sys.IoError { kind, path: target } => { check(false, "$path: ${kind.message()} ($target)"); return }
+    }
+    local_command(root, "daemon", 2, "already in use")
+    let after = std.sys.Fs.stat(path) catch {
+        std.sys.IoError { kind, path: target } => { check(false, "$path: ${kind.message()} ($target)"); return }
+    }
+    check(before.inode == after.inode, "replaced occupied socket")
+    timeout_ms(4000)
+    let probe = Native.accept(listener, false)
+    check(read_bytes(probe, true).is_empty(), "unexpected probe")
+    Native.close(probe)
+    let lock = Native.lock("$root/broski.writer")
+    let app = cli(root, "status")
+    let fd = Native.accept(listener, false)
+    send_bytes(fd, "hello 1 $pin\n")
+    check(read_bytes(fd, true).is_empty(), "stale owner received command")
+    Native.close(fd)
+    let _ = finish(app, false, 2)
+    Native.close(lock)
+    Native.close(listener)
+    timeout_ms(0)
+    remove_path(path)
+    save_file(path, "keep")
+    local_command(root, "daemon", 2, "Unsafe")
+    check(read_file(path) == "keep", "regular file replaced")
+}
+
+fn local() needs { Harness } {
+    invocation()
+    hot_journal()
+    stalled_stdout()
+    let a = install()
+    defer cleanup(a)
+    let b = install()
+    defer cleanup(b)
+    let first = local_setup(a)
+    let second = local_setup(b)
+    check(first != second, "duplicate instance")
+    mismatch(a, b)
+    let left = local_daemon(a)
+    let right = local_daemon(b)
+    let pin = marker(a)
+    let other = marker(b)
+    check(number(pin, "instance") == first && number(other, "instance") == second, "instance changed")
+    let path = "$a/broski.sock"
+    private_mode(path)
+    for op in ["daemon", "init"] { local_command(a, op, 2, "Writer busy") }
+    local_command(a, "doctor", 0, "Online")
+    timeout_ms(4000)
+    let fd = connect_local(a)
+    check(read_bytes(fd, true) == "hello 1 ${pin.encode()}\n", "wrong greeting")
+    send_bytes(fd, "sta")
+    send_bytes(fd, "tus 1 ${pin.encode()}\n")
+    let age = std.sys.Clock.wall().ns / 1000000 - number(received_json(read_bytes(fd, true)), "observed_ms")
+    check(age > -3000 && age < 3000, "snapshot age $age")
+    Native.close(fd)
+    let next = number(pin, "owner") + 1
+    for request in ["status 1 ${other.encode()}\n", "status 1 {\"instance\":$first,\"owner\":$next}\n",
+                    "{\"op\":\"approve\"}\n", "status\r\n", "\n"] { refused(a, request) }
+    let invalid: Vec<u8> = [255, 10]
+    refused(a, invalid)
+    refused(a, Vec.filled<u8>(257, 120))
+    timeout_ms(0)
+    rename_path(path, "$a/saved")
+    rename_path("$b/broski.sock", path)
+    local_command(a, "status", 2, "Unverified instance")
+    rename_path(path, "$b/broski.sock")
+    rename_path("$a/saved", path)
+    stalled(a, pin.encode())
+    local_command(b, "status", 0, "Online")
+    kill(left)
+    kill(right)
+    local_command(a, "status", 1, "Offline")
+    let record = "$a/broski.local"
+    let original = read_file(record)
+    save_file(record, read_file("$b/broski.local"))
+    local_command(a, "daemon", 2, "Instance mismatch")
+    save_file(record, original)
+    let fresh = local_daemon(a)
+    let current = marker(a)
+    check(number(current, "instance") == first && number(current, "owner") != number(pin, "owner"), "owner")
+    timeout_ms(4000)
+    refused(a, "status 1 ${pin.encode()}\n")
+    local_command(a, "status", 0, "Online")
+    let db = db_open(a)
+    sql(db, "UPDATE grants SET enabled=0")
+    local_command(a, "status", 2, "grant unavailable")
+    db_close(db)
+    kill(fresh)
+    for op in ["init", "daemon"] { local_command(a, op, 2, "grant unavailable") }
+    let reopened = db_open(a)
+    check(query(reopened, "SELECT enabled FROM grants") == "[[0]]", "grant restored")
+    db_close(reopened)
+    let again = local_daemon(b)
+    local_command(b, "doctor", 0, "Online")
+    kill(again)
+    stale_listener(b, other.encode())
+    remove_path("$a/broski.db")
+    for op in ["doctor", "init"] { local_command(a, op, 2, "Missing database") }
+    for file in entries(a) { check(file.name != "broski.db", "database recreated") }
+    log("PASS installed local setup, status, peer handshake, contention, timer and restart")
+}

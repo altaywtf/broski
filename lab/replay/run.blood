@@ -1,0 +1,120 @@
+namespace replay
+
+struct Model {
+    name: str
+    assertion: str
+}
+
+fn require(ok: bool, message: str, code: u8 = 1) needs { std.sys.Stdio, std.sys.Process } {
+    if !ok {
+        std.sys.Stdio.eprintln(message)
+        std.sys.Process.exit(code)
+    }
+}
+
+fn trial(root: str, model: str, fault: bool, token: str) -> std.json.Value
+    needs { std.sys.Process, std.sys.Env, std.sys.Stdio }
+    fails { std.sys.IoError, std.json.Bad, std.NotFound } {
+    let cmd = std.sys.command("bun")
+    cmd.cwd = "$root/lab/replay"
+    cmd.env = .Some(["PATH=${std.sys.Env.var("PATH") ?? ""}", "BROSKI=$root/broski", "LAB=$root/lab/native/lab"])
+    cmd.stderr = .Inherit
+    cmd.timeout_ns = 90000000000
+    cmd.args = ["node_modules/.bin/tear", "test", "$model.tear.ts", "--json", if fault { "--plant-bug" } else { "--fixed" }]
+    if token.is_empty() {
+        let short = fault && (model == "receipt" || model == "intake")
+        for arg in ["--seed", "1", "--runs", if short { "1" } else { "20" }] { std.sys.arg(mut cmd, arg) }
+    } else {
+        for arg in ["--replay", token.clone(), "--twice"] { std.sys.arg(mut cmd, arg) }
+    }
+    let output = std.sys.Process.run_status(cmd)?
+    let pass = output.status == .Code { code: 0 }
+    require(pass || output.status == .Code { code: 1 }, "Unexpected Tear exit: ${output.stdout}", 2)
+    let report = std.json.Value.parse(output.stdout)?
+    let failure = report.get("failure")?
+    require((report.get("status")?.as_str() ?? "") == (if pass { "pass" } else { "fail" }) &&
+        pass == failure.is_null(), "Invalid Tear result or insufficient coverage: ${output.stdout}")
+    if !token.is_empty() {
+        require(!(report.get("staleToken")?.as_bool() ?? true) && (report.get("identical")?.as_bool() ?? false),
+            "Stale or divergent replay", 2)
+    }
+    if pass {
+        std.sys.Stdio.write_out("PASS $model: ${report.get("totalSteps")?.encode()} steps\n")?
+    } else {
+        let witness = if token.is_empty() { failure.get("replayToken")?.as_str() ?? "" } else { token.clone() }
+        require(witness.starts_with("tpbt1_"), "Missing replay token")
+        let prefix = if model == "receipt" { "" } else { "$model:" }
+        let injection = if fault { "drop:" } else { "" }
+        std.sys.Stdio.write_out("${failure.get("kind")?.encode()}\nmise run replay $prefix$injection$witness\n")?
+    }
+    failure
+}
+
+fn check_receipt(failure: std.json.Value) needs { std.sys.Stdio, std.sys.Process } fails { std.NotFound } {
+    let observed = failure.get("kind")?.get("observed")?
+    require(observed.len() == 3 && observed.get("kind")?.encode() == "\"unavailable\"" &&
+        observed.get("id")?.encode() == "0" && observed.get("text")?.encode() == "\"\"", "Incorrect lost receipt")
+    let steps = failure.get("steps")?
+    require(steps.len() == 2 && (failure.get("unshrunkSteps")?.as_u64() ?? 0) > 2 &&
+        steps.at(0)?.get("step")?.get("op")?.encode() == "\"deliver\"" &&
+        steps.at(1)?.get("step")?.get("op")?.encode() == "\"restart\"", "Expected shrink to deliver, restart")
+}
+
+fn run(args: Vec<str>) needs { std.sys.Process, std.sys.Env, std.sys.Stdio }
+    fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.NotFound } {
+        let models = [
+            Model { name: "intake", assertion: "committed-effects" },
+            Model { name: "recovery", assertion: "unresolved-transport" },
+            Model { name: "deadlines", assertion: "occurrence-history" },
+            Model { name: "due", assertion: "authorized-results" },
+            Model { name: "retrieval", assertion: "current-evidence" },
+            Model { name: "receipt", assertion: "reopened-receipt" }
+        ]
+        require(args.len() == 2, "Expected checkout and optional token", 2)
+        let root = args[0].clone()
+        if !args[1].is_empty() {
+            let model = "receipt"
+            let token = args[1].clone()
+            for m in models {
+                if token.starts_with("${m.name}:") {
+                    model = m.name.clone()
+                    token = token[model.len()+1..token.len()].clone()
+                    break
+                }
+            }
+            let fault = token.starts_with("drop:")
+            if fault { token = token[5..token.len()].clone() }
+            require(token.starts_with("tpbt1_"), "Expected a Tear token", 2)
+            require(trial(root, model, fault, token)?.is_null(), "Replay failed")
+            return
+        }
+        let cmd = std.sys.command("$root/lab/native/lab")
+        cmd.args = ["storage-errors"]
+        cmd.stderr = .Inherit
+        cmd.timeout_ns = 15000000000
+        let _ = std.sys.Process.run(cmd)?
+        for m in models {
+            require(trial(root, m.name, false, "")?.is_null(), "${m.name} failed")
+            let failure = trial(root, m.name, true, "")?
+            require(!failure.is_null(), "Negative control missed ${m.assertion}")
+            let kind = failure.get("kind")?
+            require(kind.get("kind")?.encode() == "\"assert\"" && (kind.get("name")?.as_str() ?? "") == m.assertion,
+                "Wrong failure for ${m.assertion}")
+            if m.name == "receipt" { check_receipt(failure)? }
+            let token = failure.get("replayToken")?.as_str() ?? ""
+            let repeat = trial(root, m.name, true, token)?
+            require(repeat.get("kind")?.encode() == kind.encode() && trial(root, m.name, false, token)?.is_null(),
+                "${m.assertion} did not reproduce exclusively under injection")
+        }
+}
+
+pub fn main() {
+    provide { std.sys.Host } {
+        run(std.os.args()) catch {
+            std.sys.IoError { kind, path } => require(false, "${kind.message()}: $path", 2)
+            std.sys.Nonzero { .. } => require(false, "Storage error checks failed")
+            std.json.Bad { .. } => require(false, "Invalid Tear report", 2)
+            std.NotFound { .. } => require(false, "Incomplete Tear report", 2)
+        }
+    }
+}

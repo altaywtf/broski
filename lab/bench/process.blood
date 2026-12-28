@@ -1,0 +1,163 @@
+namespace bench
+
+extern service Accounting {
+    fn subreaper() -> i32 = "bench_subreaper"
+    fn cpu(children: i32) -> i64 = "bench_cpu"
+    fn install() -> i32 = "bench_term"
+    fn watch(pid: i32) = "bench_watch"
+    fn restore() -> i32 = "bench_restore"
+    fn session(pid: i32) -> i32 = "bench_session"
+    fn gone(pid: i32) -> i32 = "bench_gone"
+    fn reap(pid: i32) -> i32 = "bench_reap"
+    fn load(mut values: [f64]) -> i32 = "bench_load"
+    fn fork() -> i32 = "bench_fork"
+    fn ready(child: i32) -> i32 = "bench_ready"
+    fn wait(pid: i32) -> i32 = "bench_wait"
+    fn group() -> i32 = "bench_group"
+    fn signal(parent: i32) -> i32 = "bench_signal"
+    fn setsid() -> i32 = "bench_setsid"
+}
+
+fn require(ok: bool, message: str) fails { std.sys.IoError } {
+    if !ok { fail std.sys.io(.Invalid, message) }
+}
+
+fn number(text: str) -> i32 fails { std.sys.IoError } {
+    std.json.decode<i32>(text) catch { std.json.Bad { .. } => fail std.sys.io(.Invalid, text) }
+}
+
+fn descendant(mode: str, parent: i32) needs { Accounting, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    if mode == "terminate" {
+        std.sys.write_text("group", "${Accounting.group()}")?
+        require(Accounting.signal(parent) == 0, "signal")?
+        std.sys.Clock.sleep(std.time.millis(5000))
+        fail std.sys.io(.Invalid, "survived SIGTERM")
+    }
+    let pid = Accounting.fork()
+    if mode == "deny" && pid == -2 { return }
+    require(pid >= 0, "fork")?
+    if pid == 0 {
+        if mode == "wait" {
+            let start = Accounting.cpu(0)
+            require(start >= 0, "process clock")?
+            while Accounting.cpu(0) - start < 100000000 {}
+            std.sys.Stdio.write_out("${Accounting.cpu(0) - start}\n")?
+        } else if mode != "deny" {
+            if mode == "escape" { require(Accounting.setsid() > 0, "setsid")? }
+            require(Accounting.ready(1) == 1, "write ready")?
+            std.sys.Clock.sleep(std.time.millis(5000))
+        }
+    } else if mode == "wait" || mode == "deny" {
+        require(Accounting.wait(pid) == 0 && mode == "wait", "unexpected child exit or allowed fork")?
+        std.sys.Stdio.write_out("${Accounting.cpu(0)}\n")?
+    } else {
+        require(Accounting.ready(0) == 1, "read ready")?
+    }
+}
+
+fn read(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.read_text(path) catch {
+        std.Malformed { .. } => fail std.sys.io(.Invalid, path)
+        _ => ?
+    }
+}
+
+fn children() -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.text.split_whitespace(read("/proc/thread-self/children")?)
+}
+
+fn prepare() needs { Accounting, std.sys.Fs } fails { std.sys.IoError } {
+    if std.os.linux() {
+        require(Accounting.subreaper() == 0, "cannot become a child subreaper")?
+        require(children()?.len() == 0, "accounting requires an isolated driver")?
+    } else { require(std.os.macos(), "unsupported accounting platform")? }
+}
+
+fn reap() -> bool needs { Accounting, std.sys.Fs } fails { std.sys.IoError } {
+    let abandoned = false
+    while std.os.linux() {
+        let pids = children()?
+        if pids.len() == 0 { break }
+        for pid in pids {
+            abandoned = true
+            require(Accounting.reap(number(pid)?) >= 0, "cannot reap adopted child $pid")?
+        }
+    }
+    abandoned
+}
+
+@derive(std.Json, Copy)
+struct Timing {
+    wall_ns: u64 = 0
+    tree_cpu_ns: i64 = 0
+}
+
+struct Launch {
+    stdout: str
+    timing: Timing
+}
+
+fn measure(cmd: std.sys.Command, opts: std.sys.SpawnOptions, data: str, delay: u64) -> (Timing, std.sys.Exit) needs { Accounting, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let cpu = Accounting.cpu(1)
+    require(cpu >= 0, "getrusage")?
+    let start = std.sys.Clock.now()
+    let child = std.sys.spawn_io(cmd, opts)?
+    defer std.sys.IoChild.abort(move child)
+    let pid = child.pid().to_i32()
+    Accounting.watch(pid)
+    require(Accounting.session(pid) == 1, "invalid launch session or process group")?
+    if delay != 0 { std.sys.Clock.sleep(std.time.nanos(delay)) }
+    if data.len() > 0 { child.write_all(data)? }
+    child.close_stdin()
+    let status = match child.wait_within(10000000000)? {
+        .Some(exit) => exit
+        .None => fail std.sys.io(.TimedOut, "Broski exceeded 10 seconds")
+    }
+    require(Accounting.gone(pid) == 1, "leftover process in Broski group")?
+    let elapsed = std.sys.Clock.now() - start
+    let used = Accounting.cpu(1)
+    require(used >= cpu, "getrusage")?
+    (Timing { wall_ns: elapsed, tree_cpu_ns: used - cpu }, status)
+}
+
+fn launch(binary: str, root: str, data: str, delay: u64 = 0, mode: str = "") -> Launch needs { Accounting, std.sys.Process, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    let cmd = std.sys.command(binary)
+    if std.os.macos() && (mode == "" || mode == "deny") {
+        cmd.program = "/usr/bin/sandbox-exec"
+        cmd.args = ["-p", "(version 1)(allow default)(deny process-fork)", binary.clone()]
+    }
+    if mode != "" {
+        cmd.args.push("--descendant")
+        cmd.args.push(mode.clone())
+        cmd.args.push("${std.sys.Process.pid()}")
+    }
+    cmd.cwd = "$root/state"
+    cmd.env = .Some(["HOME=$root/state"])
+    cmd.timeout_ns = 10000000000
+    let opts = std.sys.SpawnOptions.piped()
+    opts.detached = true
+    opts.stdout = .File { path: "$root/out" }
+    opts.stderr = .File { path: "$root/err" }
+    require(Accounting.install() == 0, "sigaction")?
+    let result = try measure(cmd, opts, data, delay)
+    let adopted = try reap()
+    let signal = Accounting.restore()
+    if signal == 15 && mode != "terminate" { fail std.sys.io(.Invalid, "SIGTERM") }
+    require(signal >= 0, "restore sigaction")?
+    let abandoned = match adopted {
+        .Ok(found) => found
+        .Err(e) => fail e
+    }
+    let (timing, status) = match result {
+        .Ok(t) => t
+        .Err(e) => fail e
+    }
+    require(!abandoned, "leftover process adopted by driver")?
+    if signal == 15 {
+        std.sys.write_text("$root/fixture-exit", "$status")?
+        fail std.sys.io(.Invalid, "SIGTERM")
+    }
+    require(status is .Code { code: 0 }, "nonzero exit: $status")?
+    require(std.sys.Fs.read("$root/err")?.len() == 0, "unexpected stderr")?
+    Launch { stdout: read("$root/out")?, timing }
+}
