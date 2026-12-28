@@ -125,7 +125,18 @@ fn Lab.context_order(mut l: Lab) needs { TerminalLab } {
     let b = l.think(4, "report", 1)
     let _ = l.wait(4, b, "answered", 1, DONE)
     assert db.one("$order$b") == "[2,1]"
+    let quotes = std.text.repeat("\"", 1000)
+    db.exec("UPDATE turns SET answer='$quotes' WHERE attempt=$b")
+    let pid = l.app.child.pid
+    assert Kernel.pipe("/proc/$pid/fd/1\0", 4096) == 4096
+    let frame = command(l.owner, "turn", 4, b, "", 1)
+    single_write(l.app.child.input, "${std.json.encode(frame)}\n")
+    let end = deadline(2)
+    while Kernel.pending(l.app.child.output) == 0 { l.pause(end, "partial turn") }
     revoke(db)
+    let prefix = std.bytes.Bytes.new()
+    assert read_chunk(l.app.child.output, mut prefix) > 0
+    for byte in prefix.view_of() { assert byte != 10 }
     l.shutdown()
     l.daemon("", "first")
     let _ = l.wait(4, b, "answered", 1, HIDDEN)

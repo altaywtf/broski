@@ -59,8 +59,8 @@ fn parse_control(line: std.bytes.Bytes) -> Option<Control> {
     .None
 }
 
-fn write_frame(bytes: [u8], transport: bool, written: u64 = 0) -> bool needs { std.os.Libc, std.sys.Clock } {
-    let offset = written
+fn write_frame(bytes: [u8], transport: bool) -> bool needs { std.os.Libc, std.sys.Clock } {
+    let offset = 0u64
     let deadline = std.sys.Clock.now() + 1000000000
     while offset < bytes.len() {
         let n = std.os.Libc.write(1, bytes[offset..bytes.len()]) catch {
@@ -101,22 +101,29 @@ fn finish_presentation() -> bool needs { Storage } {
 
 fn Daemon.present(d: Daemon, c: Control) -> bool needs { Storage, std.os.Libc, std.sys.Clock } {
     let end = std.sys.Clock.now() + 1000000000
+    let partial = ""
+    let offset = 0u64
     loop {
         let begin = presentation_snapshot()
-        if begin == -2 { return emit(c.answer("busy")) }
+        if begin == -2 { return offset == 0 && emit(c.answer("busy")) }
         if begin != 0 { return false }
         let answer = if d.local.listener < 0 ||
             terminal_authorized(LocalIdentity { instance: d.local.instance, owner: d.owner }) == 1 {
             control_locked(c, true)
         } else { c.answer("denied") }
         let frame = "${std.json.encode(answer)}\n"
-        let sent = std.os.Libc.write(1, frame) catch {
+        if offset > 0 && frame != partial {
+            let _ = finish_presentation()
+            return false
+        }
+        let bytes: [u8] = frame
+        let sent = std.os.Libc.write(1, bytes[offset..bytes.len()]) catch {
             std.os.Errno { code } => if code == std.os.EAGAIN || code == std.os.EINTR { 0 } else { -1 }
         }
         if !finish_presentation() || sent < 0 { return false }
-        if sent > 0 {
-            return write_frame(frame, false, sent.to_u64()) && answer.kind != "unavailable"
-        }
+        offset += sent.to_u64()
+        if offset == frame.len() { return answer.kind != "unavailable" }
+        if sent > 0 { partial = frame.clone() }
         if std.sys.Clock.now() >= end { return false }
         let fds = std.os.poll_batch(1, std.os.POLLOUT)
         let _ = std.os.Libc.poll(mut fds, std.ffi.CNfds.from_u64(1), 10) catch {

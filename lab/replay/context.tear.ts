@@ -63,7 +63,8 @@ const reader = host<App, Action, null, { fresh: number[]; visible: boolean }>({
       "CREATE TEMP VIEW context_authority ", "CREATE TEMP VIEW fresh_context ", "CREATE TEMP VIEW pending_context ",
       "CREATE TEMP TABLE admissions(", "CREATE TEMP TABLE pair_principal ", "CREATE TEMP VIEW pair_headers ", "CREATE TEMP VIEW pair_context ",
       "CREATE TEMP VIEW pair_frames ", "CREATE TEMP VIEW active_pair ", "CREATE TEMP VIEW visible_turns ",
-      "CREATE TEMP TRIGGER attach_context "]) db.exec(statement(prefix))
+      "CREATE TEMP TRIGGER attach_context ", "CREATE TEMP TRIGGER stop_turn ",
+      "CREATE TEMP TRIGGER retire_context ", "CREATE TEMP TRIGGER receipt_turn "]) db.exec(statement(prefix))
     for (const trigger of sql.filter(s => s.startsWith("CREATE TRIGGER IF NOT EXISTS context_"))) db.exec(trigger)
     db.exec(`INSERT INTO turns(attempt,scope,stage,prompt,generation,updated)
       VALUES(1,1,'prepare_sent','prompt',1,0);
@@ -91,6 +92,17 @@ const reader = host<App, Action, null, { fresh: number[]; visible: boolean }>({
     if (history.values(0, 0)[0][0] !== 1 || history.values(1, 0)[0][0] !== -1 ||
         history.values(-1, 1)[0][0] !== 0) throw new Error("historical rotation")
     db.exec("ROLLBACK TO churn; RELEASE churn")
+    db.exec(`SAVEPOINT cancellation; UPDATE turns SET stage='stop_sent';
+      INSERT INTO stops(run,saved,reason) SELECT run,unixepoch(),'cancel' FROM attempts WHERE attempt=1`)
+    if (!db.query("SELECT 1 FROM turns WHERE stage='stop_sent'").get()) throw new Error("duplicate stop lost pending acknowledgement")
+    db.exec(`ROLLBACK TO cancellation; RELEASE cancellation;
+      SAVEPOINT receipt; UPDATE turns SET stage='proposed',call='tool';
+      UPDATE attempts SET sent=1,reply='summary',resolved=2 WHERE attempt=1;
+      UPDATE turns SET stage='reconciled'`)
+    if (!db.query("SELECT 1 FROM pair_context WHERE fresh").get()) throw new Error("lost current summary")
+    db.exec("UPDATE input_context SET epoch=-1")
+    if (history.values(0, 0)[0][0] !== 1) throw new Error("summary never rechecked")
+    db.exec("ROLLBACK TO receipt; RELEASE receipt")
     db.exec("UPDATE turns SET stage='answered',answered_input='steer',answer='summary'")
     return { root, db, event: 2, revision: 1 }
   },

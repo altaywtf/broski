@@ -75,7 +75,9 @@ fn start_owner(binding: str, paired: bool) -> i64 needs { Storage } {
         !initialize_schedules() ||
         !initialize_refreshes(paired) ||
         !execute(if paired {
-            "CREATE TEMP VIEW visible_replies AS SELECT attempt FROM pair_context WHERE fresh"
+            r#"CREATE TEMP VIEW visible_replies AS SELECT t.attempt FROM pair_context t
+                WHERE t.fresh AND NOT EXISTS(SELECT 1 FROM stops s WHERE s.run=t.run)
+                AND NOT EXISTS(SELECT 1 FROM stop_scope x WHERE x.member=t.run AND x.target<>t.run)"#
         } else {
             "CREATE TEMP VIEW visible_replies AS SELECT attempt FROM attempts"
         }) ||

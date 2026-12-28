@@ -20,6 +20,7 @@ fn Lab.survival(mut l: Lab) needs { Kernel, Linux, Sql, std.os.Libc, std.sys.Fs,
     assert l.p.wait("disconnected", 4)
     l.p.set("release")
     l.child_exit("eof", "signal:9")
+    l.expect("reply", "received", 2, b, "summary")
     let _ = l.status(1, 1, "{\"owner\":$owner,\"effect\":\"claimed\",\"saved\":null,\"ended\":null}")
     let _ = l.status(2, 1, r#"{"effect":"uncertain","evidence":null,"next":"receiver","resolved":null}"#)
     l.expect("nudge", "unavailable", 1, a, "late")
@@ -63,6 +64,9 @@ fn Lab.survival(mut l: Lab) needs { Kernel, Linux, Sql, std.os.Libc, std.sys.Fs,
     let proof = l.inspect(request)
     l.expect("confirm", "confirmed", 2, b, proof)
     let _ = l.wait(2, b, "reconciled", 1, "{}")
+    let end = deadline(5)
+    while !present(l.status(2, 1, r#"{"effect":"confirmed"}"#), "reply") { l.pause(end, "summary revalidation") }
+    let _ = l.status(2, 1, r#"{"reply":"summary"}"#)
     l.shutdown()
     assert l.p.requests == before
     l.sink(request)

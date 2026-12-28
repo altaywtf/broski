@@ -131,7 +131,9 @@ fn context_schema() -> bool needs { Storage } {
             o.binding,new.generation FROM attempts a JOIN owners o USING(owner) WHERE a.attempt=new.attempt;
         END"#) &&
     execute(r#"CREATE TEMP TRIGGER retire_context AFTER UPDATE OF stage ON turns
-        WHEN new.stage IN ('idle','reconciled','abandoned','stop') BEGIN
+        WHEN new.stage IN ('idle','reconciled','abandoned','stop')
+          AND NOT EXISTS(SELECT 1 FROM attempts a WHERE a.attempt=new.attempt
+            AND a.sent IS NOT NULL AND a.reply IS NOT NULL) BEGIN
         UPDATE input_context SET invalid=1 WHERE attempt=new.attempt;
         END"#)
 }
@@ -150,7 +152,7 @@ fn next_context(previous: i64, history: bool) -> Option<str> needs { Storage } {
         return read_record(r#"SELECT ifnull((SELECT CASE WHEN c.steering THEN -c.attempt ELSE c.attempt END
             FROM input_context c JOIN turns t USING(attempt)
             JOIN context_authority g ON g.binding=c.binding AND g.generation=c.generation
-            WHERE c.invalid=0 AND t.stage='answered' AND (c.attempt,c.steering)>(abs(?1),?2)
+            WHERE c.invalid=0 AND t.stage IN ('answered','idle','reconciled') AND (c.attempt,c.steering)>(abs(?1),?2)
             AND (c.epoch<>g.epoch OR c.until<=unixepoch() OR c.since>unixepoch())
             ORDER BY c.attempt,c.steering LIMIT 1),0)"#, previous, steering)
     }

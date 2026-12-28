@@ -192,7 +192,7 @@ fn Daemon.accept_reply(d: Daemon, text: str) -> bool needs { Storage } {
     if d.fences.len() > 0 {
         let run = Storage.step(r#"SELECT coalesce((SELECT t.run FROM active_pair t
             WHERE t.attempt=CAST(ltrim(?1->>'request','abcdefghijklmnopqrstuvwxyz') AS INTEGER)
-            AND t.idle IS NULL AND t.stage<>'reconcile_sent'
+            AND t.idle IS NULL AND t.stage NOT IN ('reconcile_sent','stop_sent')
             AND NOT EXISTS(SELECT 1 FROM stops s WHERE s.run=t.run)),0)"#, text, "")
         if run < 0 { return false }
         if run > 0 {

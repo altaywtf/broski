@@ -60,8 +60,12 @@ Scores can change without invalidating a session. A changed selection
 requires a fresh turn. The receiver still uses the exact approved arguments
 and case revision. Reconcile uncertain deliveries even after invalidation.
 
-The daemon checks visibility through the first nonblocking write. If the
-pipe is full, it releases the snapshot and checks again before retrying.
+The daemon checks visibility before each nonblocking write. If the pipe
+is full, it releases the snapshot and checks again before retrying.
+If a partially written response changes, the daemon closes the pipe.
+Discard the incomplete line. Bytes already written cannot be recalled.
+Reconciliation keeps a current summary visible. Changes to the evidence
+can hide the summary without deleting the receipt.
 During SQLite writer contention, presentation takes a shared lock on the
 instance directory. Other Broski processes need an exclusive lock there
 to commit a write. A conflict rolls back the write. Read-only status can
