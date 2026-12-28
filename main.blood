@@ -223,6 +223,12 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process } 
         }
         return
     }
+    if args.len() == 2 && args[0] == "--context" && !args[1].is_empty() {
+        provide { Storage } {
+            context_pipe(args[1])?
+        }
+        return
+    }
     if args.len() == 2 && args[0] == "--retrieve" && !args[1].is_empty() {
         provide { Storage } {
             retrieve(args[1])?

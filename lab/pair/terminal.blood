@@ -103,8 +103,9 @@ fn Lab.paired(mut l: Lab) -> Paired needs { TerminalLab } {
 fn Lab.end_paired(mut l: Lab, move app: Paired) needs { TerminalLab } {
     let Paired { child, a, b } = move app
     assert child.poll() == 256
-    assert Kernel.signal(child.pid, 9) == 0
+    let reader = l.kill_writer(child.pid)
     assert l.reap(child, 5) == -9
+    reap_reader(reader)
     if exists("/proc/${l.pid}") {
         let fd = Kernel.pidfd(l.pid)
         assert fd >= 0 && ready(fd, 10000)
@@ -189,7 +190,7 @@ fn Lab.terminal_cases(mut l: Lab) needs { TerminalLab } {
     l.retry_correction()
     assert present(l.terminal_status(1, 1), "saved")
     assert text(l.terminal_status(1, 2), "turn") == "waiting"
-    assert text(l.terminal_status(2, 1), "answer") == "done"
+    l.await_status(2, 1, r#"{"answer":"done"}"#)
     assert Kernel.signal(l.pid, 18) == 0
     let _ = l.invoke("correct 1 1 14", "replace", "stale", 2)
     assert present(l.terminal_status(1, 1), "superseded")
@@ -201,6 +202,7 @@ fn Lab.terminal_cases(mut l: Lab) needs { TerminalLab } {
         JOIN deliveries USING(run) WHERE case_id=1"#) == 2
     assert l.db.num("SELECT interrupted IS NOT NULL FROM turns ORDER BY attempt LIMIT 1") == 1
     let _ = l.invoke("chat 4 17", "fixture", "queued")
+    l.await_status(2, 1, r#"{"answer":"done"}"#)
     l.db.exec("BEGIN IMMEDIATE")
     let _ = l.terminal_stop(4, true)
     assert l.db.num("SELECT count(*) FROM attempts WHERE sent IS NOT NULL") == 0

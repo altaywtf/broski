@@ -30,6 +30,9 @@ fn Lab.exercise(mut l: Lab, scenario: str) needs { TerminalLab } {
         }
         "due" => l.due()
         "answers" => l.answers()
+        "context" => l.context_changes()
+        "ordering" => l.context_order()
+        "transport" => l.context_transport()
         "history" => l.history()
         "boundary" => l.boundary("/tmp/storage-probe")
         "installed" => l.installed("/tmp/storage-probe")
@@ -91,7 +94,7 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, s
             "storage" => ["boundary", "installed"]
             "run" => ["priority", "lost", "missing", "fenced", "survival", "recovery", "backlog"]
             "due" => ["due"]
-            "answers" => ["answers", "history"]
+            "answers" => ["answers", "history", "context", "ordering", "transport"]
             "terminal" => ["terminal", "terminal-proposals", "terminal-pending", "terminal-workload"]
             _ => { check(false, "unknown pair suite"); return }
         }

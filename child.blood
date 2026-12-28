@@ -14,12 +14,24 @@ fn Daemon.supervise(mut d: Daemon, instance: i64) needs { Storage, TerminalPeer,
         let _ = d.supervisor_notice(instance, false)
         return
     }
-    let child = pair_spawn(instance) catch {
+    let .Some(binding) = read_record("SELECT binding FROM owners WHERE owner=?1 AND ?2=0", d.owner.to_i64(), 0) else {
+        let _ = d.supervisor_notice(instance, false)
+        return
+    }
+    let child = pair_spawn(instance, "") catch {
         std.sys.IoError { .. } => {
             let _ = d.supervisor_notice(instance, false)
             return
         }
     }
+    let reader = pair_spawn(instance, binding) catch {
+        std.sys.IoError { .. } => {
+            let _ = pair_close(move child, 50000000)
+            let _ = d.supervisor_notice(instance, false)
+            return
+        }
+    }
+    let context = ContextPipe {}
     let pipe = PairPipe {}
     let reason = "startup"
     if Storage.step("INSERT INTO children(owner,pid,started) VALUES(?1,?2,unixepoch())", "${d.owner}", "${child.pid()}") == 0 &&
@@ -41,6 +53,10 @@ fn Daemon.supervise(mut d: Daemon, instance: i64) needs { Storage, TerminalPeer,
                 reason = "storage"
                 break
             }
+            if !d.helper_lost && !d.stops_pending() && !context.advance(mut reader) {
+                reason = "context"
+                break
+            }
             if !d.helper_lost && !pair_write(mut child, d.owner, d.stops_pending()) {
                 reason = "write"
                 break
@@ -50,6 +66,7 @@ fn Daemon.supervise(mut d: Daemon, instance: i64) needs { Storage, TerminalPeer,
         let _ = d.supervisor_notice(instance, false)
     }
     d.helper_lost = reason != "control" && reason != "startup"
+    let _ = pair_close(move reader, 50000000)
     let outcome = pair_close(move child, if d.helper_lost { 50000000 } else { 2000000000 })
     let exit = std.json.encode(ChildExit { reason, outcome })
     if d.helper_lost {
@@ -116,7 +133,7 @@ struct PairPipe {
     offset: u64 = 0
 }
 
-fn pair_spawn(instance: i64) -> std.sys.IoChild needs { std.sys.Fs, std.os.Libc, std.sys.Process } fails { std.sys.IoError } {
+fn pair_spawn(instance: i64, binding: str) -> std.sys.IoChild needs { std.sys.Fs, std.os.Libc, std.sys.Process } fails { std.sys.IoError } {
     if !std.os.linux() { fail std.sys.io(.Denied, "Linux only") }
     let descriptors = std.sys.Fs.list("/proc/self/fd")?
     for entry in descriptors {
@@ -131,8 +148,13 @@ fn pair_spawn(instance: i64) -> std.sys.IoChild needs { std.sys.Fs, std.os.Libc,
             }
         }
     }
-    let cmd = std.sys.command("/broski-launcher")
+    let cmd = std.sys.command(if binding.is_empty() { "/broski-launcher" } else { "/proc/self/exe" })
     cmd.env = .Some([])
+    if !binding.is_empty() {
+        std.sys.arg(mut cmd, "--context")
+        std.sys.arg(mut cmd, binding)
+        return std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+    }
     std.sys.arg(mut cmd, "/state")
     std.sys.arg(mut cmd, "i$instance")
     std.sys.arg(mut cmd, "--supervised")
@@ -231,21 +253,34 @@ fn PairPipe.drain(mut pipe: PairPipe, mut child: std.sys.IoChild, d: Daemon) -> 
 
 fn pair_write(mut child: std.sys.IoChild, owner: u64, fenced: bool) -> bool needs { Storage } {
     let revoked = Storage.step(r#"SELECT EXISTS(SELECT 1 FROM owners WHERE owner=?1 AND active=0)
-        AND EXISTS(SELECT 1 FROM pair_context WHERE stage IN ('running','dispatch_sent','reserve_sent','steer_sent','proposed'))"#, "$owner", "")
+        AND EXISTS(SELECT 1 FROM pair_context WHERE stage IN ('running','dispatch','dispatch_sent','reserve','reserve_sent','steer','steer_sent','proposed'))"#, "$owner", "")
     if revoked < 0 { return false }
     if revoked == 1 {
         let changed = Storage.step(r#"UPDATE turns SET stage='stop',updated=unixepoch()
             WHERE attempt IN (SELECT attempt FROM pair_context
-                WHERE stage IN ('running','dispatch_sent','reserve_sent','steer_sent','proposed'))"#, "", "")
+                WHERE stage IN ('running','dispatch','dispatch_sent','reserve','reserve_sent','steer','steer_sent','proposed'))"#, "", "")
         if changed != 0 { return changed == -2 }
+    }
+    if !fenced {
+        let invalid = Storage.step(r#"SELECT coalesce((SELECT t.attempt FROM active_pair t
+            WHERE stage IN ('dispatch','dispatch_sent','running','reserve','reserve_sent','steer','steer_sent','proposed')
+            AND EXISTS(SELECT 1 FROM input_context c WHERE c.attempt=t.attempt AND c.invalid) LIMIT 1),0)"#, "", "")
+        if invalid < 0 { return false }
+        if invalid > 0 {
+            let changed = Storage.step("UPDATE turns SET stage='stop',updated=unixepoch() WHERE attempt=?1", "$invalid", "")
+            if changed != 0 { return changed == -2 }
+        }
     }
     let attempt = if fenced {
         Storage.step(r#"SELECT coalesce((SELECT attempt FROM active_pair t
             WHERE stage='stop' OR (stage IN ('recover','status') AND EXISTS(SELECT 1 FROM stops s WHERE s.run=t.run))
             ORDER BY stage='stop' DESC,attempt LIMIT 1),0)"#, "", "")
     } else {
-        Storage.step(r#"SELECT coalesce((SELECT attempt FROM pair_context
+        Storage.step(r#"SELECT coalesce((SELECT attempt FROM pair_context t
             WHERE stage IN ('create','prepare','recover','dispatch','reserve','steer','stop','reconcile','status')
+            AND (stage NOT IN ('dispatch','steer') OR fresh)
+            AND (stage<>'status' OR NOT eligible OR fresh OR NOT EXISTS(
+                SELECT 1 FROM pending_context c WHERE c.attempt=t.attempt))
             ORDER BY stage='stop' DESC,attempt LIMIT 1),0)"#, "", "")
     }
     if attempt <= 0 { return attempt == 0 }
@@ -264,9 +299,17 @@ fn pair_write_locked(mut child: std.sys.IoChild, owner: u64, attempt: i64) -> bo
         return Storage.step(r#"UPDATE turns SET stage=CASE WHEN prompt IS NULL THEN 'abandoned' ELSE 'stop' END
             WHERE attempt=?1 RETURNING 1"#, "$attempt", "") == 1
     }
-    let .Some(frame) = read_record("SELECT frame FROM pair_frames WHERE attempt=?1 AND ?2=0", attempt, 0) else { return false }
+    let ready = Storage.step(r#"SELECT CASE WHEN stage IN ('dispatch','steer') THEN
+        CASE WHEN NOT eligible THEN 2 WHEN NOT fresh THEN 0 ELSE 1 END ELSE 1 END
+        FROM pair_context WHERE attempt=?1"#, "$attempt", "")
+    if ready <= 0 { return ready == 0 }
+    let .Some(frame) = read_record("SELECT frame FROM pair_frames WHERE attempt=?1 AND ?2=0 AND (stage NOT IN ('dispatch','steer') OR fresh)", attempt, 0) else {
+        return Storage.step("UPDATE turns SET stage='stop' WHERE attempt=?1 AND stage IN ('dispatch','steer') RETURNING 1", "$attempt", "") == 1
+    }
     let bytes = "$frame\n"
-    if bytes.len() > 4096 { return false }
+    if ready == 2 || bytes.len() > 4096 {
+        return Storage.step("UPDATE turns SET stage='stop' WHERE attempt=?1 AND stage IN ('dispatch','steer') RETURNING 1", "$attempt", "") == 1
+    }
     let n = child.write_some(bytes) catch {
         std.sys.IoError { kind, .. } => return kind is .WouldBlock
     }

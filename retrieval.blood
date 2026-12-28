@@ -3,8 +3,8 @@ namespace broski
 fn open_reader(binding: str) -> bool needs { Storage } {
     Storage.reader() == 1 && execute("PRAGMA temp_store=MEMORY") &&
     authorized_grants() &&
-    execute("CREATE TEMP TABLE reader(binding TEXT PRIMARY KEY, generation INTEGER, constraints_only INTEGER) STRICT") &&
-    Storage.step(r#"INSERT INTO reader SELECT binding,generation,0 FROM authorized_grants
+    execute("CREATE TEMP TABLE reader(binding TEXT PRIMARY KEY, generation INTEGER, constraints_only INTEGER, as_of INTEGER) STRICT") &&
+    Storage.step(r#"INSERT INTO reader SELECT binding,generation,0,NULL FROM authorized_grants
         JOIN grant_versions USING(binding) WHERE binding=?1"#, binding, "") == 0 &&
     execute(r#"CREATE TEMP VIEW permitted AS SELECT * FROM reader
         JOIN grant_versions USING(binding,generation) JOIN authorized_grants USING(binding)"#) &&
@@ -15,8 +15,8 @@ fn open_reader(binding: str) -> bool needs { Storage } {
         JOIN provenance p USING(run,binding,generation)
         WHERE d.event>0 AND d.case_id>0
         AND (p.pending OR ((p.mandatory OR NOT g.constraints_only)
-            AND (p.observed IS NULL OR p.observed<=unixepoch())
-            AND (p.expires IS NULL OR p.expires>unixepoch())))
+            AND (p.observed IS NULL OR p.observed<=coalesce(g.as_of,unixepoch()))
+            AND (p.expires IS NULL OR p.expires>coalesce(g.as_of,unixepoch()))))
         AND NOT EXISTS(SELECT 1 FROM deliveries newer WHERE newer.source=d.source
             AND newer.account=d.account AND newer.case_id=d.case_id AND newer.revision>d.revision)
         LIMIT 10001"#) &&

@@ -112,7 +112,7 @@ fn control_locked(c: Control, paired: bool) -> Answer needs { Storage } {
         else if paired && c.op == "approve" && Storage.step(
             "SELECT count(*) FROM blocked_approvals WHERE target=?1", "$run", "") != 0 { c.answer("stale") }
         else if paired && c.op == "send" && Storage.step(
-            "SELECT count(*) FROM pair_context WHERE attempt=?1 AND run=?2 AND stage='proposed' AND call IS NOT NULL",
+            "SELECT count(*) FROM pair_context WHERE attempt=?1 AND run=?2 AND stage='proposed' AND eligible AND fresh AND call IS NOT NULL",
             "${c.attempt}", "$run") != 1 { c.answer("stale") }
         else if paired && c.op == "ended" && Storage.step(
             "SELECT count(*) FROM pair_context WHERE run=?1 AND idle IS NULL AND stage NOT IN ('abandoned','answered')",
@@ -139,7 +139,9 @@ fn Daemon.transport(d: Daemon, c: Control, request: Answer) -> bool needs { Stor
             AND arguments=body AND destination=audience AND attempts.action=effects.action
             AND evidence_version=revision AND revision=(?2->>'revision')"#,
             "$run", std.json.encode(c)) == 1
-    let dispatch = allowed && d.helper_available()
+    let dispatch = allowed && (!d.paired || Storage.step(r#"SELECT count(*) FROM pair_context
+        WHERE run=?1 AND attempt=?2 AND fresh AND stage='proposed' AND call IS NOT NULL"#,
+        "$run", "${c.attempt}") == 1) && d.helper_available()
     let sent = dispatch && emit(request)
     if !execute("ROLLBACK") { return false }
     if !dispatch { return emit(c.answer("uncertain")) }

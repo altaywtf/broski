@@ -231,6 +231,11 @@ fn Lab.restored(mut l: Lab) needs { Kernel, Linux, Sql, std.os.Libc, std.sys.Clo
 
 fn Lab.upgrade(mut l: Lab) needs { Kernel, Linux, Sql, std.os.Libc, std.sys.Clock, std.sys.Fs } {
     l.reset()
+    l.begin("first")
+    l.deliver(7, "finish")
+    l.deliver(8, "record")
+    l.deliver(9, "record")
+    l.end()
     l.daemon("", "first")
     let owner = l.owner
     let old = l.think(7, "finish", 1)
@@ -268,8 +273,11 @@ fn Lab.upgrade(mut l: Lab) needs { Kernel, Linux, Sql, std.os.Libc, std.sys.Cloc
     let _ = l.wait(9, pending, "reconciled", 1, "{\"evidence\":\"$proof\"}")
     l.expect("send", "stale", 8, sent, "record")
     assert before == l.p.requests
-    let next = l.think(10, "finish", 1)
-    let _ = l.wait(10, next, "answered", 1, DONE)
+    let stale = l.think(10, "finish", 1)
+    let _ = l.wait(10, stale, "idle", 1, HIDDEN)
+    l.single(13, "finish")
+    let next = l.think(13, "finish", 1)
+    let _ = l.wait(13, next, "answered", 1, DONE)
     l.shutdown()
     assert l.traffic(before.len()) == ["finish"]
     l.sink(request)
@@ -278,9 +286,11 @@ fn Lab.upgrade(mut l: Lab) needs { Kernel, Linux, Sql, std.os.Libc, std.sys.Cloc
 fn Lab.answers(mut l: Lab) needs { Kernel, Linux, Sql, std.os.Libc, std.sys.Clock, std.sys.Fs } {
     l.reset()
     l.begin("first")
-    let inputs = ["finish", "finish", "concurrent", "concurrent", "finish", "finish",
-        "finish", "record", "record", "finish", "record", "finish"]
+    let inputs = ["finish", "finish", "concurrent", "concurrent", "finish", "finish"]
     for i in 0..inputs.len() { l.deliver(i+1, inputs[i]) }
+    l.deliver(10, "finish")
+    l.deliver(11, "record")
+    l.deliver(12, "finish")
     l.end()
     l.retry()
     l.steer(3, "finish")

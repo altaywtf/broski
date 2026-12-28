@@ -74,6 +74,11 @@ fn start_owner(binding: str, paired: bool) -> i64 needs { Storage } {
         AND active=1; END"#) ||
         !initialize_schedules() ||
         !initialize_refreshes(paired) ||
+        !execute(if paired {
+            "CREATE TEMP VIEW visible_replies AS SELECT attempt FROM pair_context WHERE fresh"
+        } else {
+            "CREATE TEMP VIEW visible_replies AS SELECT attempt FROM attempts"
+        }) ||
         !execute("UPDATE owners SET active=0 WHERE active=1") ||
         !execute(r#"UPDATE runs SET state='stopping' WHERE state='stopped'
             AND EXISTS(SELECT 1 FROM pending_cessation WHERE target=runs.run)"#) ||
@@ -130,7 +135,8 @@ fn status(c: Control, run: i64) -> Answer needs { Storage } {
           FROM (SELECT p.event,p.revision,i.attempt FROM pending_cessation i JOIN deliveries p ON p.run=i.member
           WHERE i.target=d.run AND p.revision>?2 ORDER BY p.revision LIMIT 64))),
         'reason',s.reason,'saved',s.saved,'ended',s.ended,'proof',s.proof,
-        'evidence',a.evidence,'resolved',a.resolved,'reply',a.reply)
+        'evidence',a.evidence,'resolved',a.resolved,'reply',CASE WHEN a.reply IS NOT NULL
+            AND EXISTS(SELECT 1 FROM visible_replies x WHERE x.attempt=a.attempt) THEN a.reply END)
         FROM deliveries d JOIN runs r USING(run) JOIN effects e USING(run)
         LEFT JOIN refreshes q USING(run) LEFT JOIN stops s USING(run) LEFT JOIN attempts a ON a.attempt=(
           SELECT max(attempt) FROM attempts WHERE run=d.run) WHERE d.run=?1"#, run, c.after.to_i64())
@@ -277,7 +283,8 @@ fn apply_control(c: Control, run: i64) -> Answer needs { Storage } {
     }
     if c.op == "reply" {
         let changed = Storage.step(r#"UPDATE attempts SET reply=?2,replied=unixepoch()
-            WHERE attempt=?1 AND sent IS NOT NULL AND resolved IS NULL AND reply IS NULL RETURNING 1"#, token, c.text)
+            WHERE attempt=?1 AND sent IS NOT NULL AND resolved IS NULL AND reply IS NULL
+            AND EXISTS(SELECT 1 FROM visible_replies x WHERE x.attempt=?1) RETURNING 1"#, token, c.text)
         if changed < 0 { return failed }
         if changed == 0 { return stale }
         return c.answer("received")
