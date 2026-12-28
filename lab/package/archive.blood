@@ -298,6 +298,44 @@ test "JavaScriptCore runtime sections retain their own contributors and whitespa
     }
 }
 
+test "generated JavaScriptCore notices bind five outputs to three exact sections" {
+    let text = ""
+    for pin in native_notice_pins() {
+        if pin.name.starts_with("jsc-") { text.push(native_section(pin.title,"/*\n * ${pin.name} \n*/\n")) }
+    }
+    assert text.split("\n## ").len() == 4
+    text.push("\n## OpenCode\n")
+    for name in ["bytecode","inspector","yarr"] {
+        let files = if name == "bytecode" { "BytecodeDumperGenerated.cpp, lines 1-26" }
+            else if name == "inspector" { "InspectorBackendDispatchers.cpp, InspectorFrontendDispatchers.cpp, InspectorProtocolObjects.cpp, lines 1-26" }
+            else { "YarrCanonicalizeUnicode.cpp, lines 1-24" }
+        let title = "JavaScriptCore ($files)"
+        let body = "/*\n * jsc-${name}.txt \n*/\n"
+        let digest = notice_digest(body)
+        assert has_native_notice(text,title,digest)
+        for bad in ["",body.trim().clone(),body.replace(" \n","\n"),"${body}int code;\n"] {
+            assert !has_native_notice(text.replace(body,bad),title,digest)
+        }
+    }
+}
+
+test "Yarr data credit and the ICU license require separate sections" {
+    let title = "JavaScriptCore (YarrCanonicalizeUnicode.cpp input: ucd/CaseFolding.txt, lines 1-5; Unicode License V3 in ICU 79.1 LICENSE)"
+    let credit = "# © 2025 Unicode®, Inc.\n"
+    let license = "UNICODE LICENSE V3\n"
+    let text = ""
+    for pin in native_notice_pins() {
+        if pin.name == "CaseFolding.txt" { text.push(native_section(pin.title,credit)) }
+        if pin.name == "icu" { text.push(native_section(pin.title,license)) }
+    }
+    text.push("\n## Next\n")
+    assert has_native_notice(text,"ICU 79.1 (LICENSE)",notice_digest(license))
+    assert has_native_notice(text,title,notice_digest(credit))
+    for bad in ["",credit.replace("2025","2026"),credit.replace("®",""),license] {
+        assert !has_native_notice(text.replace(credit,bad),title,notice_digest(credit))
+    }
+}
+
 test "TinyCC shares one opening across four files and keeps tccpp's trailing space" {
     let shared = "TinyCC (libtcc.c, tccgen.c, tccdbg.c, tcc.h, lines 1-19)"
     let pp = "TinyCC (tccpp.c, lines 1-19)"
@@ -410,7 +448,10 @@ fn check_archive() needs { std.sys.Process, std.sys.Fs, std.sys.Stdio }
     if !has_native_notices(text,JSC_SHA3,TINYCC_SHA3) { fail invalid("JavaScriptCore or TinyCC in NOTICES") }
     if !has_rust_scope(text) { fail invalid("$RUST_SCOPE_TITLE in NOTICES") }
     for pin in native_notice_pins() {
-        if !has_native_notice(text,pin.title,pin.digest) { fail invalid("${pin.title} in NOTICES") }
+        if !has_native_notice(text,pin.title,pin.digest) {
+            std.sys.Stdio.eprintln("${pin.title} in NOTICES")
+            fail invalid("${pin.title} in NOTICES")
+        }
     }
     for required in ["## @opencode/sdk@2.6.7 (MIT)","## effect@4.1.0 (MIT)","Copyright (c) 2025 opencode",
         "Copyright (c) 2026 Anomaly",sqlite_notice()] {
