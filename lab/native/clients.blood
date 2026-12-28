@@ -398,9 +398,14 @@ fn client_setup(stale: str) needs { Harness } {
     }
     f.start()
     f.poll(telegram([poll_update(41, 35).replace("body-35", "Undo my previous request."),
-        poll_update(42, 36).replace("body-36", "Reject inferred costs.")]), 121)
-    check(query(f.db, "SELECT body FROM deliveries WHERE source='telegram' AND event IN (35,36) ORDER BY event") ==
-        "[[\"Undo my previous request.\"],[\"Reject inferred costs.\"]]", "ordinary undo request missing")
+        poll_update(42, 36).replace("body-36", "Reject inferred costs."),
+        poll_update(43, 37).replace("body-37", "Undo my previous request. Reference: invoice 42"),
+        poll_update(44, 38).replace("body-38", "Undo my short setting Reference $stale_token"),
+        poll_update(45, 39).replace("body-39", "Reject inferred detailed replies Reference $stale_token")]), 121)
+    check(query(f.db, "SELECT body FROM deliveries WHERE source='telegram' AND event BETWEEN 35 AND 37 ORDER BY event") ==
+        "[[\"Undo my previous request.\"],[\"Reject inferred costs.\"],[\"Undo my previous request. Reference: invoice 42\"]]", "ordinary undo request missing")
+    check(query(f.db, "SELECT event FROM deliveries WHERE source='telegram' AND event IN (38,39)") == "[]",
+        "malformed preference reference entered evidence")
     clean_exit(f.app)
     f.app = 0
     let delayed_follow = Native.spawn(root, "$root/broski", "follow", "$reference", 98)
