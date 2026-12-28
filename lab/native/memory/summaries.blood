@@ -1,0 +1,91 @@
+namespace lab
+
+// This synthetic provider counts one token per whitespace-delimited word.
+// Its only operations are extracting the incident's region and deciding
+// which region to inspect. No provider knows the expected event order.
+struct SummaryTrial {
+    requests: u64 = 0
+    tokens: u64 = 0
+    correct: u64 = 0
+    snapshot: str = ""
+    summary: str = ""
+    peak_bytes: u64 = 0
+}
+
+priv fn SummaryTrial.ask(mut t: SummaryTrial, operation: str, context: str) -> str needs { Harness } {
+    check(!context.contains(MARKER),"private evidence at synthetic provider")
+    let words = std.text.split_whitespace(context)
+    check(words.len() >= 2 && words[0] == "outage","missing outage")
+    let area = words[1]
+    check(area == "east" || area == "west","unknown region")
+    let response = if operation == "summarize" { "outage $area" } else { "inspect $area" }
+    t.requests += 1
+    t.tokens += 1 + words.len() + std.text.split_whitespace(response).len()
+    response
+}
+
+priv fn SummaryTrial.read(mut t: SummaryTrial, app: i32, idle: bool, expected: str) needs { Harness } {
+    let reply = lookup(app,"outage")
+    let snapshot = reply.encode()
+    check(!snapshot.contains(MARKER) && member(reply,"constraints").len() == 0,"unexpected scope")
+    let rows = member(reply,"matches")
+    check(rows.len() == 1,"unexpected incident history")
+    let body = string_field(item_at(rows,0),"body")
+    if idle {
+        t.summary = t.ask("summarize",body)
+        t.snapshot = snapshot.clone()
+        t.peak_bytes = std.num.max(t.peak_bytes,t.snapshot.len()+t.summary.len())
+        return
+    }
+    if t.snapshot != snapshot {
+        t.snapshot = ""
+        t.summary = ""
+    }
+    let context = if t.summary.is_empty() { body.clone() } else { t.summary.clone() }
+    check(context.starts_with("outage $expected"),"stale context after correction")
+    check(t.ask("decide",context) == "inspect $expected","missed outage correction")
+    t.correct += 1
+}
+
+priv fn summary_trial(enabled: bool) needs { Harness } {
+    let root = install()
+    defer cleanup(root)
+    clean_exit(writer(root,"first"))
+    let db = db_open(root)
+    defer db_close(db)
+    sql(db,"INSERT INTO grants VALUES('first','pipe','a','owner','A',1),('second','pipe','b','owner','B',1)")
+    add(root,["outage $MARKER"],1,"second","b")
+    let other = reader(root,"second")
+    check(lookup(other,"outage").encode().contains(MARKER),"missing private control")
+    clean_exit(other)
+    let before = db_size(db)
+    let cpu = Native.cpu_us()
+    let trial = SummaryTrial {}
+    let feed = writer(root,"first")
+    let detail = "synthetic monitor reports repeated failures after the last scheduled maintenance window"
+    deliver(feed,Event { id: 1, case_id: 1, text: "outage east $detail" },"queued",1)
+    let app = reader(root)
+    if enabled { trial.read(app,true,"") }
+    for _ in 0..2 { trial.read(app,false,"east") }
+    deliver(feed,Event { id: 2, case_id: 1, expected: 1, text: "outage west $detail" },"queued",2)
+    // The first decision after correction precedes the next idle opportunity.
+    trial.read(app,false,"west")
+    if enabled { trial.read(app,true,"") }
+    for _ in 0..2 { trial.read(app,false,"west") }
+    clean_exit(app)
+    clean_exit(feed)
+    let spent = Native.cpu_us()-cpu
+    let growth = db_size(db)-before
+    check(before>0 && spent>0 && trial.correct==5 && trial.requests==(if enabled { 7 } else { 5 }),"summary trial accounting")
+    // A full request costs 1 + 13 + 2 words. A summarized decision costs
+    // 1 + 2 + 2. Four decisions reuse summaries; one must use fresh evidence.
+    check(trial.tokens == (if enabled { 68 } else { 80 }),"unexpected summary reuse")
+    check((trial.peak_bytes > 0) == enabled,"unexpected summary cache")
+    log("summaries=$enabled decisions=${trial.correct}/5 missed=0 stale=0 private=0 requests=${trial.requests} synthetic_tokens=${trial.tokens} cpu_us=$spent db_growth=$growth peak_cache_bytes=${trial.peak_bytes}")
+}
+
+fn compare_summaries() needs { Harness } {
+    timeout_ms(30000)
+    summary_trial(false)
+    summary_trial(true)
+}
