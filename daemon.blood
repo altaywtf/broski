@@ -5,6 +5,7 @@ struct Daemon {
     local: LocalServer = LocalServer {}
     controlled: bool
     paired: bool
+    replies: ReplyWorker = ReplyWorker {}
     helper_pid: u32 = 0
     helper_lost: bool = false
     line: std.bytes.Bytes = std.bytes.Bytes.new()
@@ -133,7 +134,7 @@ fn Daemon.present(d: Daemon, c: Control) -> bool needs { Storage, std.os.Libc, s
     }
 }
 
-fn Daemon.transact(d: Daemon, c: Control) -> Answer needs { Storage } {
+fn Daemon.transact(mut d: Daemon, c: Control) -> Answer needs { Storage } {
     let begin = Storage.step(if c.op == "status" || c.op == "turn" { "BEGIN" } else { "BEGIN IMMEDIATE" }, "", "")
     if begin == -2 { return c.answer("busy") }
     if begin != 0 { return c.answer("unavailable") }
@@ -142,7 +143,15 @@ fn Daemon.transact(d: Daemon, c: Control) -> Answer needs { Storage } {
     let result = if allowed < 0 { c.answer("unavailable") }
         else if allowed != 1 { c.answer("denied") }
         else { control_locked(c, d.paired) }
-    if result.kind != "unavailable" && execute("COMMIT") { return result }
+    let cancelled = if result.kind == "saved" && (d.replies.phase is .Reserved || d.replies.phase is .Cancelling) {
+        Storage.step(r#"UPDATE final_replies SET state='cancelled'
+            WHERE attempt=?1 AND sender=?2 AND state='held' AND run IN (SELECT run FROM stops)
+            RETURNING 1"#, "${d.replies.attempt}", "${d.owner}")
+    } else { 0i64 }
+    if result.kind != "unavailable" && cancelled >= 0 && execute("COMMIT") {
+        if cancelled == 1 { d.replies.phase = .Idle }
+        return result
+    }
     let _ = execute("ROLLBACK")
     c.answer("unavailable")
 }
@@ -198,6 +207,15 @@ fn Daemon.transport(d: Daemon, c: Control, request: Answer) -> bool needs { Stor
 }
 
 fn Daemon.receive(mut d: Daemon, line: std.bytes.Bytes) -> bool needs { Storage, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sim.ClockCtrl } {
+    if d.controlled && d.replies.enabled {
+        let text = line.to_str() catch { std.Malformed { .. } => return false }
+        if text == "advance" {
+            return d.advance_reply() && emit(Answer { kind: "advanced" })
+        }
+        if text.starts_with("frame ") {
+            return pair_reply(text[6..text.len()].clone(), d.owner) && emit(Answer { kind: "frame" })
+        }
+    }
     let .Some(c) = parse_control(line) else { return emit(d.configure(line)) }
     if c.owner != d.owner { return emit(c.answer("stale")) }
     if c.op == "schedule_wake" || c.op == "schedule_status" || c.op == "schedule_stop" {
@@ -281,7 +299,8 @@ fn open_locked_writer(paired: bool) -> bool needs { Storage } {
 }
 
 fn daemon(binding: str, mode: str) needs { Storage, TerminalPeer, std.os.Libc, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sim.ClockCtrl, std.sys.Process } fails { std.sys.IoError } {
-    let paired = mode == "--pair"
+    let synthetic = mode == "--replies-test"
+    let paired = mode == "--pair" || mode == "--pair-replies-test" || synthetic
     defer Storage.close()
     if Storage.exclusive(0) != 1 || !open_locked_writer(paired) {
         let _ = emit(Answer { kind: "unavailable" })
@@ -295,8 +314,11 @@ fn daemon(binding: str, mode: str) needs { Storage, TerminalPeer, std.os.Libc, s
     }
     let flags = std.os.Libc.fcntl(1, std.os.F_GETFL, 0) catch { std.os.Errno { .. } => return }
     let _ = std.os.Libc.fcntl(1, std.os.F_SETFL, flags | std.os.O_NONBLOCK) catch { std.os.Errno { .. } => return }
-    let writer = Daemon { owner: owner.to_u64(), controlled: mode == "--daemon-test", paired }
-    if paired {
+    let writer = Daemon { owner: owner.to_u64(), controlled: mode == "--daemon-test" || synthetic, paired,
+        replies: ReplyWorker { enabled: mode == "--pair-replies-test" || synthetic } }
+    if synthetic {
+        if !pair_schema() || !reply_schema(true) || !execute("PRAGMA busy_timeout=0") { return }
+    } else if paired {
         writer.supervise(instance)?
         return
     }
@@ -305,7 +327,13 @@ fn daemon(binding: str, mode: str) needs { Storage, TerminalPeer, std.os.Libc, s
 }
 
 fn Daemon.tick(mut d: Daemon) -> bool needs { Storage, TerminalPeer, std.os.Libc, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sim.ClockCtrl } fails { std.sys.IoError } {
-    if !d.flush() || (d.eof && !d.stops_pending()) { return false }
+    if !d.flush() { return false }
+    if d.eof && !d.stops_pending() {
+        if d.replies.phase is .Reserved || d.replies.phase is .Cancelling {
+            let _ = d.cancel_unsent()
+        }
+        return false
+    }
     let waiting = d.stops_pending() || std.sys.Clock.now() < d.retry_at
     let due = if d.controlled || waiting { 0 } else { d.due(d.seconds()) }
     let refresh = if d.controlled || waiting { 0 } else { d.refreshes.select(d.seconds()) }
@@ -320,6 +348,9 @@ fn Daemon.tick(mut d: Daemon) -> bool needs { Storage, TerminalPeer, std.os.Libc
     } else {
         if !d.read_pipe(wait)? { return false }
         if d.eof { return true }
+    }
+    if d.replies.enabled && (!d.controlled || d.replies.phase is .Receiving || d.replies.phase is .Confirming) {
+        if !d.advance_reply() { return false }
     }
     if due > 0 && !d.stops_pending() {
         let result = wake(d.owner, due, 0, d.seconds(), false)

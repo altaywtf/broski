@@ -237,6 +237,38 @@ Track macOS verification in [#36](https://github.com/altaywtf/broski/issues/36).
   `absent` with the original attempt and proof in `text`. An empty inbox or
   missing receipt cannot prove nonexecution. Check `turn` for `reconciled`.
 
+## Final reply recovery
+
+`mise run recovery` runs the [installed receiver](lab/native/replies.blood).
+`mise run replay` generates [delivery orders](lab/replay/replies.tear.ts).
+The Linux [paired answers suite](lab/pair/replies.blood) runs the packaged
+helper against the synthetic provider. It delays acceptance across a
+restart and returns an old receipt on a different connection.
+Use only synthetic data in a private directory. The receiver listens on
+`reply.sock` and records requests separately from acceptances.
+
+`--pair-replies-test BINDING` enables automatic delivery for paired chat.
+Scheduled occurrences have no incoming chat message. Completing a scheduled
+investigation does not authorize a notification. Its answer stays private.
+`--replies-test BINDING` lets the fixture supply helper frames and step the
+same worker across crash boundaries. Both use the daemon's writer lock.
+Neither mode contacts a remote service.
+
+While context is being checked, the daemon hides the answer and waits.
+Only the current attempt can send after the check succeeds.
+
+Check `delivery` in private `status` or `turn` output. A `held` reply may
+already have reached its audience. Restart preserves that state. Only a
+complete matching acceptance on the original connection confirms it.
+This receiver cannot prove nonexecution. Keep the hold if the response
+is lost. Tool controls such as `confirm` and `absent` apply only to proposals.
+If the reserving sender detects a stop, correction or lost permission before
+it sends, it records `cancelled`. A replacement process cannot infer that
+handoff never started.
+A held or confirmed reply blocks another approval for that run, including
+after restart with `--pair`. Use a new revision to request a correction.
+Plain `--daemon` refuses a database that contains paired turns.
+
 ## Recover deadlines
 
 Use the trusted daemon pipe to set a schedule. Start with revision 1.

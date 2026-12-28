@@ -79,7 +79,8 @@ fn pair_schema() -> bool needs { Storage } {
         WHERE stage NOT IN ('answered','reconciled','abandoned','idle')"#) &&
     execute(r#"CREATE TEMP VIEW blocked_approvals AS SELECT x.target FROM stop_scope x
         JOIN pair_context t ON t.run=x.member WHERE t.stage NOT IN ('answered','abandoned','reconciled')
-        AND (t.idle IS NULL OR t.call IS NOT NULL)"#) &&
+        AND (t.idle IS NULL OR t.call IS NOT NULL)
+        UNION ALL SELECT run FROM final_replies WHERE state IN ('held','confirmed')"#) &&
     execute(r#"CREATE TEMP VIEW pair_frames AS
         SELECT *,json_patch(json_set(base,'$.op',CASE WHEN stage='recover' THEN 'prepare' ELSE stage END,'$.request',stage||attempt),
           json_object('session',session,'prompt',prompt,
@@ -157,6 +158,7 @@ fn pair_control(c: Control, run: i64) -> Answer needs { Storage } {
               WHEN stage IN ('stop','stop_sent','reconcile','reconcile_sent','status','status_sent') THEN 'helper'
               ELSE 'none' END,
             'interrupted',interrupted,'idle',idle,'cancelled',cancelled,'reconciled',reconciled,
+            'delivery',(SELECT state FROM final_replies f WHERE f.attempt=visible_turns.attempt),
             'answer',visible_answer)
             FROM visible_turns WHERE run=?1 AND attempt=?2"#, run, c.attempt.to_i64()) else { return stale }
         let result = c.answer("turn")
@@ -208,12 +210,18 @@ fn pair_reply(text: str, owner: u64) -> bool needs { Storage } {
             AND 'dispatch'||attempt=(?1->>'request') AND session IS (?1->>'session')
             AND prompt IS (?1->>'prompt') AND json_type(?1,'$.input')='text'
             AND NOT EXISTS(SELECT 1 FROM json_each(?1) GROUP BY key HAVING count(*)>1)
-            AND NOT EXISTS(SELECT 1 FROM json_each(base) b WHERE json_extract(?1,'$.'||b.key) IS NOT b.value)
+            AND NOT EXISTS(SELECT 1 FROM json_each(base) b WHERE json_type(?1,'$.'||b.key) IS NOT b.type
+                OR json_extract(?1,'$.'||b.key) IS NOT b.value)
             AND (SELECT count(*) FROM admissions)<64"#, text, "$owner") == 0
     }
     let attempt = Storage.step(r#"SELECT coalesce((SELECT attempt FROM active_pair
-        WHERE ?1->>'v'=1 AND json_type(?1,'$.request')='text'
+        WHERE json_type(?1,'$.v')='integer' AND ?1->>'v'=1 AND json_type(?1,'$.request')='text'
         AND NOT EXISTS(SELECT 1 FROM json_each(?1) GROUP BY key HAVING count(*)>1)
+        AND ((?1->>'event') IS NOT 'status' OR (
+            json_type(?1,'$.phase')='text' AND json_type(?1,'$.pending')='integer' AND (?1->>'pending')>=0
+            AND NOT EXISTS(SELECT 1 FROM json_each(?1) f
+                WHERE (f.key IN ('input','text') AND f.type<>'text')
+                   OR (f.key IN ('call','receipt') AND f.type NOT IN ('text','null')))))
         AND (CASE WHEN stage IN ('reserve','reserve_sent','steer','steer_sent') AND (?1->>'event')='proposal'
           THEN 'dispatch' ELSE CASE stage
           WHEN 'create_sent' THEN 'create' WHEN 'prepare_sent' THEN 'prepare' WHEN 'recover_sent' THEN 'recover'
@@ -222,8 +230,10 @@ fn pair_reply(text: str, owner: u64) -> bool needs { Storage } {
           WHEN 'stop_sent' THEN 'stop' WHEN 'status_sent' THEN 'status'
           WHEN 'reconcile_sent' THEN 'reconcile' END END)||attempt=(?1->>'request')
         AND (stage IN ('create_sent','prepare_sent','recover_sent') OR (
-          session=(?1->>'session') AND prompt=(?1->>'prompt') AND NOT EXISTS(
-            SELECT 1 FROM json_each(base) b WHERE json_extract(?1,'$.'||b.key) IS NOT b.value)))
+          json_type(?1,'$.session')='text' AND json_type(?1,'$.prompt')='text'
+          AND session=(?1->>'session') AND prompt=(?1->>'prompt') AND NOT EXISTS(
+            SELECT 1 FROM json_each(base) b WHERE json_type(?1,'$.'||b.key) IS NOT b.type
+                OR json_extract(?1,'$.'||b.key) IS NOT b.value)))
         LIMIT 1),0)"#, text, "")
     if attempt < 0 { return false }
     if attempt == 0 { return true }
@@ -242,19 +252,28 @@ fn pair_reply(text: str, owner: u64) -> bool needs { Storage } {
           WHEN stage IN ('prepare_sent','recover_sent') AND kind='prepared' AND session=sid AND typeof(mid)='text'
             AND length(mid) BETWEEN 1 AND 128 AND mid NOT GLOB '*[^A-Za-z0-9_-]*'
             THEN CASE WHEN stage='recover_sent' THEN 'stop' ELSE 'dispatch' END
-          WHEN stage='dispatch_sent' AND kind='accepted' AND item=prompt THEN 'running'
+          WHEN stage='dispatch_sent' AND kind='accepted' AND json_type(?2,'$.input')='text' AND item=prompt THEN 'running'
           WHEN ((stage='running' AND kind='answer') OR (stage='status_sent' AND kind='status'
-                AND (?2->>'phase')='completed' AND (?2->>'pending')=0))
-            AND eligible AND fresh AND typeof(item)='text' AND item=intent AND call IS NULL AND tool IS NULL
-            AND typeof(reply)='text' AND length(reply)>0 THEN 'answered'
+                AND json_type(?2,'$.phase')='text' AND (?2->>'phase')='completed'
+                AND json_type(?2,'$.pending')='integer' AND (?2->>'pending')=0))
+            AND eligible AND fresh AND call IS NULL AND json_type(?2,'$.event')='text'
+            AND json_type(?2,'$.input')='text' AND item=intent
+            AND json_type(?2,'$.text')='text' AND octet_length(reply)>0
+            AND instr(reply,char(0))=0 AND NOT EXISTS(
+                SELECT 1 FROM json_each(?2) f WHERE f.key NOT IN (SELECT key FROM json_each(pair_context.base))
+                AND f.key NOT IN ('request','session','prompt','event','input','text')
+                AND NOT (kind='status' AND (f.key IN ('phase','pending')
+                    OR (f.key IN ('call','receipt') AND f.type='null'))))
+            THEN CASE WHEN octet_length(json_quote(reply))<=2048 THEN 'answered'
+                WHEN kind='status' THEN 'idle' ELSE 'status' END
           WHEN stage='running' AND kind='answer' THEN 'status'
           WHEN stage IN ('reserve','reserve_sent','steer','steer_sent') AND kind='proposal' THEN 'stop'
           WHEN stage='running' AND kind='proposal' AND (NOT eligible OR correction IS NOT NULL) THEN 'stop'
           WHEN stage='running' AND kind='proposal' AND (?2->>'tool')='record' AND typeof(tool)='text'
             AND length(tool) BETWEEN 1 AND 128 AND tool NOT GLOB '*[^A-Za-z0-9_-]*' THEN 'proposed'
-          WHEN stage='reserve_sent' AND kind='reserved' AND typeof(item)='text' AND length(item) BETWEEN 1 AND 128
+          WHEN stage='reserve_sent' AND kind='reserved' AND json_type(?2,'$.input')='text' AND length(item) BETWEEN 1 AND 128
             AND item NOT GLOB '*[^A-Za-z0-9_-]*' THEN 'steer'
-          WHEN stage='steer_sent' AND kind='accepted' AND item=input THEN 'running'
+          WHEN stage='steer_sent' AND kind='accepted' AND json_type(?2,'$.input')='text' AND item=input THEN 'running'
           WHEN stage='stop_sent' AND kind IN ('stopping','interrupt','cancelled') THEN stage
           WHEN stage='stop_sent' AND kind='idle' AND (?2->>'inbox')=0 AND (?2->>'remote')='unknown' THEN 'status'
           WHEN stage='stop_sent' AND kind IN ('rejected','unknown') AND rechecks=0 THEN 'status'
@@ -263,8 +282,13 @@ fn pair_reply(text: str, owner: u64) -> bool needs { Storage } {
             AND (?2->>'receipt')='r'||attempt AND evidence IS NOT NULL AND call=tool THEN 'reconciled'
           WHEN stage='status_sent' AND kind='status' AND (?2->>'phase')='completed' AND eligible AND NOT fresh
             AND EXISTS(SELECT 1 FROM pending_context c WHERE c.attempt=pair_context.attempt) THEN 'status'
-          WHEN stage='status_sent' AND kind='status' AND (?2->>'phase') IN ('completed','idle')
-            AND (?2->>'pending')=0 THEN 'idle'
+          WHEN stage='status_sent' AND kind='status' AND ((?2->>'phase')='idle'
+            OR ((?2->>'phase')='completed' AND (NOT eligible OR NOT fresh OR call IS NOT NULL
+              OR (json_type(?2,'$.input') IS NULL AND json_type(?2,'$.text') IS NULL
+                AND json_type(?2,'$.call')='null' AND json_type(?2,'$.receipt')='null'
+                AND NOT EXISTS(SELECT 1 FROM json_each(?2) f WHERE f.key NOT IN (SELECT key FROM json_each(pair_context.base))
+                  AND f.key NOT IN ('request','session','prompt','event','phase','pending','call','receipt'))))))
+            AND json_type(?2,'$.pending')='integer' AND (?2->>'pending')=0 THEN 'idle'
           WHEN stage='status_sent' AND kind='status' AND (?2->>'phase') IN ('unknown','running','prepared') THEN 'stop'
           WHEN stage='reconcile_sent' AND kind='reconciled' AND tool=call AND (?2->>'receipt')='r'||attempt THEN 'reconciled'
           WHEN kind IN ('rejected','unknown') THEN 'unknown'
