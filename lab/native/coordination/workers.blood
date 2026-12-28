@@ -31,8 +31,69 @@ priv fn pull_job(c: Client, app: i32, id: i64, attempt: i64) -> str needs { Harn
     received_json(task).encode()
 }
 
+priv fn worker_boundaries() needs { Harness } {
+    let s = seeded(install())
+    defer s.finish()
+    let root = install()
+    defer cleanup(root)
+    let c = s.daemon()
+    let worker = provision(root,"alpha",c.instance)
+    let db = db_open(root)
+    defer db_close(db)
+    sql(db,"INSERT INTO project_access VALUES('alpha',${c.instance},'fleet',NULL)")
+    let other = exchange_worker(worker,"pull fleet","pull")
+    check(string_field(other,"project") == "fleet","second grant unreachable")
+    let _ = exchange_worker(worker,"pull unknown","denied")
+    c.send_frame("report",1,1,1,"x".repeat(16384),0,"alpha")
+    let _ = c.read("too_large",0)
+    let _ = c.status(1)
+    let id = 0i64
+    for value in ["","界".repeat(1700),"\"".repeat(3600),"\"".repeat(4500),"x".repeat(70000),"\x01".repeat(12000)] {
+        id += 1
+        sql(db,"UPDATE observations SET observation=${quote(value)}")
+        let token = c.claim(id)
+        let _ = exchange_worker(worker,pull_job(c,worker,id,token),"accepted")
+        let key = "{\"instance\":${c.instance},\"attempt\":$token}"
+        if id > 3 {
+            let _ = exchange_worker(worker,"run $key","too_large")
+            let _ = exchange_worker(worker,"status $key","too_large")
+        } else {
+            let receipt = exchange_worker(worker,"run $key","reported")
+            check(string_field(receipt,"text") == value,"observation mismatch")
+            c.call("report","unverified",id,1,token,receipt.encode(),0,"alpha")
+        }
+        let _ = c.status(id)
+    }
+    let active = c.claim(8)
+    let _ = exchange_worker(worker,pull_job(c,worker,8,active),"accepted")
+    let receipt = exchange_worker(worker,"retire {\"instance\":${c.instance},\"attempt\":$active}","absent")
+    sql(db,"UPDATE observations SET observation='private'")
+    let ran = c.claim(7)
+    let _ = exchange_worker(worker,pull_job(c,worker,7,ran),"accepted")
+    let run_key = "{\"instance\":${c.instance},\"attempt\":$ran}"
+    let result = exchange_worker(worker,"run $run_key","reported")
+    let retired = exchange_worker(worker,"retire $run_key","retired")
+    clean_exit(c.app)
+    sql(s.db,"UPDATE grants SET enabled=0; UPDATE grants SET enabled=1")
+    let restored = s.daemon()
+    restored.call("stop","admitted",8,1,0,"stop")
+    let _ = restored.read("saved",8)
+    let _ = restored.read("interrupt",8)
+    restored.call("report","stopped",8,1,active,receipt.encode(),0,"alpha")
+    check(member(restored.status(8),"evidence").is_null(),"restoration exposed stale evidence")
+    restored.call("report","stale",7,1,ran,result.encode(),0,"alpha")
+    restored.call("stop","admitted",7,1,0,"stop")
+    let _ = restored.read("saved",7)
+    let _ = restored.read("interrupt",7)
+    restored.call("report","stopped",7,1,ran,retired.encode(),0,"alpha")
+    fields_are(restored.status(7),"stopped","uncertain")
+    clean_exit(restored.app)
+    clean_exit(worker)
+}
+
 fn workers() needs { Harness } {
     timeout_ms(15000)
+    worker_boundaries()
     let s = seeded(install())
     defer s.finish()
     let first = install()

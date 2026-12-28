@@ -33,11 +33,14 @@ struct WorkKey {
 priv fn worker_request(host: str, line: str) -> str needs { Storage } {
     let denied = "{\"kind\":\"denied\"}"
     let failed = "{\"kind\":\"unavailable\"}"
-    if line == "pull" {
+    if line == "pull" || line.starts_with("pull ") {
+        let project = if line == "pull" { "" } else { line[5..].clone() }
+        if line != "pull" && !valid_field(project) { return denied }
         let .Some(row) = read_record(r#"SELECT coalesce((SELECT json_object('kind','pull','host',host,'instance',instance,
             'project',project,'generation',generation)
             FROM project_access WHERE rowid=?1 AND ?2=0),'')"#,
-            Storage.step("SELECT coalesce(min(rowid),0) FROM project_access WHERE host=?1", host, ""), 0)
+            Storage.step("SELECT coalesce(min(rowid),0) FROM project_access WHERE host=?1 AND (?2='' OR project=?2)",
+                host, project), 0)
             else { return failed }
         return if row.is_empty() { denied } else { row }
     }
@@ -64,13 +67,19 @@ priv fn worker_request(host: str, line: str) -> str needs { Storage } {
             AND (retired OR EXISTS(SELECT 1 FROM project_access p WHERE p.host=w.host AND p.instance=w.instance
                 AND p.project=w.project AND p.generation=w.generation))"#, host, std.json.encode(key))
         if selected <= 0 { return denied }
-        let .Some(row) = read_record(r#"SELECT json_object('kind',CASE WHEN retired AND executed IS NULL THEN 'absent'
+        let .Some(row) = read_record(r#"SELECT CASE WHEN retired IS NULL AND
+            (length(CAST(report AS BLOB))>16384 OR length(CAST(json_quote(report) AS BLOB))>16384)
+            THEN json_object('kind','too_large') ELSE json_object('kind',CASE WHEN retired AND executed IS NULL THEN 'absent'
             WHEN retired THEN 'retired'
             WHEN executed IS NULL THEN 'accepted' WHEN report IS NULL THEN 'missing' ELSE 'reported' END,
             'host',host,'project',CASE WHEN retired THEN '' ELSE project END,'instance',instance,'attempt',attempt,
             'revision',CASE WHEN retired THEN 0 ELSE task->>'revision' END,
-            'id',CASE WHEN retired THEN 0 ELSE task->>'id' END,'text',CASE WHEN retired IS NULL THEN report ELSE '' END)
+            'id',CASE WHEN retired THEN 0 ELSE task->>'id' END,'text',CASE WHEN retired IS NULL THEN report ELSE '' END) END
             FROM worker_tasks WHERE rowid=?1 AND attempt=?2"#, selected, key.attempt) else { return failed }
+        // The receipt is itself a JSON string inside the launcher's report.
+        if std.json.encode(row).len() + std.json.encode(host).len() + 256 > 16384 {
+            return "{\"kind\":\"too_large\"}"
+        }
         return row
     }
     let task = std.json.decode<Assignment>(line) catch { std.json.Bad { .. } => return denied }

@@ -33,29 +33,36 @@ fn worker_control(c: Control, run: i64) -> Answer needs { Storage } {
     if c.op == "report" {
         let receipt = std.json.decode<WorkerReport>(c.text) catch { std.json.Bad { .. } => return c.answer("stale") }
         if receipt.host != c.destination || receipt.attempt != c.attempt ||
-            receipt.instance != Storage.step("SELECT instance FROM identity", "", "") ||
-            Storage.step("SELECT count(*) FROM current_assignments WHERE attempt=?1 AND host=?2",
-                "${c.attempt}", c.destination) != 1 { return c.answer("stale") }
-        if (receipt.kind == "retired" || receipt.kind == "absent") && receipt.text.is_empty() {
+            receipt.instance != Storage.step("SELECT instance FROM identity", "", "") { return c.answer("stale") }
+        if receipt.kind == "retired" || receipt.kind == "absent" {
+            // A restored binding can settle an old stop. This receipt never
+            // supplies a result or grants permission to resume the work.
+            if !receipt.text.is_empty() || !receipt.project.is_empty() || receipt.id != 0 || receipt.revision != 0 ||
+                Storage.step(r#"SELECT count(*) FROM assignments w JOIN attempts a USING(attempt)
+                    JOIN owners original ON original.owner=a.owner
+                    JOIN owners active USING(binding,source,account,principal,audience)
+                    WHERE active.active=1 AND w.attempt=?1 AND w.host=?2"#,
+                    "${c.attempt}", c.destination) != 1 { return c.answer("stale") }
             let ended = c.clone()
             ended.op = "ended"
+            ended.text = std.json.encode(receipt)
             let stopped = apply_control(ended,run)
             if stopped.kind != "stopped" && stopped.kind != "stopping" { return stopped }
             // Cessation alone says nothing about a prior execution.
             if receipt.kind == "retired" { return stopped }
-            let failed = c.clone()
+            let failed = ended.clone()
             failed.op = "failed"
             if apply_control(failed,run).kind != "failed" { return c.answer("unavailable") }
             return stopped
         }
-        if receipt.kind != "reported" || !valid_field(receipt.text) || receipt.id != c.id ||
+        if receipt.kind != "reported" || (!receipt.text.is_empty() && !valid_field(receipt.text)) || receipt.id != c.id ||
             receipt.revision != c.revision { return c.answer("stale") }
         if current("$run") != 1 { return c.answer("stale") }
         let saved = Storage.step(r#"UPDATE assignments SET report=(?2->>'text')
             WHERE attempt=(?2->>'attempt') AND host=(?2->>'destination') AND report IS NULL
             AND project=((?2->>'text')->>'project')
-            AND EXISTS(SELECT 1 FROM attempts a
-                WHERE a.attempt=assignments.attempt AND a.run=?1 AND a.sent IS NOT NULL
+            AND EXISTS(SELECT 1 FROM current_assignments w JOIN attempts a USING(attempt)
+                WHERE w.attempt=assignments.attempt AND w.run=?1 AND a.sent IS NOT NULL
                 AND a.resolved IS NULL) RETURNING 1"#, "$run", std.json.encode(c))
         return c.answer(if saved == 1 { "unverified" } else if saved == 0 { "stale" } else { "unavailable" })
     }

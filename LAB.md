@@ -177,9 +177,9 @@ worker output directly to this pipe. The recording receiver exercises the
 transport boundary.
 
 Read `ready` and use its `owner` for this connection only. Send one JSON
-object per line, at most 4096 bytes before LF. The paired `approve_tool`
-command alone permits 16384 bytes because it echoes the full proposal
-as a JSON string. Serialize writes from the launcher, including partial
+object per line, at most 4096 bytes before LF. Paired `approve_tool` and
+unpaired `report` permit 16384 bytes because they wrap JSON as a string.
+Serialize writes from the launcher, including partial
 writes. Drain stdout continuously.
 The daemon allows five seconds for startup lock contention. It gives
 control replies one second to drain after a short write. A transport
@@ -200,8 +200,9 @@ separate databases. The [launcher fixture](lab/native/coordination/workers.blood
 owns the pipes and identifies each host. Never connect worker output directly
 to the daemon. This test does not authenticate a network peer.
 
-`broski --worker-test HOST` reads local `project_access` grants. A `pull`
-returns the authorized instance, project and local grant generation. Grant
+`broski --worker-test HOST` reads local `project_access` grants. `pull PROJECT`
+returns the authorized instance, project and local grant generation. A bare
+`pull` picks the oldest grant. Grant
 IDs are assigned locally. Replace a permission with a fresh row to change it.
 After `approve` and `claim`,
 the trusted launcher requests a `pull` from the unpaired daemon with that
@@ -213,6 +214,9 @@ take a JSON object with `instance` and `attempt`. The only operation looks
 up the approved question in local project observations. Reading the result
 and saving it share a transaction. Replaying `run` returns the saved result,
 including `missing` if no observation matched.
+An empty string is a result. The worker returns `too_large` instead of a
+receipt if wrapping the report would exceed the frame budget, reserving
+256 bytes for control fields. The original result remains in the worker store.
 Removing or replacing project access retires pending work.
 
 After restart, read `status` for the attempt ID and `worker.host` and
@@ -224,6 +228,9 @@ proves cessation. Only `absent` also proves the lookup never ran. A worker
 that missed the assignment records the retired key before acknowledging
 absence, so a delayed assignment cannot start. Losing contact never frees
 an assignment.
+After restoring the same binding, the dispatcher can reconcile cessation
+and absence for a stopped attempt. It cannot accept a previous generation's
+result or expose the prior route. A different binding cannot settle the stop.
 
 ### Dispatcher commands
 
