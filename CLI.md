@@ -123,7 +123,9 @@ new cases from that conversation. Stop the setup daemon before polling.
 Send commands after the confirmation second. Polling skips earlier messages
 and messages from that same second, including the pending setup update.
 This synthetic check assumes synchronized clocks.
-Repeating confirmation cannot restore a revoked registration.
+Repeating confirmation preserves pending commands and cannot restore a
+revoked registration. Only the initial verification message is excluded by
+identity, even if its timestamp is ahead of the local clock.
 
 Use `broski follow latest` to get the newest shared case. Use
 `broski follow before REFERENCE` for the preceding visible case and

@@ -129,7 +129,8 @@ fn client_setup(stale: str) needs { Harness } {
     let _ = case_reply(root, ["follow", "latest"], "", "missing", 2)
     refused(root, "share progress 1 ${preview_frame(read_file("$root/broski.local"))}\n")
     kill(offline)
-    let restart = setup_daemon(root, update, true)
+    let command = poll_update(40).replace("body-40", "/think finish")
+    let restart = setup_daemon(root, command, true)
     refused(root, "share progress 1 $preview\n")
     answer_pair(delayed, "share progress\n", "Pairing unconfirmed.", 2)
     confirm_pair(root, "share progress\n", "Paired. Progress only.", 0)
@@ -202,10 +203,10 @@ fn client_setup(stale: str) needs { Harness } {
         kill(resumed)
         return
     }
-    let command = poll_update(40).replace("body-40", "/think finish")
     if stale == "private" {
         f.start()
         f.poll(telegram([command.clone()]), 120)
+        check(query(f.db, "SELECT event FROM deliveries JOIN investigations USING(run)") == "[[40]]", "re-pairing dropped pending command")
         clean_exit(f.app)
         f.app = 0
     }

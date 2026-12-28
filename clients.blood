@@ -70,7 +70,7 @@ fn register_clients(pin: LocalIdentity, cfg: PollConfig) -> bool needs { Storage
         WHERE s.origin='private' AND s.viewer='terminal' AND c.binding=s.origin AND instance=?2
         AND c.account=CAST(?1->>'bot' AS TEXT) AND c.principal=CAST(?1->>'sender' AS TEXT)
         AND c.audience=CAST(?1->>'chat' AS TEXT)"#, config, "${pin.instance}") != 1 { return false }
-    if !execute("INSERT OR IGNORE INTO setup_messages SELECT account,message FROM registered_clients CROSS JOIN verified_message WHERE binding='private'") { return false }
+    if count == 0 && !execute("INSERT INTO setup_messages SELECT account,message FROM registered_clients CROSS JOIN verified_message WHERE binding='private'") { return false }
     committed = execute("COMMIT")
     committed
 }
