@@ -80,6 +80,7 @@ lab/bench/bench ${usage_baseline:+"$usage_baseline"} ${usage_candidate:+"$usage_
 [tasks.verify]
 description = "Check the Blood package and run the offline lab"
 run = """
+if test -e .git; then blood run lab/check_tools.blood; fi
 blood check
 blood lint
 blood test

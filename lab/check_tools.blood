@@ -1,0 +1,23 @@
+namespace tools
+
+pub fn main() fails { std.sys.IoError, std.sys.Nonzero, std.Malformed } {
+    provide { std.sys.Host } {
+        let cmd = std.sys.command("git")
+        cmd.args = ["ls-files", "-z"]
+        cmd.stderr = .Inherit
+        let failed = false
+        for path in std.sys.Process.run(cmd)?.stdout.split("\0") {
+            if path.is_empty() { continue }
+            let script = path.ends_with(".py") || path.ends_with(".pyw") || path.ends_with(".pyc")
+            let runner = path == "mise.toml" || path.starts_with(".github/workflows/") ||
+                path.ends_with(".sh") || path.ends_with(".ts") || path.ends_with(".blood") ||
+                path.ends_with("package.json")
+            if script || (runner && path != "lab/check_tools.blood" &&
+                std.sys.Fs.read_text(path)?.contains("python")) {
+                std.sys.Stdio.eprintln("$path: use Blood for setup, fixtures and benchmarks")
+                failed = true
+            }
+        }
+        if failed { std.sys.Process.exit(1) }
+    }
+}
