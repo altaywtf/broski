@@ -240,6 +240,23 @@ test "HTTP/3 sections require their own exact text and exclude xxHash code" {
     }
 }
 
+test "JavaScriptCore runtime sections retain their own contributors and whitespace" {
+    let text = ""
+    for pin in native_notice_pins() {
+        text.push(native_section(pin.title,"/*\n * ${pin.title} contributor \n */\n"))
+    }
+    text.push("\n## OpenCode\n")
+    for title in ["JavaScriptCore (runtime/VM.cpp, lines 1-27)","JavaScriptCore (runtime/JSGlobalObject.cpp, lines 1-30)",
+        "JavaScriptCore (runtime/JSONObject.cpp, lines 1-25)"] {
+        let body = "/*\n * $title contributor \n */\n"
+        let digest = notice_digest(body)
+        assert has_native_notice(text,title,digest)
+        for bad in ["",body.replace("contributor",""),body.replace(" \n","\n"),"${body}int code;\n"] {
+            assert !has_native_notice(text.replace(body,bad),title,digest)
+        }
+    }
+}
+
 test "libtcc1 notice requires the exception and excludes implementation code" {
     let title = "TinyCC (Bun src/runtime/ffi/libtcc1.c, lines 1-29)"
     let body = "/* TCC runtime library. \nlicense\nlinking exception\nwarranty\n*/\n"
