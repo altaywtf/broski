@@ -133,6 +133,9 @@ fn native_notice_pins() -> Vec<NativeNotice> {
     pins.push(NativeNotice { name: "lol-html", title: "lol-html (LICENSE)",
         source: "oven-sh/lol-html/725ce499aa9b71e38b7a2d0a9fbb6d7294a4079e/LICENSE",
         digest: "dda8a2a0ea0ffc04b61b6d613099ca9f2eff3685c1ac6f8f67e920be65b9de6c" })
+    pins.push(NativeNotice { name: "highway", title: "Highway (LICENSE)",
+        source: "google/highway/2607d3b5b0113992fe84d3848859eae13b3b52c1/LICENSE",
+        digest: "34d444c49b9e4772ba4dcb23f574d77443fa19ee4d68b9863400d57baab9b6db" })
     pins
 }
 

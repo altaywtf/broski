@@ -546,8 +546,10 @@ dependencies, and verifies pinned upstream notices for missing files.
 `NOTICES` includes JavaScriptCore `COPYING.LIB`, TinyCC `COPYING`, lsquic
 `LICENSE` and `LICENSE.chrome`, ls-qpack `LICENSE`, BoringSSL `LICENSE` and
 its `third_party/fiat/LICENSE` and `third_party/fiat/AUTHORS`, ICU 79.1
-`LICENSE`, and lol-html `LICENSE` in full. The packager verifies ls-qpack's complete
-`deps/xxhash/xxhash.c` and includes only its 32-line license header.
+`LICENSE`, lol-html `LICENSE`, and Highway `LICENSE` in full. Highway's
+license and Fiat's `AUTHORS` have no final newline. The packager verifies
+ls-qpack's complete `deps/xxhash/xxhash.c` and includes only its 32-line
+license header.
 After extraction, the lab checks each text
 against its pinned SHA3-256 digest. Review of individual file headers,
 relinking requirements and Bun's other native dependencies remains open.

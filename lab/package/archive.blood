@@ -188,6 +188,18 @@ test "BoringSSL, Fiat, ICU and lol-html sections preserve leading and trailing n
     }
 }
 
+test "Highway and Fiat AUTHORS reject an added final newline" {
+    let text = ""
+    for pin in native_notice_pins() { text.push(native_section(pin.title,"body: ${pin.title}")) }
+    text.push("\n## OpenCode\n")
+    for title in ["Highway (LICENSE)","BoringSSL (third_party/fiat/AUTHORS)"] {
+        let body = "body: $title"
+        let digest = notice_digest(body)
+        assert has_native_notice(text,title,digest)
+        assert !has_native_notice(text.replace(body,"$body\n"),title,digest)
+    }
+}
+
 test "extracted native notices reject omitted or truncated license texts" {
     let jsc = "first page\n\x0csecond page\n"
     let tinycc = "another license\nlast line\n"
