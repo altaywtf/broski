@@ -228,6 +228,11 @@ fn Daemon.local_request(mut d: Daemon, fd: std.os.Fd, line: std.bytes.Bytes, pin
         local_status(fd, line, pin, d.local.polling_paused, d.paired && !d.helper_available())
         return true
     }
+    if text.starts_with("session 1 ") {
+        let q = std.json.decode<SessionCommand>(text[10..]) catch { std.json.Bad { .. } => return true }
+        if q.pin.instance != pin.instance || q.pin.owner != pin.owner || text != "session 1 ${std.json.encode(q)}" || !q.valid() { return true }
+        return session_request(d, fd, q)
+    }
     if text.starts_with("preference 1 ") {
         let q = std.json.decode<ChoiceRequest>(text[13..text.len()]) catch { std.json.Bad { .. } => return true }
         if q.pin.instance != pin.instance || q.pin.owner != pin.owner ||

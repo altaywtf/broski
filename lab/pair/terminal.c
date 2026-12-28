@@ -22,6 +22,8 @@ int32_t pair_terminal_spawn(struct child *child, const char *root, size_t len,
         size -= n;
     }
     if (argv[1] && !strcmp(argv[1], "reply-sink")) argv[0] = "/reply-sink";
+    int chosen = argv[1] && !strcmp(argv[1], "chosen");
+    if (chosen) argv[0] = "/broski-chosen";
     int in[2], out[2], err[2];
     if (pipe2(in, O_CLOEXEC) || pipe2(out, O_CLOEXEC) || pipe2(err, O_CLOEXEC) ||
         (count == 2 && socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sockets))) return -1;
@@ -38,10 +40,11 @@ int32_t pair_terminal_spawn(struct child *child, const char *root, size_t len,
     if (!pid) {
         if (dup2(in[0], 0) < 0 || dup2(out[1], 1) < 0 || dup2(err[1], 2) < 0 ||
             (count && (dup2(sockets[0], 3) < 0 || dup2(sockets[1], 4) < 0)) ||
-            close_range(count ? 5 : 3, ~0U, 0) || chroot(root) || chdir("/other") ||
+            close_range(count ? 5 : 3, ~0U, 0) || chroot(root) || chdir(chosen ? "/tmp" : "/other") ||
             setgroups(0, NULL) || setgid(65534) || setuid(65534) ||
             prctl(PR_SET_PDEATHSIG, SIGKILL)) _exit(126);
-        execve(argv[0], argv, env);
+        char *offline[] = {"HOME=/tmp", "TMPDIR=/tmp", "PATH=/tmp/bin", NULL};
+        execve(argv[0], argv, chosen ? offline : env);
         _exit(127);
     }
     close(in[0]);

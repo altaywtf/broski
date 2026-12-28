@@ -1,0 +1,68 @@
+namespace fixture
+
+priv fn Lab.control_reply(mut l: Lab, sink: Child, id: u64, expected: str) needs { TerminalLab } {
+    let end = deadline(6)
+    while !ready(sink.output, 1) { l.pause(end, "private case status") }
+    terminal_line(sink.output, 3, "{\"instance\":${l.instance},\"control\":$id,\"revision\":1,\"audience\":\"22\",\"text\":\"$expected\"}\n")
+    accept_final(sink, "confirm")
+    while l.db.one("SELECT state FROM choice_replies WHERE id=$id") != "confirmed" { l.pause(end) }
+}
+
+fn Lab.chosen(mut l: Lab) needs { TerminalLab } {
+    l.reset()
+    l.p.set("context")
+    let start = l.p.requests.len()
+    l.private_setup()
+    l.instance = l.db.num("SELECT instance FROM identity")
+    let poller = terminal_spawn(l.root, "--poll-test private", "", true)
+    terminal_line(poller.output, 5, "ready\n")
+    let sink = terminal_spawn(l.root, "reply-sink", "", true)
+    terminal_line(sink.output, 5, "ready\n")
+    let app = l.paired("--synthetic-private")
+    let chosen = parse(l.terminal_output(terminal_spawn(l.root, "chosen start"), 0, 10))
+    let session = text(chosen, "session")
+    let fork = text(chosen, "fork")
+    let message = text(chosen, "message")
+    let task = text(chosen, "text")
+    let link = l.invoke("--session-test link $session", "share status and allow private stop", "linked")
+    let ref = integer(link, "reference")
+    l.receiver.write_all("$ref\n") catch { _ => { assert false } }
+    let _ = l.invoke("--session-test investigate $fork $message", task, "denied", 2)
+    let _ = l.invoke("--session-test investigate $session $message", task, "question")
+    let question = l.invoke("--session-test status $session", "", "question")
+    let answer = parse(l.terminal_output(terminal_spawn(l.root, "chosen answer $session", text(question,"state")), 0, 10))
+    assert text(answer,"session") == session
+    assert parse(l.terminal_output(terminal_spawn(l.root, "chosen answer $session", text(question,"state")), 0, 10)) == answer
+    let action = "--session-test answer $session ${text(answer,"message")}"
+    let response = text(answer,"text")
+    let lost = terminal_spawn(l.root, action, response)
+    assert l.p.wait("stalled", 8)
+    assert l.reap(lost, 3) == 0
+    close_fd(lost.output)
+    assert drain(lost.error) == ""
+    let _ = l.invoke(action, response, "denied", 2)
+    let _ = l.invoke("--session-test status $fork", "", "denied", 2)
+    l.private_poll(poller)
+    l.control_reply(sink, 1, "Case $ref, revision 1: running.")
+    l.private_poll(poller)
+    l.control_reply(sink, 2, "Case $ref, revision 1: stopping. Remote cessation unknown.")
+    assert l.p.wait("disconnected", 5)
+    l.private_poll(poller)
+    l.p.set("release")
+    l.end_paired(move app)
+    let restarted = l.paired("--synthetic-private")
+    let opened = parse(l.terminal_output(terminal_spawn(l.root, "chosen reopen $session"), 0, 10))
+    assert text(opened,"session") == session
+    assert integer(opened,"reference") == ref && text(opened,"state") == "stopping" && text(opened,"remote") == "unknown"
+    assert parse(l.terminal_output(terminal_spawn(l.root, "chosen reopen $session"), 0, 10)) == opened
+    let _ = l.invoke("--session-test investigate $session $message", task, "denied", 2)
+    let _ = l.invoke("--session-test remove $session", "", "removed")
+    let _ = l.invoke("--session-test status $session", "", "denied", 2)
+    assert l.db.num("SELECT count(*) FROM attempts JOIN stops USING(run) JOIN turns USING(attempt)") == 1
+    assert l.db.num("SELECT count(*) FROM choice_replies") == 2
+    assert l.traffic(start) == ["Investigate the synthetic incident\nSymptom: stall"]
+    l.end_paired(move restarted)
+    l.done(Pipe { child: poller }, 0, 3, true)
+    l.done(Pipe { child: sink }, 0, 3, true)
+    std.sys.Stdio.eprintln("Chosen session: one investigation, private status and stop, remote cessation unknown after restart")
+}

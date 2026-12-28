@@ -8,10 +8,13 @@ fn poll_preferences(binding: str) -> bool needs { Storage } {
     }
     installed == 1 && client_schema() && initialize_preferences(binding, true) && choice_schema() &&
         execute(r#"CREATE TEMP VIEW prior_choices AS SELECT c.account,m.message FROM choice_messages m
-            JOIN preference_owners c USING(binding,generation) WHERE c.source='telegram' AND m.edited=0"#)
+            JOIN preference_owners c USING(binding,generation) WHERE c.source='telegram' AND m.edited=0
+            UNION ALL SELECT account,message FROM control_messages"#)
 }
 
 fn choice_schema() -> bool needs { Storage } {
+    execute(r#"CREATE TABLE IF NOT EXISTS control_messages(
+        account TEXT NOT NULL, message INTEGER NOT NULL, PRIMARY KEY(account,message)) STRICT"#) &&
     execute(r#"CREATE TABLE IF NOT EXISTS choice_messages(
         id INTEGER PRIMARY KEY, binding TEXT NOT NULL, generation INTEGER NOT NULL,
         message INTEGER NOT NULL, edited INTEGER NOT NULL, update_id INTEGER NOT NULL,
@@ -27,7 +30,7 @@ fn choice_schema() -> bool needs { Storage } {
 fn choice_delivery() -> bool needs { Storage } {
     choice_schema() &&
     execute(r#"CREATE TEMP VIEW sendable_choices AS
-        SELECT f.id,f.revision,f.audience,f.sender,f.state,g.instance,
+        SELECT f.id,f.revision,f.audience,f.sender,f.state,g.instance,'preference' AS channel,
             CASE WHEN f.basis='sample' THEN (SELECT body FROM draft_examples WHERE style=r.length)
             ELSE f.body END AS body
         FROM choice_replies f JOIN choice_messages m USING(id)
@@ -38,7 +41,20 @@ fn choice_delivery() -> bool needs { Storage } {
         AND (f.basis IN ('sample','task','') OR (f.basis=r.basis AND f.reference=r.choice_ref))
         AND NOT EXISTS(SELECT 1 FROM choice_messages newer JOIN choice_replies sent USING(id)
             WHERE newer.binding=m.binding AND newer.generation=m.generation AND newer.message=m.message
-            AND (newer.edited,newer.update_id)>(m.edited,m.update_id))"#)
+            AND (newer.edited,newer.update_id)>(m.edited,m.update_id))
+        UNION ALL
+        SELECT f.id,f.revision,f.audience,f.sender,f.state,l.instance,'control',
+            'Case '||l.reference||', revision 1: '||
+            CASE WHEN r.state='pending' THEN coalesce(t.stage,'pending') ELSE r.state END||
+            CASE WHEN r.state='stopping' THEN '. Remote cessation unknown.' ELSE '.' END
+        FROM choice_replies f JOIN choice_messages m USING(id)
+        JOIN chosen_sessions l ON l.reference=f.reference AND l.origin_generation=m.generation
+        JOIN pair_grants p ON p.binding=m.binding AND p.generation=m.generation AND p.audience=f.audience
+        JOIN deliveries d ON d.run=l.run JOIN runs r ON r.run=l.run
+        LEFT JOIN turns t ON t.attempt=(SELECT max(attempt) FROM attempts WHERE run=l.run)
+        WHERE f.basis='case' AND m.op IN ('status','stop') AND p.delegated AND p.binding='private'
+        AND NOT EXISTS(SELECT 1 FROM deliveries n WHERE n.source=d.source AND n.account=d.account
+            AND n.case_id=d.case_id AND n.revision>d.revision)"#)
 }
 
 @derive(std.Json)
