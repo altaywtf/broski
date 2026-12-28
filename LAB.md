@@ -27,6 +27,9 @@ published SHA3-256 and builds a static library with FTS5 and mutexes.
 the locked replay tools. Install system `tzdata` for named zones. Repeat setup after changing
 the compiler, SQLite pin or replay lockfile.
 
+## Verify the build
+
+The test harness requires Python 3.11+ with SQLite 3.37+.
 Run `mise run verify` offline. It checks the Blood package, lint, unit tests,
 isolated processes, SQLite recovery, work counts and receipt replay.
 
