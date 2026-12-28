@@ -568,9 +568,13 @@ its `third_party/fiat/LICENSE` and `third_party/fiat/AUTHORS`, ICU 79.1
 `LICENSE`, lol-html `LICENSE`, and Highway `LICENSE` in full. Highway's
 license and Fiat's `AUTHORS` have no final newline. The packager verifies
 ls-qpack's complete `deps/xxhash/xxhash.c` and includes only its 32-line
-license header.
-After extraction, the lab checks each text
-against its pinned SHA3-256 digest. Review of individual file headers,
+license header. Bun embeds the full `src/runtime/ffi/libtcc1.c` source in
+the helper. The packager verifies the complete source and includes its
+opening comment (lines 1–29), including the linking exception, in `NOTICES`.
+Redistribution of the embedded source remains unresolved.
+
+After extraction, the lab checks each text against its pinned SHA3-256
+digest. Review of individual file headers,
 relinking requirements and Bun's other native dependencies remains open.
 `@npmcli/agent` 4.0.2 declares ISC but omits a copyright notice in the
 package and release tree. The inventory flags that gap. Keep this archive

@@ -240,6 +240,21 @@ test "HTTP/3 sections require their own exact text and exclude xxHash code" {
     }
 }
 
+test "libtcc1 notice requires the exception and excludes implementation code" {
+    let title = "TinyCC (Bun src/runtime/ffi/libtcc1.c, lines 1-29)"
+    let body = "/* TCC runtime library. \nlicense\nlinking exception\nwarranty\n*/\n"
+    let text = ""
+    for pin in native_notice_pins() {
+        if pin.name == "libtcc1.c" { text.push(native_section(pin.title,body)) }
+    }
+    text.push("\n## OpenCode\n")
+    let digest = notice_digest(body)
+    assert has_native_notice(text,title,digest)
+    for bad in ["",body.replace("linking exception\n",""),body.trim().clone(),"${body}\n#define W_TYPE_SIZE 32\n"] {
+        assert !has_native_notice(text.replace(body,bad),title,digest)
+    }
+}
+
 test "BoringSSL, Fiat, ICU and lol-html sections preserve leading and trailing newlines" {
     let text = ""
     for pin in native_notice_pins() { text.push(native_section(pin.title,"\n${pin.title}\n")) }
