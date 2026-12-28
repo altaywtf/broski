@@ -49,6 +49,15 @@ priv fn Lab.retire_staged(l: Lab, base: str, original: str) -> bool needs { Kern
     true
 }
 
+priv fn Lab.check_update_answer(mut l: Lab, id: u64, attempt: u64, session: str) needs { Sql, std.os.Libc, std.sys.Clock } {
+    let saved = l.wait(id,attempt,"answered",1,DONE)
+    assert integer(saved,"attempt") == attempt && text(saved,"session") == session
+    let sdk = l.sdk("turns")
+    assert sdk.bind("SELECT answer FROM turns WHERE session=? AND attempt=? AND phase='completed'
+        AND answered_input=prompt",session,"a$attempt") == "done"
+    sdk.close()
+}
+
 fn Lab.update_order(mut l: Lab, base: str) needs { TerminalLab, std.sys.Process } {
     let old = l.root.clone()
     let new = "$base/staged"
@@ -87,7 +96,10 @@ fn Lab.update_order(mut l: Lab, base: str) needs { TerminalLab, std.sys.Process 
     l.ready()
     assert same_executable(l.pid,"$old/broski-helper")
     let instance = l.instance
-    let _ = l.finish(1,1)
+    let original = l.finish(1,1)
+    let original_attempt = integer(original,"attempt")
+    let original_session = text(original,"session")
+    assert !original_session.is_empty()
     l.shutdown()
     for name in ["prefix.tar","SHA256SUMS","broski","broski-helper"] { remove_file("$interrupted/$name") }
     let _ = run("rmdir",[interrupted.clone()])
@@ -132,13 +144,17 @@ fn Lab.update_order(mut l: Lab, base: str) needs { TerminalLab, std.sys.Process 
             let _ = l.exchange(command(owner,"think",id,attempt,"",1),"stale")
             l.expect("think","stale",id,attempt,"")
             assert l.db.num("SELECT count(*) FROM turns WHERE attempt=$attempt") == 0
+            l.check_update_answer(1,original_attempt,original_session)
+            let attempts = l.db.num("SELECT count(*) FROM attempts")
+            l.begin("first")
+            l.feed(Delivery { id: 1, case_id: 1, text: "finish" }, "duplicate")
+            l.end()
+            l.check_update_answer(1,original_attempt,original_session)
+            assert l.db.num("SELECT count(*) FROM attempts") == attempts
+            assert l.traffic(traffic).is_empty()
         }
         if id == 4 {
-            let saved = l.wait(2,staged_attempt,"answered",1,DONE)
-            assert text(saved,"session") == staged_session
-            let sdk = l.sdk("turns")
-            assert sdk.bind("SELECT answer FROM turns WHERE session=? AND phase='completed'",text(saved,"session"),"") == "done"
-            sdk.close()
+            l.check_update_answer(2,staged_attempt,staged_session)
         }
         let turn = l.finish(id,1)
         if id == 2 {
