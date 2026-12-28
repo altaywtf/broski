@@ -57,6 +57,16 @@ def installed(root, db, binary):
     saved.replace(launcher)
     files = ("ownership.db", "turns.db", "sessions.db")
     for cycle in range(2):
+        if cycle:
+            loader = root / "lib64/ld-linux-x86-64.so.2"
+            target = root / "lib/x86_64-linux-gnu" / loader.name
+            loader.rename(target)
+            loader.symlink_to("/ambient/broski.db")
+            refused = subprocess.run(["/broski-launcher", "/state", "i1", "--supervised"], cwd=root,
+                                     preexec_fn=enter, env={}, input=b"", capture_output=True, timeout=5)
+            assert refused.returncode == 125 and not refused.stdout and not refused.stderr
+            loader.unlink()
+            loader.symlink_to("/" + str(target.relative_to(root)))
         with daemon(root, db) as d:
             child = Path("/proc", str(d.pid))
             assert (child / "exe").samefile(root / "broski-helper")
@@ -72,7 +82,8 @@ def installed(root, db, binary):
         if cycle:
             assert current == original
         original = current
-    print("PASS supervised PID, empty environment, state creation, reopen and home cleanup")
+    print("PASS copied and linked loaders, unexpected target refused, supervised PID, empty environment, "
+          "state creation, reopen and home cleanup")
 
 
 if __name__ == "__main__":

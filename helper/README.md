@@ -40,6 +40,8 @@ environment. Never fall back to direct execution after a startup failure.
   remove regular files and directories under `/state`. Use a dedicated
   tree without preexisting links or mounts to authority files.
 - The helper executable and ELF loader have read and execute access.
+  Install `ld-linux-x86-64.so.2` in `/lib64` or link it there to the
+  same name in `/lib/x86_64-linux-gnu` or `/usr/lib/x86_64-linux-gnu`.
   The launcher grants read access to the four packaged libraries and
   synthetic `/etc/passwd`. It opens `/proc/net/dev` read-only on fd 3.
   The helper reads and closes it before opening state.

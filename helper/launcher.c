@@ -1,12 +1,14 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <linux/audit.h>
 #include <linux/filter.h>
 #include <linux/landlock.h>
 #include <linux/seccomp.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/prctl.h>
 #include <sys/stat.h>
@@ -28,6 +30,11 @@
 static int allow(int rules, const char *path, uint64_t access, int flags) {
     int fd = open(path, O_PATH | O_CLOEXEC | O_NOFOLLOW | flags);
     if (fd < 0) return -1;
+    struct stat st;
+    if (fstat(fd, &st) || (flags != O_DIRECTORY && !S_ISREG(st.st_mode))) {
+        close(fd);
+        return -1;
+    }
     struct landlock_path_beneath_attr rule = { .parent_fd = fd, .allowed_access = access };
     int result = syscall(SYS_landlock_add_rule, rules, LANDLOCK_RULE_PATH_BENEATH, &rule, 0);
     close(fd);
@@ -36,6 +43,11 @@ static int allow(int rules, const char *path, uint64_t access, int flags) {
 
 static int confine(void) {
     if (syscall(SYS_landlock_create_ruleset, NULL, 0, LANDLOCK_CREATE_RULESET_VERSION) < 3) return -1;
+    const char *loader = "/lib64/ld-linux-x86-64.so.2";
+    char target[PATH_MAX];
+    if (!realpath(loader, target) ||
+        (strcmp(target, loader) && strcmp(target, "/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2") &&
+         strcmp(target, "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2"))) return -1;
     const uint64_t read = LANDLOCK_ACCESS_FS_READ_FILE;
     const uint64_t run = read | LANDLOCK_ACCESS_FS_EXECUTE;
     const uint64_t state = read | LANDLOCK_ACCESS_FS_READ_DIR | LANDLOCK_ACCESS_FS_WRITE_FILE |
@@ -50,7 +62,7 @@ static int confine(void) {
     if (rules < 0 ||
         allow(rules, "/state", state, O_DIRECTORY) ||
         allow(rules, "/broski-helper", run, 0) ||
-        allow(rules, "/lib64/ld-linux-x86-64.so.2", run, 0) ||
+        allow(rules, target, run, 0) ||
         allow(rules, "/lib/x86_64-linux-gnu/libc.so.6", read, 0) ||
         allow(rules, "/lib/x86_64-linux-gnu/libm.so.6", read, 0) ||
         allow(rules, "/lib/x86_64-linux-gnu/libpthread.so.0", read, 0) ||
