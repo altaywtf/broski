@@ -36,6 +36,15 @@ fn faults() needs { std.sys.Process, std.sys.Fs, std.os.Libc } {
         Edit { file: "turns.ts", before: "import { writeSync }", after: "import { writeFileSync, writeSync }" },
         Edit { file: "turns.ts", before: answer.clone(), after: r#"writeFileSync("/state/completed-" + sessionID, "1")"# }
     ])
+    // Hold the frame reader on steer while the SDK and proposal continue independently.
+    build("admit-first", [
+        Edit { file: "turns.ts", before: "import { writeSync }", after: "import { writeFileSync, writeSync }" },
+        Edit { file: "turns.ts", before: "yield* start(frame, active)", after: r#"yield* start(frame, active)
+      for (const pending of [...active.pending]) yield* Deferred.await(pending)"# },
+        Edit { file: "turns.ts", before: r#"if (frame.op === "stop") {"#, after: r#"if (frame.op === "stop") {
+      if (active && !active.failed && !active.pending.size && turn.call && active.intent !== turn.prompt)
+        writeFileSync("/state/admitted-" + session, active.intent)"# }
+    ])
     build("history", [
         Edit { file: "host.ts", before: "import { join }", after: "import { appendFileSync } from \"node:fs\"\nimport { join }" },
         Edit { file: "host.ts", before: "const frame = next.value", after: r#"const frame = next.value
