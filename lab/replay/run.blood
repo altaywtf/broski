@@ -64,6 +64,7 @@ fn run(args: Vec<str>) needs { std.sys.Process, std.sys.Env, std.sys.Stdio }
     fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, std.NotFound } {
         let models = [
             Model { name: "intake", assertion: "committed-effects" },
+            Model { name: "poll", assertion: "durable-private-work" },
             Model { name: "recovery", assertion: "unresolved-transport" },
             Model { name: "deadlines", assertion: "occurrence-history" },
             Model { name: "due", assertion: "authorized-results" },

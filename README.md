@@ -11,7 +11,9 @@ model responses. Keep personal data and live accounts out of this build.
 ## Try it offline
 
 Start in a checkout with [mise](https://mise.jdx.dev/), Clang, `ar`,
-`curl` and `unzip`. On macOS, install the Xcode Command Line Tools.
+`curl` and `unzip`. The build needs libcurl 7.80 or later with HTTPS
+and development headers. On macOS, install the Xcode Command Line Tools.
+On Ubuntu 24.04, install `libcurl4-openssl-dev`.
 The [first build](LAB.md#run-the-lab) downloads dependencies. You can
 disconnect after setup.
 

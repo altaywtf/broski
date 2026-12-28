@@ -5,7 +5,10 @@ session, follow the [terminal guide](CLI.md).
 
 ## Run the lab
 
-Install [mise](https://mise.jdx.dev/), `curl`, `unzip` and `ar`.
+Install [mise](https://mise.jdx.dev/), `curl`, `unzip`, `ar`, OpenSSL 3+ and
+libcurl 7.80+ with HTTPS. Install development headers for both libraries.
+On Apple Silicon use Homebrew's default prefix. Put OpenSSL 3+ on `PATH`
+for test certificate generation. Include libcurl in runtime package checks.
 The lab targets these [Blood 0.0.25 platforms](https://github.com/anomalyco/blood/blob/v0.0.25/README.md):
 
 - macOS 15+ on Apple Silicon with Xcode Command Line Tools.
@@ -41,6 +44,8 @@ isolated processes, SQLite recovery, work counts and receipt replay.
   supplies synthetic input and recording workers. Bun runs Tear separately.
 - `mise run coordination` checks [multi-case intake](lab/native/coordination.blood),
   including concurrent redelivery, a failed commit and a lost acknowledgment.
+- `mise run poll` checks [synthetic private intake](lab/native/poll.blood)
+  over loopback HTTPS. `mise run replay` also varies [poll order](lab/replay/poll.tear.ts).
 - `mise run recovery` runs the [daemon crash tests](lab/native/recovery.blood) with
   a separate recording receiver. It times admission, persistence and
   confirmed cessation from the same stop command.
@@ -80,6 +85,38 @@ After `unavailable` or a missing reply, restart and resend the same event.
 `duplicate` returns its original revision. IDs are unique per source and
 account and may arrive out of order. `stale` means the case has a different
 revision. A rejected event creates no work.
+
+## Poll a synthetic private conversation
+
+Use the [fixture](lab/native/poll_fixture.blood) in a fresh private directory. Assign one
+synthetic bot to one instance. Keep `broski.poll` in place. It excludes a second
+poller independently of the dispatcher. The fixture creates a temporary CA,
+`poll-ca.pem`, and a canonical `poll.json` with `port`, `bot`, `sender` and
+`chat` in that order. Its `telegram` grant stores the last three IDs as
+account, principal and audience respectively. Never supply a real token.
+
+`broski --poll-test BINDING` checks `getMe` before reporting `ready`.
+If a tick cannot verify the original grant, the poller reports `retired`
+and exits. Start a new poller to use a replacement grant. Its first
+request omits the offset.
+Each private stdin line supplies a simulated request start in Unix seconds
+(`start`), elapsed seconds including sleep (`elapsed`) and uptime excluding
+sleep (`awake`). An optional `cut` of `during` or `after` exits inside the
+transaction or immediately after commit. `loss: true` reports possible
+expiry after a day without coverage or clock rollback. Before the first
+successful batch, `poll_baseline` records the first request start across
+restarts. After success, `poll_coverage` records the last successful start
+and carries the warning forward, including across empty polls.
+
+The recording endpoint exercises [Telegram's ordered queue prefix](https://github.com/altaywtf/broski/issues/17)
+and short responses with a pending tail. For reordered fixtures it adds
+`lab_pending_prefix`, the IDs before reordering. Telegram does not provide
+this field. An inconsistent manifest or changed body for the same private
+message ID rolls back the batch. If a response exceeds 1 MiB, the next
+request omits the offset and asks for a single update with a 4 MiB cap.
+The usual limit of 100 resumes after a successful commit.
+Only new private text messages create work. Each message ID starts its own
+case due at request start. Rejected updates contribute only to a counter.
 
 ## Control synthetic work
 

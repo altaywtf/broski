@@ -66,6 +66,11 @@ description = "Verify zoned deadlines and the daemon wake loop"
 depends = ["lab-build"]
 run = "lab/native/lab deadlines"
 
+[tasks.poll]
+description = "Check private intake over synthetic loopback HTTPS"
+depends = ["lab-build"]
+run = "lab/native/lab poll"
+
 [tasks.replay-setup]
 dir = "lab/replay"
 run = "bun install --frozen-lockfile --ignore-scripts"
@@ -95,7 +100,7 @@ blood check
 blood lint
 blood test
 mise run lab-build
-for scenario in run local cases integrated coordination retrieval preferences recovery due deadlines; do
+for scenario in run local cases integrated coordination poll retrieval preferences recovery due deadlines; do
   lab/native/lab "$scenario"
 done
 (cd lab/bench && blood build -o bench)
