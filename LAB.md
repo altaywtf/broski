@@ -573,6 +573,21 @@ the helper. The packager verifies the complete source and includes its
 opening comment (lines 1–29), including the linking exception, in `NOTICES`.
 Redistribution of the embedded source remains unresolved.
 
+For Bun's ten Linux x86-64 TinyCC translation units, the packager verifies
+seven complete source files and includes seven distinct opening notices.
+`libtcc.c` supplies the identical lines 1–19 shared with `tccgen.c`,
+`tccdbg.c` and `tcc.h`. `tccpp.c` keeps its extra space on line 3.
+Its notice and those of `tccelf.c`, `tccasm.c` and `tccrun.c` end at
+line 19. The notices in `x86_64-gen.c` and `i386-asm.c` end at lines 21
+and 20 respectively. `x86_64-link.c` has no opening notice. Bun's patches
+leave these openings unchanged.
+
+`tcc.h` includes `elf.h`, `dwarf.h` and `stab.h`, which includes `stab.def`.
+The packager verifies the complete `elf.h`, `dwarf.h` and `stab.def` files
+and copies their first 17, 27 and 20 lines respectively. `stab.def` keeps
+both comments and the blank line between them, ending after the Cygnus
+Support credit and before the form feed on line 21.
+
 The packager also verifies three complete JavaScriptCore `runtime` sources
 and includes their opening notices: `VM.cpp` (lines 1–27),
 `JSGlobalObject.cpp` (1–30) and `JSONObject.cpp` (1–25). It preserves
