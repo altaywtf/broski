@@ -139,7 +139,9 @@ fn client_setup(stale: str) needs { Harness } {
     let boundary = query(f.db, "SELECT confirmed FROM private_consent")
     let same = poll_update(1, 12).replace("4102444800", boundary[2..boundary.len()-2]).replace("body-12", "/think finish")
     tls_reply(telegram([same, update.replace("\"update_id\":1", "\"update_id\":2")]))
-    check(f.outcome("committed").decoded == 0 && query(f.db, "SELECT run FROM deliveries WHERE source='telegram'") == "[]", "same-second command accepted")
+    let excluded = f.outcome("committed")
+    check(excluded.text_reads == 0 && excluded.decoded == 0 && excluded.rejected == 2 &&
+        query(f.db, "SELECT run FROM deliveries WHERE source='telegram'") == "[]", "read setup or same-second command")
     clean_exit(f.app)
     f.start()
     check(f.request(100) == 0, "restart retained offset")

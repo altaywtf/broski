@@ -121,6 +121,11 @@ fn Lab.private_cases(mut l: Lab) needs { TerminalLab } {
     let stalled = l.progress("latest", "working", "none")
     assert Kernel.signal(l.pid, 9) == 0
     let _ = l.progress("$stalled", "paused", "none")
+    let shutdown = deadline(5)
+    while l.db.num("SELECT count(*) FROM children JOIN owners USING(owner) WHERE active=1 AND reason IS NOT NULL") != 1 {
+        l.pause(shutdown, "waiting for supervisor to reap the context reader")
+    }
+    assert l.p.wait("disconnected", 3)
     l.end_paired(move delayed)
     l.done(Pipe { child: poller }, 0, 3, true)
     l.done(Pipe { child: sink }, 0, 3, true)
