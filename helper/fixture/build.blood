@@ -28,14 +28,17 @@ pub fn build(name: str, edits: [Edit]) needs { std.sys.Process, std.sys.Fs, std.
         write_file(path, std.text.replace(source, edit.before, edit.after))
     }
     if name.starts_with("changed-") {
-        let cmd = std.sys.command("bun")
-        cmd.cwd = stage.clone()
-        cmd.args = ["build.ts"]
-        let result = std.sys.Process.run_status(cmd) catch {
-            std.sys.IoError { .. } => { check(false, "build $name"); return }
+        for mode in ["", "--inventory"] {
+            let cmd = std.sys.command("bun")
+            cmd.cwd = stage.clone()
+            cmd.args = ["build.ts"]
+            if mode != "" { std.sys.arg(mut cmd,mode) }
+            let result = std.sys.Process.run_status(cmd) catch {
+                std.sys.IoError { .. } => { check(false, "build $name $mode"); return }
+            }
+            check(!(result.status is .Code(0)) && result.stderr.contains("Extension changed"),
+                "$name $mode was packaged or failed for the wrong reason")
         }
-        check(!(result.status is .Code(0)) && result.stderr.contains("Extension changed"),
-            "$name was packaged or failed for the wrong reason")
         let _ = run("rm", ["-r", root])
         return
     }
