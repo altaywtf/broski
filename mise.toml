@@ -73,7 +73,7 @@ arg "[baseline]"
 arg "[candidate]"
 '''
 run = '''
-(cd lab/bench && blood build -o bench)
+(cd lab/bench && blood build -o bench >&2)
 lab/bench/bench ${usage_baseline:+"$usage_baseline"} ${usage_candidate:+"$usage_candidate"}
 '''
 

@@ -18,6 +18,8 @@ jobs:
       - uses: jdx/mise-action@5228313ee0372e111a38da051671ca30fc5a96db
       - run: mise run setup
       - run: blood build -o /tmp/broski
+      - run: blood build -o lab
+        working-directory: lab/native
       - run: |
           mkdir -p shared
           cp ../../helper/fixture/{linux.c,linux.blood,json.blood,provider.blood,build.blood,controls.blood} shared/

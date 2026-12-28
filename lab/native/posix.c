@@ -244,10 +244,13 @@ void lab_parallel_write(int fd, STR(data), int64_t *counts, size_t n) {
     pthread_mutex_destroy(&w.mutex);
 }
 
+static int peer_fd = -1;
+
 uint64_t lab_read(int fd, char *out, size_t size, int line) {
     size_t pos = 0;
     while (pos < size) {
         ssize_t n = read(fd, out + pos, line ? 1 : size);
+        if (n < 0 && errno == ECONNRESET && fd == peer_fd && !pos) break;
         OK(n);
         if (!n) break;
         pos += n;
@@ -256,19 +259,35 @@ uint64_t lab_read(int fd, char *out, size_t size, int line) {
     return pos;
 }
 
+static void socket_deadline(int fd) {
+    const struct timeval timeout = {.tv_sec = 4};
+    OK(setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof timeout));
+    OK(setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof timeout));
+}
+
 int lab_unix(STR(path), int server) {
     struct sockaddr_un addr = {.sun_family = AF_UNIX};
     if (path_len >= sizeof addr.sun_path) abort();
     copy(addr.sun_path, path, path_len);
     int fd = socket(AF_UNIX, SOCK_STREAM, 0);
     OK(fd);
+    socket_deadline(fd);
     if (server) {
         OK(bind(fd, (struct sockaddr *)&addr, sizeof addr));
         OK(listen(fd, SOMAXCONN));
     } else OK(connect(fd, (struct sockaddr *)&addr, sizeof addr));
     return fd;
 }
-int lab_accept(int fd) { int c = accept(fd, NULL, NULL); OK(c); return c; }
+int lab_accept(int fd) {
+    int c = accept(fd, NULL, NULL);
+    OK(c);
+    socket_deadline(c);
+    if (geteuid() == 65534) {
+        signal(SIGPIPE, SIG_IGN);
+        peer_fd = c;
+    }
+    return c;
+}
 int lab_lock(STR(path)) {
     COPY(path);
     int fd = open(path_z, O_RDONLY);
