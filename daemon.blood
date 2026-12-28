@@ -84,11 +84,15 @@ fn emit(answer: Answer) -> bool needs { std.os.Libc, std.sys.Clock } {
     write_frame("${std.json.encode(answer)}\n", answer.kind == "request")
 }
 
-fn transact(c: Control, paired: bool) -> Answer needs { Storage } {
+fn Daemon.transact(d: Daemon, c: Control) -> Answer needs { Storage } {
     let begin = Storage.step(if c.op == "status" || c.op == "turn" { "BEGIN" } else { "BEGIN IMMEDIATE" }, "", "")
     if begin == -2 { return c.answer("busy") }
     if begin != 0 { return c.answer("unavailable") }
-    let result = control_locked(c, paired)
+    let allowed = if d.local.listener < 0 { 1i64 }
+        else { terminal_authorized(LocalIdentity { instance: d.local.instance, owner: d.owner }) }
+    let result = if allowed < 0 { c.answer("unavailable") }
+        else if allowed != 1 { c.answer("denied") }
+        else { control_locked(c, d.paired) }
     if result.kind != "unavailable" && execute("COMMIT") { return result }
     let _ = execute("ROLLBACK")
     c.answer("unavailable")
@@ -170,7 +174,7 @@ fn Daemon.receive(mut d: Daemon, line: std.bytes.Bytes) -> bool needs { Storage,
         if run == 0 { return emit(c.answer("denied")) }
         return emit(c.answer(if run > 0 && c.op == "send" { "stale" } else { "unavailable" }))
     }
-    let result = transact(c, d.paired)
+    let result = d.transact(c)
     if result.kind == "request" { return d.transport(c, result) }
     emit(result) && result.kind != "unavailable"
 }
@@ -198,7 +202,7 @@ fn Fence.interrupt(mut f: Fence) -> bool needs { Storage, std.os.Libc, std.sys.C
 
 fn Daemon.flush(mut d: Daemon) -> bool needs { Storage, std.os.Libc, std.sys.Clock } {
     if d.fences.pop_front() is .Some(fence) {
-        let saved = transact(fence.stop, d.paired)
+        let saved = d.transact(fence.stop)
         if saved.kind == "busy" {
             if std.sys.Clock.now() >= fence.deadline {
                 if d.local.listener < 0 { let _ = emit(fence.stop.answer("unavailable")) }
@@ -210,7 +214,7 @@ fn Daemon.flush(mut d: Daemon) -> bool needs { Storage, std.os.Libc, std.sys.Clo
                 if !emit(saved) { return false }
                 if saved.kind == "saved" { d.interrupts.push_back(move fence) }
             }
-            if saved.kind != "saved" && saved.kind != "stopped" { return false }
+            if saved.kind != "saved" && saved.kind != "stopped" && saved.kind != "denied" { return false }
         }
     }
     if d.interrupts.pop_front() is .Some(cursor) {

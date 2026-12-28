@@ -130,11 +130,21 @@ def exercise(binary):
                 assert not command(root, "status", 4, 1)["saved"]
                 assert command(root, "status", 1, 2)["saved"]
                 assert command(root, "correct", 2, 1, 31, text="revision", kind="queued")["revision"] == 2
-                db.execute("UPDATE grants SET enabled=0")
+            for restore in (False, True):
+                with daemon(root):
+                    db.execute("BEGIN IMMEDIATE")
+                    db.execute("UPDATE grants SET enabled=0")
+                    if restore:
+                        db.execute("UPDATE grants SET enabled=1")
+                    with admitted(root, 4) as client:
+                        db.commit()
+                        assert client.wait(3) == 2
+                        assert json.loads(client.stdout.read())["kind"] == "denied"
+                    command(root, "status", 2, 2, kind="denied", code=2)
+                    command(root, "chat", 4, 14, text="fourth", kind="denied", code=2)
+                    command(root, "stop", 2, 2, kind="denied", code=2)
+                    assert db.execute("SELECT count(*) FROM stops").fetchone() == (3,)
                 db.execute("UPDATE grants SET enabled=1")
-                command(root, "status", 2, 2, kind="denied", code=2)
-                command(root, "chat", 4, 14, text="fourth", kind="denied", code=2)
-                command(root, "stop", 2, 2, kind="denied", code=2)
             assert db.execute("SELECT count(*) FROM deliveries").fetchone() == (6,)
     print("PASS terminal: lost acknowledgement, competing revisions, disconnect, contention, crash and revocation")
 
