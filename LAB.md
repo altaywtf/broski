@@ -195,6 +195,21 @@ daemon startup, synthetic inference, delivery and the confirmation read.
 The `chosen` scenario separately exercises explicit status and stop from
 the private chat on a linked SDK session. That link grants no editing rights.
 
+### Complete reply latency
+
+`sudo /tmp/installed-pair complete` measures 20 synthetic private requests
+on Linux. Pair once and keep the manual poller, provider and receiver alive.
+For each request, start the clock before launching a fresh daemon and helper.
+Poll one message over loopback HTTPS, run a new SDK session, confirm the
+reply at the local sink and stop timing when the journal shows confirmation.
+The fixture checks the audience, attempt, revision and full reply body.
+
+The reported p95 is the 19th sorted duration. It includes fixture overhead
+and the delay before the journal read. It excludes pairing, installation
+and shutdown. The instance accumulates history and the OS may cache files.
+Any missing, duplicate or unexpected reply fails the run. This measurement
+is separate from the stalled-model workload and live provider latency.
+
 ### Incident notifications
 
 The trusted offline launcher uses `watch_incident` on the unpaired control

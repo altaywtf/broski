@@ -1,0 +1,37 @@
+namespace fixture
+
+// Keep the transport fixtures alive. Each sample pays for a new daemon,
+// helper and SDK session, including the first request on an empty journal.
+fn Lab.complete_replies(mut l: Lab) needs { TerminalLab } {
+    l.reset()
+    l.p.set("context")
+    let start = l.p.requests.len()
+    l.private_setup()
+    l.instance = l.db.num("SELECT instance FROM identity")
+    let poller = terminal_spawn(l.root,"--poll-test private","",true)
+    terminal_line(poller.output,5,"ready\n")
+    let sink = terminal_spawn(l.root,"reply-sink","",true)
+    terminal_line(sink.output,5,"ready\n")
+    let requests = ""
+    let samples: Vec<u64> = []
+    for id in 1u64..21 {
+        let began = now()
+        let app = l.paired("--synthetic-private")
+        l.private_poll(poller)
+        l.private_request(sink,id,"done",mut requests)
+        accept_final(sink,"confirm")
+        let end = deadline(5)
+        let sql = "SELECT count(*) FROM final_replies JOIN deliveries USING(run) WHERE source='telegram' AND case_id=$id AND final_replies.state='confirmed'"
+        while l.db.num(sql) != 1 { l.pause(end,"confirmed reply $id") }
+        samples.push(now()-began)
+        assert l.p.requests.len() == start+id && l.p.requests[start+id-1] == "finish"
+        l.end_paired(move app)
+    }
+    l.done(Pipe { child: poller },0,3,true)
+    l.done(Pipe { child: sink },0,3,true)
+    assert contents("${l.root}/other/accepted") == requests && contents("${l.root}/other/requests") == requests
+    assert l.db.num("SELECT count(*) FROM final_replies") == 20
+    assert l.db.num("SELECT count(DISTINCT session) FROM turns") == 20
+    assert l.traffic(start).len() == 20
+    terminal_p95("synthetic complete replies including daemon and helper startup through saved confirmation",mut samples)
+}
