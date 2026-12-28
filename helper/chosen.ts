@@ -46,18 +46,22 @@ const run = Effect.gen(function* () {
     const id = SessionMessage.ID.make(`msg_${sessionID}_${role}`)
     const entry = yield* host.sessions.synthetic({ sessionID, id, text, resume: false })
     if (entry.id !== id || entry.payload.text !== text) throw Error()
+    const inbox = yield* host.sessions.inbox.list({ sessionID })
+    const { messages } = yield* host.experimental.session.export({ sessionID })
+    const pending = inbox.filter(item => item.type === "synthetic" && item.payload.text === text)
+    const promoted = messages.filter(item => item.type === "synthetic" && item.text === text)
+    if (pending.length + promoted.length !== 1 || (pending[0] ?? promoted[0]).id !== id) throw Error()
     return id
   })
   if (mode === "reopen") {
     const result = Bun.spawnSync(["/broski", "--session-test", "status", current.id], {
-      cwd: "/other", env: {}, stdin: "ignore",
+      // The installed lab has a closed input pipe and no /dev/null.
+      cwd: "/other", env: {}, stdin: "inherit",
     })
     if (result.exitCode !== 0) throw Error()
     const view = yield* Schema.decodeUnknownEffect(progress)(result.stdout.toString())
     const summary = `Case ${view.reference}, revision ${view.revision}: ${view.state}. Remote cessation ${view.remote}.`
     yield* admit("stop", summary)
-    const inbox = yield* host.sessions.inbox.list({ sessionID })
-    if (inbox.filter(entry => entry.type === "synthetic" && entry.payload.text === summary).length !== 1) throw Error()
     return { session: current.id, ...view }
   }
   if (mode !== "answer") throw Error()
@@ -66,10 +70,6 @@ const run = Effect.gen(function* () {
   yield* admit("question", question)
   const text = "stall"
   const message = yield* admit("answer", text)
-  const inbox = yield* host.sessions.inbox.list({ sessionID })
-  for (const body of [question, text]) {
-    if (inbox.filter(entry => entry.type === "synthetic" && entry.payload.text === body).length !== 1) throw Error()
-  }
   return { session: current.id, message, text }
 })
 
