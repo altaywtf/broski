@@ -20,6 +20,52 @@ fn write(path: str, data: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     out.commit_durable(.Stable)?
 }
 
+// Keep named ABI requirements such as GLIBC_ABI_DT_RELR alongside numbered
+// versions. The largest numeric version alone can understate loader needs.
+priv fn requirements(exe: str, report: str) -> str fails { std.sys.IoError } {
+    let result = "\n$exe ELF requirements\n"
+    let needs_versions = false
+    for line in report.lines() {
+        if line.contains("(NEEDED)") {
+            let parts = line.split("Shared library: ")
+            if parts.len() != 2 { fail invalid("shared library for $exe") }
+            result.push("  ${parts[1].trim()}\n")
+        }
+        if line.starts_with("Version ") { needs_versions = line.starts_with("Version needs section ") }
+        if !needs_versions { continue }
+        for key in ["File","Name"] {
+            let parts = line.split(" $key: ")
+            if parts.len() == 2 {
+                let value = parts[1].trim().split(" ")[0]
+                result.push(if key == "File" { "  From $value:\n" } else { "    $value\n" })
+            }
+        }
+    }
+    if !result.contains("[libc.so.6]") || !result.contains("From libc.so.6:") ||
+        !result.contains("    GLIBC_") || (exe == "broski" && !result.contains("[libcurl.so.4]")) {
+        fail invalid("ELF requirements for $exe")
+    }
+    result
+}
+
+priv fn runtime_versions(dir: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let result = ""
+    for exe in ["broski","broski-helper"] {
+        let report = run("env",["LC_ALL=C","readelf","-WdV",exe.clone()],dir)?
+        result.push(requirements(exe,report)?)
+    }
+    result
+}
+
+test "record imported symbol versions separately from exports" {
+    let report = " (NEEDED) Shared library: [libc.so.6]\n Name: BUN_1.2\nVersion needs section '.gnu.version_r'\n File: libc.so.6 Cnt: 2\n Name: GLIBC_2.42\n Name: GLIBC_ABI_DT_RELR"
+    let actual = requirements("broski-helper",report)?
+    assert actual.contains("GLIBC_2.42") && actual.contains("GLIBC_ABI_DT_RELR") && !actual.contains("BUN_1.2")
+    assert requirements("broski-helper","$report\nVersion definition section '.gnu.version_d'\n Name: BUN_1.2")? == actual
+    assert (requirements("broski",report) ?? "") == ""
+    assert (requirements("broski-helper","") ?? "") == ""
+}
+
 fn archive() needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero } {
     if !std.os.linux() || run("uname",["-m"])? != "x86_64" ||
         !run("blood",["--version"])?.starts_with("blood 0.0.25 ") ||
@@ -40,7 +86,8 @@ fn archive() needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sy
     // The isolated service runs under a different UID from the builder.
     let _ = run("chmod",["0755","broski","broski-helper","broski-launcher"],dir)?
     let revision = run("git",["rev-parse","HEAD"])?
-    write("$dir/VERSIONS","Broski $revision\nLinux x86_64\nBlood 0.0.25\nBun 1.5.0+9749a871a\nOpenCode 2.6.7\nSQLite 3.55.0\n")?
+    let runtime = runtime_versions(dir)?
+    write("$dir/VERSIONS","Broski $revision\nLinux x86_64\nBlood 0.0.25\nBun 1.5.0+9749a871a\nOpenCode 2.6.7\nSQLite 3.55.0\n$runtime")?
     files.push("VERSIONS")
     let checks = run("sha256sum",files,dir)?
     write("$dir/SHA256SUMS","$checks\n")?
@@ -70,7 +117,9 @@ fn check_archive() needs { std.sys.Process, std.sys.Fs, std.sys.Stdio }
         "Copyright (c) 2026 Anomaly","JavaScriptCore","SQLite 3.55.0"] {
         if !text.contains(required) { fail invalid(required) }
     }
-    std.sys.Stdio.write_out(std.sys.Fs.read_text("$dir/VERSIONS")?)?
+    let versions = std.sys.Fs.read_text("$dir/VERSIONS")?
+    if !versions.ends_with(runtime_versions(dir)?) { fail invalid("archived ELF requirements") }
+    std.sys.Stdio.write_out(versions)?
     // Supply the existing installed-pair fixture only with extracted binaries.
     let _ = run("cp",["-p","$dir/broski","/tmp/broski"])?
     for exe in ["broski-helper","broski-launcher"] {

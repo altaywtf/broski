@@ -508,6 +508,17 @@ builds `broski-linux-x86_64.tar` offline. The archive contains the daemon,
 launcher, compiled helper, versions, checksums, license and notices. It
 excludes credentials, test clients, certificate authorities and instance data.
 
+Build on the oldest target you intend to test. The lab uses GNU `readelf`
+from binutils to record direct shared libraries and imported symbol versions
+for the daemon and helper in `VERSIONS`. It checks those entries again after
+extraction. The launcher links statically. These entries cannot establish
+compatibility with every transitive dependency or kernel.
+
+On a minimal Ubuntu 24.04 system the daemon needs `libcurl4t64` even for
+`doctor`. The dynamic loader runs before the command. A daemon built on
+Ubuntu 26.04 required `GLIBC_2.42` and failed on 24.04 with glibc 2.39.
+Rebuilding the daemon on 24.04 allowed the same helper and launcher to start.
+
 The installed-pair job extracts this checkout's own archive under umask
 `027`, checks that the three programs retain mode `0755`, then exercises
 the extracted binaries in the isolated lab below. The host supplies system
