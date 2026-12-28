@@ -67,14 +67,22 @@ fn report(message: str, code: u8) -> u8 needs { std.sys.Stdio } fails { std.sys.
     code
 }
 
+fn writer_notice(message: str, code: u8) -> u8 needs { std.os.Libc } {
+    let flags = std.os.Libc.fcntl(1, std.os.F_GETFL, 0) catch { std.os.Errno { .. } => return code }
+    let _ = std.os.Libc.fcntl(1, std.os.F_SETFL, flags | std.os.O_NONBLOCK) catch { std.os.Errno { .. } => return code }
+    defer { let _ = std.os.Libc.fcntl(1, std.os.F_SETFL, flags) catch { std.os.Errno { .. } => -1i32 } }
+    let _ = std.os.Libc.write(1, "$message\n") catch { std.os.Errno { .. } => return code }
+    code
+}
+
 fn terminal(op: str) -> u8 needs { Storage, std.os.Libc, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sim.ClockCtrl } fails { std.sys.IoError } {
     if !local_files() { return report("Unsafe instance. Check directory ownership, mode 0700 and files.", 2)? }
     let exists = owned("broski.db", 0o100000, false)
     if op == "init" && !exists && !owned("broski.local", 0o100000, false) {
         defer Storage.close()
         if Storage.exclusive(1) != 1 || Storage.identity() != 0 || !open_locked_writer(false) ||
-            !initialize_local() { return report("Initialization failed.", 2)? }
-        return report("Initialized offline.", 0)?
+            !initialize_local() { return writer_notice("Initialization failed.", 2) }
+        return writer_notice("Initialized offline.", 0)
     }
     if !exists { return report("Missing database. Check the instance directory.", 2)? }
     let .Some(pin) = local_identity() else { return report("Missing or invalid instance identity.", 2)? }
@@ -83,12 +91,12 @@ fn terminal(op: str) -> u8 needs { Storage, std.os.Libc, std.sys.Stdio, std.sys.
         return inspect_local(pin)?
     }
     defer Storage.close()
-    if Storage.exclusive(1) != 1 { return report("Writer busy or unavailable.", 2)? }
-    if Storage.identity() != pin.instance {
-        return report("Instance mismatch.", 2)?
-    }
-    if !open_locked_writer(false) { return report("Database unavailable.", 2)? }
-    if !local_grant() { return report("Terminal grant unavailable.", 2)? }
-    if op == "init" { return report("Already initialized.", 0)? }
+    if Storage.exclusive(1) != 1 { return writer_notice("Writer busy or unavailable.", 2) }
+    let instance = Storage.identity()
+    if instance <= 0 { return writer_notice("Cannot verify database identity. Check storage and recovery.", 2) }
+    if instance != pin.instance { return writer_notice("Instance mismatch.", 2) }
+    if !open_locked_writer(false) { return writer_notice("Database unavailable.", 2) }
+    if !local_grant() { return writer_notice("Terminal grant unavailable.", 2) }
+    if op == "init" { return writer_notice("Already initialized.", 0) }
     serve_local(pin.instance)?
 }

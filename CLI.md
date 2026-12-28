@@ -25,7 +25,8 @@ in the foreground:
 "$binary" daemon
 ```
 
-The daemon prints `Ready.` if stdout can accept it immediately.
+While holding the writer lock, `init` and `daemon` print messages such
+as `Ready.` only if stdout can accept them immediately.
 Check readiness with `status` in a second terminal from the same `offline` directory:
 
 ```sh
@@ -59,6 +60,11 @@ an active instance or mix it with the pipe labs.
 Run `init` again only while stopped. It checks the existing identity and
 grant. It cannot restore revoked access. If initialization was interrupted
 and the record is missing, use a fresh directory for a new synthetic test.
+
+Keep SQLite in WAL mode. If an external writer leaves a hot rollback
+journal, SQLite needs write access to recover it. Setup and startup refuse
+to modify a database whose identity they cannot read. Preserve the database
+and its sidecars together for offline recovery.
 
 Both ends check the operating system's peer UID. The client checks the
 instance and current daemon owner before sending its status request.

@@ -144,6 +144,36 @@ def status(pin):
     return b"status 1 " + json.dumps(pin, separators=(",", ":")).encode() + b"\n"
 
 
+def hot_journal(root, binary):
+    instance = setup(root, binary)
+    path = root / "broski.db"
+    subprocess.run([sys.executable, "-I", "-c", """
+import os, sqlite3
+db = sqlite3.connect("broski.db", isolation_level=None)
+db.execute("PRAGMA journal_mode=DELETE")
+db.execute("PRAGMA cache_size=5")
+db.execute("CREATE TABLE spill AS SELECT zeroblob(4000) AS value FROM sqlite_schema")
+db.execute("BEGIN IMMEDIATE")
+db.execute("UPDATE spill SET value=randomblob(4000)")
+os._exit(0)
+"""], cwd=root, check=True, timeout=5)
+    journal = root / "broski.db-journal"
+    before = (path.read_bytes(), journal.read_bytes())
+    with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as db:
+        try:
+            db.execute("SELECT instance FROM identity").fetchone()
+        except sqlite3.OperationalError as error:
+            assert error.sqlite_errorname == "SQLITE_READONLY_ROLLBACK", error
+        else:
+            raise AssertionError("expected a hot journal")
+    for op in ("init", "daemon"):
+        command(root, op, 2, "Cannot verify database identity")
+        assert before == (path.read_bytes(), journal.read_bytes())
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("SELECT instance FROM identity").fetchone() == (instance,)
+    command(root, "init", 0, "Already initialized")
+
+
 def timer(root):
     with closing(sqlite3.connect(root / "broski.db", isolation_level=None)) as db:
         db.execute("""INSERT INTO schedules(source,account,principal,audience,schedule,revision,zone,
@@ -177,7 +207,12 @@ def stalled_stdout(root, binary):
                     sleep(.01)
                 command(root, "status", 0, "Online")
                 timer(root)
+                with closing(sqlite3.connect(root / "broski.db")) as db:
+                    db.execute("DROP TABLE schedules")
+                assert app.wait(4) == 2, "database error should stop the daemon"
                 assert os.get_blocking(write)
+                with daemon(root):
+                    command(root, "status", 0, "Online")
             finally:
                 app.kill()
                 app.wait(3)
@@ -234,6 +269,7 @@ def fake_server(root, pin):
 def exercise(binary):
     with tempfile.TemporaryDirectory() as tmp:
         invocation(Path(tmp) / "tty", binary)
+        hot_journal(Path(tmp) / "journal", binary)
         stalled_stdout(Path(tmp) / "stdout", binary)
         a, b = Path(tmp) / "a", Path(tmp) / "b"
         first, second = setup(a, binary), setup(b, binary)
