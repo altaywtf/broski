@@ -46,7 +46,8 @@ static int confine(void) {
     const char *loader = "/lib64/ld-linux-x86-64.so.2";
     char target[PATH_MAX];
     if (!realpath(loader, target) ||
-        (strcmp(target, loader) && strcmp(target, "/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2") &&
+        (strcmp(target, loader) && strcmp(target, "/usr/lib64/ld-linux-x86-64.so.2") &&
+         strcmp(target, "/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2") &&
          strcmp(target, "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2"))) return -1;
     const uint64_t read = LANDLOCK_ACCESS_FS_READ_FILE;
     const uint64_t run = read | LANDLOCK_ACCESS_FS_EXECUTE;

@@ -56,9 +56,13 @@ def installed(root, db, binary):
     print("PASS Landlock unavailable: startup refused before helper state opened")
     saved.replace(launcher)
     files = ("ownership.db", "turns.db", "sessions.db")
-    for cycle in range(2):
-        if cycle:
-            loader = root / "lib64/ld-linux-x86-64.so.2"
+    for cycle in range(4):
+        if cycle == 1:
+            (root / "usr").mkdir(exist_ok=True)
+            (root / "lib64").rename(root / "usr/lib64")
+            (root / "lib64").symlink_to("/usr/lib64")
+        if cycle == 2:
+            loader = root / "usr/lib64/ld-linux-x86-64.so.2"
             target = root / "lib/x86_64-linux-gnu" / loader.name
             loader.rename(target)
             loader.symlink_to("/ambient/broski.db")
@@ -67,6 +71,9 @@ def installed(root, db, binary):
             assert refused.returncode == 125 and not refused.stdout and not refused.stderr
             loader.unlink()
             loader.symlink_to("/" + str(target.relative_to(root)))
+        if cycle == 3:
+            (root / "lib").rename(root / "usr/lib")
+            (root / "lib").symlink_to("/usr/lib")
         with daemon(root, db) as d:
             child = Path("/proc", str(d.pid))
             assert (child / "exe").samefile(root / "broski-helper")
@@ -82,7 +89,7 @@ def installed(root, db, binary):
         if cycle:
             assert current == original
         original = current
-    print("PASS copied and linked loaders, unexpected target refused, supervised PID, empty environment, "
+    print("PASS four loader layouts, unexpected target refused, supervised PID, empty environment, "
           "state creation, reopen and home cleanup")
 
 
