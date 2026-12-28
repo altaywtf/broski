@@ -22,7 +22,9 @@ jobs:
       - run: mise run setup
       - run: mise run bundle-setup
       - run: sudo unshare -n -- sudo -u "$(id -un)" env PATH="$PATH" HOME="$HOME" mise run bundle
-      - run: lab/package/bundle --check
+      - run: |
+          umask 027
+          lab/package/bundle --check
       - run: blood build -o lab
         working-directory: lab/native
       - run: |
