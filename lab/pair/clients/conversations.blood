@@ -239,8 +239,15 @@ fn Lab.lost_replies(mut l: Lab) needs { Kernel, Linux, Sql, std.os.Libc, std.sys
     l.daemon("prepared", "first")
     let a = l.think(32, "stall", 1)
     let pending = l.wait(32, a, "prepare_sent", 1, r#"{"prompt":null}"#)
+    let session = text(pending, "session")
+    assert l.marker("preparing-$session", 5) == "1"
+    let held = l.sdk("turns")
+    assert held.bind("SELECT 1 FROM turns WHERE session=?", session, "") == "<none>"
+    held.close()
+    write_file("${l.root}/state/insert-$session", "")
+    let prompt = l.marker("prepared-$session", 5)
     let sdk = l.sdk("turns")
-    let prompt = l.until(sdk, "SELECT prompt FROM turns WHERE session=?", text(pending, "session"), "", 5)
+    assert sdk.bind("SELECT prompt FROM turns WHERE session=? AND phase='prepared'", session, "") == prompt
     sdk.close()
     l.crash()
     l.daemon("", "first")

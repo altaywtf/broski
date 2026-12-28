@@ -56,7 +56,13 @@ fn faults() needs { std.sys.Process, std.sys.Fs, std.os.Libc } {
     await Bun.write("/state/malformed", "sent")
     await Bun.sleep(60000)"# }])
     let prepared = r#"return send(frame, { event: "prepared", session, prompt })"#
-    build("prepared", [Edit { file: "turns.ts", before: prepared.clone(), after: "return" }])
+    build("prepared", [
+        Edit { file: "turns.ts", before: "const prompt = SessionMessage.ID.create()", after: r#"const prompt = SessionMessage.ID.create()
+      yield* Effect.promise(() => Bun.write("/state/preparing-" + session, "1"))
+      while (!(yield* Effect.promise(() => Bun.file("/state/insert-" + session).exists()))) yield* Effect.sleep(5)"# },
+        Edit { file: "turns.ts", before: prepared.clone(), after: r#"yield* Effect.promise(() => Bun.write("/state/prepared-" + session, prompt))
+      return"# }
+    ])
     build("fenced", [
         Edit { file: "turns.ts", before: prepared.clone(), after: r#"yield* Effect.promise(() => Bun.write("/state/prepared", prompt))
       return"# },
