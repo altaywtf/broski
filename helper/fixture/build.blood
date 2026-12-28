@@ -6,24 +6,58 @@ pub struct Edit {
     after: str
 }
 
-pub fn build(name: str, edits: [Edit]) needs { std.sys.Process, std.sys.Fs, std.os.Libc } {
-    let stage = run("mktemp", ["-d"])
-    let cwd = run("pwd", [])
-    let _ = run("mkdir", ["-p", "controls"])
-    let files = std.sys.Fs.list(".") catch { std.sys.IoError { .. } => { check(false, "list helper"); return } }
-    for file in files {
-        if std.text.ends_with(file.name, ".ts") {
-            let _ = run("cp", [file.name.clone(), stage.clone()])
-        }
+priv struct ControlFailure { message: str }
+
+// The shared run helpers exit on failure, before we can remove the stage.
+priv fn stage_command(program: str, args: Vec<str>, cwd: str = "") needs { std.sys.Process } fails { std.sys.IoError, ControlFailure } {
+    let cmd = std.sys.command(program)
+    cmd.args = args.clone()
+    cmd.cwd = cwd.clone()
+    let out = std.sys.Process.run_status(cmd)?
+    if !(out.status is .Code(0)) { fail ControlFailure { message: "$program ${out.status}: ${out.stderr}" } }
+}
+
+priv fn compile_control(stage: str, name: str, edits: [Edit]) needs { std.sys.Process, std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, ControlFailure } {
+    std.sys.Fs.make_dir_all("controls")?
+    if std.sys.Fs.stat("controls")?.kind != .Dir { fail std.sys.io(.NotDir, "controls") }
+    let output = "controls/$name"
+    if std.sys.Fs.exists(output)? && std.sys.Fs.stat(output)?.kind != .File { fail std.sys.io(.Invalid, output) }
+    let cwd = std.sys.Fs.resolve(".")?
+    let sources: Vec<str> = []
+    for file in std.sys.Fs.list(".")? {
+        if !file.name.ends_with(".ts") { continue }
+        if file.kind != .File { fail std.sys.io(.Invalid, file.name) }
+        sources.push("./${file.name}")
     }
-    let _ = run("ln", ["-s", "$cwd/node_modules", "$stage/node_modules"])
+    sources.push(stage.clone())
+    stage_command("cp", sources)?
+    std.sys.Fs.symlink("$cwd/node_modules", "$stage/node_modules")?
     for edit in edits {
         let path = "$stage/${edit.file}"
-        let source = read_file(path)
-        check(std.text.split(source, edit.before).len() == 2, "update $name control: ${edit.before}")
-        write_file(path, std.text.replace(source, edit.before, edit.after))
+        let source = std.sys.Fs.read_text(path)?
+        if std.text.split(source, edit.before).len() != 2 {
+            fail ControlFailure { message: "update $name control: ${edit.before}" }
+        }
+        std.sys.write_text(path, std.text.replace(source, edit.before, edit.after))?
     }
-    let _ = run_in(stage, "bun", ["build.ts"])
-    let _ = run("cp", ["$stage/broski-helper", "controls/$name"])
-    let _ = run("rm", ["-r", stage])
+    stage_command("bun", ["build.ts"], stage)?
+    let binary = "$stage/broski-helper"
+    let info = std.sys.Fs.stat(binary)?
+    if info.kind != .File || info.len == 0 || (info.mode & 0o001) == 0 { fail std.sys.io(.Invalid, binary) }
+    stage_command("mv", ["-f", binary, output])?
+}
+
+pub fn build(name: str, edits: [Edit]) needs { std.sys.Process, std.sys.Fs, std.os.Libc } {
+    let stage = run("mktemp", ["-d"])
+    let failure = ""
+    compile_control(stage, name, edits) catch {
+        std.sys.IoError { kind, path } => failure.push("$path: ${kind.message()}")
+        std.Malformed { at } => failure.push("invalid UTF-8 at byte $at")
+        ControlFailure { message } => failure.push(message)
+    }
+    std.sys.Fs.remove_tree(stage) catch {
+        std.sys.IoError { kind, path } => failure.push("\nclean $path: ${kind.message()}")
+    }
+    check(failure.is_empty(), "build $name: $failure")
 }
