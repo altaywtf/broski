@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite"
 import { Effect, Schema } from "effect"
 import { spawn, spawnSync } from "node:child_process"
 import { once } from "node:events"
-import { mkdtempSync, rmSync } from "node:fs"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createInterface } from "node:readline"
@@ -17,11 +17,43 @@ const receipt = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({ k
 
 function cli(cwd: string, ...args: string[]) {
   const result = spawnSync(binary, args, { cwd, env: {}, input: "fixture\n", encoding: "utf8", timeout: 4000 })
-  if (result.status !== 0) throw result.error ?? new Error(result.stdout + result.stderr)
+  if (result.status !== 0) throw result.error ?? new Error(`terminal ${args[0]} failed: ${result.signal ?? result.status}`)
   return result.stdout
 }
 
-async function launch(cwd: string, stop = false) {
+// Tear includes host stderr in the failure it compares on replay.
+function timing(phase: string, started: number) {
+  const dir = process.env.BROSKI_TERMINAL_TIMINGS
+  if (!dir) return
+  try {
+    writeFileSync(join(dir, phase), String(Math.round(performance.now() - started)))
+  } catch {
+    // A diagnostic must never mask the failure or interrupt a reap.
+  }
+}
+
+function diagnostic(phase: string, started: number, reason: string, cause?: unknown) {
+  timing(phase, started)
+  const error = new Error(`terminal ${phase}: ${reason}`, { cause })
+  error.stack = ""
+  return error
+}
+
+async function priorExit(phase: string, kill: () => Promise<void>) {
+  const started = performance.now()
+  // Report a stalled reap before Tear's host deadline, but always wait for exit.
+  const pending = setTimeout(() => timing(phase, started), 4000)
+  try {
+    await kill()
+  } catch (cause) {
+    throw diagnostic(phase, started, "failed", cause)
+  } finally {
+    clearTimeout(pending)
+  }
+}
+
+async function launch(cwd: string, phase: "initial daemon readiness" | "restart daemon readiness" | "stop receipt") {
+  const stop = phase === "stop receipt"
   const child = spawn(binary, stop ? ["stop", "1", "1"] : ["daemon"], { cwd, env: {}, stdio: "pipe" })
   const exit = once(child, "exit")
   const lines = createInterface({ input: stop ? child.stderr : child.stdout })[Symbol.asyncIterator]()
@@ -29,9 +61,15 @@ async function launch(cwd: string, stop = false) {
     child.kill("SIGKILL")
     await exit
   }
+  const started = performance.now()
   try {
-    const line = await Effect.runPromise(Effect.promise(() => lines.next()).pipe(Effect.timeout("4 seconds")))
-    if (line.value !== (stop ? "Stopping. Waiting for storage." : "Ready.")) throw new Error("unexpected startup")
+    const line = await Effect.runPromise(Effect.promise(() => lines.next()).pipe(
+      Effect.timeout("4 seconds"),
+      Effect.mapError(cause => diagnostic(phase, started, "timed out after 4 seconds", cause)),
+    ))
+    if (line.value !== (stop ? "Stopping. Waiting for storage." : "Ready.")) {
+      throw diagnostic(phase, started, line.done ? "unexpected EOF" : "unexpected startup line")
+    }
     return kill
   } catch (error) {
     await kill()
@@ -46,7 +84,7 @@ const terminal = host<App, Action, string, Seen>({
   async open() {
     const root = mkdtempSync(join(tmpdir(), "broski-terminal-"))
     cli(root, "init")
-    const kill = await launch(root)
+    const kill = await launch(root, "initial daemon readiness")
     for (const id of ["1", "2"]) {
       if (receipt(cli(root, "chat", id, id)).kind !== "queued") throw new Error("missing delivery")
     }
@@ -56,7 +94,7 @@ const terminal = host<App, Action, string, Seen>({
     const { db, root } = app
     if (op === "admit") {
       db.exec("BEGIN IMMEDIATE")
-      app.client = await launch(root, true)
+      app.client = await launch(root, "stop receipt")
     } else if (op === "disconnect") {
       await app.client?.()
       delete app.client
@@ -69,11 +107,11 @@ const terminal = host<App, Action, string, Seen>({
       delete app.client
       if (ctx.bug === "drop-stop") db.exec("DELETE FROM stops")
     } else if (op === "restart") {
-      await app.kill()
-      await app.client?.()
+      await priorExit("prior daemon exit", app.kill)
+      if (app.client) await priorExit("prior stop client exit", app.client)
       delete app.client
       if (db.inTransaction) db.exec("ROLLBACK")
-      app.kill = await launch(root)
+      app.kill = await launch(root, "restart daemon readiness")
     } else if (op === "retry") {
       return receipt(cli(root, "chat", "1", "1")).kind
     } else if (op === "correct") {
