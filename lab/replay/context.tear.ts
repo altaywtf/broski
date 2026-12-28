@@ -95,6 +95,8 @@ const reader = host<App, Action, null, { fresh: number[]; visible: boolean }>({
     db.exec(`SAVEPOINT cancellation; UPDATE turns SET stage='stop_sent';
       INSERT INTO stops(run,saved,reason) SELECT run,unixepoch(),'cancel' FROM attempts WHERE attempt=1`)
     if (!db.query("SELECT 1 FROM turns WHERE stage='stop_sent'").get()) throw new Error("duplicate stop lost pending acknowledgement")
+    db.exec("UPDATE turns SET call='tool'; UPDATE attempts SET sent=1,resolved=2 WHERE attempt=1")
+    if (!db.query("SELECT 1 FROM turns WHERE stage='stop_sent'").get()) throw new Error("receipt lost pending acknowledgement")
     db.exec(`ROLLBACK TO cancellation; RELEASE cancellation;
       SAVEPOINT receipt; UPDATE turns SET stage='proposed',call='tool';
       UPDATE attempts SET sent=1,reply='summary',resolved=2 WHERE attempt=1;

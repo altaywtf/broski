@@ -104,6 +104,12 @@ fn Daemon.present(d: Daemon, c: Control) -> bool needs { Storage, std.os.Libc, s
     let partial = ""
     let offset = 0u64
     loop {
+        if std.sys.Clock.now() >= end { return false }
+        let fds = std.os.poll_batch(1, std.os.POLLOUT)
+        let ready = std.os.Libc.poll(mut fds, std.ffi.CNfds.from_u64(1), 10) catch {
+            std.os.Errno { .. } => return false
+        }
+        if ready == 0 { continue }
         let begin = presentation_snapshot()
         if begin == -2 { return offset == 0 && emit(c.answer("busy")) }
         if begin != 0 { return false }
@@ -124,11 +130,6 @@ fn Daemon.present(d: Daemon, c: Control) -> bool needs { Storage, std.os.Libc, s
         offset += sent.to_u64()
         if offset == frame.len() { return answer.kind != "unavailable" }
         if sent > 0 { partial = frame.clone() }
-        if std.sys.Clock.now() >= end { return false }
-        let fds = std.os.poll_batch(1, std.os.POLLOUT)
-        let _ = std.os.Libc.poll(mut fds, std.ffi.CNfds.from_u64(1), 10) catch {
-            std.os.Errno { .. } => return false
-        }
     }
 }
 

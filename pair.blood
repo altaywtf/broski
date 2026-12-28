@@ -97,7 +97,7 @@ fn pair_schema() -> bool needs { Storage } {
         END"#) &&
     execute(r#"CREATE TEMP TRIGGER receipt_turn AFTER UPDATE OF resolved ON attempts WHEN new.resolved IS NOT NULL BEGIN
         UPDATE turns SET stage=CASE WHEN idle IS NULL THEN 'stop' ELSE 'reconcile' END,updated=unixepoch()
-        WHERE attempt=new.attempt AND call IS NOT NULL AND reconciled IS NULL;
+        WHERE attempt=new.attempt AND call IS NOT NULL AND reconciled IS NULL AND stage<>'stop_sent';
         END"#)
 }
 
