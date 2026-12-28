@@ -5,7 +5,7 @@ fn peer_server() needs { Harness } {
     let listener = Native.unix("foreign", true)
     log("ready")
     let hello = line(0)
-    let fd = Native.accept(listener)
+    let fd = Native.accept(listener, true)
     let n = Native.send(fd, hello)
     if n >= 0 {
         check(n == hello.len().to_i64(), "short greeting")

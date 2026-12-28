@@ -23,7 +23,7 @@ extern service Native {
     fn ready(fd: i32, other: i32, ms: i32) -> bool = "lab_ready"
     fn close(fd: i32) = "lab_close"
     fn unix(path: [u8], listen: bool) -> i32 = "lab_unix"
-    fn accept(fd: i32) -> i32 = "lab_accept"
+    fn accept(fd: i32, allow_reset: bool) -> i32 = "lab_accept"
     fn lock(path: [u8]) -> i32 = "lab_lock"
     fn namespace_root() -> bool = "lab_namespace_root"
     fn tmpfs(path: [u8], mount: bool) = "lab_tmpfs"
