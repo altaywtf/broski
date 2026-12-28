@@ -1,0 +1,317 @@
+namespace lab
+
+@derive(std.Json, Copy)
+struct CasePin {
+    instance: i64
+    owner: i64
+}
+
+fn case_frame(pin: CasePin, op: str, id: i64, rev: i64, event: i64 = 0, text: str = "") -> str {
+    "{\"v\":1,\"pin\":${std.json.encode(pin)},\"op\":\"$op\",\"case_id\":$id,\"revision\":$rev,\"event\":$event,\"think\":false,\"text\":${std.json.encode(text)}}\n"
+}
+
+fn case_spawn(root: str, args: [str], input: [u8], hold: bool = false) -> Option<std.sys.IoChild> needs { Harness } {
+    let cmd = std.sys.command("$root/broski")
+    cmd.cwd = root.clone()
+    cmd.env = .Some([])
+    for arg in args { std.sys.arg(mut cmd, arg) }
+    let app = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch {
+        std.sys.IoError { .. } => { check(false, "spawn case client"); return .None }
+    }
+    if input.len() > 0 {
+        app.write_all(input) catch {
+            std.sys.IoError { .. } => { app.abort(); check(false, "write case input"); return .None }
+        }
+    }
+    if !hold { app.close_stdin() }
+    .Some(move app)
+}
+
+fn case_output(move app: std.sys.IoChild, code: u8, ms: u64 = 9000) -> str needs { Harness } {
+    timeout_ms(ms)
+    let out = app.close() catch { std.sys.IoError { .. } => { check(false, "wait for case client"); return "" } }
+    timeout_ms(30000)
+    check(!out.timed_out && out.stderr.is_empty(), "case client stderr: ${out.stderr}")
+    check(match out.status { .Code { code: actual } => actual == code, _ => false }, "expected exit $code: ${out.stdout}")
+    out.stdout
+}
+
+fn case_reply(root: str, args: [str], text: str, kind: str, code: u8 = 0) -> std.json.Value needs { Harness } {
+    let .Some(app) = case_spawn(root, args, text) else { return std.json.Value.from_u64(0) }
+    let raw = case_output(move app, code)
+    let result = received_json(raw)
+    check(string_field(result, "kind") == kind, "expected $kind, got $raw")
+    result
+}
+
+fn case_status(root: str, id: i64, rev: i64 = 1) -> std.json.Value needs { Harness } {
+    let reply = case_reply(root, ["status", "$id", "$rev"], "", "status")
+    check(number(reply, "case_id") == id && number(reply, "revision") == rev &&
+        number(reply, "observed_ms") > 0 && number(reply, "age_ms") >= 0, reply.encode())
+    reply
+}
+
+fn case_invalid(root: str, event: str, bytes: [u8]) needs { Harness } {
+    let .Some(app) = case_spawn(root, ["chat", "1", event.clone()], bytes) else { return }
+    check(case_output(move app, 2, 4000) == "Invalid case request.\n", "invalid case input accepted")
+}
+
+fn case_setup() -> str needs { Harness } {
+    let root = install()
+    let _ = local_setup(root)
+    timeout_ms(30000)
+    root
+}
+
+fn case_pin(root: str) -> CasePin needs { Harness } {
+    let pin = marker(root)
+    CasePin { instance: number(pin, "instance"), owner: number(pin, "owner") }
+}
+
+fn case_close(app: i32) needs { Harness } {
+    check(running(app), "case daemon exited early")
+    timeout_ms(3000)
+    kill(app)
+    timeout_ms(30000)
+}
+
+fn case_proof(root: str, fd: i32) needs { Harness } {
+    if std.os.linux() { Native.proof(fd, "$root/broski.local") }
+}
+
+fn case_socket(root: str) -> i32 needs { Harness } {
+    let fd = connect_local(root)
+    timeout_ms(4000)
+    greeting(fd)
+    case_proof(root, fd)
+    fd
+}
+
+fn case_rejected(root: str, request: str) needs { Harness } {
+    let fd = case_socket(root)
+    defer Native.close(fd)
+    send_bytes(fd, request)
+    check(Native.ready(fd, -1, 4000) && read_bytes(fd, true).is_empty(), "accepted forbidden frame: $request")
+    timeout_ms(30000)
+}
+
+fn case_race(root: str) needs { Harness } {
+    let .Some(a) = case_spawn(root, ["correct", "1", "1", "21"], "replacement", true) else { return }
+    let .Some(b) = case_spawn(root, ["correct", "1", "1", "22"], "replacement", true) else { a.abort(); return }
+    timeout_ms(5000)
+    a.close_stdin()
+    b.close_stdin()
+    let left = a.close() catch { std.sys.IoError { .. } => { b.abort(); check(false, "first correction"); return } }
+    let right = b.close() catch { std.sys.IoError { .. } => { check(false, "second correction"); return } }
+    timeout_ms(30000)
+    let queued: u64 = 0
+    for out in [left, right] {
+        let kind = string_field(received_json(out.stdout), "kind")
+        check(out.stderr.is_empty() && !out.timed_out, "correction stderr: ${out.stderr}")
+        if kind == "queued" { queued += 1 }
+        check(match out.status {
+            .Code { code } => (code == 0 && kind == "queued") || (code == 2 && kind == "stale")
+            _ => false
+        }, out.stdout)
+    }
+    check(queued == 1, "competing corrections committed $queued times")
+}
+
+fn case_deliveries(s: Scenario, pin: CasePin) needs { Harness } {
+    let root = s.root
+    let bad = Vec.filled<u8>(1, 255)
+    case_invalid(root, "11", bad)
+    for text in ["", std.text.repeat("x", 2049), "${std.text.repeat("x", 2048)}\nextra", "\0", std.text.repeat("\"", 2048)] {
+        case_invalid(root, "11", text)
+    }
+    for op in ["send", "approve", "think", "nudge", "claim", "confirm", "ended", "clock", "schedule"] {
+        case_rejected(root, case_frame(pin, op, 1, 1))
+    }
+    let wrong = CasePin { instance: pin.instance, owner: pin.owner + 1 }
+    case_rejected(root, case_frame(wrong, "chat", 1, 0, 11, "wrong"))
+    let _ = case_reply(root, ["chat", "1", "11", "--think"], "finish", "no_helper", 2)
+    s.rows("SELECT * FROM deliveries", "[]")
+    let a = case_socket(root)
+    send_bytes(a, case_frame(pin, "chat", 1, 0, 11, "first"))
+    Native.shutdown_write(a)
+    check(Native.ready(a, -1, 3000), "lost acknowledgement never became readable")
+    Native.close(a)
+    let duplicate = case_reply(root, ["chat", "1", "11"], "first", "duplicate")
+    check(number(duplicate, "revision") == 1, "retry revision")
+    let _ = case_reply(root, ["chat", "2", "11"], "first", "conflict", 2)
+    let _ = case_reply(root, ["chat", "1", "11"], "different", "conflict", 2)
+    let _ = case_reply(root, ["chat", "1", "11", "--think"], "first", "conflict", 2)
+    let _ = case_reply(root, ["chat", "2", "12"], "second", "queued")
+    let _ = case_reply(root, ["chat", "3", "13"], "third", "queued")
+    let _ = case_reply(root, ["chat", "4", "14"], "fourth", "queued")
+    case_race(root)
+    check(number(case_status(root, 1), "superseded") == 1, "original revision current")
+    let event = number(case_status(root, 1, 2), "event")
+    check(event == 21 || event == 22, "unexpected replacement")
+    s.rows("SELECT count(*) FROM deliveries", "[[5]]")
+    s.rows("SELECT * FROM attempts", "[]")
+    s.rows("SELECT count(*) FROM effects WHERE state='proposed'", "[[4]]")
+    s.rows(r#"SELECT d.revision,p.binding,p.generation=v.generation FROM deliveries d
+        JOIN provenance p USING(run) JOIN grant_versions v USING(binding) WHERE d.case_id=1
+        ORDER BY d.revision"#, r#"[[1,"terminal",1],[2,"terminal",1]]"#)
+    check(number(case_status(root, 1), "saved") > 0, "correction cancellation")
+}
+
+fn case_admitted(root: str, id: i64) -> Option<std.sys.IoChild> needs { Harness } {
+    let .Some(app) = case_spawn(root, ["stop", "$id", "1"], "") else { return .None }
+    let bytes = std.bytes.Bytes.new()
+    let notice = "Stopping. Waiting for storage.\n"
+    timeout_ms(2000)
+    while bytes.len() < notice.len() {
+        let n = app.read_stderr_within(mut bytes, 2000000000) catch {
+            std.sys.IoError { .. } => { app.abort(); check(false, "read stop admission"); return .None }
+        }
+        check(n > 0, "stop admission missing")
+    }
+    timeout_ms(30000)
+    let message = bytes.to_str() catch {
+        std.Malformed { .. } => { app.abort(); check(false, "stop admission encoding"); return .None }
+    }
+    check(message == notice, "stop admission message")
+    .Some(move app)
+}
+
+struct CaseSocket {
+    fd: str
+    target: str
+}
+
+fn case_sockets(app: i32) -> Vec<CaseSocket> needs { Harness } {
+    let sockets = Vec.new<CaseSocket>()
+    if !std.os.linux() { return sockets }
+    let path = "/proc/${Native.pid(app)}/fd"
+    for entry in entries(path) {
+        let target = std.sys.Fs.read_link("$path/${entry.name}") catch {
+            std.sys.IoError { kind: .NotFound, .. } => continue
+            std.sys.IoError { .. } => { check(false, "read descriptor ${entry.name}"); return sockets }
+        }
+        if target.starts_with("socket:[") { sockets.push(CaseSocket { fd: entry.name.clone(), target }) }
+    }
+    sockets
+}
+
+fn case_reuse(before: [CaseSocket], first: [CaseSocket], second: [CaseSocket]) needs { Harness } {
+    let added: u64 = 0
+    for a in first {
+        let old = false
+        for existing in before { if existing.fd == a.fd { old = true } }
+        if old { continue }
+        added += 1
+        let reused = false
+        for b in second { if b.fd == a.fd && b.target != a.target { reused = true } }
+        check(reused, "client B did not reuse client A's descriptor with a different inode")
+    }
+    check(added == 1, "expected exactly one new client socket")
+    log("PASS Linux: same daemon descriptor, different socket inode")
+}
+
+fn case_disconnect(s: Scenario, app: i32, pin: CasePin) needs { Harness } {
+    sql(s.db, "BEGIN IMMEDIATE")
+    let before = case_sockets(app)
+    let a = case_socket(s.root)
+    let first = case_sockets(app)
+    send_bytes(a, case_frame(pin, "stop", 1, 2))
+    timeout_ms(4000)
+    check(string_field(received_json(read_bytes(a, true)), "kind") == "admitted", "stop was not admitted")
+    check(read_bytes(a, false).is_empty(), "extra admission reply")
+    Native.close(a)
+    let b = case_socket(s.root)
+    if std.os.linux() { case_reuse(before, first, case_sockets(app)) }
+    sql(s.db, "ROLLBACK")
+    let deadline = now_ns() + 1000000000
+    while query(s.db, "SELECT count(*) FROM stops") != "[[2]]" {
+        check(now_ns() < deadline, "disconnected stop lost")
+        sleep_ms(5)
+    }
+    send_bytes(b, case_frame(pin, "status", 2, 1))
+    let other = received_json(read_bytes(b, true))
+    check(number(other, "case_id") == 2 && number(other, "saved") == 0 && read_bytes(b, false).is_empty(),
+        "client B received another receipt")
+    Native.close(b)
+    timeout_ms(30000)
+    check(number(case_status(s.root, 1), "saved") > 0 && number(case_status(s.root, 1, 2), "saved") > 0,
+        "reconnected status missing stops")
+    sql(s.db, "BEGIN IMMEDIATE")
+    let .Some(client) = case_admitted(s.root, 3) else { return }
+    check(case_output(move client, 2) == "Stop unconfirmed. Check status.\n", "premature commit report")
+    let waiting = case_status(s.root, 3)
+    check(string_field(waiting, "state") == "waiting_for_storage" && number(waiting, "saved") == 0, waiting.encode())
+    check(number(case_status(s.root, 2), "saved") == 0, "unrelated case stopped")
+    sql(s.db, "ROLLBACK")
+    let until = now_ns() + 2000000000
+    while number(case_status(s.root, 3), "saved") == 0 {
+        check(now_ns() < until, "timed-out client lost stop")
+    }
+    s.rows("SELECT count(*) FROM stops WHERE ended IS NULL", "[[3]]")
+}
+
+fn case_revocation(s: Scenario, restore: bool) needs { Harness } {
+    let app = local_daemon(s.root)
+    sql(s.db, "BEGIN IMMEDIATE; UPDATE grants SET enabled=0")
+    if restore { sql(s.db, "UPDATE grants SET enabled=1") }
+    let .Some(client) = case_admitted(s.root, 4) else { return }
+    sql(s.db, "COMMIT")
+    let denied = received_json(case_output(move client, 2, 3000))
+    check(string_field(denied, "kind") == "denied", denied.encode())
+    let _ = case_reply(s.root, ["status", "2", "2"], "", "denied", 2)
+    let _ = case_reply(s.root, ["chat", "4", "14"], "fourth", "denied", 2)
+    let _ = case_reply(s.root, ["stop", "2", "2"], "", "denied", 2)
+    s.rows("SELECT count(*) FROM stops", "[[4]]")
+    case_close(app)
+    sql(s.db, "UPDATE grants SET enabled=1")
+}
+
+fn case_boundary() needs { Harness } {
+    let root = case_setup()
+    defer cleanup(root)
+    let app = local_daemon(root)
+    let pin = case_pin(root)
+    let maximum = CasePin { instance: pin.instance, owner: 4503599627370496 }
+    let room = 4097u64 - case_frame(maximum, "chat", 1, 0, 1).len()
+    let text = std.text.repeat("\"", room / 2)
+    if room % 2 != 0 { text.push("x") }
+    check(case_frame(maximum, "chat", 1, 0, 1, text).len() == 4097, "escaped frame boundary")
+    let _ = case_reply(root, ["chat", "1", "1"], text, "queued")
+    case_close(app)
+    let fresh = local_daemon(root)
+    let _ = case_reply(root, ["chat", "1", "1"], text, "duplicate")
+    case_close(fresh)
+    save_file("$root/broski.local", std.json.encode(CasePin { instance: pin.instance, owner: 1 }))
+    case_invalid(root, "1", "${text}x")
+}
+
+fn cases() needs { Harness } {
+    timeout_ms(30000)
+    let root = case_setup()
+    let s = Scenario { root: root.clone(), db: db_open(root) }
+    let app = local_daemon(root)
+    let pin = case_pin(root)
+    case_deliveries(s, pin)
+    case_disconnect(s, app, pin)
+    sql(s.db, "BEGIN IMMEDIATE")
+    let .Some(client) = case_admitted(root, 4) else { return }
+    check(number(case_status(root, 4), "saved") == 0, "uncommitted stop reported saved")
+    timeout_ms(3000)
+    client.abort()
+    case_close(app)
+    sql(s.db, "ROLLBACK")
+    let fresh = local_daemon(root)
+    case_rejected(root, case_frame(pin, "stop", 4, 1))
+    check(number(case_status(root, 4), "saved") == 0, "admission persisted across crash")
+    check(number(case_status(root, 1, 2), "saved") > 0, "lost committed stop on restart")
+    let next = case_reply(root, ["correct", "2", "1", "31"], "revision", "queued")
+    check(number(next, "revision") == 2, "wrong revision after restart")
+    case_close(fresh)
+    case_revocation(s, false)
+    case_revocation(s, true)
+    s.rows("SELECT count(*) FROM deliveries", "[[6]]")
+    s.finish()
+    case_boundary()
+    timeout_ms(0)
+    log("PASS terminal: lost acknowledgement, competing revisions, disconnect, contention, crash and revocation")
+}
