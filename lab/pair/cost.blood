@@ -10,7 +10,8 @@ fn views(db: Db, names: Vec<str>) -> Vec<str> needs { Sql, std.sys.Fs } {
         let parts = contents("$name.blood").split("r#\"")
         for i in 1..parts.len() {
             let sql = parts[i].split("\"#")[0].clone()
-            if sql.starts_with("CREATE TEMP TABLE pair_principal ") || sql.starts_with("CREATE TEMP VIEW ") {
+            if sql.starts_with("CREATE TEMP TABLE pair_principal ") ||
+                sql.starts_with("CREATE TEMP TABLE loaded_checklist(") || sql.starts_with("CREATE TEMP VIEW ") {
                 db.exec(sql)
             }
             statements.push(move sql)
@@ -137,7 +138,8 @@ fn history_cost(source: Db, candidate: u64) needs { Sql, std.sys.Fs, std.sys.Std
     let db = database(":memory:", 6)
     defer db.close()
     assert Sql.backup(db.handle, source.handle) == 0
-    let all = views(db, ["coordination/intake", "coordination/deadlines", "coordination/refresh", "reasoning/turns"])
+    let all = views(db, ["coordination/intake", "coordination/deadlines", "coordination/refresh",
+        "integrations/extensions", "reasoning/turns"])
     let page = statement(all, "WITH page AS MATERIALIZED")
     let recover = statement(all, "UPDATE turns SET updated=unixepoch(),rechecks=0")
     let admit = statement(all, "INSERT OR IGNORE INTO turns")

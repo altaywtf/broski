@@ -19,6 +19,12 @@ fn extensions() needs { Harness } {
     let first = local_daemon(root)
     let skill = inspect(root, "brief 1", "absent")
     let one = inspect(root, "checklist 1", "absent")
+    for invalid in ["",one[1..].clone(),"${one}0"] {
+        let .Some(app) = case_spawn(root, ["extension", invalid.clone()], "disable checklist") else { return }
+        check(case_output(move app, 2) == "Expected the 32-character reference from inspection.\n", "missing reference diagnostic")
+    }
+    let .Some(empty) = case_spawn(root, ["extension"], "") else { return }
+    check(case_output(move empty, 2) == "Expected an extension command of 1 to 128 bytes.\n", "missing command diagnostic")
     change(root, one, "enable checklist 2 with checklist and checklist_record", false)
     change(root, skill, "enable brief 1 with instructions")
     change(root, one, "enable checklist 1 with checklist")
