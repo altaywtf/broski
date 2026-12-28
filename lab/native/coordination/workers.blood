@@ -213,8 +213,107 @@ priv fn worker_verification() needs { Harness } {
     log("PASS verification: one independent confirmation, false success open, stale and failed checks refused")
 }
 
+priv fn scheduled_worker(edit: bool, direct: bool = false) needs { Harness } {
+    let s = seeded(install())
+    defer s.finish()
+    let root = install()
+    defer cleanup(root)
+    let c = s.controlled()
+    let worker = provision(root,"alpha",c.instance)
+    c.clock(1800000000)
+    c.schedule(9,1800000000)
+    let event = c.wake(9)
+    let token = c.claim(event)
+    let _ = exchange_worker(worker,pull_job(c,worker,event,token),"accepted")
+    let key = "{\"instance\":${c.instance},\"attempt\":$token}"
+    let receipt = exchange_worker(worker,"run $key","reported")
+    if edit { c.schedule(9,1800000000,0,2) }
+    else if !direct { c.call("schedule_stop","schedule_stopped",9) }
+    if !direct { c.call("report","stale",event,1,token,receipt.encode(),0,"alpha") }
+    c.call("stop","admitted",event,1,0,"schedule edited")
+    let _ = c.read("saved",event)
+    let _ = c.read("interrupt",event)
+    if direct {
+        s.rows("SELECT state FROM schedules WHERE schedule=9","[[\"stopped\"]]")
+        c.call("report","stale",event,1,token,receipt.encode(),0,"alpha")
+    }
+    let retired = exchange_worker(worker,"retire $key","retired")
+    c.call("report","stopped",event,1,token,retired.encode(),0,"alpha")
+    clean_exit(worker)
+    clean_exit(c.app)
+    let next = s.controlled()
+    next.clock(1800000000)
+    let revision = if edit { 2i64 } else { 1i64 }
+    next.call("schedule_wake","hold",9,revision)
+    fields_are(next.status(event),"stopped","uncertain","operator")
+    next.call("retire_lookup","retired",event,1,token)
+    fields_are(next.status(event),"stopped","retired")
+    if edit {
+        let replacement = next.wake(9,2)
+        check(replacement != event,"reused occurrence")
+        fields_are(next.status(replacement,2),"pending","proposed")
+    } else { next.call("schedule_wake","idle",9) }
+    clean_exit(next.app)
+    if direct {
+        let switched = s.reply_daemon()
+        clean_exit(switched.app)
+    }
+}
+
+priv fn refuse_switch(s: Scenario) needs { Harness } {
+    let pair = child(s.root,"broski","--replies-test","first")
+    check(string_field(received_json(line(pair)),"kind") == "unavailable","paired mode stranded worker")
+    clean_exit(pair)
+    s.rows("SELECT count(*) FROM sqlite_schema WHERE name='turns'","[[0]]")
+}
+
+priv fn pending_mode_switch(later: bool) needs { Harness } {
+    let s = seeded(install())
+    defer s.finish()
+    let root = install()
+    defer cleanup(root)
+    let c = s.daemon()
+    let worker = provision(root,"alpha",c.instance)
+    let token = c.claim(1)
+    let _ = exchange_worker(worker,pull_job(c,worker,1,token),"accepted")
+    clean_exit(c.app)
+    refuse_switch(s)
+    let resumed = s.daemon()
+    let report = exchange_worker(worker,"run {\"instance\":${c.instance},\"attempt\":$token}","reported")
+    resumed.call("report","unverified",1,1,token,report.encode(),0,"alpha")
+    sql(s.db,"INSERT INTO observations_checked VALUES(NULL,'judge',$token,1,'weather',${quote(Event {}.text)},'rain expected',1)")
+    resumed.call("verify","verified",1,1,token,"1",0,"judge")
+    clean_exit(resumed.app)
+    refuse_switch(s)
+    let stopping = s.daemon()
+    if later {
+        let intake = writer(s.root,"first")
+        deliver(intake,Event { id: 11, case_id: 1, expected: 1, text: "updated" },"queued",2)
+        clean_exit(intake)
+    }
+    let target = if later { 11i64 } else { 1i64 }
+    stopping.call("stop","admitted",target,if later { 2 } else { 1 },0,"withdraw")
+    let _ = stopping.read("saved",target)
+    let _ = stopping.read("interrupt",1)
+    clean_exit(stopping.app)
+    refuse_switch(s)
+    let final = s.daemon()
+    let proof = exchange_worker(worker,"retire {\"instance\":${c.instance},\"attempt\":$token}","retired")
+    final.call("report","stopped",1,1,token,proof.encode(),0,"alpha")
+    if later { final.call("ended","stopped",11,2,0,"local cessation") }
+    clean_exit(worker)
+    clean_exit(final.app)
+    let switched = s.reply_daemon()
+    clean_exit(switched.app)
+}
+
 fn workers() needs { Harness } {
     timeout_ms(15000)
+    pending_mode_switch(false)
+    pending_mode_switch(true)
+    scheduled_worker(true)
+    scheduled_worker(false)
+    scheduled_worker(false,true)
     worker_verification()
     worker_boundaries()
     let s = seeded(install())
