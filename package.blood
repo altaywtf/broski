@@ -5,7 +5,7 @@ Package {
     caps: [.Stdio, .Db, .Env, .Clock, .Fs, .Process]
     deps: [Dep { name: "time", source: .Blood, caps: [.Fs] }]
     ffi: Ffi {
-        symbols: ["lab_open", "lab_save", "lab_find", "lab_close", "store_step", "store_read", "store_exclusive", "store_identity", "terminal_proof", "store_reader"]
+        symbols: ["lab_open", "lab_save", "lab_find", "lab_close", "store_step", "store_read", "store_exclusive", "store_identity", "terminal_proof", "store_reader", "store_gate", "store_ungate"]
         common: Link {
             c_sources: ["native/store.c", "native/peer.c"]
             lib_dirs: ["native/sqlite"]

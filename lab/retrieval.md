@@ -60,6 +60,14 @@ Scores can change without invalidating a session. A changed selection
 requires a fresh turn. The receiver still uses the exact approved arguments
 and case revision. Reconcile uncertain deliveries even after invalidation.
 
+The daemon checks visibility through the first nonblocking write. If the
+pipe is full, it releases the snapshot and checks again before retrying.
+During SQLite writer contention, presentation takes a shared lock on the
+instance directory. Other Broski processes need an exclusive lock there
+to commit a write. A conflict rolls back the write. Read-only status can
+still show an unrelated answer while the writer waits. External SQL
+writers bypass this rule. Stop the instance before editing its database.
+
 The fixture prints seven warm pipe round trips at each corpus size,
 including rebuild, authorization, ranking, recheck and JSON decoding.
 Growth measures SQLite main database pages since provisioning. Bulk

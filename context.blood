@@ -139,17 +139,28 @@ fn context_schema() -> bool needs { Storage } {
 struct ContextPipe {
     job: i64 = 0
     previous: i64 = 0
+    history: i64 = 0
+    rotate: bool = false
     reply: std.bytes.Bytes = std.bytes.Bytes.new()
 }
 
-fn next_context(previous: i64) -> Option<str> needs { Storage } {
+fn next_context(previous: i64, history: bool) -> Option<str> needs { Storage } {
+    let steering: i64 = if previous < 0 { 1 } else { 0 }
+    if history {
+        return read_record(r#"SELECT ifnull((SELECT CASE WHEN c.steering THEN -c.attempt ELSE c.attempt END
+            FROM input_context c JOIN turns t USING(attempt)
+            JOIN context_authority g ON g.binding=c.binding AND g.generation=c.generation
+            WHERE c.invalid=0 AND t.stage='answered' AND (c.attempt,c.steering)>(abs(?1),?2)
+            AND (c.epoch<>g.epoch OR c.until<=unixepoch() OR c.since>unixepoch())
+            ORDER BY c.attempt,c.steering LIMIT 1),0)"#, previous, steering)
+    }
     read_record(r#"SELECT coalesce((SELECT CASE WHEN c.steering THEN -c.attempt ELSE c.attempt END
         FROM active_pair t CROSS JOIN input_context c USING(attempt)
         JOIN context_authority g ON g.binding=c.binding AND g.generation=c.generation
         WHERE c.invalid=0 AND (c.epoch<>g.epoch OR c.until<=unixepoch() OR c.since>unixepoch())
         ORDER BY (c.attempt,c.steering)<=(abs(?1),?2),c.attempt,c.steering LIMIT 1),
         (SELECT CASE WHEN steering THEN -attempt ELSE attempt END FROM pending_context LIMIT 1),0)"#,
-        previous, if previous < 0 { 1 } else { 0 })
+        previous, steering)
 }
 
 fn save_context(job: i64, result: str) -> bool needs { Storage } {
@@ -173,8 +184,11 @@ fn save_context(job: i64, result: str) -> bool needs { Storage } {
 
 fn ContextPipe.advance(mut p: ContextPipe, mut reader: std.sys.IoChild) -> bool needs { Storage } {
     if p.job == 0 {
-        let .Some(command) = next_context(p.previous) else { return false }
+        let history = p.rotate
+        let .Some(command) = next_context(if history { p.history } else { p.previous }, history) else { return false }
         let job = std.json.decode<i64>(command) catch { std.json.Bad { .. } => return false }
+        p.rotate = !history && job != 0
+        if history { p.history = job } else { p.previous = job }
         if job == 0 { return true }
         let request = "$job\n"
         let n = reader.write_some(request) catch { std.sys.IoError { .. } => return false }
@@ -196,7 +210,6 @@ fn ContextPipe.advance(mut p: ContextPipe, mut reader: std.sys.IoChild) -> bool 
         let _ = execute("ROLLBACK")
         return false
     }
-    p.previous = p.job
     p.job = 0
     p.reply.clear()
     true

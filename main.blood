@@ -23,6 +23,8 @@ struct Snapshot {
 }
 
 extern service Storage {
+    fn gate(presenting: i32) -> i32 = "store_gate"
+    fn ungate() = "store_ungate"
     fn exclusive(local: i32) -> i32 = "store_exclusive"
     fn identity() -> i64 = "store_identity"
     fn reader() -> i32 = "store_reader"

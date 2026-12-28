@@ -17,6 +17,26 @@ typedef struct {
 
 static sqlite3 *db;
 static int writer = -1;
+static int gate = -1;
+
+int32_t store_gate(int32_t presenting) {
+    if (gate >= 0) return -1;
+    if (!presenting && (writer >= 0 || sqlite3_txn_state(db, "main") != SQLITE_TXN_WRITE)) return 1;
+    int fd = open(".", O_RDONLY | O_CLOEXEC | O_DIRECTORY);
+    if (fd < 0) return -1;
+    if (flock(fd, (presenting ? LOCK_SH : LOCK_EX) | LOCK_NB) != 0) {
+        int busy = errno == EWOULDBLOCK;
+        close(fd);
+        return busy ? 0 : -1;
+    }
+    gate = fd;
+    return 1;
+}
+
+void store_ungate(void) {
+    if (gate >= 0) close(gate);
+    gate = -1;
+}
 
 int32_t store_exclusive(int32_t local) {
     if (local) umask(0077);
@@ -103,6 +123,7 @@ static int check(const char *sql, const char *expected) {
 }
 
 void lab_close(void) {
+    store_ungate();
     sqlite3_close(db);
     db = NULL;
     if (writer >= 0) close(writer);

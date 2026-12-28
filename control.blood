@@ -138,6 +138,9 @@ fn status(c: Control, run: i64) -> Answer needs { Storage } {
           WHERE i.target=d.run AND p.revision>?2 ORDER BY p.revision LIMIT 64))),
         'reason',s.reason,'saved',s.saved,'ended',s.ended,'proof',s.proof,
         'evidence',a.evidence,'resolved',a.resolved,'reply',CASE WHEN a.reply IS NOT NULL
+            AND (d.event>0 OR EXISTS(SELECT 1 FROM occurrences f JOIN schedules timer USING(slot)
+                WHERE f.run=d.run AND timer.revision=f.revision AND timer.latest=d.run
+                AND timer.state IN ('active','complete')))
             AND EXISTS(SELECT 1 FROM visible_replies x WHERE x.attempt=a.attempt) THEN a.reply END)
         FROM deliveries d JOIN runs r USING(run) JOIN effects e USING(run)
         LEFT JOIN refreshes q USING(run) LEFT JOIN stops s USING(run) LEFT JOIN attempts a ON a.attempt=(
