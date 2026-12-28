@@ -59,6 +59,7 @@ description = "Interrupt and reconcile the installed daemon with a recording rec
 depends = ["lab-build"]
 run = """
 lab/native/lab recovery
+lab/native/lab workers
 lab/native/lab replies
 lab/native/lab due
 """
@@ -102,7 +103,7 @@ blood check
 blood lint
 blood test
 mise run lab-build
-for scenario in run local cases integrated coordination poll resources extensions retrieval preferences recovery replies due deadlines; do
+for scenario in run local cases integrated coordination poll resources extensions retrieval preferences recovery workers replies due deadlines; do
   lab/native/lab "$scenario"
 done
 (cd lab/subscriber && blood --frozen build -o ../native/subscriber)
