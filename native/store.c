@@ -83,6 +83,10 @@ int64_t store_step(const char *sql, size_t len, const char *binding, size_t n,
     return rc == SQLITE_OK ? result : -1;
 }
 
+int32_t store_observer(void) {
+    return sqlite3_open_v2("broski.db", &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOFOLLOW, NULL) == SQLITE_OK;
+}
+
 int32_t store_reader(void) {
     struct stat info;
     if (lstat("broski.db", &info) != 0 || !S_ISREG(info.st_mode) || !info.st_size) return 0;

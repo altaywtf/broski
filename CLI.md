@@ -102,6 +102,12 @@ turn. A lost helper proves no cessation. `remote` stays `unknown` until
 independent confirmation. `receiver: unresolved` survives cancellation.
 The terminal cannot supply receiver evidence.
 
+For a case with an answer, the client waits for stdout capacity and asks
+the daemon again. It opens the existing database to check for a concurrent
+commit and fence one nonblocking write. It never saves changes. A changed
+snapshot or clock second requires a fresh read. Discard incomplete lines
+and check the exit code.
+
 ## Synthetic Linux lab
 
 Use `broski daemon --synthetic` only in the [isolated installation](lab/pair/terminal.blood)

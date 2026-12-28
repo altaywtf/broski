@@ -229,7 +229,24 @@ fn Lab.terminal_cases(mut l: Lab) needs { TerminalLab } {
     l.await_status(1, 2, r#"{"answer":"done"}"#)
     l.retry_correction()
     l.await_status(2, 1, r#"{"answer":"done"}"#)
+    let delayed = Child {}
+    let writer = [-1i32; 1]
+    let args = "status 2 1".replace(" ", "\0")
+    assert Terminal.spawn(mut delayed, "${l.root}\0", "$args\0", mut writer) == 0
+    close_fd(delayed.input)
+    let filler = std.text.repeat("x", 4096)
+    let end = deadline(1)
+    while true {
+        let flags = std.os.Libc.fcntl(writer[0], std.os.F_GETFL, 0) ?? -1i32
+        assert flags >= 0
+        if (flags & std.os.O_NONBLOCK) != 0 { break }
+        l.pause(end, "blocked answer")
+    }
+    close_fd(writer[0])
     let _ = l.invoke("correct 2 1 15 --think", "finish", "queued")
+    terminal_line(delayed.output, 1, filler)
+    let updated = parse(l.terminal_output(delayed, 0, 3))
+    assert present(updated, "superseded") && !present(updated, "answer")
     l.await_status(2, 2, r#"{"answer":"done"}"#)
     assert !present(l.terminal_status(2, 1), "answer")
     assert !l.p.seen("disconnected")
