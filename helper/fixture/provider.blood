@@ -111,6 +111,8 @@ fn header(headers: str, key: str) -> str {
 }
 
 fn Provider.advance(mut p: Provider, mut c: Connection) -> bool needs { std.os.Libc, std.sys.Clock } {
+    // The proceed gate reparses the same buffered POST after release.
+    let resumed = c.gate == "proceed"
     if c.gate == "" {
         if !ready(c.fd, 0) { return false }
         if read_chunk(c.fd, mut c.data) == 0 {
@@ -142,6 +144,7 @@ fn Provider.advance(mut p: Provider, mut c: Connection) -> bool needs { std.os.L
     let words = std.text.split_whitespace(pair.before)
     check(pair.after.len() == size && words.len() >= 3 && words[0] == "POST", "bad HTTP request")
     let path = words[1].clone()
+    if p.alternate < 0 && !resumed { p.traffic.push(path.clone()) }
     if path == "/initial" {
         if p.alternate >= 0 { p.traffic.push("${c.provider}:initial:") }
         if p.seen("hold_first_initial") && !p.seen("initial") {
