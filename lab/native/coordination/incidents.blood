@@ -30,7 +30,55 @@ priv fn monitored(source: i32, event: Event) -> Event needs { Harness } {
     std.json.decode<Event>(raw) catch { std.json.Bad { .. } => { check(false,"monitor frame"); return Event {} } }
 }
 
+priv fn lost_handoff(audience: str, legacy: bool = false) needs { Harness } {
+    let root = install()
+    clean_exit(writer(root,"first"))
+    let s = Scenario { root: root.clone(), db: db_open(root) }
+    defer s.finish()
+    sql(s.db,"INSERT INTO grants VALUES('first','incident','a','owner',${quote(audience)},1)")
+    let feed = writer(root,"first")
+    let c = s.daemon()
+    deliver(feed,observation(1,0,"warning"),"queued",1)
+    c.call("watch_incident","watching",1,1,0,"",0,audience)
+    sql(s.db,"CREATE TRIGGER cut BEFORE UPDATE OF handed ON incident_notices BEGIN SELECT raise(ABORT,'cut'); END")
+    c.send_frame("notice",1,1,0,"",0,audience)
+    let frame = c.read("notice",1)
+    clean_exit(c.app)
+    s.rows("SELECT count(*),count(handed) FROM incident_notices","[[1,0]]")
+    sql(s.db,"DROP TRIGGER cut")
+    if legacy { sql(s.db,"ALTER TABLE incident_notices DROP COLUMN receipt") }
+    let next = s.daemon()
+    next.call("notice","silent",1,1,0,"",0,audience)
+    deliver(feed,observation(2,1,"recovered"),"queued",2)
+    next.call("notice","silent",2,2,0,"",0,audience)
+    let receipt = number(frame,"attempt")
+    next.call("confirm_notice","denied",1,1,receipt+1,"",0,audience)
+    next.call("confirm_notice","denied",1,1,receipt,"",0,"group")
+    if legacy {
+        next.call("confirm_notice","denied",1,1,receipt,"",0,audience)
+        next.call("notice","silent",2,2,0,"",0,audience)
+        s.rows("SELECT handed,receipt FROM incident_notices","[[null,null]]")
+        clean_exit(next.app)
+        clean_exit(feed)
+        return
+    }
+    next.call("confirm_notice","confirmed",1,1,receipt,"",0,audience)
+    next.call("confirm_notice","confirmed",1,1,receipt,"",0,audience)
+    next.call("notice","notice",2,2,0,"",0,audience)
+    next.call("notice","silent",2,2,0,"",0,audience)
+    s.rows("SELECT count(*),count(handed) FROM incident_notices","[[2,2]]")
+    next.call("quiet_incident","quiet",2,2,0,"",0,audience)
+    next.call("watch_incident","watching",2,2,0,"",0,audience)
+    next.call("confirm_notice","denied",1,1,receipt,"",0,audience)
+    clean_exit(next.app)
+    clean_exit(feed)
+}
+
 priv fn notice_orders() needs { Harness } {
+    lost_handoff("private")
+    lost_handoff("private",true)
+    lost_handoff("x".repeat(3983))
+    lost_handoff("\"".repeat(1800))
     let root = install()
     clean_exit(writer(root,"first"))
     let s = Scenario { root: root.clone(), db: db_open(root) }

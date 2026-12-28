@@ -51,6 +51,7 @@ fn parse_control(line: std.bytes.Bytes) -> Option<Control> {
         "explore_on" => c.attempt == 0 && c.destination.is_empty() && valid_field(c.text)
         "explore_off" => c.attempt == 0 && c.destination.is_empty() && c.text.is_empty()
         "watch_incident" | "quiet_incident" | "notice" => c.attempt == 0 && valid_field(c.destination) && c.text.is_empty()
+        "confirm_notice" => c.attempt > 0 && valid_field(c.destination) && c.text.is_empty()
         "pull" | "report" | "verify" => c.attempt > 0 && valid_field(c.destination) && valid_field(c.text)
         "approve" | "send" => valid_field(c.destination) && valid_field(c.text) && (c.op == "approve") == (c.attempt == 0)
         "status" | "authorize_refresh" | "schedule_wake" | "schedule_status" | "schedule_stop" => c.attempt == 0 && c.destination.is_empty() && c.text.is_empty()
@@ -169,7 +170,7 @@ fn control_locked(c: Control, paired: bool) -> Answer needs { Storage } {
         else if c.op == "explore_on" || c.op == "explore_off" {
             if paired { c.answer("denied") } else { exploration_control(c,run) }
         }
-        else if c.op == "watch_incident" || c.op == "quiet_incident" || c.op == "notice" {
+        else if c.op == "watch_incident" || c.op == "quiet_incident" || c.op == "notice" || c.op == "confirm_notice" {
             if paired { c.answer("denied") } else { incident_control(c,run) }
         }
         else if c.op == "retire_lookup" {
@@ -279,7 +280,7 @@ fn Daemon.receive(mut d: Daemon, line: std.bytes.Bytes) -> bool needs { Storage,
         }
     }
     let .Some(c) = parse_control(line) else { return line.len() <= 4096 && emit(d.configure(line)) }
-    if line.len() > 4096 && !(if d.paired { c.op == "approve_tool" } else { c.op == "report" }) { return false }
+    if line.len() > 4096 && !(if d.paired { c.op == "approve_tool" } else { c.op == "report" || c.op == "confirm_notice" }) { return false }
     if c.owner != d.owner { return emit(c.answer("stale")) }
     if c.op == "schedule_wake" || c.op == "schedule_status" || c.op == "schedule_stop" {
         if d.stops_pending() { return emit(c.answer("busy")) }
