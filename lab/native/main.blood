@@ -73,6 +73,7 @@ pub fn main() {
             "coordination" => coordination()
             "poll" => poll_tests()
             "clients" => client_tests()
+            "stop-advisory" => stop_advisory()
             "subscriber" => resource_cases(args[1])
             "tap" => subscriber_tap(args[1])
             "resources" => resource_cases()
