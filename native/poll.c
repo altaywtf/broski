@@ -1,0 +1,100 @@
+#define _POSIX_C_SOURCE 200809L
+#define _DARWIN_C_SOURCE
+#include <curl/curl.h>
+#include <fcntl.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/file.h>
+#include <time.h>
+#include <unistd.h>
+
+#if LIBCURL_VERSION_NUM < 0x075000
+#error libcurl 7.80 or newer required for the pre-request check
+#endif
+
+typedef struct {
+    int64_t wall, elapsed, awake;
+} Stamp;
+
+static int64_t millis(clockid_t clock) {
+    struct timespec ts;
+    if (clock_gettime(clock, &ts)) return -1;
+    return ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static Stamp sample(void) {
+#ifdef __APPLE__
+    return (Stamp){millis(CLOCK_REALTIME), millis(CLOCK_MONOTONIC_RAW), millis(CLOCK_UPTIME_RAW)};
+#else
+    return (Stamp){millis(CLOCK_REALTIME), millis(CLOCK_BOOTTIME), millis(CLOCK_MONOTONIC)};
+#endif
+}
+
+static Stamp previous;
+
+static int fresh(void *ctx, char *remote, char *local, int port, int source) {
+    (void)ctx; (void)remote; (void)local; (void)port; (void)source;
+    Stamp now = sample();
+    int64_t wall = now.wall - previous.wall, elapsed = now.elapsed - previous.elapsed;
+    int64_t awake = now.awake - previous.awake;
+    if (previous.wall < 0 || previous.elapsed < 0 || previous.awake < 0 ||
+        wall < 0 || elapsed < 0 || awake < 0 || elapsed > 30000 ||
+        wall - elapsed > 10 || elapsed - wall > 10 || elapsed - awake > 10 || awake - elapsed > 10)
+        return CURL_PREREQFUNC_ABORT;
+    return CURL_PREREQFUNC_OK;
+}
+
+int32_t poll_owner(void) {
+    int fd = open("broski.poll", O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
+    return fd >= 0 && flock(fd, LOCK_EX | LOCK_NB) == 0 && curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK;
+}
+
+typedef struct {
+    unsigned char *bytes;
+    size_t used, cap;
+} Response;
+
+static size_t append(char *data, size_t size, size_t count, void *ctx) {
+    Response *r = ctx;
+    if (!size || count > (r->cap - r->used) / size) return 0;
+    memcpy(r->bytes + r->used, data, size * count);
+    r->used += size * count;
+    return size * count;
+}
+
+int32_t poll_request(int32_t port, int64_t offset, unsigned char *bytes, size_t cap) {
+    if (port < 1024 || port > 65535) return -1;
+    char url[128], form[96] = "";
+    snprintf(url, sizeof url, "https://127.0.0.1:%d/botLAB_ONLY/%s", port, offset < 0 ? "getMe" : "getUpdates");
+    if (offset > 0) snprintf(form, sizeof form, "offset=%lld&", (long long)offset);
+    if (offset >= 0) strcat(form, "limit=100&timeout=5");
+    Stamp start = sample();
+    if (offset > 0 && fresh(NULL, NULL, NULL, 0, 0)) return -1;
+    CURL *c = curl_easy_init();
+    if (!c) return -1;
+    Response response = {bytes, 0, cap};
+    long status = 0;
+    int32_t result = -1;
+#define SET(name, value) if (curl_easy_setopt(c, CURLOPT_##name, value) != CURLE_OK) goto done
+    SET(URL, url);
+    SET(POSTFIELDS, form);
+    SET(PROXY, "");
+    SET(HTTP_VERSION, CURL_HTTP_VERSION_1_1);
+    SET(FOLLOWLOCATION, 0L);
+    SET(SSL_VERIFYPEER, 1L);
+    SET(SSL_VERIFYHOST, 2L);
+    SET(CAINFO, "poll-ca.pem");
+    SET(CONNECTTIMEOUT_MS, 2000L);
+    SET(TIMEOUT_MS, 8000L);
+    SET(NOSIGNAL, 1L);
+    SET(WRITEFUNCTION, append);
+    SET(WRITEDATA, &response);
+    if (offset > 0) { SET(PREREQFUNCTION, fresh); }
+    if (curl_easy_perform(c) == CURLE_OK && curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &status) == CURLE_OK && status == 200)
+        result = (int32_t)response.used;
+done:
+    curl_easy_cleanup(c);
+    previous = start;
+    return result;
+}

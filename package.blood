@@ -5,11 +5,11 @@ Package {
     caps: [.Stdio, .Db, .Env, .Clock, .Fs, .Process]
     deps: [Dep { name: "time", source: .Blood, caps: [.Fs] }]
     ffi: Ffi {
-        symbols: ["lab_open", "lab_save", "lab_find", "lab_close", "store_step", "store_read", "store_exclusive", "store_identity", "store_reader"]
+        symbols: ["lab_open", "lab_save", "lab_find", "lab_close", "store_step", "store_read", "store_exclusive", "store_identity", "store_reader", "poll_owner", "poll_request"]
         common: Link {
-            c_sources: ["native/store.c"]
+            c_sources: ["native/store.c", "native/poll.c"]
             lib_dirs: ["native/sqlite"]
-            libs: ["broski_sqlite"]
+            libs: ["broski_sqlite", "curl"]
         }
         linux: Link { libs: ["m"], ld_flags: ["-pthread"] }
     }
