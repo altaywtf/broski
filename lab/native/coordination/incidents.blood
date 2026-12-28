@@ -177,8 +177,81 @@ priv fn notice_orders() needs { Harness } {
     log("PASS notices: five handoffs across two alert cycles, three required alarms, no inference")
 }
 
+priv fn old_watch() needs { Harness } {
+    let root = install()
+    clean_exit(writer(root,"first"))
+    let s = Scenario { root: root.clone(), db: db_open(root) }
+    defer s.finish()
+    sql(s.db,"INSERT INTO grants VALUES('first','incident','a','owner','private',1)")
+    let feed = writer(root,"first")
+    deliver(feed,observation(1,0,"routine"),"queued",1)
+    let c = s.daemon()
+    c.call("watch_incident","watching",1,1,0,"",0,"private")
+    clean_exit(c.app)
+    sql(s.db,r#"UPDATE deliveries SET body='{"status":"down"}' WHERE event=1"#)
+    let next = s.daemon()
+    next.call("quiet_incident","denied",1,1,0,"",0,"group")
+    next.call("quiet_incident","quiet",1,1,0,"",0,"private")
+    next.call("watch_incident","denied",1,1,0,"",0,"private")
+    next.call("explore_on","denied",1,1,0,"2")
+    deliver(feed,observation(2,1,"warning"),"queued",2)
+    next.call("notice","silent",2,2,0,"",0,"private")
+    clean_exit(next.app)
+    clean_exit(feed)
+}
+
+priv fn notice_history(legacy: bool) needs { Harness } {
+    let root = install()
+    clean_exit(writer(root,"first"))
+    let s = Scenario { root: root.clone(), db: db_open(root) }
+    defer s.finish()
+    sql(s.db,"INSERT INTO grants VALUES('first','incident','a','owner','private',1)")
+    let feed = writer(root,"first")
+    deliver(feed,observation(1,0,"routine"),"queued",1)
+    if legacy { sql(s.db,"UPDATE deliveries SET body='old outage report' WHERE event=1") }
+    let c = s.daemon()
+    let warning = observation(2,1,"warning")
+    warning.deadline = epoch()-10
+    deliver(feed,warning,"queued",2)
+    c.call("watch_incident","watching",2,2,0,"",0,"private")
+    if !legacy {
+        c.call("authorize_refresh","authorized",2,2)
+        let _ = s.completed(2)
+    }
+    c.call("notice","notice",2,2,0,"",0,"private")
+    c.call("notice","silent",2,2,0,"",0,"private")
+    let recovery = observation(3,2,"recovered")
+    recovery.deadline = epoch()-10
+    deliver(feed,recovery,"queued",3)
+    c.call("notice","stale",2,2,0,"",0,"private")
+    c.call("authorize_refresh","authorized",3,3)
+    let _ = s.completed(3)
+    clean_exit(c.app)
+    let next = s.daemon()
+    next.call("notice","notice",3,3,0,"",0,"private")
+    next.call("notice","silent",3,3,0,"",0,"private")
+    fields_are(next.status(3,3),"completed","completed","operator")
+    let critical = observation(4,3,"critical")
+    critical.deadline = epoch()-10
+    deliver(feed,critical,"queued",4)
+    next.call("authorize_refresh","authorized",4,4)
+    let _ = s.completed(4)
+    next.call("stop","admitted",4,4,0,"withdraw")
+    let _ = next.read("saved",4)
+    next.call("notice","stale",4,4,0,"",0,"private")
+    s.rows("SELECT count(*),count(handed) FROM incident_notices","[[2,2]]")
+    s.rows("SELECT count(*) FROM attempts","[[0]]")
+    if legacy { s.rows("SELECT body FROM deliveries WHERE event=1",r#"[["old outage report"]]"#) }
+    clean_exit(next.app)
+    clean_exit(feed)
+}
+
 fn incidents() needs { Harness } {
     timeout_ms(15000)
+    old_watch()
+    notice_history(true)
+    notice_history(false)
+    log("PASS incident history: warning and recovery once across refresh and restart, legacy text retained, stopped escalation refused")
     notice_orders()
     let root = install()
     clean_exit(writer(root,"first"))

@@ -20,7 +20,10 @@ for (const entry of catalog) {
 }
 const verified = new Set<string>()
 const chosen = process.argv[2] === "--chosen"
-await Bun.build({
+const inventory = process.argv[2] === "--inventory"
+if (inventory && Bun.version !== "1.5.0") throw Error("Review the bundled runtime notices before changing Bun")
+const result = await Bun.build({
+  metafile: inventory,
   entrypoints: [chosen ? "chosen.ts" : "main.ts"],
   target: "bun",
   compile: {
@@ -53,3 +56,7 @@ await Bun.build({
 })
 if (chosen && verified.size) throw Error("The offline session client must not load extensions")
 if (!chosen && verified.size !== artifacts.size) throw Error("Missing reviewed extension")
+if (inventory) {
+  if (!result.success || !result.metafile) throw Error("Missing helper build metadata")
+  await Bun.write("broski-inputs.json", JSON.stringify(Object.keys(result.metafile.inputs).sort()))
+}

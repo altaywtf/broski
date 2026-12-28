@@ -223,6 +223,12 @@ pipe for one case. Specify its event ID, revision, original audience in
 `destination`, attempt zero and empty `text`. `quiet_incident` withdraws
 that permission. An intake grant alone cannot enable notifications.
 
+An authorized local refresh can finish before the owner requests a notice.
+The latest warning or recovery remains eligible under the same watch until
+stop, supersession or loss of authority. Sending the notice leaves the
+refresh complete. Older plain-text observations remain in the journal
+without contributing a severity to alert cycles or history lookups.
+
 For each observation the launcher requests `notice` with the same fields.
 The dispatcher returns an initial warning and one escalation per incident
 until recovery. A downgrade stays quiet. Recovery requires a complete
@@ -469,6 +475,28 @@ observation time and completing owner.
 transport, or the operator to review the completed refresh.
 No model, notification or external write starts on a deadline.
 Run `mise run recovery` for the [restart fixtures](lab/native/coordination/due.blood).
+
+## Build the offline Linux archive
+
+On a clean Linux x86-64 checkout with the pinned tools, run `mise run setup`
+and `mise run bundle-setup` with network access. Then `mise run bundle`
+builds `broski-linux-x86_64.tar` offline. The archive contains the daemon,
+launcher, compiled helper, versions, checksums, license and notices. It
+excludes credentials, test clients, certificate authorities and instance data.
+
+The installed-pair job extracts this checkout's own archive under umask
+`027`, checks that the three programs retain mode `0755`, then exercises
+the extracted binaries in the isolated lab below. The host supplies system
+libraries and kernel isolation. The checksums detect incomplete copies.
+They do not authenticate downloaded archives. No package is published.
+
+`helper/broski-inputs.json` lists the helper compiler's inputs. The Blood
+packager collects notices from those package directories, including nested
+dependencies, and verifies pinned upstream notices for missing files.
+This inventory still needs a redistribution review, including Bun's linked
+components and relinking requirements. `@npmcli/agent` 4.0.2 declares ISC
+but omits a copyright notice in the package and release tree. The inventory
+flags that gap. Keep this archive in the lab.
 
 ## Run the installed pair
 
