@@ -84,6 +84,8 @@ fn sqlite_notice() -> str {
 
 const JSC_SHA3: str = "bd1fcf74582edc06a6afd1258d8ce4c411257700da0dcf7459fcee66906ded0a"
 const TINYCC_SHA3: str = "8344ff0d9a51a1d72592470c3333fa1ed6d943d478d8eb4ba9ee50fe35cb3e2d"
+const RUST_SCOPE_TITLE: str = "Rust build input scope"
+const RUST_SCOPE: str = "The reconstructed Linux x86-64 target identifies candidate inputs only. Inclusion in the helper and source availability remain unverified. Do not redistribute this archive."
 
 fn native_notices(jsc: str, tinycc: str) -> str {
     "\n## JavaScriptCore (COPYING.LIB)\n\n$jsc\n\n## TinyCC (COPYING)\n\n$tinycc\n"
@@ -469,7 +471,7 @@ pub fn main() fails { std.sys.IoError, std.sys.Nonzero, std.Malformed } {
         let output = "Blood 0.0.25\n$blood\n${sqlite_notice()}\nBun 1.5.0\n$bun\n"
         output.push(native_notices(jsc,tinycc))
         output.push(sections)
-        output.push("\n## Rust build input scope\n\nThe reconstructed Linux x86-64 target identifies candidate inputs only. Inclusion in the helper and source availability remain unverified. Do not redistribute this archive.\n")
+        output.push(native_section(RUST_SCOPE_TITLE,RUST_SCOPE))
         output.push("\n## OpenCode\n\nOpenCode core includes the local private-mode patch in helper/patches/opencode-core-2.6.7.patch.\n")
         for dir in dirs {
             let path = "$dir/package.json"
