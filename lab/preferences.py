@@ -1,10 +1,11 @@
 """Synthetic owner conversations through the installed private pipe."""
 
 import asyncio
-from contextlib import closing
+from contextlib import asynccontextmanager, closing
 import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 import subprocess
 import sys
@@ -20,18 +21,23 @@ DETAIL = "I liked the detailed reply."
 WHY = "Why this reply length?"
 REJECT = "Reject inferred short replies."
 UNDO = "Undo my detailed setting."
+UNDO_SHORT = "Undo my short setting."
 
 
-def client(root, binary, binding="desk"):
-    return child(root, binary, "--preferences", binding)
+@asynccontextmanager
+async def client(root, binary, binding="desk"):
+    async with child(root, binary, "--preferences", binding) as app:
+        app.binding = binding
+        yield app
 
 
-def message(text=WHY, event=0, case=None, expected=0, origin="owner"):
+def message(text=WHY, event=0, case=None, expected=0, origin="owner", *, original, reference=""):
     return frame(id=event, case_id=event if case is None else case,
-                 expected=expected, origin=origin, text=text)
+                 expected=expected, origin=origin, original=original, reference=reference, text=text)
 
 
 async def say(app, *args, kind="preference", **kwargs):
+    kwargs.setdefault("original", app.binding)
     app.stdin.write(message(*args, **kwargs))
     line = await asyncio.wait_for(app.stdout.readline(), 4)
     reply = json.loads(line)
@@ -39,6 +45,10 @@ async def say(app, *args, kind="preference", **kwargs):
     if kind in ("preference", "duplicate"):
         assert reply["reply"].endswith("Review required.")
         assert reply["scope"] == ("this reply" if reply["reason"] == "task" else "this agent")
+        if reply["reason"] in ("explicit", "inferred"):
+            assert re.fullmatch("[0-9a-f]{32}", reply["reference"])
+        else:
+            assert reply["reference"] == ""
     elif kind == "ask":
         assert reply["question"].endswith("?")
     else:
@@ -61,9 +71,10 @@ async def setup(root, binary):
             ("mobile", "chat", "device", "owner", "two"),
             ("unknown", "local", "other", "owner", "three"),
             ("group", "chat", "public", "guest", "room"),
+            ("peer", "local", "other-owner", "peer", "one"),
         ])
         db.execute("""INSERT INTO preference_clients SELECT binding,generation,principal,audience
-            FROM grants JOIN grant_versions USING(binding) WHERE binding IN ('desk','mobile')""")
+            FROM grants JOIN grant_versions USING(binding) WHERE binding IN ('desk','mobile','peer')""")
 
 
 async def conversation(root, binary, db):
@@ -95,16 +106,18 @@ async def conversation(root, binary, db):
         check(private, "short", "explicit")
         assert "private-marker" not in json.dumps(private)
         assert private["reply"] == brief["reply"]
+        assert private["reference"] == brief["reference"]
         corrected = await say(other, LONG, 1)
         check(corrected, "detailed", "explicit", [(1, 1)])
         assert len(corrected["reply"]) > len(brief["reply"])
         await clean_exit(other)
     async with client(root, binary) as app:
         check(await say(app), "detailed", "explicit")
-        await say(app, "Undo my short setting.", 21, kind="stale")
-        check(await say(app, UNDO, 21), "short", "explicit", [(20, 1)])
-        check(await say(app, UNDO, 21, kind="duplicate"), "short", "explicit", [(20, 1)])
-        check(await say(app, "Undo my short setting.", 22))
+        await say(app, UNDO_SHORT, 21, reference=brief["reference"], kind="stale")
+        check(await say(app, UNDO, 21, reference=corrected["reference"]), "short", "explicit", [(20, 1)])
+        check(await say(app, UNDO, 21, reference=corrected["reference"], kind="duplicate"),
+              "short", "explicit", [(20, 1)])
+        check(await say(app, UNDO_SHORT, 22, reference=brief["reference"]))
         check(await say(app, SHORT, 20, kind="duplicate"))
     for table in ("deliveries", "runs", "effects"):
         assert db.execute(f"SELECT count(*) FROM {table}").fetchone() == (0,)
@@ -120,25 +133,96 @@ async def inference(root, binary, db):
         await say(app, LONG, 4, 1, 2, origin="assistant", kind="ignored")
         check(await say(app, DETAIL, 4, 1, 2), reason="conflict")
         check(await say(app, "Withdraw my feedback.", 5, 1, 3))
-        check(await say(app, LIKE, 6), "short", "inferred", [(3, 1), (6, 1)])
-        check(await say(app, LONG, 7), "detailed", "explicit", [(7, 1)])
+        first = await say(app, LIKE, 6)
+        check(first, "short", "inferred", [(3, 1), (6, 1)])
+        explicit = await say(app, LONG, 7)
+        check(explicit, "detailed", "explicit", [(7, 1)])
         check(await say(app, LIKE, 8), "detailed", "explicit", [(7, 1)])
-        await say(app, REJECT, 9, kind="stale")
-        check(await say(app, UNDO, 9), "short", "inferred", [(3, 1), (6, 1)])
+        await say(app, REJECT, 9, reference=first["reference"], kind="stale")
+        latest = await say(app, UNDO, 9, reference=explicit["reference"])
+        check(latest, "short", "inferred", [(3, 1), (6, 1)])
+        assert first["reference"] != latest["reference"]
         await clean_exit(app)
     async with client(root, binary, "mobile") as other:
         check(await say(other), "short", "inferred")
-        rejected = await say(other, REJECT, 1)
+        await say(other, REJECT, 1, reference=first["reference"], kind="stale")
+        local = await say(other, LIKE, 2)
+        check(local, "short", "inferred", [(2, 1)])
+        assert local["evidence"][0]["source"] == "chat"
+        assert "private-marker" not in json.dumps(local)
+        await say(other, REJECT, 1, reference=latest["reference"], kind="stale")
+        latest = await say(other)
+        check(latest, "short", "inferred", [(2, 1)])
+        rejected = await say(other, REJECT, 1, reference=latest["reference"])
         assert rejected["action"] == "reject"
         check(rejected)
         await clean_exit(other)
+    async with client(root, binary, "mobile") as retry:
+        check(await say(retry, REJECT, 1, reference=latest["reference"], kind="duplicate"))
+        await say(retry, REJECT, 1, reference=first["reference"], kind="conflict")
+        with db:
+            db.execute("UPDATE grants SET enabled=0 WHERE binding='mobile'")
+        await say(retry, kind="denied")
+    async with client(root, binary, "peer") as peer:
+        check(await say(peer, LIKE, 1))
+        check(await say(peer, LIKE, 2), "short", "inferred", [(1, 1), (2, 1)])
+        await say(peer, REJECT, 3, reference=latest["reference"], kind="stale")
     async with client(root, binary) as app:
         check(await say(app, LIKE, 3, kind="duplicate"))
         check(await say(app, LIKE, 10, 3, 1))
         check(await say(app, LIKE, 11))
-        check(await say(app, SHORT, 12), "short", "explicit", [(12, 1)])
-        check(await say(app, "Undo my short setting.", 13))
+        explicit = await say(app, SHORT, 12)
+        check(explicit, "short", "explicit", [(12, 1)])
+        check(await say(app, UNDO_SHORT, 13, reference=explicit["reference"]))
         assert db.execute("SELECT count(*) FROM preference_events WHERE op='reject'").fetchone() == (1,)
+
+
+async def delayed(root, binary, db):
+    async with client(root, binary) as app, client(root, binary, "mobile") as mobile:
+        first = await say(app, SHORT, 1)
+        await say(app, LIKE, 2, 1, 1, kind="stale")
+        await say(app, "Withdraw my feedback.", 2, 1, 1, kind="stale")
+        check(await say(app), "short", "explicit", [(1, 1)])
+        await say(app, LIKE, 2)
+        await say(app, LONG, 3, 2, 1, kind="stale")
+        middle = await say(mobile, LONG, 1)
+        latest = await say(app, SHORT, 3)
+        assert len({v["reference"] for v in (first, middle, latest)}) == 3
+        await say(mobile, UNDO_SHORT, 2, kind="stale")
+        await say(mobile, UNDO_SHORT, 2, reference=first["reference"], kind="stale")
+        check(await say(app), "short", "explicit", [(3, 1)])
+        check(await say(mobile, UNDO_SHORT, 2, reference=latest["reference"]),
+              "detailed", "explicit", [(1, 1)])
+        await say(app, LONG, 4, 3, 1, kind="stale")
+        check(await say(mobile, UNDO, 3, reference=middle["reference"]), "short", "explicit")
+    async with client(root, binary, "mobile") as retry:
+        check(await say(retry, UNDO_SHORT, 2, reference=latest["reference"], kind="duplicate"),
+              "short", "explicit")
+        await say(retry, UNDO_SHORT, 2, reference=first["reference"], kind="conflict")
+    async with client(root, binary) as app:
+        revised = await say(app, SHORT, 4, 1, 1)
+        check(revised, "short", "explicit", [(4, 2)])
+        await say(app, UNDO_SHORT, 5, reference=first["reference"], kind="stale")
+        check(await say(app, UNDO_SHORT, 5, reference=revised["reference"]))
+
+
+async def canonical(root, binary, db):
+    async with client(root, binary) as desk, client(root, binary, "mobile") as mobile:
+        await say(mobile, LIKE, 1, original="desk", kind="ignored")
+        check(await say(desk, LIKE, 1))
+        await say(mobile, LIKE, 1, original="desk", kind="ignored")
+        await say(mobile, LIKE, 101, original="desk", kind="ignored")
+        check(await say(mobile))
+        inferred = await say(mobile, LIKE, 1)
+        check(inferred, "short", "inferred", [(1, 1)])
+        assert inferred["evidence"][0]["source"] == "chat"
+        assert "private-marker" not in json.dumps(inferred)
+        check(await say(desk, DETAIL, 2, 1, 1), reason="conflict")
+        revised = await say(desk, LIKE, 3, 1, 2)
+        check(revised, "short", "inferred", [(3, 3)])
+        await say(mobile, REJECT, 2, reference=inferred["reference"], kind="stale")
+        assert (await say(mobile))["reference"] == revised["reference"]
+        assert db.execute("SELECT count(*) FROM preference_events").fetchone() == (4,)
 
 
 async def revocation(root, binary, db):
@@ -220,7 +304,7 @@ async def run(binary):
             await setup(separate, copy)
             async with client(separate, copy) as other:
                 check(await say(other, LONG, 1), "detailed", "explicit", [(1, 1)])
-            for scenario in (conversation, inference, revocation, atomic):
+            for scenario in (conversation, inference, delayed, canonical, revocation, atomic):
                 with install(binary) as (root, installed):
                     await setup(root, installed)
                     with closing(sqlite3.connect(root / "broski.db")) as db:

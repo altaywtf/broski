@@ -17,9 +17,9 @@ user-supplied envelope or treat a binding name as authentication.
 Send one UTF-8 JSON object per line, up to 4,096 bytes before LF:
 
 ```json
-{"id":1,"case_id":1,"expected":0,"origin":"owner","text":"Use short replies for this agent."}
-{"id":0,"case_id":0,"expected":0,"origin":"owner","text":"Why this reply length?"}
-{"id":2,"case_id":2,"expected":0,"origin":"owner","text":"Undo my short setting."}
+{"id":1,"case_id":1,"expected":0,"origin":"owner","original":"desk","reference":"","text":"Use short replies for this agent."}
+{"id":0,"case_id":0,"expected":0,"origin":"owner","original":"desk","reference":"","text":"Why this reply length?"}
+{"id":2,"case_id":2,"expected":0,"origin":"owner","original":"desk","reference":"<observed reference>","text":"Undo my short setting."}
 ```
 
 The fixture uses exact phrases. See `preference_intent` for the grammar.
@@ -28,7 +28,15 @@ preference. An ambiguous request asks about scope. For a durable change,
 use positive IDs. Give each independent conversation item its own case.
 For a correction, keep its case, use a fresh event and supply the previous
 revision in `expected`. After a lost reply, reopen the pipe and resend the
-same event. `duplicate` reports the original revision and current behavior.
+same event, including its original `reference`. `duplicate` reports the
+original revision and current behavior.
+
+`original` is the authenticated binding where the event originated. The
+launcher preserves it across relays. The service ignores events arriving
+on another binding, even before the original arrives. Independent clients
+can use equal numeric IDs. Feedback can correct or withdraw feedback.
+Only another explicit setting can correct an active setting. Undo and
+rejection are separate events.
 
 The latest active explicit choice wins. Undo names its length and removes
 that choice. Setting another length in a new case leaves the previous choice
@@ -38,6 +46,11 @@ length. Conflicting feedback asks for a choice. Reject an inference with
 `Reject inferred short replies.` or its detailed equivalent. This blocks
 future inference of that length for this owner, including corrected and
 replayed evidence. An explicit choice still works.
+
+For undo and rejection, send the opaque `reference` from the observed
+choice. Keep it empty for other requests. A different setting or a change
+to the supporting revisions makes the request `stale`, even if the length
+is unchanged. Ask again before applying the action to the new choice.
 
 ## Storage and trust
 
@@ -49,7 +62,7 @@ the generation, principal, audience and latest revision on each request.
 
 `preference_events` holds normalized actions and original scope in the
 instance database. It never stores message bodies. Only the source client
-receives its evidence references. Another authorized client of the same
+receives up to two of its own supporting revisions. Another authorized client of the same
 principal gets the effective choice and reason. Undo and rejection records
 remain effective after a source disappears. They cannot authorize behavior.
 The preference journal is separate from work intake and the search index.
