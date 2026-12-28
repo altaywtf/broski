@@ -1,6 +1,6 @@
 namespace lab
 
-fn ReplyLab.choice(mut f: ReplyLab, id: i64, expected: str, token: bool = false) -> str needs { Harness } {
+fn ReplyLab.choice(mut f: ReplyLab, id: i64, expected: str, token: bool = false, revision: i64 = 1) -> str needs { Harness } {
     let end = now_ns() + 2000000000
     loop {
         check(now_ns() < end, "missing private preference $id")
@@ -14,7 +14,7 @@ fn ReplyLab.choice(mut f: ReplyLab, id: i64, expected: str, token: bool = false)
         let text = string_field(reply, "text")
         let reference = if token && text.len() >= 32 { text[text.len()-32..].clone() } else { "" }
         check(reply.len() == 5 && number(reply, "instance") == f.c.instance && number(reply, "preference") == id &&
-            number(reply, "revision") == 1 && string_field(reply, "audience") == "22" &&
+            number(reply, "revision") == revision && string_field(reply, "audience") == "22" &&
             text == "$expected$reference" && (!token || reference.len() == 32), "wrong private preference $id: $text")
         f.body = body
         f.connected = true
@@ -305,7 +305,7 @@ fn client_setup(stale: str) needs { Harness } {
         let observed = string_field(selected, "reference")
         check(observed.len() == 32 && string_field(selected, "length") == "short", "terminal preference missing")
         let why = case_reply(root, ["preference"], "Why this reply length?", "preference")
-        check(string_field(why, "reference") == observed && why.len() == 7, "wrong preference scope")
+        check(string_field(why, "reference") == observed && why.len() == 8, "wrong preference scope")
         let undone = case_reply(root, ["preference", "42", observed.clone()], "Undo my short setting.", "preference")
         check(string_field(undone, "length") == "detailed", "undo lost previous setting")
         let _ = case_reply(root, ["preference", "43", observed], "Undo my short setting.", "stale", 2)
@@ -315,7 +315,9 @@ fn client_setup(stale: str) needs { Harness } {
         check(string_field(inferred, "reason") == "inferred", "independent feedback ignored")
         let corrected = case_reply(root, ["preference", "52", "51", "1"], "I liked the detailed reply.", "preference")
         check(string_field(corrected, "reason") == "conflict", "correction counted as independent feedback")
-        let withdrawn = case_reply(root, ["preference", "53", "51", "2"], "Withdraw my feedback.", "preference")
+        check(number(corrected, "revision") == 2, "missing feedback revision")
+        let withdrawn = case_reply(root, ["preference", "53", "51", "${number(corrected, "revision")}"], "Withdraw my feedback.", "preference")
+        check(number(withdrawn, "revision") == 3, "missing withdrawal revision")
         check(string_field(withdrawn, "reason") == "default", "withdrawal ignored")
         let again = case_reply(root, ["preference", "54"], "I liked the short reply.", "preference")
         let reject = string_field(again, "reference")
@@ -368,6 +370,15 @@ fn client_setup(stale: str) needs { Harness } {
         check(query(f.db, "SELECT event FROM deliveries WHERE event BETWEEN 65 AND 67") == "[]", "reversal entered evidence")
         let _ = sender.choice(last+2, "Reply length for this agent: short. You chose this length for this agent.")
         let _ = sender.choice(last+3, "No change. Ask “Why this reply length?” and include the current reference.")
+        f.poll(telegram([poll_update(68).replace("body-68", PREF_LIKE)]), 155)
+        let _ = sender.choice(last+4, "Reply length for this agent: short. You chose this length for this agent.")
+        f.poll(telegram([poll_update(69).replace("body-69", "Withdraw my feedback.")]), 156)
+        let _ = sender.choice(last+5, "No change. Edit the original feedback message to say “Withdraw my feedback.”")
+        f.poll(telegram([poll_update(70, 68).replace("\"message\":{", "\"edited_message\":{\"edit_date\":230,")
+            .replace("body-68", "Withdraw my feedback.")]), 157)
+        let _ = sender.choice(last+6, "Reply length for this agent: short. You chose this length for this agent.", false, 2)
+        check(query(f.db, "SELECT case_id FROM preference_events WHERE source='telegram' AND op='withdraw'") ==
+            "[[68]]", "private withdrawal targeted wrong feedback")
         clean_exit(f.app)
         f.app = 0
         clean_exit(sender.c.app)
@@ -385,6 +396,13 @@ fn client_setup(stale: str) needs { Harness } {
         clean_exit(f.app)
         f.app = 0
     }
+    f.start()
+    f.poll(telegram([poll_update(41, 35).replace("body-35", "Undo my previous request."),
+        poll_update(42, 36).replace("body-36", "Reject inferred costs.")]), 121)
+    check(query(f.db, "SELECT body FROM deliveries WHERE source='telegram' AND event IN (35,36) ORDER BY event") ==
+        "[[\"Undo my previous request.\"],[\"Reject inferred costs.\"]]", "ordinary undo request missing")
+    clean_exit(f.app)
+    f.app = 0
     let delayed_follow = Native.spawn(root, "$root/broski", "follow", "$reference", 98)
     close_input(delayed_follow)
     let deadline = now_ns() + 1000000000

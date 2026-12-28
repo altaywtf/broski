@@ -114,6 +114,9 @@ fn record_choice(input: PrivateInput, update: i64) -> bool needs { Storage } {
     if reversal && choice.kind == "stale" {
         choice = ChoiceResult { kind: "ask", question: "No change. Ask “Why this reply length?” and include the current reference." }
     }
+    if selected.op == "withdraw" && choice.kind == "stale" {
+        choice = ChoiceResult { kind: "ask", question: "No change. Edit the original feedback message to say “Withdraw my feedback.”" }
+    }
     if choice.kind == "stale" || choice.kind == "duplicate" { return true }
     if choice.kind != "preference" && choice.kind != "ask" { return false }
     let body = if choice.kind == "ask" { choice.question.clone() }
@@ -145,6 +148,7 @@ struct ChoiceRequest {
 @derive(std.Json)
 struct ChoiceResult {
     kind: str
+    revision: u64 = 0
     scope: str = ""
     length: str = ""
     reason: str = ""

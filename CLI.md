@@ -155,12 +155,16 @@ printf '%s\n' 'Undo my short setting.' | broski preference 41 "$reference"
 
 Choose a fresh positive event ID for each change. Retry with the same
 ID and text. To correct or withdraw feedback, append the original event
-ID and its current revision:
+ID and the `revision` returned by the last successful change:
 
 ```sh
 printf '%s\n' 'I liked the short reply.' | broski preference 51
 printf '%s\n' 'Withdraw my feedback.' | broski preference 52 51 1
 ```
+
+In private chat, edit the original feedback message to say
+`Withdraw my feedback.` A new message cannot identify which observation
+to withdraw.
 
 The [preference rules](lab/preferences.md) also apply to private chat.
 The synthetic receiver records preference confirmations separately from

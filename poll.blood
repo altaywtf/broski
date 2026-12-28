@@ -102,7 +102,9 @@ fn private_message(message: std.json.Cursor, edited: bool, cfg: PollConfig, star
     if !valid_field(text) || text.len() > 16384 { return .None }
     let reference = ""
     let command = text.clone()
-    let reversal = text.starts_with("Undo my ") || text.starts_with("Reject inferred ")
+    let reversal = text.starts_with("Undo my short setting.") || text.starts_with("Undo my detailed setting.") ||
+        text.starts_with("Reject inferred short replies.") || text.starts_with("Reject inferred detailed replies.") ||
+        ((text.starts_with("Undo my ") || text.starts_with("Reject inferred ")) && text.contains("Reference:"))
     if reversal {
         if !registered { return .None }
         let parts = text.split(" Reference: ")
