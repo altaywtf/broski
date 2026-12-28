@@ -2,6 +2,14 @@ namespace fixture
 
 fn faults() needs { std.sys.Process, std.sys.Fs, std.os.Libc } {
     controls()
+    for fault in ["handoff", "unsafe"] {
+        let route = if fault == "unsafe" { "url = selected.endpoint + \"/v1/chat/completions\"" } else { "" }
+        let fetch = "const response = await fetch(url,"
+        let pause = r#"if (sequence === (active.frame.text === "record" ? 2 : 1)) {
+          await Bun.write("/state/permitted", active.frame.prompt)
+          while (!(await Bun.file("/state/post").exists())) await Bun.sleep(5)"#
+        build(fault, [Edit { file: "host.ts", before: fetch.clone(), after: "$pause\n          $route\n        }\n        $fetch" }])
+    }
     for fault in ["gate", "bypass"] {
         let admit = if fault == "gate" { "state.supervised" } else { "state.supervised && !held" }
         let pause = r#"const held = sequence === (active.frame.text === "record" ? 1 : 0)

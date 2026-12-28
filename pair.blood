@@ -23,7 +23,8 @@ fn pair_schema() -> bool needs { Storage } {
         WHERE stage NOT IN ('answered','abandoned','reconciled') AND (idle IS NULL OR call IS NOT NULL)"#) &&
     context_schema() &&
     execute(r#"CREATE TEMP TABLE admissions(ticket INTEGER PRIMARY KEY, attempt INTEGER NOT NULL,
-        session TEXT NOT NULL, prompt TEXT NOT NULL, input TEXT NOT NULL) STRICT"#) &&
+        session TEXT NOT NULL, prompt TEXT NOT NULL, input TEXT NOT NULL, generation INTEGER NOT NULL,
+        route TEXT UNIQUE NOT NULL, permitted INTEGER) STRICT"#) &&
     execute(r#"CREATE TEMP TRIGGER cancel_admission AFTER UPDATE OF stage ON turns
         WHEN new.stage NOT IN ('dispatch_sent','running','reserve','reserve_sent','steer','steer_sent','proposed') BEGIN
         DELETE FROM admissions WHERE attempt=new.attempt; END"#) &&
@@ -198,7 +199,8 @@ fn pair_control(c: Control, run: i64) -> Answer needs { Storage } {
 fn pair_reply(text: str, owner: u64) -> bool needs { Storage } {
     if Storage.step("SELECT coalesce((?1->>'event')='admit',0)", text, "") == 1 {
         return Storage.step(r#"INSERT INTO admissions
-            SELECT ?1->>'ticket',attempt,session,prompt,?1->>'input' FROM active_pair
+            SELECT ?1->>'ticket',attempt,session,prompt,?1->>'input',generation,
+                (?1->>'ticket')||'_'||hex(randomblob(16)),NULL FROM active_pair
             WHERE attempt=CAST(substr(?1->>'attempt',2) AS INTEGER) AND owner=?2
             AND stage IN ('dispatch_sent','reserve','reserve_sent','steer','steer_sent','running','proposed')
             AND json_type(?1,'$.ticket')='integer' AND (?1->>'ticket') BETWEEN 1 AND 9007199254740991
