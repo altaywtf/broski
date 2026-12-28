@@ -618,6 +618,10 @@ root. It leaves the interrupted extraction in place for the first launch.
 This simulates a truncated transfer. It does not simulate a power failure.
 
 The suite stages two copies of the same build in different roots.
+All restarts and switches back use that build. Synthetic terminal status
+hides saved answers with missing input snapshots. Never run earlier
+binaries on upgraded state: they can show stale replies.
+
 A partial stage and an uncommitted `next` link leave the original
 installation selected. With the database writer held, the test starts
 the first daemon through `current`, verifies the original executable,
