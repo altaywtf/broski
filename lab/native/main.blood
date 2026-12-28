@@ -79,6 +79,7 @@ pub fn main() {
             "resources" => resource_cases()
             "poll-host" => poll_host()
             "follow-host" => follow_host()
+            "chosen-host" => chosen_host()
             "automatic-host" => automatic_host()
             "integrated" => integrated()
             "retrieval" => retrieval()

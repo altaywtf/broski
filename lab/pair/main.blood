@@ -32,6 +32,7 @@ fn Lab.exercise(mut l: Lab, scenario: str) needs { TerminalLab } {
         "answers" => l.answers()
         "replies" => l.final_replies()
         "follow" => l.private_cases()
+        "chosen" => l.chosen()
         "automatic" => l.automatic_cases()
         "context" => l.context_changes()
         "ordering" => l.context_order()
@@ -99,7 +100,7 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, s
             "run" => ["priority", "lost", "missing", "fenced", "survival", "recovery", "backlog"]
             "due" => ["due"]
             "answers" => ["answers", "history", "context", "ordering", "transport", "gate", "bypass", "replies"]
-            "terminal" => ["terminal", "terminal-proposals", "terminal-pending", "terminal-workload", "follow", "automatic", "extensions"]
+            "terminal" => ["terminal", "terminal-proposals", "terminal-pending", "terminal-workload", "follow", "automatic", "extensions", "chosen"]
             "automatic" => ["automatic"]
             "follow" => ["follow"]
             _ => { check(false, "unknown pair suite"); return }
@@ -110,8 +111,9 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, s
         let suite = Suite { p: provider() }
         for scenario in scenarios {
             std.sys.Stdio.eprintln("Starting $scenario")
-            let private = scenario == "follow" || scenario == "automatic"
-            let l = installation(move suite, "/tmp/broski", receiver, args[1], private, scenario == "automatic")?
+            let private = scenario == "follow" || scenario == "automatic" || scenario == "chosen"
+            let l = installation(move suite, "/tmp/broski", receiver, args[1], private, scenario == "automatic", scenario == "chosen")?
+            if scenario == "chosen" { copy_binary("helper/broski-chosen", "${l.root}/broski-chosen") }
             if scenario == "replies" || private {
                 copy_binary(receiver, "${l.root}/reply-sink")
                 libraries(l.root, receiver)

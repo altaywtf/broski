@@ -28,7 +28,7 @@ fn client_schema() -> bool needs { Storage } {
             (a.binding,a.generation,a.instance)=(s.origin,s.origin_generation,s.instance)
         JOIN registered_clients b ON
             (b.binding,b.generation,b.instance)=(s.viewer,s.viewer_generation,s.instance)
-        WHERE a.source='telegram' AND b.source='terminal'"#)
+        WHERE a.source='telegram' AND b.source='terminal'"#) && session_schema()
 }
 
 priv fn register_clients(pin: LocalIdentity, cfg: PollConfig, preferences: bool, automatic: bool = false) -> bool needs { Storage } {

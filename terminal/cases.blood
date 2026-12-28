@@ -234,6 +234,11 @@ fn Daemon.local_request(mut d: Daemon, fd: std.os.Fd, line: std.bytes.Bytes, pin
             q.text.len() > 128 || !valid_field(q.text) || (!q.reference.is_empty() && q.reference.len() != 32) { return true }
         return d.extension(fd, q)
     }
+    if text.starts_with("session 1 ") {
+        let q = std.json.decode<SessionCommand>(text[10..]) catch { std.json.Bad { .. } => return true }
+        if q.pin.instance != pin.instance || q.pin.owner != pin.owner || text != "session 1 ${std.json.encode(q)}" || !q.valid() { return true }
+        return session_request(d, fd, q)
+    }
     if text.starts_with("preference 1 ") {
         let q = std.json.decode<ChoiceRequest>(text[13..text.len()]) catch { std.json.Bad { .. } => return true }
         if q.pin.instance != pin.instance || q.pin.owner != pin.owner ||

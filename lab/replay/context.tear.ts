@@ -64,7 +64,7 @@ const reader = host<App, Action, null, { fresh: number[]; visible: boolean }>({
       "CREATE TEMP VIEW context_authority ", "CREATE TEMP VIEW fresh_context ", "CREATE TEMP VIEW pending_context ",
       "CREATE TEMP TABLE admissions(", "CREATE TEMP TABLE pair_principal ", "CREATE TEMP VIEW pair_grants ", "CREATE TEMP VIEW pair_headers ", "CREATE TEMP VIEW pair_context ",
       "CREATE TEMP VIEW pair_frames ", "CREATE TEMP VIEW active_pair ", "CREATE TEMP VIEW visible_turns ",
-      "CREATE TEMP TRIGGER attach_context ", "CREATE TEMP TRIGGER stop_turn ",
+      "CREATE TEMP TRIGGER attach_context ", "CREATE TEMP TRIGGER IF NOT EXISTS stop_turn ",
       "CREATE TEMP TRIGGER retire_context ", "CREATE TEMP TRIGGER receipt_turn "]) db.exec(statement(prefix))
     for (const trigger of sql.filter(s => s.startsWith("CREATE TRIGGER IF NOT EXISTS context_"))) db.exec(trigger)
     db.exec(`INSERT INTO turns(attempt,scope,stage,prompt,generation,updated)

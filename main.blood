@@ -9,7 +9,8 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process } 
     }
     if args.len() > 0 && (args[0] == "init" || args[0] == "doctor" || args[0] == "daemon" ||
         args[0] == "status" || args[0] == "chat" || args[0] == "correct" || args[0] == "stop" ||
-        args[0] == "pair" || args[0] == "follow" || args[0] == "preference" || args[0] == "extension") {
+        args[0] == "pair" || args[0] == "follow" || args[0] == "preference" ||
+        args[0] == "extension" || args[0] == "--session-test") {
         provide { Storage, Poll, TerminalPeer, std.os.Libc, std.sys.Clock.Live, std.sim.SimClockStore() } {
             let code = terminal(args)?
             if code != 0 { std.sys.Process.exit(code) }

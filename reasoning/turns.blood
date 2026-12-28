@@ -106,15 +106,19 @@ fn pair_schema(private: bool = false) -> bool needs { Storage } {
             'call',CASE WHEN stage='reconcile' THEN call END,
             'receipt',CASE WHEN stage='reconcile' THEN 'r'||attempt END)) AS frame
         FROM pair_context"#) &&
-    execute(r#"CREATE TEMP TRIGGER stop_turn AFTER INSERT ON stops BEGIN
+    stop_turn_trigger() &&
+    execute(r#"CREATE TEMP TRIGGER receipt_turn AFTER UPDATE OF resolved ON attempts WHEN new.resolved IS NOT NULL BEGIN
+        UPDATE turns SET stage=CASE WHEN idle IS NULL THEN 'stop' ELSE 'reconcile' END,updated=unixepoch()
+        WHERE attempt=new.attempt AND call IS NOT NULL AND reconciled IS NULL AND stage<>'stop_sent';
+        END"#)
+}
+
+fn stop_turn_trigger() -> bool needs { Storage } {
+    execute(r#"CREATE TEMP TRIGGER IF NOT EXISTS stop_turn AFTER INSERT ON stops BEGIN
         UPDATE turns SET stage=CASE WHEN stage IN ('prepare_sent','recover','recover_sent') THEN 'recover'
             WHEN prompt IS NULL THEN 'abandoned' ELSE 'stop' END,updated=unixepoch()
         WHERE attempt IN (SELECT attempt FROM attempts WHERE run=new.run)
           AND stage NOT IN ('answered','reconciled','abandoned','idle','stop_sent') AND idle IS NULL;
-        END"#) &&
-    execute(r#"CREATE TEMP TRIGGER receipt_turn AFTER UPDATE OF resolved ON attempts WHEN new.resolved IS NOT NULL BEGIN
-        UPDATE turns SET stage=CASE WHEN idle IS NULL THEN 'stop' ELSE 'reconcile' END,updated=unixepoch()
-        WHERE attempt=new.attempt AND call IS NOT NULL AND reconciled IS NULL AND stage<>'stop_sent';
         END"#)
 }
 

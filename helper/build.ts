@@ -19,11 +19,12 @@ for (const entry of catalog) {
   if (artifacts.get(resolve(entry.file)) !== entry.artifact) throw Error("Conflicting artifact pins")
 }
 const verified = new Set<string>()
+const chosen = process.argv[2] === "--chosen"
 await Bun.build({
-  entrypoints: ["main.ts"],
+  entrypoints: [chosen ? "chosen.ts" : "main.ts"],
   target: "bun",
   compile: {
-    outfile: "broski-helper",
+    outfile: chosen ? "broski-chosen" : "broski-helper",
     autoloadDotenv: false,
     autoloadBunfig: false,
     autoloadTsconfig: false,
@@ -50,4 +51,5 @@ await Bun.build({
     },
   }],
 })
-if (verified.size !== artifacts.size) throw Error("Missing reviewed extension")
+if (chosen && verified.size) throw Error("The offline session client must not load extensions")
+if (!chosen && verified.size !== artifacts.size) throw Error("Missing reviewed extension")

@@ -111,6 +111,28 @@ pins the reviewed entry and terminal grant generation. A plugin may
 propose the existing recording action for separate approval. A different
 external action needs its own authority and receiver contract.
 
+## Choose one offline OpenCode session
+
+The installed `chosen` scenario runs a second OpenCode client inside the
+Linux lab. It uses its own database, has no provider access and reopens
+the session between commands. The reasoning helper stays separate.
+
+The terminal owner links one SDK session to the paired private chat by
+confirming `share status and allow private stop`. The trusted lab adapter
+passes session and message IDs to `--session-test`. It submits the
+investigation, returns the question to that session and forwards the
+answer. Blood records the answer and starts work in one transaction.
+
+The paired chat can ask `/case status REFERENCE 1` or send
+`/case stop REFERENCE 1`. Both require the current link and grants.
+The reply contains progress for revision 1. The original messages and
+model output stay out of the chat. A saved stop can still report unknown
+remote cessation after restart. Removing the link ends access through the
+adapter and retains the case, stop and evidence.
+
+This exercise trusts the local launcher to identify the SDK session.
+It covers one investigation per link and uses synthetic accounts only.
+
 ## Accept synthetic events
 
 Start `broski --intake BINDING` in a private instance directory. The trusted
