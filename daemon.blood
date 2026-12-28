@@ -143,7 +143,7 @@ fn Daemon.transact(mut d: Daemon, c: Control) -> Answer needs { Storage } {
     let result = if allowed < 0 { c.answer("unavailable") }
         else if allowed != 1 { c.answer("denied") }
         else { control_locked(c, d.paired) }
-    let cancelled = if result.kind == "saved" && (d.replies.phase is .Reserved || d.replies.phase is .Cancelling) {
+    let cancelled = if result.kind == "saved" && !d.replies.choice && (d.replies.phase is .Reserved || d.replies.phase is .Cancelling) {
         Storage.step(r#"UPDATE final_replies SET state='cancelled'
             WHERE attempt=?1 AND sender=?2 AND state='held' AND run IN (SELECT run FROM stops)
             RETURNING 1"#, "${d.replies.attempt}", "${d.owner}")
@@ -317,7 +317,10 @@ fn daemon(binding: str, mode: str) needs { Storage, TerminalPeer, std.os.Libc, s
     let writer = Daemon { owner: owner.to_u64(), controlled: mode == "--daemon-test" || synthetic, paired,
         replies: ReplyWorker { enabled: mode == "--pair-replies-test" || synthetic } }
     if synthetic {
-        if !pair_schema() || !reply_schema(true) || !execute("PRAGMA busy_timeout=0") { return }
+        let private = binding == "terminal"
+        writer.replies.choices = private
+        if private && (!client_schema() || !initialize_preferences(binding, true)) { return }
+        if !pair_schema(private) || !reply_schema(true, private) || !execute("PRAGMA busy_timeout=0") { return }
     } else if paired {
         writer.supervise(instance)?
         return

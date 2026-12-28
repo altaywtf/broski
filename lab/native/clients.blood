@@ -1,5 +1,29 @@
 namespace lab
 
+fn ReplyLab.choice(mut f: ReplyLab, id: i64, expected: str, token: bool = false) -> str needs { Harness } {
+    let end = now_ns() + 2000000000
+    loop {
+        check(now_ns() < end, "missing private preference $id")
+        write(f.c.app, "advance\n")
+        let _ = f.c.read("advanced", 0)
+        if !Native.ready(f.listener, -1, 0) { continue }
+        let fd = Native.accept(f.listener, true)
+        let body = reply_request(f.s.root, fd)
+        if body.is_empty() { Native.close(fd); continue }
+        let reply = received_json(body)
+        let text = string_field(reply, "text")
+        let reference = if token && text.len() >= 32 { text[text.len()-32..].clone() } else { "" }
+        check(reply.len() == 5 && number(reply, "instance") == f.c.instance && number(reply, "preference") == id &&
+            number(reply, "revision") == 1 && string_field(reply, "audience") == "22" &&
+            text == "$expected$reference" && (!token || reference.len() == 32), "wrong private preference $id: $text")
+        f.body = body
+        f.connected = true
+        f.pending.push_back(fd)
+        f.accept("confirm")
+        return reference
+    }
+}
+
 fn setup_daemon(root: str, update: str, expected: bool, bot: u64 = 9) -> i32 needs { Harness } {
     timeout_ms(30000)
     let app = Native.spawn(root, "$root/broski", "daemon", "--setup-synthetic", 32)
@@ -108,8 +132,9 @@ fn client_setup(stale: str) needs { Harness } {
     sql(f.db, "DROP TRIGGER fail_share")
     check(query(f.db, "SELECT binding FROM grants") == "[[\"terminal\"]]", "premature private grant")
     check(query(f.db, "SELECT * FROM client_registrations") == "[]", "registered before confirmation")
-    confirm_pair(root, "share progress\n", "Paired. Progress only.", 0)
-    confirm_pair(root, "share progress\n", "Paired. Progress only.", 0)
+    confirm_pair(root, "share progress\n", "Paired. Progress sharing confirmed.", 0)
+    confirm_pair(root, "share progress\n", "Paired. Progress sharing confirmed.", 0)
+    check(query(f.db, "SELECT * FROM preference_owners") == "[]", "progress granted preference authority")
     clean_exit(f.spawn())
     check(!Native.ready(Native.tls_fd(), -1, 0), "setup lost polling ownership")
     let pins = query(f.db, r#"SELECT binding,source,account,principal,audience,generation,instance=i.instance
@@ -123,6 +148,7 @@ fn client_setup(stale: str) needs { Harness } {
     kill(app)
     invalid_previews(root, old)
     let offline = local_daemon(root)
+    let _ = case_reply(root, ["preference"], "Why this reply length?", "denied", 2)
     local_command(root, "status", 0, "Online")
     let _ = case_reply(root, ["chat", "1", "1"], "offline work", "queued")
     let _ = case_status(root, 1)
@@ -133,7 +159,7 @@ fn client_setup(stale: str) needs { Harness } {
     let restart = setup_daemon(root, command, true)
     refused(root, "share progress 1 $preview\n")
     answer_pair(delayed, "share progress\n", "Pairing unconfirmed.", 2)
-    confirm_pair(root, "share progress\n", "Paired. Progress only.", 0)
+    confirm_pair(root, "share progress and preferences\n", "Paired. Progress and preferences shared.", 0)
     kill(restart)
     f.start()
     check(f.request(100) == 0, "setup left a polling offset")
@@ -148,12 +174,72 @@ fn client_setup(stale: str) needs { Harness } {
     check(f.request(100) == 0, "restart retained offset")
     tls_reply(telegram([poll_update(1)]))
     check(f.outcome("committed").decoded == 1 && f.work() == "[[1]]", "private update missing")
+    if stale == "private" {
+        let relayed = poll_update(2, 17).replace("body-17", "Use short replies for this agent.")
+        f.poll(telegram([relayed.replace("\"photo\":", "\"forward_origin\":{},\"photo\":"),
+            relayed.replace("\"update_id\":2", "\"update_id\":3").replace("\"photo\":", "\"quote\":{},\"photo\":")]), 101)
+        check(query(f.db, "SELECT count(*) FROM choice_messages") == "[[0]]", "relayed feedback counted")
+        f.poll(telegram([relayed.replace("\"update_id\":2", "\"update_id\":4"),
+            poll_update(5).replace("body-5", "Why this reply length?")]), 102)
+        let explained = query(f.db, "SELECT substr(body,-32) FROM choice_replies JOIN choice_messages USING(id) WHERE message=5")
+        let observed = explained[3..explained.len()-3]
+        check(observed.len() == 32, "private choice omitted its reference")
+        let undo = "Undo my short setting. Reference: $observed"
+        f.poll(telegram([poll_update(6).replace("body-6", undo), poll_update(7).replace("body-7", undo),
+            poll_update(8).replace("body-8", PREF_LIKE), poll_update(9).replace("body-9", PREF_LIKE),
+            poll_update(10).replace("body-10", PREF_WHY)]), 103)
+        let reason = query(f.db, "SELECT substr(body,-32) FROM choice_replies JOIN choice_messages USING(id) WHERE message=10 AND basis='inferred'")
+        let inferred = reason[3..reason.len()-3]
+        check(inferred.len() == 32 && inferred != observed, "missing independent private inference")
+        f.poll(telegram([poll_update(11).replace("body-11", "Reject inferred short replies. Reference: $inferred"),
+            poll_update(12).replace("body-12", PREF_LIKE), poll_update(13).replace("body-13", PREF_WHY),
+            poll_update(14).replace("body-14", "Use short replies for this agent.")]), 104)
+        check(query(f.db, "SELECT op FROM preference_events WHERE op IN ('undo','reject') ORDER BY seq") ==
+            "[[\"undo\"],[\"reject\"]]", "private reversal missing or repeated")
+        check(query(f.db, "SELECT basis FROM choice_replies JOIN choice_messages USING(id) WHERE message=13") ==
+            "[[\"default\"]]", "rejected private inference returned")
+    }
     if stale == "unshared" {
         let forwarded = poll_update(2, 10).replace("body-10", "/think finish")
         let quoted = poll_update(3, 11).replace("body-11", "/think finish")
         f.poll(telegram([forwarded.replace("\"photo\":", "\"forward_origin\":{},\"photo\":"),
             quoted.replace("\"photo\":", "\"quote\":{},\"photo\":")]), 101)
         check(query(f.db, "SELECT count(*) FROM investigations") == "[[0]]", "relayed command approved inference")
+        let short = poll_update(5, 7).replace("body-7", "Use short replies for this agent.")
+        let edited = short.replace("\"update_id\":5", "\"update_id\":4").replace("\"message\":{",
+            "\"edited_message\":{\"edit_date\":129,").replace("short replies", "detailed replies")
+        f.poll(telegram([edited]), 102)
+        check(query(f.db, "SELECT count(*) FROM preference_events") == "[[0]]", "edit counted before original")
+        for cut in ["during", "after"] {
+            let offset = f.request(103, cut)
+            check(offset == (if cut == "during" { 5u64 } else { 0 }), "acknowledged before recovery")
+            tls_reply(telegram([short.clone()]))
+            f.cut(cut)
+            let rows = query(f.db, "SELECT (SELECT count(*) FROM preference_events),count(*) FROM choice_replies")
+            check(rows == (if cut == "during" { "[[0,0]]" } else { "[[1,1]]" }), "non-atomic preference receipt")
+        }
+        f.poll(telegram([short.clone(), short.replace("\"update_id\":5", "\"update_id\":6")]), 103)
+        check(query(f.db, "SELECT case_id,revision,op,value FROM preference_events") ==
+            "[[7,1,\"set\",\"detailed\"]]", "delayed original overwrote edit")
+        check(query(f.db, "SELECT state,audience FROM choice_replies") == "[[\"queued\",\"22\"]]", "missing confirmation")
+        let feedback = poll_update(7, 8).replace("body-8", "I liked the short reply.")
+        let revision = feedback.replace("\"message\":{", "\"edited_message\":{\"edit_date\":131,")
+        f.poll(poll_batch([feedback, revision.replace("\"update_id\":7", "\"update_id\":8").replace("short", "detailed"),
+            revision.replace("\"update_id\":7", "\"update_id\":10").replace("I liked the short reply.", "Use detailed replies for this agent."),
+            revision.replace("\"update_id\":7", "\"update_id\":9")], [7,8,9,10]), 104)
+        check(query(f.db, "SELECT revision,value FROM preference_events WHERE case_id=8 ORDER BY revision") ==
+            "[[1,\"short\"],[2,\"detailed\"],[3,\"short\"]]", "same-second revisions lost")
+        f.poll(telegram([poll_update(11, 9).replace("body-9", "Show a reply.")]), 105)
+        let edit = revision.replace("\"edit_date\":131", "\"edit_date\":132")
+        let detailed = edit.replace("short", "detailed")
+        f.poll(poll_batch([detailed.replace("\"update_id\":7", "\"update_id\":12"),
+            detailed.replace("\"update_id\":7", "\"update_id\":14"),
+            edit.replace("\"update_id\":7", "\"update_id\":13")], [12,13,14]), 106)
+        check(query(f.db, "SELECT revision,value FROM preference_events WHERE case_id=8 ORDER BY revision DESC LIMIT 1") ==
+            "[[4,\"detailed\"]]", "duplicate failed to advance edit order")
+        f.poll(telegram([edit.replace("\"update_id\":7", "\"update_id\":15"),
+            edit.replace("\"update_id\":7", "\"update_id\":16").replace("132", "133")]), 107)
+        check(query(f.db, "SELECT count(*) FROM preference_events WHERE case_id=8") == "[[5]]", "duplicate edit queued another confirmation")
     }
     clean_exit(f.app)
     f.app = 0
@@ -178,8 +264,21 @@ fn client_setup(stale: str) needs { Harness } {
         let foreign = read_file("$other/broski.local")
         case_rejected(root, "follow 1 {\"pin\":$foreign,\"reference\":$reference}\n")
         check(case_reply(other, ["follow", "$reference"], "", "missing", 2).encode() == absent.encode(), "cross-instance lookup")
+        let active = case_reply(root, ["preference"], "Why this reply length?", "preference")
+        let prior = string_field(active, "reference")
+        let _ = case_reply(other, ["preference", "40", prior.clone()], "Undo my detailed setting.", "denied", 2)
+        let _ = case_reply(other, ["preference"], "Why this reply length?", "denied", 2)
         kill(server)
         cleanup(other)
+        f.start()
+        let correction = poll_update(17, 7).replace("\"message\":{", "\"edited_message\":{\"edit_date\":140,")
+        f.poll(telegram([correction.replace("body-7", "Use short replies for this agent.")]), 108)
+        let _ = case_reply(root, ["preference", "40", prior], "Undo my detailed setting.", "stale", 2)
+        let updated = case_reply(root, ["preference"], "Why this reply length?", "preference")
+        check(string_field(updated, "length") == "short", "stale undo displaced private edit")
+        f.poll(telegram([correction.replace("\"update_id\":17", "\"update_id\":18").replace("body-7", "Use detailed replies for this agent.")]), 109)
+        clean_exit(f.app)
+        f.app = 0
         let intake = writer(root, "private")
         let edit = "{\"source\":\"telegram\",\"account\":\"9\",\"id\":2,\"case_id\":1,\"expected\":1,\"deadline\":101,\"text\":\"new instruction\"}"
         write(intake, "$edit\n")
@@ -199,10 +298,86 @@ fn client_setup(stale: str) needs { Harness } {
         sql(f.db, "DELETE FROM progress_shares")
         let _ = case_reply(root, ["follow", "before", "$newest"], "", "missing", 2)
         check(case_reply(root, ["follow", "$reference"], "", "missing", 2).encode() == absent.encode(), "unshared case visible")
+        let inherited = case_reply(root, ["preference"], "Why this reply length?", "preference")
+        check(string_field(inherited, "length") == "detailed" && !inherited.encode().contains("telegram"), "cross-client evidence")
+        let original = string_field(inherited, "reference")
+        let selected = case_reply(root, ["preference", "41"], "Use short replies for this agent.", "preference")
+        let observed = string_field(selected, "reference")
+        check(observed.len() == 32 && string_field(selected, "length") == "short", "terminal preference missing")
+        let why = case_reply(root, ["preference"], "Why this reply length?", "preference")
+        check(string_field(why, "reference") == observed && why.len() == 7, "wrong preference scope")
+        let undone = case_reply(root, ["preference", "42", observed.clone()], "Undo my short setting.", "preference")
+        check(string_field(undone, "length") == "detailed", "undo lost previous setting")
+        let _ = case_reply(root, ["preference", "43", observed], "Undo my short setting.", "stale", 2)
+        let reset = case_reply(root, ["preference", "44", original], "Undo my detailed setting.", "preference")
+        check(string_field(reset, "length") == "standard", "terminal failed to undo private choice")
+        let inferred = case_reply(root, ["preference", "51"], "I liked the short reply.", "preference")
+        check(string_field(inferred, "reason") == "inferred", "independent feedback ignored")
+        let corrected = case_reply(root, ["preference", "52", "51", "1"], "I liked the detailed reply.", "preference")
+        check(string_field(corrected, "reason") == "conflict", "correction counted as independent feedback")
+        let withdrawn = case_reply(root, ["preference", "53", "51", "2"], "Withdraw my feedback.", "preference")
+        check(string_field(withdrawn, "reason") == "default", "withdrawal ignored")
+        let again = case_reply(root, ["preference", "54"], "I liked the short reply.", "preference")
+        let reject = string_field(again, "reference")
+        let rejected = case_reply(root, ["preference", "55", reject], "Reject inferred short replies.", "preference")
+        check(string_field(rejected, "reason") == "default", "rejected inference survived")
         check(query(f.db, "SELECT count(*) FROM client_registrations") == "[[2]]", "registration disappeared")
         kill(resumed)
+        let reopened = local_daemon(root)
+        let retry = case_reply(root, ["preference", "54"], "I liked the short reply.", "preference")
+        check(string_field(retry, "reason") == "default", "delayed feedback revived rejected length")
+        kill(reopened)
+        let s = Scenario { root: root.clone(), db: f.db }
+        let c = connected(child(root, "broski", "--replies-test", "terminal"))
+        let listener = Native.unix("$root/reply.sock", true)
+        let id = query(f.db, "SELECT id FROM choice_messages WHERE message=9")
+        let key = id[2..id.len()-2]
+        let body = "{\"instance\":${c.instance},\"preference\":$key,\"revision\":1,\"audience\":\"22\",\"text\":\"Draft ready. Review required.\"}"
+        let sender = ReplyLab { s, c, attempt: 0, listener, body }
+        for _ in 0..12 { sender.advance() }
+        check(sender.requests == 1, "missing current sample or stale confirmation")
+        sender.accept("confirm")
+        check(query(f.db, "SELECT count(*) FROM choice_replies WHERE state='confirmed'") == "[[1]]", "choice receipt")
+        for _ in 0..10 {
+            if query(f.db, "SELECT id FROM choice_replies WHERE state='queued'") == "[]" { break }
+            sender.advance()
+        }
+        check(query(f.db, "SELECT state FROM choice_replies WHERE state<>'cancelled'") == "[[\"confirmed\"]]",
+            "obsolete confirmations survived")
+        f.start()
+        f.poll(telegram([poll_update(62, 17).replace("body-17", "Use short replies for this agent.")]), 151)
+        sender.advance()
+        if query(f.db, "SELECT state FROM choice_replies JOIN choice_messages USING(id) WHERE message=17") == "[[\"queued\"]]" {
+            sender.advance()
+        }
+        let state = query(f.db, "SELECT message,state,basis FROM choice_replies JOIN choice_messages USING(id) ORDER BY id")
+        check(query(f.db, "SELECT count(*) FROM choice_replies WHERE state='held'") == "[[1]]", "missing reservation: $state")
+        f.poll(telegram([poll_update(63, 18).replace("body-18", "Use detailed replies for this agent.")]), 152)
+        sender.advance()
+        check(query(f.db, "SELECT state FROM choice_replies JOIN choice_messages USING(id) WHERE message=17") ==
+            "[[\"cancelled\"]]" && sender.requests == 1, "obsolete setting sent after reservation")
+        let row = query(f.db, "SELECT id FROM choice_messages WHERE message=18")
+        let last = std.num.parse_i64(row[2..row.len()-2]) ?? 0
+        let detailed = "Reply length for this agent: detailed. You chose this length for this agent."
+        let _ = sender.choice(last, detailed)
+        f.poll(telegram([poll_update(64).replace("body-64", PREF_WHY)]), 153)
+        let token = sender.choice(last+1, "$detailed Reference: ", true)
+        let undo = "Undo my detailed setting. Reference: $token"
+        f.poll(telegram([poll_update(65).replace("body-65", "$undo Reference: $token"),
+            poll_update(66).replace("body-66", undo), poll_update(67).replace("body-67", undo)]), 154)
+        check(query(f.db, "SELECT event FROM deliveries WHERE event BETWEEN 65 AND 67") == "[]", "reversal entered evidence")
+        let _ = sender.choice(last+2, "Reply length for this agent: short. You chose this length for this agent.")
+        let _ = sender.choice(last+3, "No change. Ask “Why this reply length?” and include the current reference.")
+        clean_exit(f.app)
+        f.app = 0
+        clean_exit(sender.c.app)
+        Native.close(listener)
         return
     }
+    let before = if stale == "private" { case_reply(root, ["preference"], "Why this reply length?", "preference") }
+        else { case_reply(root, ["preference", "10"], "Use short replies for this agent.", "preference") }
+    let stale_token = string_field(before, "reference")
+    check(stale_token.len() == 32, "missing setting before revocation")
     if stale == "private" {
         f.start()
         f.poll(telegram([command.clone()]), 120)
@@ -223,11 +398,19 @@ fn client_setup(stale: str) needs { Harness } {
     check(finish(delayed_follow, false, 2).is_empty(), "extra progress output")
     let hidden = case_reply(root, ["follow", "$reference"], "", "missing", 2)
     check(hidden.encode() == absent.encode(), "revealed a revoked case")
+    if stale == "terminal" {
+        let _ = case_reply(root, ["preference", "11", stale_token], "Undo my short setting.", "denied", 2)
+    } else {
+        let _ = case_reply(root, ["preference", "11", stale_token], "Undo my short setting.", "stale", 2)
+    }
     kill(resumed)
     if stale == "private" {
         f.start()
         f.poll(telegram([command, poll_update(41).replace("body-41", "/think finish"),
-            poll_update(42).replace("4102444800", "1"), update.replace("\"update_id\":1", "\"update_id\":43")]), 121)
+            poll_update(42, 17).replace("body-17", "Use short replies for this agent."),
+            poll_update(43).replace("4102444800", "1"), update.replace("\"update_id\":1", "\"update_id\":44")]), 121)
+        check(query(f.db, "SELECT run FROM deliveries WHERE source='telegram' AND event=17") == "[]",
+            "rotated preference replay created a case")
         check(query(f.db, "SELECT event,body,i.run IS NOT NULL FROM deliveries LEFT JOIN investigations i USING(run) WHERE event>=40 ORDER BY event") ==
             "[[40,\"finish\",1],[41,\"/think finish\",0]]", "rotated grant started work")
         clean_exit(f.app)

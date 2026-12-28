@@ -252,7 +252,9 @@ fn ReplyLab.accept(mut f: ReplyLab, mode: str) needs { Harness } {
     Native.close(fd)
     if mode == "confirm" && f.connected {
         let deadline = now_ns() + 2000000000
-        while query(f.s.db, "SELECT state FROM final_replies") != "[[\"confirmed\"]]" {
+        let sql = if f.attempt == 0 { "SELECT state FROM choice_replies WHERE state='confirmed' AND id=${number(received_json(f.body), "preference")}" }
+            else { "SELECT state FROM final_replies" }
+        while query(f.s.db, sql) != "[[\"confirmed\"]]" {
             check(now_ns() < deadline, "lost late confirmation")
             sleep_ms(5)
         }

@@ -31,6 +31,10 @@ fn client_schema() -> bool needs { Storage } {
     execute(r#"CREATE TABLE IF NOT EXISTS progress_shares(
         origin TEXT PRIMARY KEY, origin_generation INTEGER NOT NULL,
         viewer TEXT NOT NULL, viewer_generation INTEGER NOT NULL, instance INTEGER NOT NULL) STRICT"#) &&
+    execute(r#"CREATE TABLE IF NOT EXISTS preference_owners(
+        binding TEXT PRIMARY KEY, source TEXT NOT NULL, account TEXT NOT NULL,
+        principal TEXT NOT NULL, audience TEXT NOT NULL, generation INTEGER NOT NULL,
+        instance INTEGER NOT NULL, confirmed INTEGER NOT NULL) STRICT"#) &&
     execute(r#"CREATE TEMP VIEW registered_clients AS
         SELECT c.* FROM client_registrations c JOIN identity USING(instance)
         JOIN authorized_grants USING(binding,source,account,principal,audience)
@@ -43,7 +47,7 @@ fn client_schema() -> bool needs { Storage } {
         WHERE a.source='telegram' AND b.source='terminal'"#)
 }
 
-fn register_clients(pin: LocalIdentity, cfg: PollConfig) -> bool needs { Storage } {
+fn register_clients(pin: LocalIdentity, cfg: PollConfig, preferences: bool) -> bool needs { Storage } {
     if !execute("BEGIN IMMEDIATE") { return false }
     let committed = false
     defer { if !committed { let _ = execute("ROLLBACK") } }
@@ -70,6 +74,8 @@ fn register_clients(pin: LocalIdentity, cfg: PollConfig) -> bool needs { Storage
         WHERE s.origin='private' AND s.viewer='terminal' AND c.binding=s.origin AND instance=?2
         AND c.account=CAST(?1->>'bot' AS TEXT) AND c.principal=CAST(?1->>'sender' AS TEXT)
         AND c.audience=CAST(?1->>'chat' AS TEXT)"#, config, "${pin.instance}") != 1 { return false }
+    if preferences && (!execute("INSERT OR IGNORE INTO preference_owners SELECT *,unixepoch() FROM registered_clients") ||
+        Storage.step("SELECT count(*) FROM registered_clients NATURAL JOIN preference_owners", "", "") != 2) { return false }
     if count == 0 && !execute("INSERT INTO setup_messages SELECT account,message FROM registered_clients CROSS JOIN verified_message WHERE binding='private'") { return false }
     committed = execute("COMMIT")
     committed
@@ -99,8 +105,9 @@ fn pair_cli(pin: LocalIdentity) -> u8 needs { std.os.Libc, std.sys.Fs, std.sys.S
         return report("Start broski daemon --setup-synthetic with a pending private update.", 2)?
     }
     std.sys.Stdio.write_out("Verified the private conversation configured in poll.json.\n")?
-    std.sys.Stdio.write_out("Share revision, progress and delivery state for new private cases with this terminal? Messages and answers stay private. Only messages dated after the initial confirmation second can start work. Type share progress to confirm.\n")?
-    if message()? != "share progress" { return report("Pairing cancelled.", 2)? }
-    if exchange(pin, "share progress 1 $preview") != "paired 1 $preview" { return report("Pairing unconfirmed.", 2)? }
-    report("Paired. Progress only.", 0)?
+    std.sys.Stdio.write_out("Share revision, progress and delivery state for new cases? Type share progress. To also let both clients read, change and undo reply preferences, type share progress and preferences. Messages and answers stay private. Only messages dated after the relevant confirmation second can start work or change preferences.\n")?
+    let consent = message()?
+    if consent != "share progress" && consent != "share progress and preferences" { return report("Pairing cancelled.", 2)? }
+    if exchange(pin, "$consent 1 $preview") != "paired 1 $preview" { return report("Pairing unconfirmed.", 2)? }
+    report(if consent == "share progress" { "Paired. Progress sharing confirmed." } else { "Paired. Progress and preferences shared." }, 0)?
 }

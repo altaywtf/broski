@@ -5,10 +5,10 @@ fn Lab.private_setup(mut l: Lab) needs { TerminalLab } {
     terminal_line(setup.output, 10, "Ready.\n")
     assert l.db.num("SELECT count(*) FROM grants WHERE binding='private'") == 0
     let pairing = terminal_spawn(l.root, "pair --synthetic", "", true)
-    terminal_line(pairing.output, 5, "Verified the private conversation configured in poll.json.\nShare revision, progress and delivery state for new private cases with this terminal? Messages and answers stay private. Only messages dated after the initial confirmation second can start work. Type share progress to confirm.\n")
-    single_write(pairing.input, "share progress\n")
+    terminal_line(pairing.output, 5, "Verified the private conversation configured in poll.json.\nShare revision, progress and delivery state for new cases? Type share progress. To also let both clients read, change and undo reply preferences, type share progress and preferences. Messages and answers stay private. Only messages dated after the relevant confirmation second can start work or change preferences.\n")
+    single_write(pairing.input, "share progress and preferences\n")
     close_fd(pairing.input)
-    assert l.terminal_output(pairing, 0, 5) == "Paired. Progress only.\n"
+    assert l.terminal_output(pairing, 0, 5) == "Paired. Progress and preferences shared.\n"
     assert l.db.num("SELECT count(*) FROM deliveries") == 0
     assert Kernel.signal(setup.pid, 9) == 0
     assert l.terminal_output(setup, -9, 5) == ""
@@ -40,6 +40,22 @@ fn Lab.private_request(mut l: Lab, sink: Child, id: u64, answer: str, mut reques
     terminal_line(sink.output, 3, body)
     requests.push(body)
     assert contents("${l.root}/other/requests") == requests
+}
+
+fn Lab.choice_request(mut l: Lab, sink: Child, message: u64, answer: str, mut requests: str, lost: bool = false) needs { TerminalLab } {
+    let end = deadline(8)
+    while !ready(sink.output, 1) { l.pause(end, "preference reply $message") }
+    let id = l.db.num("SELECT id FROM choice_messages WHERE message=$message")
+    let body = "{\"instance\":${l.instance},\"preference\":$id,\"revision\":1,\"audience\":\"22\",\"text\":\"$answer\"}\n"
+    terminal_line(sink.output, 3, body)
+    requests.push(body)
+    if lost {
+        accept_final(sink, "lose")
+        assert l.db.one("SELECT state FROM choice_replies WHERE id=$id") == "held"
+        return
+    }
+    accept_final(sink, "confirm")
+    while l.db.one("SELECT state FROM choice_replies WHERE id=$id") != "confirmed" { l.pause(end, "choice receipt") }
 }
 
 fn Lab.private_cases(mut l: Lab) needs { TerminalLab } {
@@ -114,6 +130,38 @@ fn Lab.private_cases(mut l: Lab) needs { TerminalLab } {
     l.await_status(3, 1, r#"{"answer":"done"}"#)
     assert l.db.num("SELECT count(*) FROM final_replies JOIN deliveries USING(run) WHERE source='terminal'") == 0
     let _ = l.progress("$third", "uncertain", "held")
+    l.private_poll(poller)
+    l.choice_request(sink, 4, "Reply length for this agent: short. You chose this length for this agent.", mut requests, true)
+    l.end_paired(move delayed)
+    let owner = l.paired("--synthetic-private")
+    let why = l.invoke("preference", "Why this reply length?", "preference")
+    assert text(why, "length") == "short" && text(why, "scope") == "this agent" && !why.encode().contains("telegram")
+    l.private_poll(poller)
+    l.private_request(sink, 5, "Draft ready. Review required.", mut requests)
+    accept_final(sink, "confirm")
+    let _ = l.progress("latest", "completed", "confirmed")
+    let _ = l.invoke("chat 6 16 --think", "backup status", "queued")
+    l.await_status(6, 1, r#"{"answer":"Backup finished. Restore untested."}"#)
+    let token = text(why, "reference")
+    let undone = l.invoke("preference 91 $token", "Undo my short setting.", "preference")
+    assert text(undone, "length") == "standard"
+    l.await_status(6, 1, r#"{"answer":"Backup finished. One archive saved. Restore untested."}"#)
+    l.private_poll(poller)
+    l.private_poll(poller)
+    l.choice_request(sink, 7, "The draft is ready. No message has been sent. Review required.", mut requests)
+    l.private_poll(poller)
+    l.private_request(sink, 8, "Draft ready. Nothing sent. Review required.", mut requests)
+    accept_final(sink, "confirm")
+    let _ = l.progress("latest", "completed", "confirmed")
+    assert l.db.num("SELECT count(*) FROM choice_replies") == 2
+    assert l.db.num("SELECT count(*) FROM choice_replies WHERE state='held' AND receipt IS NULL") == 1
+    assert l.db.num("SELECT count(*) FROM preference_events") == 2
+    let _ = l.invoke("preference 92", "Use detailed replies for this agent.", "preference")
+    l.await_status(6, 1, r#"{"answer":"Backup finished. One archive saved. The next backup is tomorrow. Restore untested."}"#)
+    l.private_poll(poller)
+    l.private_request(sink, 9, "Backup finished. One archive saved. The next backup is tomorrow. Restore untested.", mut requests)
+    accept_final(sink, "confirm")
+    let _ = l.progress("latest", "completed", "confirmed")
     l.p.clear("release")
     l.p.clear("stalled")
     l.private_poll(poller)
@@ -126,11 +174,11 @@ fn Lab.private_cases(mut l: Lab) needs { TerminalLab } {
         l.pause(shutdown, "waiting for supervisor to reap the context reader")
     }
     assert l.p.wait("disconnected", 3)
-    l.end_paired(move delayed)
+    l.end_paired(move owner)
     l.done(Pipe { child: poller }, 0, 3, true)
     l.done(Pipe { child: sink }, 0, 3, true)
     assert contents("$dir/requests") == requests && contents("$dir/accepted") == requests
-    assert l.traffic(start) == ["stall", "finish", "finish", "finish", "stall"]
-    assert l.db.num("SELECT count(*) FROM final_replies WHERE receipt IS NOT NULL") == 1
-    std.sys.Stdio.eprintln("Private follow: 3 requests, 3 acceptances, 1 confirmed, 2 uncertain, 3 dispatcher restarts")
+    assert l.traffic(start) == ["stall", "finish", "finish", "finish", "draft status", "backup status", "draft status", "backup status", "stall"]
+    assert l.db.num("SELECT count(*) FROM final_replies WHERE receipt IS NOT NULL") == 4
+    std.sys.Stdio.eprintln("Private follow: 7 private investigations, 2 preference replies, 3 uncertain deliveries, 4 dispatcher restarts")
 }

@@ -127,6 +127,47 @@ Repeating confirmation preserves pending commands and cannot restore a
 revoked registration. Only the initial verification message is excluded by
 identity, even if its timestamp is ahead of the local clock.
 
+To let both clients read, change and undo reply preferences, type
+`share progress and preferences` instead. Sharing progress alone leaves
+preferences private. Repeating `share progress` does not revoke existing
+permissions.
+
+## Reply length
+
+In the paired private chat, send `Use short replies for this agent.`
+The confirmation states the scope. Send `Show a reply.` to see the
+current draft status, or `Make this reply detailed.` for one reply.
+Every length keeps the review warning.
+
+Send `Why this reply length?` to get the current reference. To reverse a
+short setting, send `Undo my short setting. Reference: TOKEN` with the
+returned token. For an inferred choice, use
+`Reject inferred short replies. Reference: TOKEN`. Substitute `detailed`
+for `short` when needed. A stale reference cannot change the new choice.
+
+From the instance directory, ask why and use the returned `reference`
+to undo that exact setting:
+
+```sh
+printf '%s\n' 'Why this reply length?' | broski preference
+printf '%s\n' 'Undo my short setting.' | broski preference 41 "$reference"
+```
+
+Choose a fresh positive event ID for each change. Retry with the same
+ID and text. To correct or withdraw feedback, append the original event
+ID and its current revision:
+
+```sh
+printf '%s\n' 'I liked the short reply.' | broski preference 51
+printf '%s\n' 'Withdraw my feedback.' | broski preference 52 51 1
+```
+
+The [preference rules](lab/preferences.md) also apply to private chat.
+The synthetic receiver records preference confirmations separately from
+investigations. A lost receipt leaves the confirmation on hold.
+
+## Follow private work
+
 Use `broski follow latest` to get the newest shared case. Use
 `broski follow before REFERENCE` for the preceding visible case and
 `broski follow REFERENCE` to check the same case again. The reference
@@ -135,8 +176,8 @@ only works in this instance. Discard incomplete output lines.
 The [Linux fixture](lab/pair/follow.blood) starts `daemon --synthetic-private`
 after pairing. The registered sender requests one synthetic investigation
 with `/think TEXT` in the verified private chat. Ordinary messages create
-pending cases. Only an explicit investigation can queue a reply for the
-private recording receiver. A missing receipt leaves delivery `held`.
+pending cases. Preference commands use the same recording receiver
+without starting an investigation. A missing receipt leaves delivery `held`.
 The terminal can follow the case but cannot change it. For `uncertain`
 delivery, check the original conversation before taking further action.
 Repeating a request could send the same answer twice. The lab receiver

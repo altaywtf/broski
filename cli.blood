@@ -83,6 +83,7 @@ fn message() -> str needs { std.sys.Stdio } fails { std.sys.IoError } {
 enum Display {
     Answer(CaseCommand)
     Progress(FollowRequest)
+    Choice(ChoiceRequest)
 }
 
 fn display_current(pin: LocalIdentity, request: Display) -> u8 needs { Storage, std.os.Libc, std.sys.Clock, TerminalPeer } {
@@ -109,6 +110,13 @@ fn display_current(pin: LocalIdentity, request: Display) -> u8 needs { Storage, 
                     reply.observed_ms <= 0 || reply.observed_ms > now { return 2 }
                 reply.age_ms = now - reply.observed_ms
                 "${std.json.encode(reply)}\n"
+            }
+            .Choice(q) => {
+                let line = exchange(pin, "preference 1 ${std.json.encode(q)}")
+                let choice = std.json.decode<ChoiceResult>(line) catch { std.json.Bad { .. } => return 2 }
+                if choice.kind != "preference" { code = 2 }
+                if line.len() >= 512 || line != std.json.encode(choice) { return 2 }
+                "$line\n"
             }
             .Progress(q) => {
                 let line = exchange(pin, "follow 1 ${std.json.encode(q)}")

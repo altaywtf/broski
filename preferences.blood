@@ -67,7 +67,7 @@ fn create_preference_events() -> bool needs { Storage } {
         UNIQUE(source,account,event), UNIQUE(source,account,case_id,revision)) STRICT"#)
 }
 
-fn initialize_preferences(binding: str) -> bool needs { Storage } {
+fn initialize_preferences(binding: str, registered: bool = false) -> bool needs { Storage } {
     if !execute("BEGIN IMMEDIATE") { return false }
     if execute(r#"CREATE TABLE IF NOT EXISTS preference_clients(
         binding TEXT PRIMARY KEY, generation INTEGER NOT NULL, principal TEXT NOT NULL, audience TEXT NOT NULL
@@ -75,32 +75,46 @@ fn initialize_preferences(binding: str) -> bool needs { Storage } {
     initialize_preference_events() &&
     execute(r#"CREATE TABLE IF NOT EXISTS preference_inferences(
         principal TEXT PRIMARY KEY, members TEXT NOT NULL, token TEXT NOT NULL UNIQUE) STRICT"#) &&
-    execute("COMMIT") { return preference_views(binding) }
+    execute("COMMIT") { return preference_views(binding, registered) }
     let _ = execute("ROLLBACK")
     false
 }
 
-fn preference_views(binding: str) -> bool needs { Storage } {
-    execute(r#"CREATE TEMP VIEW private_clients AS SELECT g.*,v.generation FROM authorized_grants g
+fn preference_views(binding: str, registered: bool) -> bool needs { Storage } {
+    (if registered {
+        execute(r#"CREATE TEMP VIEW private_clients AS SELECT c.*,confirmed,'instance:'||c.instance AS owner_key
+            FROM registered_clients c NATURAL JOIN preference_owners WHERE (c.binding='terminal' AND c.source='terminal')
+                OR (c.binding='private' AND c.source='telegram')"#) &&
+        execute(r#"CREATE TEMP VIEW rejected_lengths AS SELECT 'instance:'||c.instance AS owner_key,e.value
+            FROM preference_events e JOIN preference_owners c USING(binding,source,account,principal,audience)
+            WHERE e.op='reject'"#)
+    } else {
+        execute(r#"CREATE TEMP VIEW private_clients AS SELECT g.*,v.generation,g.principal AS owner_key FROM authorized_grants g
         JOIN grant_versions v USING(binding) JOIN preference_clients USING(binding,generation,principal,audience)
         WHERE NOT EXISTS(SELECT 1 FROM preference_events e WHERE e.source=g.source AND e.account=g.account
             AND (e.principal<>g.principal OR e.audience<>g.audience))"#) &&
+        execute("CREATE TEMP VIEW rejected_lengths AS SELECT principal AS owner_key,value FROM preference_events WHERE op='reject'")
+    }) &&
     Storage.step(r#"CREATE TEMP TABLE preference_session AS SELECT binding,generation FROM private_clients
         JOIN pipe_versions USING(binding,generation) WHERE binding=?1"#, binding, "") == 0 &&
     execute(r#"CREATE TEMP VIEW preference_client AS SELECT * FROM private_clients
         JOIN preference_session USING(binding,generation)"#) &&
     execute(r#"CREATE TEMP VIEW current_preferences AS SELECT e.* FROM preference_events e
-        JOIN private_clients USING(binding,generation,source,account,principal,audience)
-        JOIN preference_client c ON c.principal=e.principal
+        JOIN private_clients origin USING(binding,generation,source,account,principal,audience)
+        JOIN preference_client c ON c.owner_key=origin.owner_key
         WHERE e.op IN ('set','feedback')
         AND NOT EXISTS(SELECT 1 FROM preference_events n WHERE n.source=e.source AND n.account=e.account
             AND n.case_id=e.case_id AND n.revision>e.revision)
         AND NOT EXISTS(SELECT 1 FROM preference_events u WHERE u.target=e.seq)
-        AND (e.op='set' OR NOT EXISTS(SELECT 1 FROM preference_events r
-            WHERE r.principal=e.principal AND r.op='reject' AND r.value=e.value))"#) &&
+        AND (e.op='set' OR NOT EXISTS(SELECT 1 FROM rejected_lengths r
+            WHERE r.owner_key=origin.owner_key AND r.value=e.value))"#) &&
     execute(r#"CREATE TEMP VIEW preference_signals AS
         SELECT count(*) AS total,count(DISTINCT value) AS variants,min(value) AS value,
             json_group_array(seq ORDER BY seq) AS members FROM current_preferences WHERE op='feedback'"#) &&
+    execute(r#"CREATE TEMP VIEW draft_examples(style,body) AS VALUES
+        ('short','Review required.'),
+        ('standard','Draft ready. Review required.'),
+        ('detailed','The draft is ready. No message has been sent. Review required.')"#) &&
     execute(r#"CREATE TEMP VIEW reply_choice AS
         WITH explicit AS (SELECT seq,value,token FROM current_preferences WHERE op='set' ORDER BY seq DESC LIMIT 1)
         SELECT CASE WHEN seq IS NOT NULL THEN 'explicit' WHEN variants>1 THEN 'conflict'
@@ -109,12 +123,12 @@ fn preference_views(binding: str) -> bool needs { Storage } {
             seq AS setting,CASE WHEN seq IS NOT NULL THEN explicit.token
                 WHEN variants=1 AND total>=2 THEN i.token ELSE '' END AS choice_ref
         FROM preference_signals signals CROSS JOIN preference_client c LEFT JOIN explicit ON 1
-        LEFT JOIN preference_inferences i ON i.principal=c.principal AND i.members=signals.members"#)
+        LEFT JOIN preference_inferences i ON i.principal=c.owner_key AND i.members=signals.members"#)
 }
 
 fn preference_reply(task: i64, receipt: i64) -> str needs { Storage } {
     if task == 0 && !execute(r#"INSERT INTO preference_inferences(principal,members,token)
-        SELECT principal,members,lower(hex(randomblob(16))) FROM preference_client,preference_signals,reply_choice
+        SELECT owner_key,members,lower(hex(randomblob(16))) FROM preference_client,preference_signals,reply_choice
         WHERE basis='inferred' AND choice_ref IS NULL
         ON CONFLICT(principal) DO UPDATE SET members=excluded.members,token=excluded.token"#) {
         return "{\"kind\":\"unavailable\"}"
@@ -140,9 +154,7 @@ fn preference_reply(task: i64, receipt: i64) -> str needs { Storage } {
             'evidence',json((SELECT json_group_array(json_object('source',r.source,'account',r.account,
                 'case_id',r.case_id,'event',r.event,'revision',r.revision,'generation',r.generation) ORDER BY r.seq)
                 FROM reasons r)),
-            'reply',CASE style WHEN 'short' THEN 'Review required.'
-                WHEN 'detailed' THEN 'The draft is ready. No message has been sent. Review required.'
-                ELSE 'Draft ready. Review required.' END)
+            'reply',(SELECT body FROM draft_examples WHERE style=decision.style))
         FROM decision CROSS JOIN preference_client c LEFT JOIN preference_events a
         ON a.seq=abs(?2) AND a.binding=c.binding AND a.generation=c.generation"#, task, receipt) else {
         return "{\"kind\":\"unavailable\"}"

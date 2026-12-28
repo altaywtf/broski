@@ -1,0 +1,204 @@
+namespace broski
+
+@derive(std.Json)
+struct ReplySections {
+    summary: str
+    context: str
+    detail: str
+    required: str
+}
+
+fn render_answer(raw: str, binding: str) -> str needs { Storage } {
+    let prefix = "broski.reply.v1:"
+    if !raw.starts_with(prefix) { return raw.clone() }
+    let data = raw[prefix.len()..]
+    let reply = std.json.decode<ReplySections>(data) catch { std.json.Bad { .. } => return raw.clone() }
+    if std.json.encode(reply) != data || !valid_field(reply.summary) || !valid_field(reply.required) ||
+        !valid_field(reply.context) || !valid_field(reply.detail) { return raw.clone() }
+    let style = Storage.step(r#"SELECT coalesce((SELECT CASE length WHEN 'short' THEN 1 WHEN 'detailed' THEN 2 ELSE 0 END
+        FROM reply_choice WHERE EXISTS(SELECT 1 FROM private_clients WHERE binding=?1)),0)"#, binding, "")
+    let text = reply.summary.clone()
+    if style != 1 { text.push(" ${reply.context}") }
+    if style == 2 { text.push(" ${reply.detail}") }
+    text.push(" ${reply.required}")
+    text
+}
+
+fn poll_preferences(binding: str) -> bool needs { Storage } {
+    let installed = Storage.step("SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='client_registrations'", "", "")
+    if installed == 0 {
+        return execute("CREATE TEMP VIEW preference_client(binding,confirmed) AS SELECT NULL,NULL WHERE 0") &&
+            execute("CREATE TEMP VIEW prior_choices(account,message) AS SELECT NULL,NULL WHERE 0")
+    }
+    installed == 1 && client_schema() && initialize_preferences(binding, true) && choice_schema() &&
+        execute(r#"CREATE TEMP VIEW prior_choices AS SELECT c.account,m.message FROM choice_messages m
+            JOIN preference_owners c USING(binding,generation) WHERE c.source='telegram'"#)
+}
+
+fn choice_schema() -> bool needs { Storage } {
+    execute(r#"CREATE TABLE IF NOT EXISTS choice_messages(
+        id INTEGER PRIMARY KEY, binding TEXT NOT NULL, generation INTEGER NOT NULL,
+        message INTEGER NOT NULL, edited INTEGER NOT NULL, update_id INTEGER NOT NULL,
+        op TEXT NOT NULL, value TEXT NOT NULL, UNIQUE(binding,generation,message,edited,update_id)) STRICT"#) &&
+    execute(r#"CREATE TABLE IF NOT EXISTS choice_replies(
+        id INTEGER PRIMARY KEY REFERENCES choice_messages, revision INTEGER NOT NULL,
+        audience TEXT NOT NULL, body TEXT NOT NULL, basis TEXT NOT NULL, reference TEXT NOT NULL,
+        state TEXT NOT NULL CHECK(state IN ('queued','held','confirmed','cancelled')),
+        sender INTEGER, receipt TEXT) STRICT"#) &&
+    execute("CREATE INDEX IF NOT EXISTS pending_choices ON choice_replies(id) WHERE state='queued'")
+}
+
+fn choice_delivery() -> bool needs { Storage } {
+    choice_schema() &&
+    execute(r#"CREATE TEMP VIEW sendable_choices AS
+        SELECT f.id,f.revision,f.audience,f.sender,f.state,g.instance,
+            CASE WHEN f.basis='sample' THEN (SELECT body FROM draft_examples WHERE style=r.length)
+            ELSE f.body END AS body
+        FROM choice_replies f JOIN choice_messages m USING(id)
+        JOIN private_clients g USING(binding,generation,audience)
+        JOIN pair_grants p USING(binding,generation,source,account,principal,audience)
+        CROSS JOIN reply_choice r
+        WHERE p.delegated AND g.binding='private' AND g.source='telegram'
+        AND (f.basis IN ('sample','task','') OR (f.basis=r.basis AND f.reference=r.choice_ref))
+        AND NOT EXISTS(SELECT 1 FROM choice_messages newer JOIN choice_replies sent USING(id)
+            WHERE newer.binding=m.binding AND newer.generation=m.generation AND newer.message=m.message
+            AND (newer.edited,newer.update_id)>(m.edited,m.update_id))"#)
+}
+
+@derive(std.Json)
+struct SelectedChoice {
+    id: u64
+    expected: u64
+    op: str
+    value: str
+}
+
+fn record_choice(input: PrivateInput, update: i64) -> bool needs { Storage } {
+    let message = input.event.id
+    let op = input.choice.op
+    let reversal = op == "undo" || op == "reject"
+    if !reversal && op != "feedback" && op != "set" && op != "withdraw" && op != "show" && op != "task" && op != "ask" { return true }
+    if reversal && input.edit > 0 { return true }
+    let stamp = "{\"message\":$message,\"edited\":${input.edit},\"update\":$update}"
+    let inserted = Storage.step(r#"INSERT OR IGNORE INTO choice_messages(binding,generation,message,edited,update_id,op,value)
+        SELECT binding,generation,?1->>'message',?1->>'edited',?1->>'update',?2->>'op',?2->>'value'
+        FROM preference_client c WHERE c.binding='private'
+        AND NOT EXISTS(SELECT 1 FROM deliveries d WHERE d.source=c.source AND d.account=c.account AND d.event=(?1->>'message'))
+        AND NOT EXISTS(SELECT 1 FROM choice_messages m WHERE m.binding=c.binding AND m.generation=c.generation
+            AND m.message=(?1->>'message') AND ((m.edited=0 AND (?1->>'edited')=0)
+                OR ((?1->>'edited')>0 AND (m.edited,m.update_id)>=(?1->>'edited',?1->>'update')
+                    AND (m.op=(?2->>'op') OR (m.op IN ('feedback','withdraw') AND (?2->>'op') IN ('feedback','withdraw'))))))
+        RETURNING id"#, stamp, std.json.encode(input.choice))
+    if inserted <= 0 { return inserted == 0 }
+    let .Some(raw) = read_record(r#"SELECT coalesce((SELECT json_object('id',m.id,'op',m.op,'value',m.value,
+        'expected',coalesce((SELECT max(e.revision) FROM preference_events e WHERE e.source=c.source
+            AND e.account=c.account AND e.case_id=m.message),0))
+        FROM choice_messages m JOIN preference_client c USING(binding,generation)
+        JOIN choice_messages first USING(binding,generation,message)
+        WHERE m.message=?1 AND first.edited=0 AND (m.edited=0 OR (first.op='set' AND m.op='set')
+            OR (first.op='feedback' AND m.op IN ('feedback','withdraw')))
+        AND (m.id=?2 OR (m.edited>0 AND first.id=?2))
+        AND NOT EXISTS(SELECT 1 FROM preference_events old WHERE old.source=c.source AND old.account=c.account
+            AND old.case_id=m.message AND old.op=m.op AND old.value=m.value AND old.revision=(
+                SELECT max(e.revision) FROM preference_events e WHERE e.source=c.source AND e.account=c.account
+                    AND e.case_id=m.message))
+        ORDER BY m.edited DESC,m.update_id DESC LIMIT 1),'')"#, message.to_i64(), inserted) else { return false }
+    if raw.is_empty() { return true }
+    let selected = std.json.decode<SelectedChoice>(raw) catch { std.json.Bad { .. } => return false }
+    let read = selected.op == "show" || selected.op == "task" || selected.op == "ask"
+    let msg = PreferenceMessage { id: if read { 0 } else { selected.id }, case_id: if read { 0 } else { message },
+        expected: selected.expected, origin: "owner", original: "private", reference: input.reference.clone(), text: "" }
+    let result = if reversal && input.reference.len() != 32 { "{\"kind\":\"stale\"}" }
+        else { apply_preference(msg, PreferenceIntent { op: selected.op.clone(), value: selected.value.clone() }) }
+    let choice = std.json.decode<ChoiceResult>(result) catch { std.json.Bad { .. } => return false }
+    if reversal && choice.kind == "stale" {
+        choice = ChoiceResult { kind: "ask", question: "No change. Ask “Why this reply length?” and include the current reference." }
+    }
+    if choice.kind == "stale" || choice.kind == "duplicate" { return true }
+    if choice.kind != "preference" && choice.kind != "ask" { return false }
+    let body = if choice.kind == "ask" { choice.question.clone() }
+        else if selected.op == "task" {
+            let .Some(sample) = read_record("SELECT body FROM draft_examples WHERE style=CASE WHEN ?1=1 THEN 'short' ELSE 'detailed' END AND ?2=0",
+                if choice.length == "short" { 1 } else { 2 }, 0) else { return false }
+            sample
+        }
+        else if selected.op == "show" && !choice.reference.is_empty() {
+            "Reply length for this agent: ${choice.length}. ${choice.explanation} Reference: ${choice.reference}"
+        } else { "Reply length for this agent: ${choice.length}. ${choice.explanation}" }
+    let basis = if selected.op == "show" && input.event.text == "Show a reply." { "sample" } else { choice.reason.clone() }
+    Storage.step(r#"INSERT INTO choice_replies(id,revision,audience,body,basis,reference,state)
+        SELECT ?1->>'id',(?1->>'expected')+1,audience,?2->>'body',?2->>'basis',?2->>'reference','queued'
+        FROM preference_client RETURNING 1"#, std.json.encode(selected),
+        "{\"body\":${std.json.encode(body)},\"basis\":${std.json.encode(basis)},\"reference\":${std.json.encode(choice.reference)}}") == 1
+}
+
+@derive(std.Json)
+struct ChoiceRequest {
+    pin: LocalIdentity
+    event: u64
+    original: u64
+    expected: u64
+    reference: str
+    text: str
+}
+
+@derive(std.Json)
+struct ChoiceResult {
+    kind: str
+    scope: str = ""
+    length: str = ""
+    reason: str = ""
+    reference: str = ""
+    explanation: str = ""
+    question: str = ""
+}
+
+fn ChoiceRequest.message(q: ChoiceRequest) -> PreferenceMessage {
+    PreferenceMessage { id: q.event, case_id: q.original, expected: q.expected, origin: "owner",
+        original: "terminal", reference: q.reference.clone(), text: q.text.clone() }
+}
+
+fn ChoiceRequest.valid(q: ChoiceRequest) -> bool {
+    if q.event > 9223372036854775807 || q.text.len() > 256 || !valid_field(q.text) { return false }
+    let op = preference_intent(q.message()).op
+    if q.expected > 0 {
+        return q.expected < 9223372036854775807 && q.original > 0 && q.original <= 9223372036854775807 &&
+            q.event > 0 && q.reference.is_empty() && (op == "withdraw" || op == "feedback" || op == "set")
+    }
+    if q.original != q.event { return false }
+    if op == "undo" || op == "reject" { return q.event > 0 && q.reference.len() == 32 && valid_field(q.reference) }
+    q.reference.is_empty() && ((q.event == 0 && (op == "show" || op == "task" || op == "ask")) ||
+        (q.event > 0 && (op == "set" || op == "feedback")))
+}
+
+fn preference_cli(args: Vec<str>, pin: LocalIdentity) -> u8
+    needs { Storage, std.os.Libc, std.sys.Stdio, std.sys.Clock, TerminalPeer } fails { std.sys.IoError } {
+    if args.len() > 4 { return report("Expected an event ID and optional choice reference or original ID and revision.", 2)? }
+    let event = if args.len() > 1 { number(args[1]) } else { 0u64 }
+    let q = ChoiceRequest { pin, event, reference: if args.len() == 3 { args[2].clone() } else { "" }, text: message()?,
+        original: if args.len() == 4 { number(args[2]) } else { event },
+        expected: if args.len() == 4 { number(args[3]) } else { 0 } }
+    if !q.valid() || (args.len() > 1 && event == 0) || (args.len() == 4 && q.expected == 0) {
+        return report("Invalid preference request.", 2)?
+    }
+    display_current(pin, .Choice(q))
+}
+
+fn terminal_preference(fd: std.os.Fd, q: ChoiceRequest) -> bool needs { Storage, std.os.Libc } {
+    let begin = Storage.step("BEGIN IMMEDIATE", "", "")
+    if begin != 0 {
+        let _ = send_line(fd, std.json.encode(ChoiceResult { kind: "busy" }))
+        return begin == -2
+    }
+    let msg = q.message()
+    let raw = if terminal_authorized(q.pin) == 1 { apply_preference(msg, preference_intent(msg)) }
+        else { "{\"kind\":\"denied\"}" }
+    let result = std.json.decode<ChoiceResult>(raw) catch { std.json.Bad { .. } => ChoiceResult { kind: "unavailable" } }
+    if result.kind == "duplicate" { result.kind = "preference" }
+    if result.kind == "unavailable" || !execute("COMMIT") {
+        let _ = execute("ROLLBACK")
+        return false
+    }
+    let _ = send_line(fd, std.json.encode(result))
+    true
+}
