@@ -57,23 +57,23 @@ const owner = host<App, Action, string, string>({
   },
 })
 
-type State = { id: number; revisions: number[]; detailed: boolean; rejected: boolean; explicit: boolean; event: string }
+type State = { id: number; first: number; second: number; detailed: boolean; rejected: boolean; explicit: boolean; event: string }
 function effective(s: State) {
   if (s.explicit) return "explicit:detailed"
-  if (s.rejected || !s.revisions[1]) return "default:standard"
+  if (s.rejected || !s.second) return "default:standard"
   return s.detailed ? "conflict:standard" : "inferred:short"
 }
 
 export default test<Action, State, { owner: typeof owner }>({
   id: "preferences", bug: "forget", maxSteps: 10, hosts: { owner },
   cover: { replay: 0, reject: 0, correct: 0, undo: 0, like: 0, set: 0 },
-  state: () => ({ id: 10, revisions: [1, 0], detailed: false, rejected: false, explicit: false, event: "" }),
+  state: () => ({ id: 10, first: 1, second: 0, detailed: false, rejected: false, explicit: false, event: "" }),
   choices({ state: s }) {
     const id = s.id
     const actions: Action[] = [
       { ...initial, op: "replay" },
-      { id, op: "like", case_id: 2, expected: s.revisions[1] },
-      { id, op: s.detailed ? "like" : "correct", case_id: 1, expected: s.revisions[0] },
+      { id, op: "like", case_id: 2, expected: s.second },
+      { id, op: s.detailed ? "like" : "correct", case_id: 1, expected: s.first },
       { id, op: s.explicit ? "undo" : "set", case_id: id, expected: 0 },
     ]
     if (effective(s) === "inferred:short") actions.push({ id, op: "reject", case_id: id, expected: 0 })
@@ -84,8 +84,10 @@ export default test<Action, State, { owner: typeof owner }>({
     expect(result, "receipt").toEqual(a.op === "replay" ? "duplicate:1" : `preference:${a.expected + 1}`)
     s.id++
     if (a.op === "like" || a.op === "correct") {
-      s.revisions[a.case_id - 1]++
-      if (a.case_id === 1) s.detailed = a.op === "correct"
+      if (a.case_id === 1) {
+        s.first++
+        s.detailed = a.op === "correct"
+      } else s.second++
     }
     if (a.op === "reject") s.rejected = true
     if (a.op === "set" || a.op === "undo") s.explicit = a.op === "set"
