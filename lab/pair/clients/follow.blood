@@ -58,6 +58,54 @@ fn Lab.choice_request(mut l: Lab, sink: Child, message: u64, answer: str, mut re
     while l.db.one("SELECT state FROM choice_replies WHERE id=$id") != "confirmed" { l.pause(end, "choice receipt") }
 }
 
+priv fn Lab.claim_cut(mut l: Lab, attempt: u64, after: bool) needs { TerminalLab } {
+    let pipe = Pipe { child: terminal_spawn(l.root, "--replies-test terminal", "", true) }
+    let _ = receive(mut pipe, mut l.p, "ready", false)
+    let snapshot = l.terminal_output(terminal_spawn(l.root, "--context-private terminal", "$attempt\n"), 0, 5)
+    assert snapshot.contains("budget meeting at ten") && !snapshot.contains("at nine")
+    single_write(pipe.child.input, "preflight $snapshot")
+    let _ = receive(mut pipe, mut l.p, "advanced", false)
+    if after {
+        single_write(pipe.child.input, "investigate\n")
+        let _ = receive(mut pipe, mut l.p, "advanced", false)
+    }
+    assert Kernel.signal(pipe.child.pid, 9) == 0
+    close_fd(pipe.child.input)
+    assert l.terminal_output(pipe.child, -9, 5) == ""
+    assert l.db.num("SELECT count(*) FROM attempts WHERE previous=$attempt") == (if after { 1 } else { 0 })
+}
+
+priv fn Lab.unsent_case(mut l: Lab, move app: Paired, poller: Child, sink: Child, mut requests: str) -> Paired needs { TerminalLab } {
+    let db = database("${l.root}/other/broski.db", 2)
+    // Keep the original answer queued and hold the replacement until both edits commit.
+    db.exec("CREATE TRIGGER delay_delivery BEFORE UPDATE OF state ON final_replies
+        WHEN old.state='queued' AND new.state='held' BEGIN SELECT raise(IGNORE); END")
+    db.exec("CREATE TRIGGER delay_claim BEFORE UPDATE OF state ON effects
+        WHEN old.state='claimed' AND new.state='proposed' BEGIN SELECT raise(IGNORE); END")
+    l.private_poll(poller)
+    let ref = l.progress("latest", "working", "queued")
+    let attempt = db.num("SELECT f.attempt FROM final_replies f JOIN deliveries d USING(run)
+        WHERE d.case_id=30 AND f.body='Time unknown.' AND f.state='queued'")
+    assert attempt > 0
+    l.private_poll(poller)
+    let _ = l.progress("$ref", "paused", "cancelled")
+    l.private_poll(poller)
+    assert db.num("SELECT count(*) FROM changed_investigations WHERE previous=$attempt") == 1
+    assert !ready(sink.output, 0)
+    l.end_paired(move app)
+    db.exec("DROP TRIGGER delay_delivery")
+    db.exec("DROP TRIGGER delay_claim")
+    db.close()
+    l.claim_cut(attempt, false)
+    l.claim_cut(attempt, true)
+    let resumed = l.paired("--synthetic-private")
+    l.private_request(sink, 30, "Meeting at ten.", mut requests)
+    accept_final(sink, "confirm")
+    let _ = l.progress("$ref", "completed", "confirmed")
+    assert l.db.num("SELECT count(*) FROM attempts JOIN deliveries USING(run) WHERE case_id=30") == 2
+    move resumed
+}
+
 fn Lab.private_cases(mut l: Lab) needs { TerminalLab } {
     l.reset()
     l.p.set("context")
@@ -210,6 +258,7 @@ fn Lab.private_cases(mut l: Lab) needs { TerminalLab } {
     let restarted = l.paired("--synthetic-private")
     let _ = l.progress("$watch", "paused", "none")
     assert l.db.num("SELECT count(*) FROM attempts JOIN deliveries USING(run) WHERE case_id=19") == 2
+    let recovered = l.unsent_case(move restarted, poller, sink, mut requests)
     l.private_poll(poller)
     let proposal = l.progress("latest", "approval_required", "none")
     assert l.db.num("SELECT count(*) FROM attempts a JOIN deliveries d USING(run) JOIN turns t USING(attempt)
@@ -232,14 +281,14 @@ fn Lab.private_cases(mut l: Lab) needs { TerminalLab } {
     assert l.terminal_output(terminal_spawn(l.root, "status"), 0, 2).contains("Reasoning paused.")
     l.private_poll(poller)
     assert l.progress("latest", "paused", "none") != stalled
-    l.end_paired(move restarted)
+    l.end_paired(move recovered)
     l.done(Pipe { child: poller }, 0, 3, true)
     l.done(Pipe { child: sink }, 0, 3, true)
     assert contents("$dir/requests") == requests && contents("$dir/accepted") == requests
     assert l.traffic(start) == ["stall", "finish", "finish", "finish", "draft status", "backup status", "draft status", "backup status", "stall", "finish",
-        "review agenda", "review agenda", "watch agenda", "watch agenda", "record", "stall"]
-    assert l.db.num("SELECT count(*) FROM final_replies WHERE receipt IS NOT NULL") == 6
+        "review agenda", "review agenda", "watch agenda", "watch agenda", "budget meeting", "budget meeting", "record", "stall"]
+    assert l.db.num("SELECT count(*) FROM final_replies WHERE receipt IS NOT NULL") == 7
     for message in l.p.messages { assert !message.contains("terminal-only") }
     l.p.clear("context")
-    std.sys.Stdio.eprintln("Private follow: 14 private investigation attempts, 2 preference replies, 3 uncertain deliveries, 5 dispatcher restarts")
+    std.sys.Stdio.eprintln("Private follow: 16 private investigation attempts, 2 preference replies, 3 uncertain deliveries, 6 paired restarts, 2 claim cuts")
 }

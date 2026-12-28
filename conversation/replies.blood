@@ -17,7 +17,7 @@ priv fn reply_schema(enabled: bool, private: bool = false) -> bool needs { Stora
         state TEXT NOT NULL CHECK(state IN ('queued','held','confirmed','cancelled')),
         sender INTEGER REFERENCES owners, receipt TEXT) STRICT"#) &&
     execute("CREATE INDEX IF NOT EXISTS queued_replies ON final_replies(attempt) WHERE state='queued'") &&
-    (!private || choice_delivery()) &&
+    (!private || (choice_delivery() && remember_unsent())) &&
     execute(if private {
         "CREATE TEMP VIEW reply_targets AS SELECT i.run,i.attempt FROM investigations i JOIN deliveries d USING(run) JOIN pair_grants g USING(source,account,principal,audience) WHERE g.delegated"
     } else {

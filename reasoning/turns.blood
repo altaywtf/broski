@@ -113,11 +113,18 @@ fn pair_schema(private: bool = false) -> bool needs { Storage } {
         END"#)
 }
 
-fn recover_turns() -> bool needs { Storage } {
-    execute(r#"UPDATE turns SET updated=unixepoch(),rechecks=0,stage=CASE
+fn recover_turns(private: bool) -> bool needs { Storage } {
+    if !execute("BEGIN IMMEDIATE") { return false }
+    let committed = false
+    defer { if !committed { let _ = execute("ROLLBACK") } }
+    if private && !recover_replacements() { return false }
+    committed = execute(r#"UPDATE turns SET updated=unixepoch(),rechecks=0,stage=CASE
         WHEN stage IN ('prepare','prepare_sent','recover','recover_sent') THEN 'recover'
         WHEN prompt IS NULL THEN 'abandoned' ELSE 'status' END
-        WHERE attempt IN (SELECT attempt FROM active_pair)"#)
+        WHERE attempt IN (SELECT attempt FROM active_pair WHERE NOT
+            (stage='replacement_claimed' AND delegated AND owner IN (SELECT owner FROM owners WHERE active=1)))"#) &&
+        execute("COMMIT")
+    committed
 }
 
 fn pair_allowed(attempt: i64, owner: u64) -> bool needs { Storage } {

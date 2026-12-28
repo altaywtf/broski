@@ -212,6 +212,9 @@ fn Daemon.receive(mut d: Daemon, line: std.bytes.Bytes) -> bool needs { Storage,
         if d.replies.choices && text == "investigate" {
             return !d.stops_pending() && claim_investigation(d.owner) && emit(Answer { kind: "advanced" })
         }
+        if d.replies.choices && text == "recover" {
+            return recover_turns(true) && emit(Answer { kind: "advanced" })
+        }
         if d.replies.choices && text.starts_with("preflight ") {
             let job = replacement_job()
             return job > 0 && check_replacement(job, text[10..].clone()) && emit(Answer { kind: "advanced" })

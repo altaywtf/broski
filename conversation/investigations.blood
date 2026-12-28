@@ -6,6 +6,41 @@ fn investigation_schema() -> bool needs { Storage } {
     execute("CREATE INDEX IF NOT EXISTS waiting_investigations ON investigations(run) WHERE attempt IS NULL AND refused IS NULL")
 }
 
+// The dispatcher commits the transition to create before writing to the pipe.
+// Only replacement_claimed proves session creation has not been attempted.
+fn recover_replacements() -> bool needs { Storage } {
+    execute(r#"CREATE TEMP TABLE resume_creations AS
+        SELECT t.attempt,t.run,g.owner FROM pair_context t JOIN investigations i USING(run,attempt)
+        JOIN attempts a USING(run,attempt) JOIN effects e USING(run) JOIN deliveries d USING(run)
+        JOIN provenance p USING(run) JOIN pair_grants g ON g.binding=p.binding AND g.generation=p.generation
+            AND (g.source,g.account,g.principal,g.audience)=(d.source,d.account,d.principal,d.audience)
+        WHERE t.stage='replacement_claimed' AND t.session IS NULL AND t.prompt IS NULL AND t.call IS NULL AND t.eligible
+            AND g.delegated AND t.delegated AND t.event>0 AND a.previous IS NOT NULL
+            AND a.action=e.action AND e.action='investigate' AND e.state='proposed'
+            AND NOT p.pending AND (p.observed IS NULL OR p.observed<=unixepoch())
+            AND (p.expires IS NULL OR p.expires>unixepoch())
+            AND NOT EXISTS(SELECT 1 FROM final_replies f WHERE f.run=t.run AND f.state<>'cancelled')
+            AND NOT EXISTS(SELECT 1 FROM stop_scope x JOIN effects prior ON prior.run=x.member
+                WHERE x.target=t.run AND prior.state='uncertain')"#) &&
+    execute("UPDATE attempts SET owner=r.owner FROM resume_creations r WHERE attempts.attempt=r.attempt") &&
+    execute("UPDATE effects SET state='claimed' WHERE run IN (SELECT run FROM resume_creations)") &&
+    execute("DROP TABLE resume_creations")
+}
+
+fn remember_unsent() -> bool needs { Storage } {
+    // Only the worker can distinguish a failed connection from a lost receipt.
+    execute(r#"CREATE TEMP TRIGGER remember_unsent AFTER UPDATE OF state ON final_replies
+        WHEN old.state IN ('queued','held') AND new.state='cancelled' AND new.receipt IS NULL BEGIN
+        INSERT OR IGNORE INTO changed_investigations(run,previous)
+        SELECT i.run,t.attempt FROM investigations i JOIN turns t USING(attempt) JOIN attempts a USING(run,attempt)
+        JOIN input_context c USING(attempt)
+        WHERE i.run=new.run AND i.attempt=new.attempt AND a.previous IS NULL AND t.stage='answered'
+            AND c.steering=0 AND c.invalid=1 AND c.deps IS NOT NULL AND c.token=t.prompt
+            AND t.call IS NULL AND t.correction IS NULL AND t.answered_input=t.prompt;
+        DELETE FROM changed_investigations WHERE previous=new.attempt AND run IN obsolete_replacements;
+        END"#)
+}
+
 fn attach_private() -> bool needs { Storage } {
     investigation_schema() &&
     execute(r#"CREATE TABLE IF NOT EXISTS changed_investigations(
@@ -49,10 +84,12 @@ fn attach_private() -> bool needs { Storage } {
         CROSS JOIN investigations i ON i.run=c.run AND i.attempt=c.previous AND i.refused IS NULL
         CROSS JOIN attempts a ON a.run=c.run AND a.attempt=c.previous
         CROSS JOIN turns t ON t.attempt=a.attempt
-        WHERE a.previous IS NULL AND t.stage='idle' AND t.idle IS NOT NULL AND t.call IS NULL
+        WHERE a.previous IS NULL AND t.call IS NULL
             AND a.sent IS NULL AND a.resolved IS NULL AND t.correction IS NULL
             AND NOT EXISTS(SELECT 1 FROM attempts other WHERE other.run=c.run AND other.attempt<>c.previous)
-            AND NOT EXISTS(SELECT 1 FROM final_replies f WHERE f.run=c.run)"#) &&
+            AND ((t.stage='idle' AND t.idle IS NOT NULL AND NOT EXISTS(SELECT 1 FROM final_replies f WHERE f.run=c.run))
+              OR (t.stage='answered' AND EXISTS(SELECT 1 FROM final_replies f WHERE f.run=c.run
+                    AND f.attempt=c.previous AND f.state='cancelled' AND f.receipt IS NULL)))"#) &&
     execute(r#"CREATE TEMP TABLE replacement_context(
         previous INTEGER PRIMARY KEY, epoch INTEGER NOT NULL, since INTEGER NOT NULL,
         until INTEGER NOT NULL, usable INTEGER NOT NULL) STRICT"#) &&
@@ -159,8 +196,11 @@ priv fn claim_investigation(owner: u64) -> bool needs { Storage } {
     }
     if result.kind != "queued" || !execute("RELEASE dispatch") || Storage.step("UPDATE investigations SET attempt=?2 WHERE run=?1 RETURNING 1",
         "$run", "${c.attempt}") != 1 { return false }
-    if request.previous > 0 && Storage.step("DELETE FROM changed_investigations WHERE run=?1 RETURNING 1",
-        "$run", "") != 1 { return false }
+    if request.previous > 0 {
+        if Storage.step("UPDATE turns SET stage='replacement_claimed' WHERE attempt=?1 AND stage='create' RETURNING 1",
+            "${c.attempt}", "") != 1 || Storage.step("DELETE FROM changed_investigations WHERE run=?1 RETURNING 1",
+            "$run", "") != 1 { return false }
+    }
     committed = execute("COMMIT")
     committed
 }

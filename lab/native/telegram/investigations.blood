@@ -93,7 +93,7 @@ priv fn legacy_attempts(s: Scenario) needs { Harness } {
     s.rows("PRAGMA foreign_key_check", "[]")
 }
 
-priv fn private_retry_fence(change: str) needs { Harness } {
+priv fn private_retry_fence(change: str, cut: str = "") needs { Harness } {
     let root = poll_transport("")
     local_command(root, "init", 0, "Initialized")
     let f = PollLab { root: root.clone(), db: db_open(root) }
@@ -112,22 +112,30 @@ priv fn private_retry_fence(change: str) needs { Harness } {
         UPDATE turns SET stage='answered',prompt='prompt',answered_input='prompt',answer='done' WHERE attempt=1;
         INSERT INTO final_replies(run,attempt,audience,revision,generation,prompt,answered_input,body,state)
         VALUES(1,1,'22',1,1,'prompt','prompt','done','queued')")
-    step_investigation(c, "advance")
-    step_investigation(c, "advance")
-    write(c.app, "retrying\n")
-    let _ = c.read("retrying", 1)
-    s.rows("SELECT state FROM final_replies", "[[\"held\"]]")
+    if change != "queued" {
+        step_investigation(c, "advance")
+        step_investigation(c, "advance")
+        write(c.app, "retrying\n")
+        let _ = c.read("retrying", 1)
+        s.rows("SELECT state FROM final_replies", "[[\"held\"]]")
+    }
     match change {
         "unchanged" => (),
         "stop" => sql(f.db, "INSERT INTO stops(run,saved,reason) VALUES(1,1,'owner')"),
         "withdraw" => sql(f.db, "DELETE FROM private_consent"),
         "evidence" => sql(f.db, "UPDATE input_context SET invalid=1 WHERE attempt=1"),
+        "queued" | "backoff" => {
+            sql(f.db, "UPDATE input_context SET deps='[]' WHERE attempt=1")
+            step_investigation(c, "retire 1")
+            step_investigation(c)
+            s.rows("SELECT count(*) FROM attempts", "[[1]]")
+        }
         "correct" => f.poll(telegram([poll_update(3, 1).replace("\"message\":{",
             "\"edited_message\":{\"edit_date\":141,").replace("body-1", "forget agenda")]), 142),
         _ => assert false,
     }
     let listener = Native.unix("$root/reply.sock", true)
-    sleep_ms(300)
+    if change != "queued" { sleep_ms(300) }
     step_investigation(c, "advance")
     if change == "unchanged" {
         check(drain_replies(root, listener) == 1, "unchanged private reply did not reach receiver")
@@ -136,8 +144,50 @@ priv fn private_retry_fence(change: str) needs { Harness } {
             "retry changed the private answer or destination")
         step_investigation(c, "advance")
         s.rows("SELECT state FROM final_replies", "[[\"held\"]]")
+        sql(f.db, "UPDATE input_context SET deps='[]' WHERE attempt=1")
+        step_investigation(c, "retire 1")
+        step_investigation(c)
+        s.rows("SELECT count(*) FROM changed_investigations", "[[0]]")
+        s.rows("SELECT state FROM final_replies", "[[\"held\"]]")
     } else {
         s.rows("SELECT state FROM final_replies", "[[\"cancelled\"]]")
+    }
+    if change == "queued" || change == "backoff" {
+        s.rows("SELECT previous FROM changed_investigations", "[[1]]")
+        preflight(root, c, 1)
+        step_investigation(c)
+        s.rows("SELECT attempt,previous FROM attempts ORDER BY attempt", "[[1,null],[2,1]]")
+        if cut != "" {
+            kill(c.app)
+            match cut {
+                "withdraw" => sql(f.db, "DELETE FROM private_consent"),
+                "rotate" => {
+                    sql(f.db, "UPDATE grants SET enabled=0 WHERE binding='private';
+                        UPDATE grants SET enabled=1 WHERE binding='private'")
+                    let refused = child(root, "broski", "--replies-test", "terminal")
+                    close_input(refused)
+                    check(finish(refused, false, 0).is_empty(), "stale registration started a private dispatcher")
+                    s.rows("SELECT owner=${c.owner} FROM attempts WHERE attempt=2", "[[1]]")
+                    // A fresh registration must not revive the old generation's claim.
+                    sql(f.db, "UPDATE client_registrations SET generation=(SELECT generation FROM grant_versions
+                        WHERE binding='private') WHERE binding='private';
+                        UPDATE private_consent SET generation=(SELECT generation FROM grant_versions
+                        WHERE binding='private') WHERE binding='private'")
+                }
+                "stop" => sql(f.db, "INSERT INTO stops(run,saved,reason) VALUES(1,1,'owner')"),
+                "edit" => f.poll(telegram([poll_update(3, 1).replace("\"message\":{",
+                    "\"edited_message\":{\"edit_date\":141,").replace("body-1", "forget agenda")]), 142),
+                "held" | "confirmed" => sql(f.db, "UPDATE final_replies SET state='$cut' WHERE run=1"),
+                "create" | "create_sent" => sql(f.db, "UPDATE turns SET stage='$cut' WHERE attempt=2"),
+                _ => assert false,
+            }
+            c = connected(child(root, "broski", "--replies-test", "terminal"))
+            step_investigation(c, "recover")
+            step_investigation(c)
+            s.rows("SELECT a.owner=${c.owner},t.stage FROM attempts a JOIN turns t USING(attempt)
+                WHERE a.attempt=2", "[[0,\"abandoned\"]]")
+            s.rows("SELECT count(*) FROM attempts", "[[2]]")
+        }
     }
     clean_exit(c.app)
     check(drain_replies(root, listener) == 0, "unexpected private reply after $change")
@@ -146,6 +196,10 @@ priv fn private_retry_fence(change: str) needs { Harness } {
 
 priv fn investigation_recovery() needs { Harness } {
     for change in ["unchanged","stop","correct","withdraw","evidence"] { private_retry_fence(change) }
+    for change in ["queued","backoff"] { private_retry_fence(change) }
+    for cut in ["create","create_sent","withdraw","stop","edit","held","confirmed","rotate"] {
+        private_retry_fence("queued", cut)
+    }
     retired_investigations()
     let root = poll_transport("")
     local_command(root, "init", 0, "Initialized")
@@ -222,11 +276,14 @@ priv fn investigation_recovery() needs { Harness } {
         }
         if id == 2 { kill(c.app) } else { step_investigation(c); kill(c.app) }
         let restarted = connected(child(root, "broski", "--replies-test", "terminal"))
+        step_investigation(restarted, "recover")
         if id == 2 { preflight(root, restarted, first) }
         step_investigation(restarted)
         let replacement = first+1
         s.rows("SELECT attempt,previous FROM attempts WHERE run=$id ORDER BY attempt", "[[$first,null],[$replacement,$first]]")
         s.rows("SELECT attempt FROM investigations WHERE run=$id", "[[$replacement]]")
+        s.rows("SELECT t.stage,a.owner=${restarted.owner},e.state FROM turns t JOIN attempts a USING(attempt)
+            JOIN effects e USING(run) WHERE t.attempt=$replacement", "[[\"replacement_claimed\",1,\"claimed\"]]")
         sql(f.db, "UPDATE turns SET stage='running',prompt='p$replacement' WHERE attempt=$replacement;
             INSERT INTO input_context(attempt,steering,token,binding,generation,deps)
             VALUES($replacement,0,'p$replacement','private',1,'[]')")

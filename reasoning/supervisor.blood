@@ -37,7 +37,7 @@ fn Daemon.supervise(mut d: Daemon, instance: i64, parent: i32 = 0) needs { Stora
     let relay = model_relay()
     let reason = "startup"
     let ready = Storage.step("INSERT INTO children(owner,pid,started) VALUES(?1,?2,unixepoch())", "${d.owner}", "${child.pid()}") == 0 &&
-        relay.listener >= 0 && pair_owned(mut child) && recover_turns() && execute("PRAGMA busy_timeout=0") &&
+        relay.listener >= 0 && pair_owned(mut child) && recover_turns(private) && execute("PRAGMA busy_timeout=0") &&
         d.supervisor_notice(instance, true)
     let worker: Option<std.sys.IoChild> = if ready && parent > 0 { start_polling(parent) } else { .None }
     if ready {
