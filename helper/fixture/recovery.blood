@@ -1,0 +1,123 @@
+namespace fixture
+
+fn transition(path: str, prompt: str, outcome: str, call: str) -> str needs { std.sys.Process, std.os.Libc } {
+    sql(path, "UPDATE receiver SET outcome=${quoted(outcome)},call=${quoted(call)}
+        WHERE prompt=${quoted(prompt)} AND outcome='open' RETURNING prompt,call,outcome")
+}
+
+fn Lab.unresolved(mut l: Lab, frame: std.json.Value, phase: str, call: str) needs { std.os.Libc, std.sys.Clock } {
+    let status = l.status(frame, phase)
+    check(text(status, "call") == call && field(status, "receipt").is_null(), "missing unresolved call")
+}
+
+fn Lab.reconcile(mut l: Lab, frame: std.json.Value, call: str, receipt: str, event: str) -> std.json.Value needs { std.os.Libc, std.sys.Clock } {
+    l.ask(put(put(frame, "call", call), "receipt", receipt), "reconcile", event)
+}
+
+fn Lab.before_delivery(mut l: Lab) needs { Linux, std.os.Libc, std.sys.Clock, std.sys.Process } {
+    let receiver = "${l.root}/../receiver.db"
+    l.start()
+    let frame = l.turn("journal")
+    let prompt = text(frame, "prompt")
+    let session = quoted(text(frame, "session"))
+    let _ = sql(receiver, "CREATE TABLE receiver(prompt TEXT PRIMARY KEY,call TEXT,
+        outcome TEXT NOT NULL CHECK(outcome IN ('open','recorded','closed')));
+        INSERT INTO receiver VALUES(${quoted(prompt)},NULL,'open'),('control',NULL,'open')")
+    let _ = l.dispatch(frame, "record")
+    let result = l.reap(10, false)
+    check(result.code == -9 && result.out == "" && l.buffer.len() == 0, "proposal reached daemon before SIGKILL")
+    let call = l.db("turns", "SELECT call FROM turns WHERE session=$session AND prompt=${quoted(prompt)}
+        AND phase='running' AND receipt IS NULL")
+    check(call != "" && l.p.requests == ["record"] && !l.p.seen("received"), "call not journaled before delivery")
+    let _ = run("cp", ["broski-helper", "${l.root}/broski-helper"])
+    l.start()
+    l.unresolved(frame, "unknown", call)
+    let _ = l.reconcile(frame, call, "closed", "rejected")
+    l.unresolved(frame, "unknown", call)
+    l.reject_dispatch(frame, "record")
+    check(text(l.stop(frame, ""), "remote") == "unknown", "remote status")
+    let retry = l.create(next_attempt("journal"), false)
+    let _ = l.ask(retry, "prepare", "rejected")
+    l.complete("unrelated")
+    l.finish()
+    l.start()
+    let _ = l.ask(retry, "prepare", "rejected")
+    l.unresolved(frame, "idle", call)
+    check(transition(receiver, "control", "recorded", "prior") == "control|prior|recorded", "receiver positive control")
+    check(transition(receiver, "control", "closed", "prior") == "", "closed recorded receiver")
+    let proof = transition(receiver, prompt, "closed", call)
+    check(proof == "$prompt|$call|closed", "closure proof")
+    check(transition(receiver, prompt, "recorded", call) == "", "recorded after closure")
+    let _ = l.reconcile(frame, "wrong", "closed", "rejected")
+    let _ = l.ask(retry, "prepare", "rejected")
+    let parts = std.text.split(proof, "|")
+    let reply = l.reconcile(frame, parts[1], parts[2], "reconciled")
+    check(text(reply, "call") == parts[1] && text(reply, "receipt") == parts[2], "wrong reconciliation")
+    let next = l.prepare(retry)
+    l.answer(next, "finish", "done")
+    l.finish()
+    l.start()
+    check(text(l.ask(frame, "status", "status"), "receipt") == "closed", "lost closure")
+    l.reject_dispatch(frame, "record")
+    l.finish()
+    check(sql(receiver, "SELECT * FROM receiver WHERE prompt=${quoted(prompt)}") == proof, "receiver changed")
+    check(l.p.requests == ["record", "finish", "finish"], "unexpected journal traffic")
+    note("SIGKILL after journal commit: no delivery, blocked until receiver closure")
+}
+
+fn record_sink(path: str, data: str) needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .CreateNew)?
+    defer std.os.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, "$data\n")?
+    std.sys.Fs.sync(fd, .Stable)?
+}
+
+fn Lab.recovery(mut l: Lab) needs { Linux, std.os.Libc, std.sys.Clock, std.sys.Process, std.sys.Fs } {
+    let sink = "${l.root}/../sink.jsonl"
+    let state = "${l.root}/state"
+    let unrelated = "$state/home-ABCDEF"
+    let _ = run("mkdir", [unrelated.clone()])
+    l.start()
+    let frame = l.turn("D")
+    let id = l.dispatch(frame, "record")
+    let proposal = l.read("proposal", id)
+    let prompt = text(frame, "prompt")
+    check(text(proposal, "tool") == "record" && text(proposal, "prompt") == prompt, "wrong proposal")
+    check(l.p.wait("received", 6), "missing tool response")
+    let call = text(proposal, "call")
+    let receipt = put(put(parse(r#"{"receipt":"recorded"}"#), "prompt", prompt), "call", call)
+    record_sink(sink, receipt.encode()) catch { std.sys.IoError { .. } => check(false, "durable receipt") }
+    let owner = std.text.split(read_file("$state/active-home"), ":")
+    let home = "$state/${owner[0]}"
+    l.kill()
+    l.p.set("release")
+    let _ = run("test", ["-d", home.clone()])
+    let _ = run("mkdir", ["-p", "$home/private"])
+    write_file("$home/private/opencode.json", r#"{"model":"stale/foreign"}"#)
+    let _ = run("ln", ["-s", "/state/.opencode/plugins", "$home/private/plugins"])
+    l.start()
+    l.unresolved(frame, "unknown", call)
+    check(!exists(home), "abandoned home retained")
+    let _ = run("test", ["-d", unrelated])
+    let _ = run("test", ["-f", "$state/.opencode/plugins/state.js"])
+    l.reject_dispatch(frame, "record")
+    let _ = l.stop(frame, "")
+    let retry = l.create(next_attempt("D"), false)
+    let _ = l.ask(retry, "prepare", "rejected")
+    l.complete("E")
+    let evidence = parse(read_file(sink))
+    check(text(evidence, "prompt") == prompt && text(evidence, "call") == call, "receipt identity")
+    let _ = l.reconcile(frame, "wrong", "x", "rejected")
+    let _ = l.reconcile(frame, call, text(evidence, "receipt"), "reconciled")
+    let next = l.prepare(retry)
+    l.answer(next, "finish", "done")
+    l.finish()
+    l.start()
+    check(text(l.ask(frame, "status", "status"), "receipt") == "recorded", "receipt lost")
+    let _ = l.reconcile(frame, call, "recorded", "rejected")
+    l.finish()
+    let records = 0u64
+    for request in l.p.requests { if request == "record" { records += 1 } }
+    check(records == 1 && read_file(sink) == "${receipt.encode()}\n", "external recording replayed")
+    note("one external receipt reconciled after SIGKILL")
+}

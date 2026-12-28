@@ -6,6 +6,9 @@ and `linux.c`. Build the pair with those files in its package, using namespace
 scenarios separate. Provide `fixture.Linux` and `std.os.Libc` at entry.
 
 - `isolate()` verifies the network namespace and brings up loopback.
+- For disposable builds also include `build.blood`. Call `build(name, [Edit {
+  file, before, after }])` from `helper/`. Include `controls.blood` and call
+  `controls()` first for the six helper controls.
 - `install(root, binary)` installs the helper, libraries, directories and markers.
   `libraries(root, binary)` installs dependencies of another executable.
   Both need `std.sys.Process` and `std.sys.Fs`. Mount procfs after installation.

@@ -17,7 +17,7 @@ pub extern service Linux {
 
 pub fn check(ok: bool, why: str) needs { std.os.Libc } {
     if !ok {
-        std.os.eprint("fixture failed: $why\n") catch { std.os.Errno { .. } => {} }
+        std.os.eprint("fixture failed: $why\n") catch { std.os.Errno { .. } => std.os.exit(2) }
         std.os.exit(1)
     }
 }

@@ -82,10 +82,9 @@ fn accept_one(fd: i32, name: str, mut queue: Vec<Connection>) needs { std.os.Lib
 pub fn Provider.pump(mut p: Provider) needs { std.os.Libc, std.sys.Clock } {
     accept_one(p.primary, "synthetic", mut p.pending)
     accept_one(p.alternate, "alternate", mut p.pending)
-    let left = p.pending.len()
-    while left > 0 {
-        left -= 1
-        let c = p.pending.remove(0) catch { std.NotFound { .. } => return }
+    if p.pending.len() == 0 { return }
+    let queue = std.mem.replace(mut p.pending, Vec.new())
+    for c in move queue {
         check(std.sys.Clock.now() < c.deadline, "provider timeout: ${c.gate}")
         if p.advance(mut c) { close_fd(c.fd) } else { p.pending.push(move c) }
     }
@@ -174,7 +173,7 @@ fn http(status: str, mime: str, body: str) -> str {
     "HTTP/1.0 $status\r\nConnection: close\r\n${content}Content-Length: ${body.len()}\r\n\r\n$body"
 }
 
-fn completion(model: str, content: str, stream: bool, tool: bool) -> str {
+priv fn completion(model: str, content: str, stream: bool, tool: bool) -> str {
     let kind = if stream { "chat.completion.chunk" } else { "chat.completion" }
     let key = if stream { "delta" } else { "message" }
     let reason = if tool { "tool_calls" } else { "stop" }

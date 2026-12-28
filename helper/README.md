@@ -1,25 +1,27 @@
 # Session helper
 
-Build on Linux with Bun 1.5.0 from this directory:
+Build on Linux with the [pinned Bun and Blood versions](../mise.toml), a C
+compiler and the SQLite CLI (3.38 or later). Run from this directory:
 
 ```sh
 bun install --frozen-lockfile --ignore-scripts
 bun run check
 bun run build
 bun run launcher
-python3 controls.py
-sudo unshare -mn python3 -u test.py
-sudo unshare -mn python3 -u turn_test.py
-sudo unshare -mn python3 -u provider_test.py
-sudo unshare -mn python3 -u test.py markers
-sudo unshare -mn python3 -u turn_test.py missing
-sudo unshare -mn python3 -u provider_test.py drift
-sudo unshare -mn python3 -u provider_test.py misroute
-sudo unshare -mn python3 -u turn_test.py journal
-sudo unshare -mn python3 -u provider_test.py auxiliary
+(cd fixture && blood build -o /tmp/helper-test)
+/tmp/helper-test controls
+sudo unshare -mn /tmp/helper-test startup
+sudo unshare -mn /tmp/helper-test turns
+sudo unshare -mn /tmp/helper-test providers
+sudo unshare -mn /tmp/helper-test markers
+sudo unshare -mn /tmp/helper-test missing
+sudo unshare -mn /tmp/helper-test drift
+sudo unshare -mn /tmp/helper-test misroute
+sudo unshare -mn /tmp/helper-test journal
+sudo unshare -mn /tmp/helper-test auxiliary
 ```
 
-The standalone test copies `broski-helper` and its system
+The [Blood fixture](fixture/README.md) copies `broski-helper` and its system
 libraries into a fresh root, mounts procfs and runs as an unprivileged user.
 Startup includes creating or reopening a session. The memory sample sums RSS
 across the process tree until the first reply, so shared pages can count twice.
@@ -28,7 +30,7 @@ Never install the fault builds in `controls/`. Run them only in the disposable t
 ## Supervised storage
 
 Build `broski-launcher` with a Linux x86-64 C compiler, static libc and
-Ubuntu 24.04 kernel headers. Use the [installed-pair layout](../lab/pair/run.py)
+Ubuntu 24.04 kernel headers. Use the [installed-pair layout](../lab/pair/install.blood)
 in a fresh root with trusted, service-read-only binaries and libraries.
 The daemon starts `/broski-launcher /state INSTANCE --supervised` as an
 unprivileged user. It requires three pipes. The launcher closes other
@@ -56,7 +58,7 @@ environment. Never fall back to direct execution after a startup failure.
   isolate CPU, memory, signals or networking. Keep the private PID,
   mount and loopback-only network namespaces.
 
-The [storage fixture](../lab/pair/storage.py) checks enforcement and
+The [storage fixture](../lab/pair/storage.blood) checks enforcement and
 startup failure. Direct SDK tests below exercise the protocol alone.
 
 ## Daemon contract
