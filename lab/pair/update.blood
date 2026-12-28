@@ -15,6 +15,26 @@ priv fn same_executable(pid: i32, path: str) -> bool needs { Kernel } {
     true
 }
 
+priv fn interrupted_extraction(stage: str, original: str) needs { Kernel, std.sys.Process, std.os.Libc } {
+    let _ = run("mkdir",["-m","700",stage.clone()])
+    let daemon = Kernel.stat("$original/broski\0",2)
+    assert daemon > 0 && Kernel.stat("$original/broski-helper\0",2) > 512
+    // Lab archive: padded daemon plus three headers, one SHA256SUMS
+    // block and just the first block of broski-helper.
+    let blocks = (daemon+511)/512 + 5
+    let _ = run("dd",["if=broski-linux-x86_64.tar","of=$stage/prefix.tar","bs=512","count=$blocks","status=none"])
+    assert Kernel.stat("$stage/prefix.tar\0",2) == blocks*512
+    let tar = std.sys.command("tar")
+    tar.args = ["-xpf","$stage/prefix.tar","-C",stage.clone(),"SHA256SUMS","broski","broski-helper"]
+    tar.timeout_ns = 10000000000
+    let out = std.sys.Process.run_status(tar) catch { _ => { assert false; return } }
+    if out.timed_out { timeout("extracting the truncated lab archive") }
+    check(out.status is .Code(2),"interrupted tar ${out.status}: ${out.stderr}")
+    let _ = run("cmp",["$original/broski","$stage/broski"])
+    assert Kernel.stat("$stage/broski-helper\0",2) == 512
+    let _ = run("cmp",["-n","512","$original/broski-helper","$stage/broski-helper"])
+}
+
 // Between launches in this private PID namespace, only the supervisor
 // (excluded by residents) and the original root's ledger receiver may remain.
 priv fn Lab.retire_staged(l: Lab, base: str, original: str) -> bool needs { Kernel, std.sys.Fs, std.sys.Process, std.os.Libc } {
@@ -33,7 +53,10 @@ fn Lab.update_order(mut l: Lab, base: str) needs { TerminalLab, std.sys.Process 
     let old = l.root.clone()
     let new = "$base/staged"
     let current = "$base/current"
+    let interrupted = "$base/interrupted"
     select_root(base,old)
+    interrupted_extraction(interrupted,old)
+    assert link_target(current) == old
     let _ = run("mkdir",["-m","755",new.clone()])
     copy_binary("/tmp/broski","$new/broski")
     // Abandon a partial stage and a prepared link before the atomic rename.
@@ -66,6 +89,9 @@ fn Lab.update_order(mut l: Lab, base: str) needs { TerminalLab, std.sys.Process 
     let instance = l.instance
     let _ = l.finish(1,1)
     l.shutdown()
+    for name in ["prefix.tar","SHA256SUMS","broski","broski-helper"] { remove_file("$interrupted/$name") }
+    let _ = run("rmdir",[interrupted.clone()])
+    std.sys.Stdio.eprintln("Interrupted extraction: complete daemon, one helper block, original pair finished the first request")
     let staged_attempt = 0u64
     let staged_session = ""
     for id in [2u64,3,4] {
