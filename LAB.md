@@ -316,6 +316,18 @@ poller independently of the dispatcher. The fixture creates a temporary CA,
 `chat` in that order. Its `telegram` grant stores the last three IDs as
 account, principal and audience respectively. Never supply a real token.
 
+The installed Linux `terminal` suite runs `pair --loopback` in three fresh
+instances. The rejection checks target Ubuntu 24.04 with libcurl 8.5.0
+and OpenSSL 3.0.13. Other versions or TLS backends may report different
+alerts or reject the certificate at a different point in the handshake.
+These expectations apply only to the lab.
+
+With an untrusted chain the fixture must receive a fatal
+`unknown_ca` alert. With a mismatched IP the handshake must finish and the
+client must close without sending application data. Neither failure may
+retry or save private access. A valid certificate must allow pairing and
+automatic polling.
+
 `broski --poll-test BINDING` checks `getMe` before reporting `ready`.
 If a tick cannot verify the original grant, the poller reports `retired`
 and exits. Start a new poller to use a replacement grant. Its first

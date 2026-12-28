@@ -7,6 +7,8 @@ extern service Native {
     fn tls_fd() -> i32 = "lab_tls_fd"
     fn tls_no_tickets() -> i32 = "lab_tls_no_tickets"
     fn tls_accept() -> i32 = "lab_tls_accept"
+    fn tls_unknown_ca() -> i32 = "lab_tls_unknown_ca"
+    fn tls_peer_close() -> i32 = "lab_tls_peer_close"
     fn tls_read(mut data: [u8]) -> i32 = "lab_tls_read"
     fn tls_write(data: [u8]) -> i32 = "lab_tls_write"
     fn tls_close(stop: i32) = "lab_tls_close"
@@ -88,7 +90,9 @@ pub fn main() {
             "chosen-host" => chosen_host()
             "incident-host" => incident_host()
             "complete-host" => complete_host()
-            "automatic-host" => automatic_host()
+            "automatic-host" => automatic_host("")
+            "chain-host" => automatic_host("chain")
+            "mismatch-host" => automatic_host("mismatch")
             "integrated" => integrated()
             "retrieval" => retrieval()
             "summaries" => compare_summaries()

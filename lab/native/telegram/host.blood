@@ -1,12 +1,29 @@
 namespace lab
 
-fn automatic_host() needs { Harness } {
+fn automatic_host(mode: str) needs { Harness } {
     timeout_ms(60000)
-    serve_poll(".", "")
+    serve_poll(".", mode)
     defer Native.tls_close(1)
+    if !mode.is_empty() {
+        check(Native.tls_no_tickets() == 1, "disable fixture session tickets")
+    }
     log("ready")
     let phrase = line(0).trim().clone()
     check(phrase.starts_with("pair ") && phrase.len() == 29, "bad verification phrase")
+    if !mode.is_empty() {
+        check(Native.ready(Native.tls_fd(), -1, 4000), "missing $mode connection")
+        timeout_ms(4000)
+        if mode == "chain" {
+            check(Native.tls_unknown_ca() == 1, "expected fatal unknown_ca from client")
+        } else {
+            check(Native.tls_accept() == 1, "IP mismatch must complete TLS handshake")
+            check(Native.tls_peer_close() == 1, "expected peer close without application data")
+        }
+        Native.tls_close(0)
+        timeout_ms(10000)
+        check(line(0).is_empty() && !Native.ready(Native.tls_fd(), -1, 0), "extra connection after $mode rejection")
+        return
+    }
     let pending = poll_update(1, 99).replace("body-99", phrase)
     for id in 0u64..5 {
         check(Native.ready(Native.tls_fd(), -1, 15000), "missing bot verification")
