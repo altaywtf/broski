@@ -60,6 +60,7 @@ fn Lab.revoked(mut l: Lab) needs { Linux, Sql, std.os.Libc, std.sys.Fs, std.sys.
     l.daemon("", "first")
     let a = l.stall(20)
     let pending = l.proposal(21, 4)
+    l.authorize_record(21, pending)
     l.expect("send", "request", 21, pending, "record")
     l.db.exec("UPDATE grants SET enabled=0 WHERE binding='first'")
     l.expect("turn", "denied", 20, a, "")

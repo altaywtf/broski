@@ -84,6 +84,7 @@ pub fn main() {
             "preferences" => preferences()
             "recovery" => recovery()
             "replies" => reply_orders()
+            "approvals" => approval_orders()
             "reply-host" => reply_host()
             "reply-sink" => reply_sink()
             "deadlines" => deadlines()

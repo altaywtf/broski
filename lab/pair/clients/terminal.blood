@@ -326,6 +326,7 @@ fn Lab.terminal_proposals(mut l: Lab) needs { TerminalLab } {
     let sent = l.think(61, "record", 1)
     let _ = l.wait(61, sent, "proposed", 1, "{}")
     assert l.p.wait("received", 5)
+    l.authorize_record(61, sent)
     let request = l.call("send", "request", 61, sent, "record")
     l.p.set("release")
     l.close_operator()

@@ -50,7 +50,8 @@ fn parse_control(line: std.bytes.Bytes) -> Option<Control> {
         "approve" | "send" => valid_field(c.destination) && valid_field(c.text) && (c.op == "approve") == (c.attempt == 0)
         "status" | "authorize_refresh" | "schedule_wake" | "schedule_status" | "schedule_stop" => c.attempt == 0 && c.destination.is_empty() && c.text.is_empty()
         "stop" => c.attempt == 0 && c.destination.is_empty() && valid_field(c.text)
-        "claim" | "think" | "turn" => c.attempt > 0 && c.destination.is_empty() && c.text.is_empty()
+        "claim" | "think" | "turn" | "review_tool" => c.attempt > 0 && c.destination.is_empty() && c.text.is_empty()
+        "approve_tool" | "tool_callback" => c.attempt > 0 && c.destination.is_empty() && valid_field(c.text)
         "nudge" | "absent" => c.attempt > 0 && c.destination.is_empty() && valid_field(c.text)
         "reply" | "confirm" | "failed" => c.attempt > 0 && c.destination.is_empty() && valid_field(c.text)
         "ended" => c.destination.is_empty() && valid_field(c.text)
@@ -160,6 +161,14 @@ fn control_locked(c: Control, paired: bool) -> Answer needs { Storage } {
     let run = scoped_run(c)
     if run < 0 { c.answer("unavailable") }
         else if run == 0 { c.answer("denied") }
+        else if c.op == "review_tool" || c.op == "approve_tool" {
+            if paired { review_tool(c, run) } else { c.answer("invalid") }
+        }
+        else if c.op == "tool_callback" {
+            if paired { tool_callback(c, run) } else { c.answer("invalid") }
+        }
+        else if paired && (c.op == "confirm" || c.op == "failed" || c.op == "absent") &&
+            !tool_receipt(c, run) { c.answer("stale") }
         else if paired && c.op == "stop" && Storage.step(r#"UPDATE turns SET stage='status',rechecks=0
             WHERE stage='unknown' AND prompt IS NOT NULL AND attempt IN (
             SELECT t.attempt FROM stop_scope s JOIN pair_context t ON t.run=s.member WHERE s.target=?1)"#,
@@ -170,8 +179,9 @@ fn control_locked(c: Control, paired: bool) -> Answer needs { Storage } {
         else if paired && c.op == "approve" && Storage.step(
             "SELECT count(*) FROM blocked_approvals WHERE target=?1", "$run", "") != 0 { c.answer("stale") }
         else if paired && c.op == "send" && Storage.step(
-            "SELECT count(*) FROM pair_context WHERE attempt=?1 AND run=?2 AND stage='proposed' AND eligible AND fresh AND call IS NOT NULL",
+            "SELECT count(*) FROM pair_context WHERE attempt=?1 AND run=?2 AND owner=${c.owner} AND stage='proposed' AND eligible AND fresh AND call IS NOT NULL",
             "${c.attempt}", "$run") != 1 { c.answer("stale") }
+        else if paired && c.op == "send" { send_tool(c, run) }
         else if paired && c.op == "ended" && Storage.step(
             "SELECT count(*) FROM pair_context WHERE run=?1 AND idle IS NULL AND stage NOT IN ('abandoned','answered')",
             "$run", "") != 0 { c.answer("stale") }
@@ -196,10 +206,10 @@ fn Daemon.transport(d: Daemon, c: Control, request: Answer) -> bool needs { Stor
             AND audience=(?2->>'destination') AND body=(?2->>'text') AND effects.action='investigate'
             AND arguments=body AND destination=audience AND attempts.action=effects.action
             AND evidence_version=revision AND revision=(?2->>'revision')"#,
-            "$run", std.json.encode(c)) == 1
-    let dispatch = allowed && (!d.paired || Storage.step(r#"SELECT count(*) FROM pair_context
-        WHERE run=?1 AND attempt=?2 AND fresh AND stage='proposed' AND call IS NOT NULL"#,
-        "$run", "${c.attempt}") == 1) && d.helper_available()
+            "$run", std.json.encode(request)) == 1
+    let dispatch = allowed && (!d.paired || Storage.step(r#"SELECT count(*) FROM current_tool_approvals
+        WHERE run=?1 AND attempt=?2 AND consumed IS NOT NULL"#,
+        "$run", "${c.attempt}") == 1) && (d.controlled || d.helper_available())
     let sent = dispatch && emit(request)
     if !execute("ROLLBACK") { return false }
     if !dispatch { return emit(c.answer("uncertain")) }
@@ -207,7 +217,7 @@ fn Daemon.transport(d: Daemon, c: Control, request: Answer) -> bool needs { Stor
 }
 
 fn Daemon.receive(mut d: Daemon, line: std.bytes.Bytes) -> bool needs { Storage, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sim.ClockCtrl } {
-    if d.controlled && d.replies.enabled {
+    if line.len() <= 4096 && d.controlled && d.replies.enabled {
         let text = line.to_str() catch { std.Malformed { .. } => return false }
         if d.replies.choices && text == "investigate" {
             return !d.stops_pending() && claim_investigation(d.owner) && emit(Answer { kind: "advanced" })
@@ -234,7 +244,8 @@ fn Daemon.receive(mut d: Daemon, line: std.bytes.Bytes) -> bool needs { Storage,
             return pair_reply(text[6..text.len()].clone(), d.owner) && emit(Answer { kind: "frame" })
         }
     }
-    let .Some(c) = parse_control(line) else { return emit(d.configure(line)) }
+    let .Some(c) = parse_control(line) else { return line.len() <= 4096 && emit(d.configure(line)) }
+    if line.len() > 4096 && c.op != "approve_tool" { return false }
     if c.owner != d.owner { return emit(c.answer("stale")) }
     if c.op == "schedule_wake" || c.op == "schedule_status" || c.op == "schedule_stop" {
         if d.stops_pending() { return emit(c.answer("busy")) }
@@ -242,6 +253,7 @@ fn Daemon.receive(mut d: Daemon, line: std.bytes.Bytes) -> bool needs { Storage,
             else { wake(d.owner, c.id, c.revision, d.seconds(), c.op == "schedule_status") }
         return emit(result) && result.kind != "unavailable"
     }
+    let sending = c.op == "send" || c.op == "tool_callback"
     if c.op == "stop" || d.stops_pending() {
         let run = scoped_run(c)
         if run == 0 { return emit(c.answer("denied")) }
@@ -253,14 +265,14 @@ fn Daemon.receive(mut d: Daemon, line: std.bytes.Bytes) -> bool needs { Storage,
         let case_id = if c.id < 0 { -number } else { number }
         if c.op == "stop" { return emit(d.admit(move c, run, case_id)) }
         if d.blocked(case_id, c.revision) { return emit(c.answer("stopping")) }
-        if d.paired && c.op == "send" { return emit(c.answer("busy")) }
+        if d.paired && sending { return emit(c.answer("busy")) }
     }
-    if (c.op == "think" || c.op == "nudge" || c.op == "send") && !d.helper_available() {
+    if (c.op == "think" || c.op == "nudge" || sending) && !(d.controlled && sending) && !d.helper_available() {
         let run = scoped_run(c)
         if run == 0 { return emit(c.answer("denied")) }
-        return emit(c.answer(if run > 0 && c.op == "send" { "stale" } else { "unavailable" }))
+        return emit(c.answer(if run > 0 && sending { "stale" } else { "unavailable" }))
     }
-    if d.paired && (c.op == "status" || c.op == "turn") { return d.present(c) }
+    if d.paired && (c.op == "status" || c.op == "turn" || c.op == "review_tool") { return d.present(c) }
     let result = d.transact(c)
     if result.kind == "request" { return d.transport(c, result) }
     emit(result) && result.kind != "unavailable"
@@ -408,7 +420,7 @@ fn Daemon.read_pipe(mut d: Daemon, wait: i32) -> bool needs { Storage, std.os.Li
             let line = std.mem.take(mut d.line)
             if !d.receive(line) { return false }
         } else {
-            if byte == 13 || d.line.len() >= 4096 { return false }
+            if byte == 13 || d.line.len() >= (if d.paired { 16384 } else { 4096 }) { return false }
             d.line.push_byte(byte)
         }
     }

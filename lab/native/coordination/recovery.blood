@@ -5,14 +5,16 @@ struct Scenario {
     db: i32
 }
 
-fn seeded(root: str) -> Scenario needs { Harness } {
+fn seeded(root: str, first: str = "") -> Scenario needs { Harness } {
     clean_exit(writer(root, "first"))
     let db = db_open(root)
     let intake = writer(root, "first")
     deliver(intake, Event {}, "denied", 0)
     sql(db, "INSERT INTO grants VALUES('first','pipe','a','owner','private',1)")
     for i in 1u64..10 {
-        deliver(intake, Event { id: i, case_id: i }, "queued", 1)
+        let event = Event { id: i, case_id: i }
+        if i == 1 && !first.is_empty() { event.text = first.clone() }
+        deliver(intake, event, "queued", 1)
     }
     clean_exit(intake)
     Scenario { root: root.clone(), db: db }

@@ -159,6 +159,7 @@ fn Lab.context_transport(mut l: Lab) needs { TerminalLab } {
     l.daemon("", "first")
     let owner = l.owner
     let a = l.proposal(1, 5)
+    l.authorize_record(1, a)
     db.exec(r#"CREATE TRIGGER late_rule AFTER UPDATE OF state ON effects WHEN new.state='uncertain'
         BEGIN UPDATE provenance SET mandatory=1 WHERE run=3; END"#)
     l.expect("send", "uncertain", 1, a, "record")
@@ -171,6 +172,7 @@ fn Lab.context_transport(mut l: Lab) needs { TerminalLab } {
     let _ = l.wait(1, a, "reconciled", 1, "{\"evidence\":\"$absent\"}")
     l.reset()
     let b = l.proposal(2, 5)
+    l.authorize_record(2, b)
     let sent = l.call("send", "request", 2, b, "record")
     assert text(sent, "text") == "record" && !sent.encode().contains("confirm destination")
     let receipt = l.inspect(sent)
@@ -178,6 +180,7 @@ fn Lab.context_transport(mut l: Lab) needs { TerminalLab } {
     let _ = l.status(2, 1, r#"{"reply":"summary"}"#)
     l.p.clear("received")
     let late = l.proposal(4, 5)
+    l.authorize_record(4, late)
     db.exec(r#"CREATE TRIGGER late_revoke AFTER UPDATE OF state ON effects WHEN new.state='uncertain'
         BEGIN UPDATE grants SET enabled=0 WHERE binding='first'; END"#)
     l.expect("send", "uncertain", 4, late, "record")

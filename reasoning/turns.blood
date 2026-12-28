@@ -83,6 +83,7 @@ fn pair_schema(private: bool = false) -> bool needs { Storage } {
         FROM turns t JOIN attempts a USING(attempt) JOIN deliveries d USING(run)
         JOIN pair_principal p ON (p.source,p.account,p.principal,p.audience)=(d.source,d.account,d.principal,d.audience)
         JOIN pair_headers h ON h.run=d.run"#) &&
+    tool_schema() &&
     execute(r#"CREATE TEMP VIEW visible_turns AS SELECT *,
         CASE WHEN stage='answered' AND eligible AND fresh AND answered_input=intent THEN answer END AS visible_answer
         FROM pair_context"#) &&
@@ -234,6 +235,9 @@ fn pair_reply(text: str, owner: u64) -> bool needs { Storage } {
     let attempt = Storage.step(r#"SELECT coalesce((SELECT attempt FROM active_pair
         WHERE json_type(?1,'$.v')='integer' AND ?1->>'v'=1 AND json_type(?1,'$.request')='text'
         AND NOT EXISTS(SELECT 1 FROM json_each(?1) GROUP BY key HAVING count(*)>1)
+        AND ((?1->>'event') IS NOT 'proposal' OR NOT EXISTS(
+            SELECT 1 FROM json_each(?1) WHERE key NOT IN ('v','instance','case','revision','attempt',
+                'audience','evidence','provider','model','request','session','prompt','event','tool','call')))
         AND ((?1->>'event') IS NOT 'status' OR (
             json_type(?1,'$.phase')='text' AND json_type(?1,'$.pending')='integer' AND (?1->>'pending')>=0
             AND NOT EXISTS(SELECT 1 FROM json_each(?1) f

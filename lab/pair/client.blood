@@ -136,7 +136,13 @@ fn Lab.evidence(mut l: Lab, frame: std.json.Value, kind: str) -> str needs { std
     let keys = ["instance", "owner", "attempt", "id", "revision"]
     assert identity.len() == keys.len()
     for i in 0..keys.len() { assert at(identity, i) == field(frame, keys[i]) }
-    text(proof, "proof")
+    // Bind the original ledger proof to its verified identity for the daemon.
+    let token = text(proof, "proof")
+    assert token.starts_with("$kind-") && token.len() == kind.len()+33
+    let bound = kind.clone()
+    for key in keys { bound.push("-${integer(frame, key)}") }
+    bound.push(token[kind.len()..])
+    bound
 }
 
 fn Lab.seal(mut l: Lab, owner: u64, id: u64, attempt: u64) -> str needs { std.os.Libc, std.sys.Clock } {
@@ -179,7 +185,17 @@ fn Lab.correct(mut l: Lab, id: u64, case_id: u64, expected: u64) needs { std.os.
 fn Lab.exchange(mut l: Lab, frame: Command, kind: str) -> std.json.Value needs { std.os.Libc, std.sys.Clock } {
     let start = now()
     event("request 1")
-    single_write(l.app.child.input, "${std.json.encode(frame)}\n")
+    let raw = "${std.json.encode(frame)}\n"
+    if frame.op == "approve_tool" {
+        assert raw.len() <= 16385
+        let bytes: [u8] = raw
+        let offset = 0u64
+        while offset < bytes.len() {
+            let n = std.os.Libc.write(l.app.child.input, bytes[offset..bytes.len()]) ?? -1i64
+            assert n > 0
+            offset += n.to_u64()
+        }
+    } else { single_write(l.app.child.input, raw) }
     let result = l.read(kind, false)
     assert integer(result, "id") == frame.id
     event("reply")
@@ -199,6 +215,15 @@ fn Lab.call(mut l: Lab, op: str, kind: str, id: u64, attempt: u64, body: str) ->
 
 fn Lab.expect(mut l: Lab, op: str, kind: str, id: u64, attempt: u64, body: str) needs { std.os.Libc, std.sys.Clock } {
     let _ = l.call(op, kind, id, attempt, body)
+}
+
+fn Lab.authorize_record(mut l: Lab, id: u64, attempt: u64) needs { std.os.Libc, std.sys.Clock } {
+    let decision = text(l.call("review_tool", "proposal", id, attempt, ""), "text")
+    let scope = parse(decision)
+    assert text(scope, "tool") == "record" && text(scope, "arguments") == "record"
+    assert integer(scope, "attempt") == attempt && integer(scope, "event") == id
+    assert text(scope, "destination") == "private" && integer(scope, "revision") == 1
+    l.expect("approve_tool", "authorized", id, attempt, decision)
 }
 
 fn Lab.claim(mut l: Lab, id: u64, body: str, revision: u64) -> u64 needs { std.os.Libc, std.sys.Clock } {
