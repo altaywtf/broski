@@ -16,6 +16,10 @@ fn pair_schema(private: bool = false) -> bool needs { Storage } {
         execute("ALTER TABLE turns ADD COLUMN generation INTEGER")) &&
     (Storage.step("SELECT count(*) FROM pragma_table_info('turns') WHERE name='answered_input'", "", "") == 1 ||
         execute("ALTER TABLE turns ADD COLUMN answered_input TEXT")) &&
+    (Storage.step("SELECT count(*) FROM pragma_table_info('turns') WHERE name='proposal_scope'", "", "") == 1 ||
+        execute("ALTER TABLE turns ADD COLUMN proposal_scope TEXT")) &&
+    extension_schema() &&
+    execute(r#"CREATE TEMP TABLE loaded_actions(tool TEXT PRIMARY KEY,scope TEXT NOT NULL) STRICT"#) &&
     execute("CREATE INDEX IF NOT EXISTS turn_stage ON turns(stage,attempt)") &&
     execute(r#"CREATE INDEX IF NOT EXISTS active_turns ON turns(attempt)
         WHERE stage NOT IN ('answered','reconciled','abandoned','idle')"#) &&
@@ -294,7 +298,8 @@ fn pair_reply(text: str, owner: u64) -> bool needs { Storage } {
           WHEN stage='running' AND kind='answer' THEN 'status'
           WHEN stage IN ('reserve','reserve_sent','steer','steer_sent') AND kind='proposal' THEN 'stop'
           WHEN stage='running' AND kind='proposal' AND (NOT eligible OR correction IS NOT NULL) THEN 'stop'
-          WHEN stage='running' AND kind='proposal' AND (?2->>'tool')='record' AND typeof(tool)='text'
+          WHEN stage='running' AND kind='proposal' AND ((?2->>'tool')='record' OR
+            EXISTS(SELECT 1 FROM loaded_actions a WHERE a.tool=(?2->>'tool'))) AND typeof(tool)='text'
             AND length(tool) BETWEEN 1 AND 128 AND tool NOT GLOB '*[^A-Za-z0-9_-]*' THEN 'proposed'
           WHEN stage='reserve_sent' AND kind='reserved' AND json_type(?2,'$.input')='text' AND length(item) BETWEEN 1 AND 128
             AND item NOT GLOB '*[^A-Za-z0-9_-]*' THEN 'steer'
@@ -329,6 +334,8 @@ fn pair_reply(text: str, owner: u64) -> bool needs { Storage } {
           input=CASE WHEN n.target='steer' THEN n.item ELSE n.input END,
           call=CASE WHEN n.target='proposed' OR (n.kind='status' AND n.call IS NULL AND typeof(n.tool)='text'
             AND length(n.tool) BETWEEN 1 AND 128 AND n.tool NOT GLOB '*[^A-Za-z0-9_-]*') THEN n.tool ELSE n.call END,
+          proposal_scope=CASE WHEN n.target='proposed'
+            THEN (SELECT scope FROM loaded_actions a WHERE a.tool=(?2->>'tool')) ELSE n.proposal_scope END,
           proposed=CASE WHEN n.target='proposed' OR (n.kind='status' AND n.tool IS NOT NULL AND n.call IS NULL)
             THEN unixepoch() ELSE n.proposed END,
           interrupted=CASE WHEN n.kind='interrupt' THEN unixepoch() ELSE n.interrupted END,

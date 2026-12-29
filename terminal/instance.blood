@@ -87,7 +87,8 @@ fn terminal(args: Vec<str>) -> u8 needs { Storage, Poll, TerminalPeer, std.os.Li
     }
     let connect = op == "pair" && args.len() == 3 && args[1] == "--loopback"
     if op == "pair" && !connect && (args.len() != 2 || args[1] != "--synthetic") { return report("Expected pair --synthetic or pair --loopback PORT.", 2)? }
-    if args.len() != 1 && !paired && !setup && op != "pair" && !command && op != "--session-test" { return report("Unexpected arguments.", 2)? }
+    if args.len() != 1 && !paired && !setup && op != "pair" && !command && op != "extension" &&
+        op != "--session-test" { return report("Unexpected arguments.", 2)? }
     if !local_files() { return report("Unsafe instance. Check directory ownership, mode 0700 and files.", 2)? }
     let exists = owned("broski.db", 0o100000, false)
     if op == "init" && !exists && !owned("broski.local", 0o100000, false) {
@@ -100,6 +101,20 @@ fn terminal(args: Vec<str>) -> u8 needs { Storage, Poll, TerminalPeer, std.os.Li
     let .Some(pin) = local_identity() else { return report("Missing or invalid instance identity.", 2)? }
     if op == "pair" && !connect { return pair_cli(pin)? }
     if op == "preference" { return preference_cli(args, pin)? }
+    if op == "extension" {
+        if args.len() > 2 { return report("Expected an optional extension reference.", 2)? }
+        if args.len() == 2 && args[1].len() != 32 {
+            return report("Expected the 32-character reference from inspection.", 2)?
+        }
+        let q = ExtensionRequest { pin, text: message()?, reference: if args.len() == 2 { args[1].clone() } else { "" } }
+        if !valid_field(q.text) || q.text.len() > 128 {
+            return report("Expected an extension command of 1 to 128 bytes.", 2)?
+        }
+        let reply = exchange(pin, "extension 1 ${std.json.encode(q)}")
+        if reply.is_empty() { return report("Extension request unconfirmed. Inspect again.", 2)? }
+        let ok = reply.starts_with("{\"kind\":\"extension\",") || reply == "{\"kind\":\"changed\",\"restart\":true}"
+        return report(reply, if ok { 0 } else { 2 })?
+    }
     if op == "--session-test" { return session_cli(args, pin)? }
     if op == "follow" {
         if args.len() == 3 && args[1] == "before" { return follow_cli(pin, args[2], true)? }

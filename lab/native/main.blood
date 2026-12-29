@@ -78,6 +78,7 @@ pub fn main() {
                 check(!dir.is_empty(), "missing native lab")
                 build_probe("$dir/pairing-fixture", .Pairing)
             }
+            "extensions" => extensions()
             "worker" => worker(args[1])
             "drop" => drop()
             "storage-errors" => storage_errors()

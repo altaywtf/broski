@@ -98,7 +98,8 @@ static int protect_metadata(void) {
 }
 
 int main(int argc, char **argv) {
-    if (argc != 4 || strcmp(argv[1], "/state") || strcmp(argv[3], "--supervised") ||
+    if ((argc != 4 && argc != 5) || strcmp(argv[1], "/state") || strcmp(argv[3], "--supervised") ||
+        (argc == 5 && (argv[4][0] != '[' || strlen(argv[4]) > 4096)) ||
         getuid() == 0 || getuid() != geteuid() || close_range(3, ~0U, 0)) return 125;
     for (int fd = 0; fd < 3; ++fd) {
         struct stat st;
