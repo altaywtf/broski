@@ -169,6 +169,7 @@ fn stale_listener(root: str, pin: str) needs { Harness } {
 }
 
 fn local() needs { Harness } {
+    if std.os.linux() { terminal_chat() }
     invocation()
     hot_journal()
     stalled_stdout()

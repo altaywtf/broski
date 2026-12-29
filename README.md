@@ -4,9 +4,25 @@ Broski keeps track of work on your machine. If a model stalls on one task,
 you can still check another. If a message might have gone out before a
 crash, Broski holds it for review instead of sending it twice.
 
-**Offline preview.** You can start the daemon and check its status from
-the terminal. The [test lab](LAB.md) uses simulated conversations and
-model responses. Keep personal data and live accounts out of this build.
+## Talk to Broski
+
+On Linux, with the build tools below and a running OpenCode 2.6.7 service
+signed in to OpenAI with access to `gpt-6.3-astra`:
+
+```sh
+mise trust
+mise install
+mise run talk-build
+./broski talk
+```
+
+Each line sends a message and the current conversation to OpenAI through
+OpenCode. Try `I have 11 mugs. Two broke. How many are left?` and then
+`What if I buy three more?` Use `/new` to clear the conversation or `/quit`
+to exit. Keep sensitive information out of prompts.
+
+This preview only answers questions. It has no tools, access to your files
+or connection to the offline daemon. [Terminal details](CLI.md)
 
 ## Try it offline
 

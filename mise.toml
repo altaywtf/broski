@@ -11,6 +11,17 @@ blood run lab/setup_sqlite.blood
 mise run replay-setup
 """
 
+[tasks.talk-build]
+description = "Build terminal chat for a signed-in local OpenCode service on Linux"
+run = """
+blood pkg fetch
+blood run lab/setup_sqlite.blood
+blood build -o broski
+cd helper
+bun install --frozen-lockfile --ignore-scripts
+bun build talk.ts --compile --outfile ../broski-talk
+"""
+
 [tasks.bundle-setup]
 description = "Fetch locked helper packages and pinned notices for the offline bundle"
 dir = "helper"

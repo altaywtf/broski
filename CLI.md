@@ -1,4 +1,27 @@
-# Offline terminal
+# Terminal
+
+## Live text chat (Linux)
+
+After [building chat](README.md#talk-to-broski), run `./broski talk`.
+Enter sends one message. Pasting several lines sends each as a separate
+turn. For a single multiline question, pipe up to 8,192 bytes:
+
+```sh
+printf 'Summarize in one sentence:\nThe ferry leaves at noon. Boarding closes at 11:50.\n' | ./broski talk
+```
+
+Interactive messages are limited to 4,094 bytes. Broski resends completed
+turns with each question until the 64 KiB request limit. `/new` clears
+that history. `/quit` or Ctrl-C exits. Interrupting closes the local
+client; the provider may still finish the request.
+
+The `broski-talk` executable must sit beside `broski`. It uses OpenCode’s
+local text generation API with `openai/gpt-6.3-astra`. It has no fallback
+model. If the service is unavailable, start your signed-in OpenCode service
+and try again. Broski keeps this history in memory only. Clearing it
+cannot remove data already sent to OpenCode or OpenAI.
+
+## Offline terminal
 
 Use synthetic data only. The terminal starts without a provider or helper.
 Offline chat saves work locally. It never sends a message or runs a model.

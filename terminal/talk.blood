@@ -1,0 +1,132 @@
+namespace broski
+
+@derive(std.Json)
+priv struct Exchange {
+    user: str
+    assistant: str
+}
+
+priv fn conversation(history: Vec<Exchange>, question: str) -> str {
+    "You are Broski, a personal assistant in a text-only terminal. Answer the latest message directly in the user's language. You cannot access files or tools, send messages or schedule work. Never claim you performed an action. Previous completed exchanges (JSON):\n${std.json.encode(history)}\nLatest user message (JSON):\n${std.json.encode(question)}"
+}
+
+priv fn terminal_text(text: str) -> bool {
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if (b < 32 && b != 10 && b != 9) || b == 127 { return false }
+        if b == 194 && i+1 < text.len() && text.byte(i+1) < 160 { return false }
+    }
+    !text.trim().is_empty()
+}
+
+priv fn generate_text(program: str, prompt: str) -> std.sys.Output
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    isolate_descriptors()?
+    let cmd = std.sys.command(program)
+    // Only local service discovery needs these. Never pass prompts on argv.
+    let env: Vec<str> = []
+    for key in ["HOME","XDG_DATA_HOME","XDG_STATE_HOME","XDG_CONFIG_HOME","XDG_RUNTIME_DIR"] {
+        if std.sys.Env.var(key) is .Some(value) { env.push("$key=$value") }
+    }
+    cmd.env = .Some(env)
+    cmd.cwd = "/"
+    cmd.timeout_ns = 95000000000
+    let options = std.sys.SpawnOptions.piped()
+    // Ctrl-C at the terminal must reach the transport too.
+    options.own_group = false
+    let child = std.sys.spawn_io(cmd,options)?
+    child.write_all(prompt) catch {
+        std.sys.IoError { kind, path } => {
+            child.abort()
+            fail std.sys.IoError { kind, path }
+        }
+    }
+    child.close()?
+}
+
+fn talk() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, std.os.Libc } fails { std.sys.IoError } {
+    if !std.os.linux() {
+        std.sys.Stdio.eprintln("Terminal chat currently requires Linux.")
+        return 2
+    }
+    let binary = std.sys.Fs.resolve("/proc/self/exe")?
+    let root = std.path.parent(binary) ?? ""
+    if root.is_empty() { return 2 }
+    let interactive = std.sys.Stdio.is_tty(0)
+    if interactive {
+        std.sys.Stdio.write_out("Broski · OpenAI via OpenCode · text only\nEach line sends a message. /new clears this chat · /quit exits · Ctrl-C interrupts and exits\n")?
+    }
+    let history: Vec<Exchange> = []
+    while true {
+        if interactive { std.sys.Stdio.write_out("\nYou: ")? }
+        let bytes = std.bytes.Bytes.new()
+        // Allow one trailing LF, then probe for another byte before accepting EOF.
+        while bytes.len() < 8194 {
+            if std.sys.Stdio.read_in_max(mut bytes,8194-bytes.len())? == 0 { break }
+            if interactive && bytes.view_of()[bytes.len()-1] == 10 { break }
+        }
+        if bytes.len() == 0 { return 0 }
+        if bytes.view_of()[bytes.len()-1] == 10 { bytes.truncate(bytes.len()-1) }
+        // Linux canonical input can silently discard bytes after the 4095th.
+        let limit = if interactive { 4094u64 } else { 8192u64 }
+        if bytes.len() > limit {
+            std.sys.Stdio.eprintln("Message exceeds $limit bytes. Nothing sent.")
+            if interactive { continue }
+            return 2
+        }
+        let question = bytes.to_str() catch { std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("Expected UTF-8. Nothing sent.")
+            return 2
+        } }
+        if question.trim().is_empty() { continue }
+        if interactive && question == "/quit" { return 0 }
+        if interactive && question == "/new" {
+            history.clear()
+            std.sys.Stdio.write_out("New chat.\n")?
+            continue
+        }
+        let prompt = conversation(history,question)
+        if prompt.len() > 65536 {
+            std.sys.Stdio.eprintln("Chat is full. Use /new to start over. Nothing sent.")
+            if interactive { continue }
+            return 2
+        }
+        let reply = generate_text("$root/broski-talk",prompt) catch {
+            std.sys.IoError { kind, .. } => {
+                std.sys.Stdio.eprintln("Chat transport unavailable: ${kind.message()}. Check mise run talk-build.")
+                return 2
+            }
+        }
+        if !(reply.status is .Code(0)) {
+            if reply.stderr.len() <= 256 && terminal_text(reply.stderr) {
+                std.sys.Stdio.eprintln(reply.stderr.trim())
+            } else { std.sys.Stdio.eprintln("Could not get a reply from OpenCode.") }
+            if interactive { continue }
+            return 2
+        }
+        if reply.stdout.len() > 65536 || !terminal_text(reply.stdout) {
+            std.sys.Stdio.eprintln("Invalid reply from OpenCode.")
+            if interactive { continue }
+            return 2
+        }
+        let answer = reply.stdout.trim().clone()
+        if interactive { std.sys.Stdio.write_out("\nBroski: ")? }
+        std.sys.Stdio.write_out("$answer\n")?
+        if !interactive { return 0 }
+        history.push(Exchange { user: question, assistant: answer })
+    }
+    0
+}
+
+test "terminal chat quotes messages and clears previous answers" {
+    let history: Vec<Exchange> = [Exchange { user: "first", assistant: "orange" }]
+    let prompt = conversation(history,"which \"fruit\"?\nsecond line")
+    assert prompt.contains("orange") && prompt.ends_with("\"which \\\"fruit\\\"?\\nsecond line\"")
+    history.clear()
+    assert !conversation(history,"next").contains("orange")
+}
+
+test "live replies cannot control the terminal" {
+    assert terminal_text("İyi günler\n\t🌊")
+    for text in [""," \n","a\rhidden","a\x1b[2J","hidden\x7f"] { assert !terminal_text(text) }
+}
