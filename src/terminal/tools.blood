@@ -73,11 +73,6 @@ priv fn handle_tool(data: str) -> u8
     let .Some(call) = proposed_tool(data) ?? .None else { return report("Invalid tool request. Nothing ran.", 2)? }
     if !local_files() { return report("Tool access requires a private instance directory.", 2)? }
     let .Some(pin) = local_identity() else { return report("Open chat in an initialized instance to use tools.", 2)? }
-    // Lines already waiting belong to chat. Never consume one as a permission reply.
-    let pending = std.os.poll_batch(0, std.os.POLLIN)
-    if (std.os.Libc.poll(mut pending, std.ffi.CNfds.from_u64(1), 0) ?? -1) != 0 {
-        return report("Skipped the tool because more input is waiting. Ask again to approve it.", 1)?
-    }
     if !approve_tool(call)? { return report("Declined. Nothing ran.", 1)? }
     let status = exchange(pin, "status 1 ${std.json.encode(pin)}")
     if status == "offline" { return report("Offline. Start broski daemon.", 1)? }

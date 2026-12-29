@@ -31,11 +31,12 @@ fn ci_fixture(args: Vec<str>) needs { Harness } {
 priv fn ci_call(root: str, mode: str) -> str needs { Harness } {
     save_file("$root/scenario", mode)
     let app = cli(root, "talk", 8 + 128)
-    write(app, if mode == "exact" { "Check run 23 attempt 2\n" } else { "Check the last failure in Example/Test\n" })
+    write(app, if mode == "exact" { "Check run 23 attempt 2\n\n" } else { "Check the last failure in Example/Test\n" })
     let scope = ""
     let code = ""
     for _ in 0..8 {
         let part = line(app)
+        check(!part.contains("Skipped the tool"), "blank line prevented approval")
         if part.starts_with("Type ") { code = part.split(" ")[1].clone(); break }
         scope.push(part)
     }
