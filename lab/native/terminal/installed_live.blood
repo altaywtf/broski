@@ -26,9 +26,9 @@ priv fn service_reply(fd: i32, body: str, status: i32 = 200) needs { Harness } {
     Native.close(fd)
 }
 
-priv fn ServiceStub.request(s: ServiceStub, path: str, expected: str) -> i32 needs { Harness } {
-    check(Native.ready(s.listener, -1, 5000), "missing $path")
-    let fd = Native.accept(s.listener, true)
+priv fn ServiceStub.request(s: ServiceStub, path: str, expected: str, reuse: i32 = -1) -> i32 needs { Harness } {
+    check(Native.ready(if reuse < 0 { s.listener } else { reuse }, -1, 5000), "missing $path")
+    let fd = if reuse < 0 { Native.accept(s.listener, true) } else { reuse }
     check(read_bytes(fd, true) == "$path HTTP/1.1\r\n", "unexpected service request, redirect or retry")
     let size = 0u64
     while true {
@@ -98,19 +98,19 @@ priv fn transport_cases(root: str, s: ServiceStub) needs { Harness } {
 }
 
 fn installed_live_daemon(root: str) -> i32 needs { Harness } {
-    let app = child(root, "broski", "daemon", "--live")
+    let app = Native.spawn(root, "$root/broski", "daemon", "--live", 32)
     close_input(app)
     check(!silent(app, 5000) && line(app) == "Ready.\n", "live daemon readiness")
     app
 }
 
-priv fn live_result(root: str, id: i64, stage: str) -> std.json.Value needs { Harness } {
-    let end = now_ns() + 5000000000
+priv fn live_result(root: str, id: i64, stage: str, seconds: u64 = 5) -> std.json.Value needs { Harness } {
+    let end = now_ns() + seconds * 1000000000
     loop {
         let result = case_status(root, id)
         if string_field(result, "turn") == stage { return result }
         check(now_ns() < end, "expected $stage: ${result.encode()}")
-        sleep_ms(10)
+        sleep_ms(if seconds > 5 { 250 } else { 10 })
     }
 }
 
@@ -194,6 +194,67 @@ priv fn live_recovery(root: str, service: ServiceStub) needs { Harness } {
     case_close(third)
 }
 
+priv fn live_presentation(root: str, s: ServiceStub) needs { Harness, std.os.Libc } {
+    let app = installed_live_daemon(root)
+    live_submit(root, 40, "text direction")
+    service_reply(s.generate("text direction"), r#"{"data":{"text":"a\u202eb"}}"#)
+    let _ = live_result(root, 40, "live_answered")
+    // Hold the same case's display lease between the final read and stdout.
+    // A stop must remain unacknowledged until the answer can no longer race it.
+    let fd = std.os.open("$root/broski.local", std.os.O_RDONLY | std.os.O_CLOEXEC, 0) catch {
+        std.os.Errno { .. } => { check(false, "display descriptor"); return }
+    }
+    std.os.flock(fd, .RangeShared { start: 39, len: 1 }) catch {
+        std.os.Errno { .. } => { std.os.close_quiet(move fd); check(false, "display lease"); return }
+    }
+    let pin = case_pin(root)
+    let read = case_socket(root)
+    send_bytes(read, case_frame(pin, "status", 40, 1))
+    let reply = received_json(read_bytes(read, true))
+    Native.close(read)
+    check(!string_field(reply, "answer").is_empty(), "missing display candidate")
+    let stop = case_socket(root)
+    send_bytes(stop, case_frame(pin, "stop", 40, 1))
+    check(string_field(received_json(read_bytes(stop, true)), "kind") == "busy", "admitted stop across pending display")
+    Native.close(stop)
+    std.os.close_quiet(move fd)
+    let .Some(client) = case_spawn(root, ["status","40","1"], "") else { return }
+    let raw = case_output(move client, 0)
+    check(raw.contains("a\\u202eb") && string_field(received_json(raw), "answer") == string_field(reply, "answer"), raw)
+    let .Some(cancel) = case_admitted(root, 40) else { return }
+    check(number(received_json(case_output(move cancel, 0)), "saved") > 0, "missing stop after display")
+    check(string_field(inspect_terminal(root, 40), "answer").is_empty(), "stopped answer visible")
+    case_close(app)
+}
+
+priv fn service_failures(root: str, s: ServiceStub) needs { Harness } {
+    let app = installed_live_daemon(root)
+    live_submit(root, 41, "lost response")
+    let discovery = s.request("GET /api/info", "")
+    send_bytes(discovery, "HTTP/1.1 200 OK\r\nConnection: keep-alive\r\nContent-Type: application/json\r\nContent-Length: ${s.info.len()}\r\n\r\n${s.info}")
+    Native.close(s.request("POST /api/experimental/generate/text", "lost response", discovery))
+    let _ = live_result(root, 41, "live_unknown")
+    check(!Native.ready(s.listener, -1, 0), "lost response retried on a new connection")
+    live_submit(root, 42, "bad response")
+    service_reply(s.generate("bad response"), "{")
+    let _ = live_result(root, 42, "live_unknown")
+    let bad = inspect_terminal(root, 42)
+    check(string_field(bad,"reason").contains("invalid or oversized"), bad.encode())
+    live_submit(root, 43, "deadline")
+    let stalled = s.generate("deadline")
+    let _ = live_result(root, 43, "live_unknown", 95)
+    disconnected(stalled)
+    let pid = Native.pid(app)
+    check(read_file("/proc/$pid/task/$pid/children").is_empty(), "deadline left a child behind")
+    case_close(app)
+    let fresh = installed_live_daemon(root)
+    let result = inspect_terminal(root, 43)
+    check(string_field(result, "reason").contains("deadline") && string_field(result, "turn") == "live_unknown", result.encode())
+    let _ = live_result(root, 41, "live_unknown")
+    check(!Native.ready(s.listener, -1, 500), "replayed dropped or timed-out request on restart")
+    case_close(fresh)
+}
+
 fn installed_live_cases() needs { Harness, std.os.Libc } {
     let root = case_setup()
     defer cleanup(root)
@@ -203,5 +264,9 @@ fn installed_live_cases() needs { Harness, std.os.Libc } {
     transport_cases(root, service)
     live_before_dispatch(root, service)
     live_recovery(root, service)
+    save_file("$root/.local/state/opencode/service.json", service.info)
+    live_presentation(root, service)
+    service_failures(root, service)
     timeout_ms(0)
+    log("PASS installed live: discovery, generation, dropped response, deadline and restart")
 }

@@ -128,8 +128,16 @@ priv fn next_action(status: CaseReply, fresh: bool, remote: str, failure: str = 
         if remote == "confirmed" { return ("none", "Stop saved and remote end confirmed.") }
         return ("owner", "Stop saved locally. Remote work may still be active. Check before submitting again.")
     }
-    if !fresh { return ("owner", "Evidence is not current. Check the source and correct this revision.") }
+    if !fresh {
+        return ("owner", if status.revision == 256 { "Evidence is not current. Check the source and start a new case." }
+            else { "Evidence is not current. Check the source and correct this revision." })
+    }
     if !status.answer.is_empty() { return ("owner", "Review the answer against the supplied text.") }
+    if status.revision == 256 && (status.turn == "none" || status.turn == "live_answered" || status.turn == "answered" ||
+        status.turn == "expired" || status.turn == "abandoned" || status.turn == "idle" || status.turn == "reconciled") {
+        return ("owner", if remote == "unknown" { "Check earlier work before starting a new case. Revision limit reached." }
+            else { "Revision limit reached. Start a new case or stop this revision." })
+    }
     match status.turn {
         "live_queued" => ("daemon", "Request queued. Inspect again or stop this revision.")
         "live_running" => ("daemon", "Awaiting a response. Inspect again or stop this revision.")
@@ -211,4 +219,12 @@ test "inspection assigns live progress to the daemon and ambiguous outcomes to t
     status.saved = 1
     let (after, reason) = next_action(status, true, "unknown")
     assert after == "owner" && reason.contains("may still be active")
+}
+
+test "inspection never advises a correction beyond the revision limit" {
+    let status = CaseReply { kind: "status", case_id: 7, revision: 256, event: 500, receiver: "none", turn: "none" }
+    for fresh in [true, false] {
+        let (_, reason) = next_action(status, fresh, "not_dispatched")
+        assert reason.contains("new case") && !reason.contains("correct")
+    }
 }

@@ -209,7 +209,25 @@ fn Daemon.case_status(d: Daemon, q: CaseCommand, run: i64) -> CaseReply needs { 
     result
 }
 
-fn Daemon.case_locked(mut d: Daemon, q: CaseCommand) -> CaseReply needs { Storage, std.sys.Clock, std.sys.Fs } {
+fn case_display_lock(id: u64, stopping: bool) -> i32 needs { std.os.Libc } {
+    let flags = if stopping { std.os.O_RDWR } else { std.os.O_RDONLY }
+    let fd = std.os.open("broski.local", flags | std.os.O_CLOEXEC | std.os.O_NONBLOCK, 0) catch {
+        std.os.Errno { .. } => return -1
+    }
+    // Linux OFD locks are independent of other descriptors opened for peer proof.
+    let mode: std.os.FlockMode = if std.os.linux() {
+        if stopping { .RangeExclusive { start: id-1, len: 1 } } else { .RangeShared { start: id-1, len: 1 } }
+    } else if stopping { .ExclusiveNonBlocking } else { .SharedNonBlocking }
+    std.os.flock(fd, mode) catch {
+        std.os.Errno { code } => {
+            std.os.close_quiet(move fd)
+            return if code == std.os.EAGAIN || code == std.os.EACCES { -2 } else { -1 }
+        }
+    }
+    std.os.into_raw(move fd)
+}
+
+fn Daemon.case_locked(mut d: Daemon, q: CaseCommand) -> CaseReply needs { Storage, std.sys.Clock, std.sys.Fs, std.os.Libc } {
     let allowed = terminal_authorized(q.pin)
     if allowed < 0 { return q.reply("unavailable") }
     if allowed != 1 { return q.reply("denied") }
@@ -220,6 +238,9 @@ fn Daemon.case_locked(mut d: Daemon, q: CaseCommand) -> CaseReply needs { Storag
     if run < 0 { return q.reply("unavailable") }
     if run == 0 { return q.reply("missing") }
     if q.op == "status" { return d.case_status(q, run) }
+    let display = case_display_lock(q.case_id, true)
+    if display < 0 { return q.reply(if display == -2 { "busy" } else { "denied" }) }
+    defer std.os.close_quiet(std.os.from_raw(display))
     let id = Storage.step("SELECT event FROM deliveries WHERE run=?1", "$run", "")
     if id <= 0 { return q.reply("unavailable") }
     let c = Control { v: 1, owner: d.owner, id, revision: q.revision, attempt: 0,

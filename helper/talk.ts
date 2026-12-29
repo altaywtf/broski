@@ -33,6 +33,7 @@ async function readText(stream: ReadableStream<Uint8Array>, limit: number) {
 // This process handles exactly one turn, so guard both discovery and generation.
 const direct = globalThis.fetch
 let posted = false
+let decodingAnswer = false
 globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = new URL(input instanceof Request ? input.url : input)
   if (url.protocol !== "http:" || !["127.0.0.1", "[::1]"].includes(url.hostname) ||
@@ -41,6 +42,7 @@ globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: Request
   if (method === "POST" && !posted && url.pathname === "/api/experimental/generate/text") posted = true
   else if (method !== "GET" || url.pathname !== "/api/info") throw Error()
   const response = await direct(input, { ...init, proxy: false, redirect: "error", verbose: false })
+  decodingAnswer = method === "POST" && response.status === 200
   if (!response.body) return response
   // Bound decoded bytes before the SDK buffers JSON. Allow six bytes per
   // escaped character plus framing, and reject corrupted UTF-8 on the wire.
@@ -79,7 +81,7 @@ const talk = Effect.gen(function* () {
       prompt,
       model: { providerID: "openai", id: "gpt-6.3-astra" },
     }, { signal }),
-    catch: () => "generation failed; check OpenCode login and model access",
+    catch: () => decodingAnswer ? "invalid OpenCode text response" : "generation failed; check OpenCode login and model access",
   })
   if (typeof result?.text !== "string" || !result.text.trim() || Buffer.byteLength(result.text) > maxBytes) {
     return yield* Effect.fail("invalid OpenCode text response")
@@ -91,7 +93,7 @@ const talk = Effect.gen(function* () {
 })
 
 function fail(message: string): never {
-  console.error(`broski-talk: ${message}`)
+  console.error(live && message === "invalid OpenCode text response" ? "invalid_response" : `broski-talk: ${message}`)
   process.exit(1)
 }
 

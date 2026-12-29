@@ -35,13 +35,6 @@ fn live_fixture() needs { Harness } {
     log("answer: $text")
 }
 
-priv fn live_daemon(root: str) -> i32 needs { Harness } {
-    let app = Native.spawn(root, "$root/broski", "daemon", "--live", 32)
-    close_input(app)
-    check(!silent(app, 5000) && line(app) == "Ready.\n", "live readiness")
-    app
-}
-
 priv fn wait_log(root: str, file: str, expected: str) needs { Harness } {
     let deadline = now_ns() + 4000000000
     while read_file("$root/$file") != expected {
@@ -63,7 +56,7 @@ priv fn live_status(root: str, id: i64, revision: i64, stage: str, answer: str =
     }
 }
 
-priv fn live_submit(root: str, id: i64, input: str) needs { Harness } {
+fn live_submit(root: str, id: i64, input: str) needs { Harness } {
     let _ = case_reply(root, ["chat", "$id", "$id", "--think"], input, "queued")
 }
 
@@ -75,13 +68,13 @@ fn live_cases() needs { Harness } {
     save_file("$root/requests", "")
     save_file("$root/starts", "")
     save_file("$root/hold", "")
-    let app = live_daemon(root)
+    let app = installed_live_daemon(root)
     live_submit(root, 1, "never handed off")
     wait_log(root, "starts", "start\n")
     live_status(root, 1, 1, "live_queued")
     case_close(app)
     remove_path("$root/hold")
-    let next = live_daemon(root)
+    let next = installed_live_daemon(root)
     live_status(root, 1, 1, "live_failed")
     live_submit(root, 2, "stall before correction")
     wait_log(root, "requests", "stall before correction\n")
@@ -121,7 +114,7 @@ fn live_cases() needs { Harness } {
     check(number(case_status(root, 4), "saved") > 0, "stop lost on restart")
     let _ = case_reply(root, ["chat", "6", "6", "--think"], "offline", "no_helper", 2)
     case_close(plain)
-    let fresh = live_daemon(root)
+    let fresh = installed_live_daemon(root)
     let _ = case_reply(root, ["chat", "5", "5", "--think"], "stall at crash", "duplicate")
     let _ = case_reply(root, ["chat", "6", "6", "--think"], "  ", "invalid", 2)
     live_submit(root, 6, "drop")

@@ -51,7 +51,12 @@ priv fn LivePipe.read(mut pipe: LivePipe, mut child: std.sys.IoChild) -> Option<
             pipe.phase = .Ready
             pipe.errors.clear()
         }
-    } else if pipe.errors.len() > 0 { return .Some(failure) }
+    } else if pipe.errors.len() > 0 {
+        if pipe.phase is .Sent && (pipe.errors.to_str() ?? "") == "invalid_response\n" {
+            return .Some(LiveResult { reason: "invalid_response" })
+        }
+        return .Some(failure)
+    }
     let n = child.read_stdout_within(mut pipe.output, 0) catch {
         std.sys.IoError { kind, .. } => {
             if kind is .TimedOut { return .None }

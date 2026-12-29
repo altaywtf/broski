@@ -40,6 +40,8 @@ or tool access. Without `--think`, the text stays local. The daemon saves
 the request before contacting OpenCode. A `queued` receipt lets you close
 the client. Keep the daemon running until the answer arrives.
 
+One live request runs at a time. A second case may return `busy`.
+Answers must fit 2,048 UTF-8 bytes and 3,072 bytes when JSON encoded.
 `live_queued` and `live_running` indicate work in progress. Check `inspect`
 for the answer or the reason work stopped. `live_unknown` means the request
 may have reached the service. Restarting or repeating the same event
@@ -179,7 +181,10 @@ escaping, identifiers and the final LF. The daemon reserves the maximum
 attempt width only when approval must wait. If the frame is too large,
 `invalid` leaves the current revision and its turn intact.
 
-`stop` covers the named case through the supplied revision. The CLI prints
+`stop` covers the named case through the supplied revision. While the CLI
+is displaying an answer, a competing stop may briefly return `busy`.
+The stop client retries before admission within its six-second deadline.
+The CLI prints
 `Stopping. Waiting for storage.` on stderr after admission. It uses fresh
 status connections to check for the committed `saved` timestamp. Closing
 the client or reaching its six-second deadline leaves the stop queued

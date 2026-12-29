@@ -105,6 +105,18 @@ fn display_current(pin: LocalIdentity, request: Display) -> u8 needs { Storage, 
         let fds = std.os.poll_batch(1, std.os.POLLOUT)
         let ready = std.os.Libc.poll(mut fds, std.ffi.CNfds.from_u64(1), 50) catch { std.os.Errno { .. } => return 2 }
         if ready == 0 { continue }
+        // A stop can be admitted without changing SQLite's data version.
+        // Exclude admission from the final read through the nonblocking write.
+        let id = match request { .Answer(q) => q.case_id, .Recover(q) => q.case_id, _ => 0u64 }
+        let display = if id > 0 { case_display_lock(id, false) } else { -1 }
+        if id > 0 && display < 0 {
+            if display == -2 {
+                std.sys.Clock.sleep(std.time.millis(1))
+                continue
+            }
+            return 2
+        }
+        defer { if display >= 0 { std.os.close_quiet(std.os.from_raw(display)) } }
         let version = Storage.step("PRAGMA data_version", "", "")
         let second = Storage.step("SELECT unixepoch()", "", "")
         if version < 0 || second < 0 { return 2 }
@@ -132,7 +144,7 @@ fn display_current(pin: LocalIdentity, request: Display) -> u8 needs { Storage, 
                 if reply.kind != "status" || reply.case_id != q.case_id || reply.revision != q.revision ||
                     reply.observed_ms <= 0 || reply.observed_ms > now { return 2 }
                 reply.age_ms = now - reply.observed_ms
-                "${std.json.encode(reply)}\n"
+                recovery_frame(std.json.encode(reply))
             }
             .Choice(q) => {
                 let line = exchange(pin, "preference 1 ${std.json.encode(q)}")
@@ -202,6 +214,10 @@ fn case_cli(args: Vec<str>, pin: LocalIdentity) -> u8 needs { Storage, std.os.Li
             let ok = result.kind == "queued" || result.kind == "duplicate" || result.kind == "status"
             if result.kind == "status" { return report(std.json.encode(result), 0)? }
             return report(std.json.encode(Receipt { kind: result.kind, id: result.event, revision: result.revision }), if ok { 0 } else { 2 })?
+        }
+        if q.op == "stop" && result.kind == "busy" && std.sys.Clock.now() < deadline {
+            std.sys.Clock.sleep(std.time.millis(5))
+            continue
         }
         if q.op == "stop" && (result.kind == "admitted" || result.kind == "stopping") {
             std.sys.Stdio.write_err_bytes("Stopping. Waiting for storage.\n")?
