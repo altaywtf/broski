@@ -351,6 +351,7 @@ fn cases() needs { Harness, std.os.Libc } {
     case_boundary(true)
     retry_after_approval()
     terminal_recovery()
+    if std.os.linux() { ci_cases() }
     timeout_ms(0)
     log("PASS terminal: lost acknowledgement, competing revisions, disconnect, contention, crash and revocation")
 }

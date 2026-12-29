@@ -54,6 +54,41 @@ and blocks further dispatch for that revision. It cannot retract a prompt
 already sent. Restart with plain `broski daemon` to inspect saved work
 without enabling inference.
 
+## GitHub Actions (Linux)
+
+Use a private instance with `broski daemon` running and a trusted `gh`
+on your PATH (tested with GitHub CLI 2.108.0). Sign in to github.com with
+Actions read access to the selected repository. From the instance directory:
+
+```sh
+broski ci OWNER/REPO latest
+broski ci OWNER/REPO RUN ATTEMPT
+broski inspect JOB
+```
+
+Each invocation authorizes one check. `latest` selects the newest failure
+GitHub returns, even if a later run succeeded. For an event, pass its
+numeric workflow run ID and attempt instead. Broski checks the first
+failed job among the first 100 jobs, reads its full log and rechecks the
+run before saving. A newer attempt invalidates the old one during that
+check. A saved finding is a snapshot. Nothing watches for later changes.
+
+The client uses four GitHub API GET commands, with a shared 30-second
+deadline and a 2 MiB limit per response. Missing or oversized logs, partial
+reads and mismatched metadata produce no finding. The first failed step
+comes from GitHub. The suggestion comes from fixed markers anywhere in
+the job log and can be wrong. Follow the job link to confirm the cause.
+
+The GitHub job ID doubles as the local case and event ID. `ci` returns
+the finding as JSON. `inspect` shows it in `request` after restart.
+Repeating the command reads GitHub again but saves no duplicate. A
+conflicting case is never overwritten. The local record includes the
+repository, commit, IDs and diagnosis. Keep the instance private.
+An offline daemon returns exit code 1. A stopped or corrected case
+returns 2 and withholds the original finding on replay.
+Raw logs stay out of the case and no model is called. Ctrl-C interrupts
+the foreground check; if interrupted during save, inspect the job ID.
+
 ## Offline terminal
 
 Use synthetic data only. The terminal starts without a provider or helper.

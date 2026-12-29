@@ -49,6 +49,14 @@ returns a receipt while it works. You can read a saved answer after restarting
 with plain `../broski daemon`. If a reply was lost, check `inspect` before
 asking again. The provider may still be working.
 
+## Investigate a failed GitHub Actions run
+
+On Linux, with a local daemon running and GitHub CLI signed in, run
+`broski ci OWNER/REPO latest` from the instance directory. Broski checks
+one failed job and saves a finding with a link and a suggested next step.
+It makes read-only GitHub requests and uses no model.
+[Choose a specific run and attempt](docs/cli.md#github-actions-linux)
+
 ## Try it offline
 
 Start in a checkout with [mise](https://mise.jdx.dev/), Clang, `ar`,

@@ -89,6 +89,7 @@ priv fn message() -> str needs { std.sys.Stdio } fails { std.sys.IoError } {
 
 priv enum Display {
     Answer(CaseCommand)
+    Finding(CaseCommand)
     Recover(RecoveryQuery)
     Progress(FollowRequest)
     Choice(ChoiceRequest)
@@ -107,7 +108,7 @@ priv fn display_current(pin: LocalIdentity, request: Display) -> u8 needs { Stor
         if ready == 0 { continue }
         // A stop can be admitted without changing SQLite's data version.
         // Exclude admission from the final read through the nonblocking write.
-        let id = match request { .Answer(q) => q.case_id, .Recover(q) => q.case_id, _ => 0u64 }
+        let id = match request { .Answer(q) => q.case_id, .Finding(q) => q.case_id, .Recover(q) => q.case_id, _ => 0u64 }
         let display = if id > 0 { case_display_lock(id, false) } else { -1 }
         if id > 0 && display < 0 {
             if display == -2 {
@@ -122,6 +123,21 @@ priv fn display_current(pin: LocalIdentity, request: Display) -> u8 needs { Stor
         if version < 0 || second < 0 { return 2 }
         let code = 0u8
         let frame = match request {
+            .Finding(q) => {
+                let query = RecoveryQuery { pin, case_id: q.case_id }
+                let line = exchange(pin, "recover 1 ${std.json.encode(query)}", 16384)
+                if line == "offline" {
+                    code = 1
+                    "Offline. Start broski daemon.\n"
+                } else if query.accepts(line) && (try std.json.decode<Inspection>(line)) is .Ok(current) &&
+                    current.event == q.event && current.revision == 1 && current.saved == 0 &&
+                    current.state != "waiting_for_storage" && current.request == q.text {
+                    recovery_frame(std.json.encode(CiReport { case_id: q.case_id, finding: q.text.clone() }))
+                } else {
+                    code = 2
+                    "Finding stopped, changed or unavailable. Inspect case ${q.case_id}.\n"
+                }
+            }
             .Recover(q) => {
                 let line = exchange(pin, "recover 1 ${std.json.encode(q)}", 16384)
                 if line == "offline" {
