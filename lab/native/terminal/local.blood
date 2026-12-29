@@ -52,6 +52,13 @@ fn invocation() needs { Harness } {
     check(finish(typo, false, 2).contains("Usage:"), "unknown command")
     check(entries(root).is_empty(), "usage created state")
     if std.os.macos() {
+        for mode in ["--synthetic", "--synthetic-private"] {
+            let probe = Native.spawn(root, pairing_program(root), "daemon", mode, 4 + 32)
+            close_input(probe)
+            check(finish(probe, false, 2) == "Synthetic mode requires the isolated Linux lab.\n",
+                "pairing fixture allowed $mode")
+            check(entries(root).is_empty(), "pairing fixture created state")
+        }
         for args in ["daemon --synthetic", "daemon --synthetic-private", "daemon --setup-synthetic",
                      "pair --synthetic", "pair --loopback 18473"] {
             let cmd = std.sys.command(std.sys.Fs.resolve("./broski") ?? "")

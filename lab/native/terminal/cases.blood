@@ -11,7 +11,7 @@ fn case_frame(pin: CasePin, op: str, id: i64, rev: i64, event: i64 = 0, text: st
 }
 
 fn case_spawn(root: str, args: [str], input: [u8], hold: bool = false) -> Option<std.sys.IoChild> needs { Harness } {
-    let cmd = std.sys.command("$root/broski")
+    let cmd = std.sys.command(if args.len() > 0 && args[0] == "pair" { pairing_program(root) } else { "$root/broski" })
     cmd.cwd = root.clone()
     cmd.env = .Some([])
     for arg in args { std.sys.arg(mut cmd, arg) }
@@ -268,7 +268,7 @@ fn case_revocation(s: Scenario, restore: bool) needs { Harness } {
 
 fn case_boundary(fixed_owners: bool) needs { Harness } {
     timeout_ms(0)
-    let root = if fixed_owners { probe_install("", true) } else { install() }
+    let root = if fixed_owners { probe_install(.FixedOwners) } else { install() }
     defer cleanup(root)
     let _ = local_setup(root)
     timeout_ms(30000)

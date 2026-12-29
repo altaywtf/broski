@@ -105,16 +105,23 @@ priv fn runtime_sources() -> Vec<str> needs { Harness } {
     paths
 }
 
-fn probe_install(injection: str, fixed_owners: bool = false) -> str needs { Harness } {
+enum Probe { Pairing, FixedOwners, Store(str) }
+
+fn probe_install(probe: Probe) -> str needs { Harness } {
+    let root = temp_root()
+    build_probe("$root/broski", probe)
+    root
+}
+
+fn build_probe(output: str, probe: Probe) needs { Harness } {
     let base = std.sys.Fs.resolve(".") catch {
-        std.sys.IoError { kind, path: target } => { check(false, "checkout: ${kind.message()} ($target)"); return "" }
+        std.sys.IoError { kind, path: target } => { check(false, "checkout: ${kind.message()} ($target)"); return }
     }
     let tmp = std.r#test.TempDir.new_in(base, "probe-") catch {
-        std.sys.IoError { kind, path: target } => { check(false, "probe directory: ${kind.message()} ($target)"); return "" }
+        std.sys.IoError { kind, path: target } => { check(false, "probe directory: ${kind.message()} ($target)"); return }
     }
     defer std.r#test.TempDir.close_quiet(move tmp)
     let stage = tmp.path()
-    let root = temp_root()
     std.sys.Fs.make_dir_all("$stage/native/sqlite") catch {
         std.sys.IoError { kind, path: target } => check(false, "stage SQLite: ${kind.message()} ($target)")
     }
@@ -133,27 +140,36 @@ fn probe_install(injection: str, fixed_owners: bool = false) -> str needs { Harn
     }
     copy_file("native/peer.c", "$stage/native/peer.c", 384)
     copy_file("native/poll.c", "$stage/native/poll.c", 384)
-    if fixed_owners {
-        let source = read_file("coordination/control.blood")
-        let anchor = "(random() & 4503599627370495)+1,binding"
-        check(source.split(anchor).len() == 2, "owner probe anchor")
-        save_file("$stage/coordination/control.blood", source.replace(anchor,
-            "CASE WHEN EXISTS(SELECT 1 FROM owners) THEN 4503599627370496 ELSE 1 END,binding"))
-        copy_file("native/store.c", "$stage/native/store.c", 384)
-    } else {
-        let source = read_file("native/store.c")
-        let anchor = "    int rc = sqlite3_finalize(s);"
-        check(source.split(anchor).len() == 2, "probe anchor")
-        save_file("$stage/native/store.c", source.replace(anchor, injection).replace("#include <errno.h>", "#include <errno.h>\n#include <stdio.h>"))
+    copy_file("native/store.c", "$stage/native/store.c", 384)
+    match probe {
+        .Pairing => {
+            // Exercise registration against the lab stubs. Supervision stays Linux-only.
+            let source = read_file("terminal/instance.blood")
+            let anchor = "let registration = setup || op == \"pair\""
+            check(source.split(anchor).len() == 2, "pairing probe anchor")
+            save_file("$stage/terminal/instance.blood", source.replace(anchor,"let registration = false"))
+        }
+        .FixedOwners => {
+            let source = read_file("coordination/control.blood")
+            let anchor = "(random() & 4503599627370495)+1,binding"
+            check(source.split(anchor).len() == 2, "owner probe anchor")
+            save_file("$stage/coordination/control.blood", source.replace(anchor,
+                "CASE WHEN EXISTS(SELECT 1 FROM owners) THEN 4503599627370496 ELSE 1 END,binding"))
+        }
+        .Store(injection) => {
+            let source = read_file("native/store.c")
+            let anchor = "    int rc = sqlite3_finalize(s);"
+            check(source.split(anchor).len() == 2, "probe anchor")
+            save_file("$stage/native/store.c", source.replace(anchor, injection).replace("#include <errno.h>", "#include <errno.h>\n#include <stdio.h>"))
+        }
     }
     let cmd = std.sys.command("blood")
     cmd.cwd = stage.clone()
     std.sys.arg(mut cmd, "build")
     std.sys.arg(mut cmd, "-o")
-    std.sys.arg(mut cmd, "$root/broski")
+    std.sys.arg(mut cmd, output)
     let _ = std.sys.Process.run(cmd) catch {
-        std.sys.Nonzero { output } => { check(false, "probe: ${output.stderr}"); return "" }
-        std.sys.IoError { kind, path } => { check(false, "build probe at $stage: ${kind.message()} ($path)"); return "" }
+        std.sys.Nonzero { output: result } => { check(false, "probe: ${result.stderr}"); return }
+        std.sys.IoError { kind, path } => { check(false, "build probe at $stage: ${kind.message()} ($path)"); return }
     }
-    root
 }

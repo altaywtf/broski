@@ -755,7 +755,12 @@ or newer and seccomp filters. Policy setup failure reports `unavailable`
 before the SDK starts. Only `/state` permits file writes. Keep authority
 files, receiver evidence and all aliases to them outside the helper state
 and runtime paths. See the [boundary and limits](helper/README.md#supervised-storage).
-Track macOS verification in [#36](https://github.com/altaywtf/broski/issues/36).
+On macOS the installed daemon runs offline. The `local` suite checks that
+supervised startup and private registration refuse before opening state.
+`mise run lab-build` also builds `lab/native/pairing-fixture` on macOS.
+Only the native lab's pairing commands use this probe to exercise the
+loopback stubs. It cannot start a supervised helper. Track Mac helper
+isolation in [#158](https://github.com/altaywtf/broski/issues/158).
 
 - After `claim`, send `think` with the same attempt and empty destination
   and text. `queued` means the daemon saved the request. Use `turn` with

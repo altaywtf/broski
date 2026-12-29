@@ -81,7 +81,8 @@ fn terminal(args: Vec<str>) -> u8 needs { Storage, Poll, TerminalPeer, std.os.Li
     let paired = private || (op == "daemon" && args.len() == 2 && args[1] == "--synthetic")
     let command = op == "chat" || op == "correct" || op == "stop" || (op == "status" && args.len() > 1) || op == "follow" || op == "preference"
     let setup = op == "daemon" && args.len() == 2 && args[1] == "--setup-synthetic"
-    if (paired || setup || op == "pair") && !std.os.linux() {
+    let registration = setup || op == "pair"
+    if !std.os.linux() && (paired || registration) {
         return report("Synthetic mode requires the isolated Linux lab.", 2)?
     }
     let connect = op == "pair" && args.len() == 3 && args[1] == "--loopback"

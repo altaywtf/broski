@@ -64,8 +64,8 @@ lab/package/bundle --archive
 description = "Build Broski and the native fixture driver"
 run = """
 blood build -o broski
-cd lab/native
-blood build -o lab
+(cd lab/native && blood build -o lab)
+if [ "$(uname -s)" = Darwin ]; then lab/native/lab pairing-fixture; fi
 """
 
 [tasks.lab]

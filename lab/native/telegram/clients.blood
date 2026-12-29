@@ -24,9 +24,14 @@ fn ReplyLab.choice(mut f: ReplyLab, id: i64, expected: str, token: bool = false,
     }
 }
 
+fn pairing_program(root: str) -> str needs { Harness } {
+    if std.os.macos() { return std.sys.Fs.resolve("lab/native/pairing-fixture") ?? "" }
+    "$root/broski"
+}
+
 fn setup_daemon(root: str, update: str, expected: bool, bot: u64 = 9) -> i32 needs { Harness } {
     timeout_ms(30000)
-    let app = Native.spawn(root, "$root/broski", "daemon", "--setup-synthetic", 32)
+    let app = Native.spawn(root, pairing_program(root), "daemon", "--setup-synthetic", 32)
     close_input(app)
     check(tls_request("getMe").is_empty(), "unexpected setup identity parameters")
     tls_reply("{\"ok\":true,\"result\":{\"id\":$bot,\"is_bot\":true}}")
@@ -49,7 +54,7 @@ fn preview_frame(pin: str) -> str {
 
 fn preview_client(root: str) -> i32 needs { Harness } {
     timeout_ms(9000)
-    let app = Native.spawn(root, "$root/broski", "pair", "--synthetic", 32)
+    let app = Native.spawn(root, pairing_program(root), "pair", "--synthetic", 32)
     check(line(app) == "Verified the private conversation configured in poll.json.\n", "incorrect private target preview")
     check(line(app).contains("revision, progress and delivery state"), "missing scope")
     app
@@ -84,7 +89,7 @@ fn invalid_previews(root: str, pin: str) needs { Harness } {
     for bad in ["verified", preview.replace("\"chat\":22", "\"chat\":0"),
         preview.replace("\"bot\":9", "\"bot\":9,\"bot\":9"), preview.replace("\"sender\":11", "\"sender\":12"),
         preview_frame("{\"instance\":0,\"owner\":0}")] {
-        let app = Native.spawn(root, "$root/broski", "pair", "--synthetic", 32)
+        let app = Native.spawn(root, pairing_program(root), "pair", "--synthetic", 32)
         close_input(app)
         let fd = Native.accept(listener, false)
         send_bytes(fd, "hello 1 $pin\n")

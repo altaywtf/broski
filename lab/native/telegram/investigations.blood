@@ -23,7 +23,7 @@ priv fn investigation_cost(c: Client) -> (u64,u64) needs { Harness } {
 }
 
 priv fn retired_investigations() needs { Harness } {
-    let root = probe_install(INVESTIGATION_PROBE)
+    let root = probe_install(.Store(INVESTIGATION_PROBE))
     serve_poll(root, "")
     local_command(root, "init", 0, "Initialized")
     let f = PollLab { root: root.clone(), db: db_open(root) }
