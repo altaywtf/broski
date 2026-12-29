@@ -29,10 +29,12 @@ fn terminal_chat() needs { Harness } {
     check(error.contains("Nothing sent") && finish(overflow,false,2).is_empty(),
         "pipe reader must check for data beyond a final newline")
     let app = cli(root,"talk",8)
-    write(app,"first\nfail\nnext\n/new\nfresh\n/quit\n")
+    write(app,"first\n")
+    send_bytes(Native.input(app),[255u8,10u8])
+    write(app,"fail\nnext\n/new\nfresh\n/quit\n")
     let errors = read_bytes(Native.error(app),false)
     let output = finish(app,false,0)
-    check(errors.contains("Could not get a reply") && output.contains("Broski: orchard") &&
+    check(errors.contains("Expected UTF-8") && errors.contains("Could not get a reply") && output.contains("Broski: orchard") &&
         output.contains("Broski: remembered") && output.contains("Broski: cleared") &&
         !output.contains("unexpected request"),"terminal history, failed turn and reset: $output $errors")
     let paste = cli(root,"talk",8)

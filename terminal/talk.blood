@@ -76,6 +76,7 @@ fn talk() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env,
         }
         let question = bytes.to_str() catch { std.Malformed { .. } => {
             std.sys.Stdio.eprintln("Expected UTF-8. Nothing sent.")
+            if interactive { continue }
             return 2
         } }
         if question.trim().is_empty() { continue }
