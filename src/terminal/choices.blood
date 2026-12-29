@@ -1,17 +1,17 @@
 namespace broski
 
 @derive(std.Json)
-struct ChoiceRequest {
-    pin: LocalIdentity
-    event: u64
-    original: u64
-    expected: u64
-    reference: str
-    text: str
+pub struct ChoiceRequest {
+    priv pin: LocalIdentity
+    priv event: u64
+    priv original: u64
+    priv expected: u64
+    priv reference: str
+    priv text: str
 }
 
 @derive(std.Json)
-struct ChoiceResult {
+priv struct ChoiceResult {
     kind: str
     revision: u64 = 0
     scope: str = ""
@@ -22,12 +22,12 @@ struct ChoiceResult {
     question: str = ""
 }
 
-fn ChoiceRequest.message(q: ChoiceRequest) -> PreferenceMessage {
+pub fn ChoiceRequest.message(q: ChoiceRequest) -> PreferenceMessage {
     PreferenceMessage { id: q.event, case_id: q.original, expected: q.expected, origin: "owner",
         original: "terminal", reference: q.reference.clone(), text: q.text.clone() }
 }
 
-fn ChoiceRequest.valid(q: ChoiceRequest) -> bool {
+pub fn ChoiceRequest.valid(q: ChoiceRequest) -> bool {
     if q.event > 9223372036854775807 || q.text.len() > 256 || !valid_field(q.text) { return false }
     let op = preference_intent(q.message()).op
     if q.expected > 0 {
@@ -40,7 +40,7 @@ fn ChoiceRequest.valid(q: ChoiceRequest) -> bool {
         (q.event > 0 && (op == "set" || op == "feedback")))
 }
 
-fn preference_cli(args: Vec<str>, pin: LocalIdentity) -> u8
+priv fn preference_cli(args: Vec<str>, pin: LocalIdentity) -> u8
     needs { Storage, std.os.Libc, std.sys.Stdio, std.sys.Clock, TerminalPeer } fails { std.sys.IoError } {
     if args.len() > 4 { return report("Expected an event ID and optional choice reference or original ID and revision.", 2)? }
     let event = if args.len() > 1 { number(args[1]) } else { 0u64 }
@@ -53,7 +53,7 @@ fn preference_cli(args: Vec<str>, pin: LocalIdentity) -> u8
     display_current(pin, .Choice(q))
 }
 
-fn terminal_preference(fd: std.os.Fd, q: ChoiceRequest) -> bool needs { Storage, std.os.Libc } {
+priv fn terminal_preference(fd: std.os.Fd, q: ChoiceRequest) -> bool needs { Storage, std.os.Libc } {
     let begin = Storage.step("BEGIN IMMEDIATE", "", "")
     if begin != 0 {
         let _ = send_line(fd, std.json.encode(ChoiceResult { kind: "busy" }))

@@ -1,6 +1,6 @@
 namespace broski
 
-fn setup_envelope(bytes: [u8], cfg: PollConfig) -> bool needs { Storage } fails { std.json.Bad } {
+priv fn setup_envelope(bytes: [u8], cfg: PollConfig) -> bool needs { Storage } fails { std.json.Bad } {
     let docs = std.json.Cursor.new(bytes)
     let .Some(root) = docs.next_doc()? else { return false }
     if !docs.at_end() || !distinct_fields(root)? || !root.field("ok")?.as_bool()? { return false }
@@ -14,7 +14,7 @@ fn setup_envelope(bytes: [u8], cfg: PollConfig) -> bool needs { Storage } fails 
         Storage.step("INSERT INTO verified_message VALUES(?1) RETURNING message", "$key", "") == key
 }
 
-fn verify_conversation(cfg: PollConfig) -> bool needs { Poll, Storage } {
+priv fn verify_conversation(cfg: PollConfig) -> bool needs { Poll, Storage } {
     if Poll.owner() != 1 || !verify_bot(cfg) { return false }
     let bytes = std.bytes.Bytes.zeroed(4194304)
     let n = Poll.request(cfg.port, 0, 1, mut bytes.slice_mut(0, bytes.len()))
@@ -22,7 +22,7 @@ fn verify_conversation(cfg: PollConfig) -> bool needs { Poll, Storage } {
     setup_envelope(bytes.view_of()[0..n.to_u64()], cfg) catch { std.json.Bad { .. } => false }
 }
 
-fn pairing_candidate(update: std.json.Cursor, port: i32, bot: u64, edited: bool) -> Option<PollConfig> fails { std.json.Bad } {
+priv fn pairing_candidate(update: std.json.Cursor, port: i32, bot: u64, edited: bool) -> Option<PollConfig> fails { std.json.Bad } {
     let message = update.field(if edited { "edited_message" } else { "message" })?
     let sender = message.field("from")?.field("id")?.as_u64()?
     let chat = message.field("chat")?.field("id")?.as_u64()?
@@ -32,7 +32,7 @@ fn pairing_candidate(update: std.json.Cursor, port: i32, bot: u64, edited: bool)
     .Some(cfg)
 }
 
-fn original_phrase(message: std.json.Cursor, phrase: str) -> bool fails { std.json.Bad } {
+priv fn original_phrase(message: std.json.Cursor, phrase: str) -> bool fails { std.json.Bad } {
     for key in ["forward_origin","forward_date","forward_from","forward_from_chat","forward_sender_name",
         "is_automatic_forward","via_bot","sender_business_bot","business_connection_id","quote","external_reply","reply_to_message"] {
         if message.get_field(key)?.is_some() { return false }
@@ -41,7 +41,7 @@ fn original_phrase(message: std.json.Cursor, phrase: str) -> bool fails { std.js
     content.as_str()? == phrase
 }
 
-fn pairing_target(bytes: [u8], port: i32, bot: u64, phrase: str) -> Option<PollConfig> needs { Storage } fails { std.json.Bad } {
+priv fn pairing_target(bytes: [u8], port: i32, bot: u64, phrase: str) -> Option<PollConfig> needs { Storage } fails { std.json.Bad } {
     let docs = std.json.Cursor.new(bytes)
     let .Some(root) = docs.next_doc()? else { return .None }
     if !docs.at_end() || !distinct_fields(root)? || !root.field("ok")?.as_bool()? ||
@@ -74,7 +74,7 @@ fn pairing_target(bytes: [u8], port: i32, bot: u64, phrase: str) -> Option<PollC
     .Some(cfg)
 }
 
-fn discover_target(port: i32, phrase: str) -> Option<PollConfig> needs { Storage, Poll } fails { std.json.Bad } {
+priv fn discover_target(port: i32, phrase: str) -> Option<PollConfig> needs { Storage, Poll } fails { std.json.Bad } {
     let bytes = std.bytes.Bytes.zeroed(4194304)
     let n = Poll.request(port, -1, 100, mut bytes.slice_mut(0, 65536))
     if n <= 0 { return .None }

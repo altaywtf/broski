@@ -1,6 +1,6 @@
 namespace broski
 
-fn initialize_refreshes(paired: bool) -> bool needs { Storage } {
+priv fn initialize_refreshes(paired: bool) -> bool needs { Storage } {
     execute(r#"CREATE TABLE IF NOT EXISTS refreshes(
         run INTEGER PRIMARY KEY REFERENCES runs, authorized_by INTEGER NOT NULL REFERENCES owners,
         generation INTEGER NOT NULL, authorized INTEGER NOT NULL, result TEXT) STRICT"#) &&
@@ -42,7 +42,7 @@ fn initialize_refreshes(paired: bool) -> bool needs { Storage } {
         WHERE q.result IS NULL AND r.state='pending' AND e.action='refresh' AND e.state='proposed'"#)
 }
 
-fn authorize_refresh(c: Control, key: str) -> Answer needs { Storage } {
+priv fn authorize_refresh(c: Control, key: str) -> Answer needs { Storage } {
     let changed = Storage.step(r#"INSERT INTO refreshes(run,authorized_by,generation,authorized)
         SELECT d.run,o.owner,v.generation,unixepoch() FROM deliveries d JOIN runs r USING(run)
         JOIN effects e USING(run) JOIN schedule_owners o USING(source,account,principal,audience)
@@ -61,12 +61,12 @@ fn authorize_refresh(c: Control, key: str) -> Answer needs { Storage } {
 }
 
 @derive(Copy)
-struct RefreshCursor {
-    after: i64 = 0
-    through: i64 = 0
+pub struct RefreshCursor {
+    priv after: i64 = 0
+    priv through: i64 = 0
 }
 
-fn RefreshCursor.select(mut scan: RefreshCursor, now: i64) -> i64 needs { Storage } {
+pub fn RefreshCursor.select(mut scan: RefreshCursor, now: i64) -> i64 needs { Storage } {
     if scan.after == 0 {
         scan.through = Storage.step("SELECT coalesce(max(run),0) FROM refreshes WHERE result IS NULL", "", "")
         if scan.through <= 0 { return scan.through }
@@ -86,7 +86,7 @@ fn RefreshCursor.select(mut scan: RefreshCursor, now: i64) -> i64 needs { Storag
     page
 }
 
-fn finish_refresh(run: i64, owner: u64, now: i64) -> i64 needs { Storage } {
+priv fn finish_refresh(run: i64, owner: u64, now: i64) -> i64 needs { Storage } {
     let begin = Storage.step("BEGIN IMMEDIATE", "", "")
     if begin != 0 { return begin }
     let key = "$run"

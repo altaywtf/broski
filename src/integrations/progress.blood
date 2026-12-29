@@ -1,11 +1,11 @@
 namespace broski
 
-struct Listener {
+priv struct Listener {
     id: str
     last: str
 }
 
-struct ProgressServer {
+priv struct ProgressServer {
     request: FollowRequest
     uri: str
     grants: str
@@ -94,7 +94,7 @@ priv fn ProgressServer.receive(mut s: ProgressServer, bytes: [u8]) -> bool needs
     s.present(frame)
 }
 
-fn progress_server(reference: u64) needs { Storage, std.os.Libc, std.sys.Clock, std.sys.Stdio, TerminalPeer } fails { std.sys.IoError } {
+priv fn progress_server(reference: u64) needs { Storage, std.os.Libc, std.sys.Clock, std.sys.Stdio, TerminalPeer } fails { std.sys.IoError } {
     if reference == 0 || reference > 4503599627370496 || !local_files() || !owned("broski.db", 0o100000, false) { return }
     let .Some(pin) = local_identity() else { return }
     defer Storage.close()

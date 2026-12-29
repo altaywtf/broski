@@ -1,6 +1,6 @@
 namespace broski
 
-fn pair_schema(private: bool = false) -> bool needs { Storage } {
+priv fn pair_schema(private: bool = false) -> bool needs { Storage } {
     execute(r#"CREATE TABLE IF NOT EXISTS children(
         owner INTEGER PRIMARY KEY REFERENCES owners, pid INTEGER NOT NULL, started INTEGER NOT NULL,
         ended INTEGER, outcome TEXT, reason TEXT) STRICT"#) &&
@@ -113,7 +113,7 @@ fn pair_schema(private: bool = false) -> bool needs { Storage } {
         END"#)
 }
 
-fn stop_turn_trigger() -> bool needs { Storage } {
+priv fn stop_turn_trigger() -> bool needs { Storage } {
     execute(r#"CREATE TEMP TRIGGER IF NOT EXISTS stop_turn AFTER INSERT ON stops BEGIN
         UPDATE turns SET stage=CASE WHEN stage IN ('prepare_sent','recover','recover_sent') THEN 'recover'
             WHEN prompt IS NULL THEN 'abandoned' ELSE 'stop' END,updated=unixepoch()
@@ -122,7 +122,7 @@ fn stop_turn_trigger() -> bool needs { Storage } {
         END"#)
 }
 
-fn recover_turns(private: bool) -> bool needs { Storage } {
+priv fn recover_turns(private: bool) -> bool needs { Storage } {
     if !execute("BEGIN IMMEDIATE") { return false }
     let committed = false
     defer { if !committed { let _ = execute("ROLLBACK") } }
@@ -136,7 +136,7 @@ fn recover_turns(private: bool) -> bool needs { Storage } {
     committed
 }
 
-fn pair_allowed(attempt: i64, owner: u64) -> bool needs { Storage } {
+priv fn pair_allowed(attempt: i64, owner: u64) -> bool needs { Storage } {
     Storage.step(r#"SELECT count(*) FROM attempts a JOIN deliveries d USING(run) JOIN effects e USING(run)
         JOIN pair_grants o ON o.owner=a.owner
         WHERE a.attempt=?1 AND a.owner=?2
@@ -146,7 +146,7 @@ fn pair_allowed(attempt: i64, owner: u64) -> bool needs { Storage } {
         AND a.claimed IS NOT NULL AND a.sent IS NULL"#, "$attempt", "$owner") == 1
 }
 
-fn pair_frame_fits(run: i64, attempt: i64) -> i64 needs { Storage } {
+priv fn pair_frame_fits(run: i64, attempt: i64) -> i64 needs { Storage } {
     // Until approval assigns an attempt, reserve its full width in both identifiers.
     let .Some(body) = read_record(r#"WITH candidate AS (
         SELECT base,attempt,coalesce(correction,arguments) AS body,
@@ -164,7 +164,7 @@ fn pair_frame_fits(run: i64, attempt: i64) -> i64 needs { Storage } {
     if !body.is_empty() && std.utf16.utf8_to_utf16(body).len() <= 2048 { 1 } else { 0 }
 }
 
-fn pair_control(c: Control, run: i64) -> Answer needs { Storage } {
+priv fn pair_control(c: Control, run: i64) -> Answer needs { Storage } {
     let token = "${c.attempt}"
     let stale = c.answer("stale")
     if c.op == "absent" {
@@ -224,7 +224,7 @@ fn pair_control(c: Control, run: i64) -> Answer needs { Storage } {
     c.answer("queued")
 }
 
-fn pair_reply(text: str, owner: u64) -> bool needs { Storage } {
+priv fn pair_reply(text: str, owner: u64) -> bool needs { Storage } {
     if Storage.step("SELECT coalesce((?1->>'event')='admit',0)", text, "") == 1 {
         return Storage.step(r#"INSERT INTO admissions
             SELECT ?1->>'ticket',attempt,session,prompt,?1->>'input',generation,

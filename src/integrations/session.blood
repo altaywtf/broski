@@ -2,7 +2,7 @@ namespace broski
 
 // A trusted local adapter supplies the actual SDK session ID. Only the
 // terminal owner can pair it with a private chat. A fork has its own ID.
-fn session_schema() -> bool needs { Storage } {
+priv fn session_schema() -> bool needs { Storage } {
     execute(r#"CREATE TABLE IF NOT EXISTS session_links(
         session TEXT PRIMARY KEY, reference INTEGER UNIQUE NOT NULL,
         instance INTEGER NOT NULL, origin_generation INTEGER NOT NULL,
@@ -18,16 +18,16 @@ fn session_schema() -> bool needs { Storage } {
 }
 
 @derive(std.Json)
-struct SessionCommand {
-    pin: LocalIdentity
-    op: str
-    session: str
-    message: str = ""
-    text: str = ""
+pub struct SessionCommand {
+    priv pin: LocalIdentity
+    priv op: str
+    priv session: str
+    priv message: str = ""
+    priv text: str = ""
 }
 
 @derive(std.Json)
-struct SessionView {
+priv struct SessionView {
     kind: str
     reference: i64 = 0
     revision: u64 = 0
@@ -45,7 +45,7 @@ priv fn sdk_id(value: str, prefix: str) -> bool {
     true
 }
 
-fn SessionCommand.valid(q: SessionCommand) -> bool {
+pub fn SessionCommand.valid(q: SessionCommand) -> bool {
     if !sdk_id(q.session, "ses_") { return false }
     match q.op {
         "watch" | "unwatch" | "offer" | "note" => valid_note(q)
@@ -133,7 +133,7 @@ priv fn session_locked(d: Daemon, q: SessionCommand) -> SessionView needs { Stor
         remote: status.remote.clone(), receiver: status.receiver.clone() }
 }
 
-fn session_request(d: Daemon, fd: std.os.Fd, q: SessionCommand) -> bool needs { Storage, std.sys.Fs, std.os.Libc } {
+priv fn session_request(d: Daemon, fd: std.os.Fd, q: SessionCommand) -> bool needs { Storage, std.sys.Fs, std.os.Libc } {
     if !execute("BEGIN IMMEDIATE") {
         let _ = send_line(fd, std.json.encode(SessionView { kind: "busy" }))
         return true
@@ -153,7 +153,7 @@ fn session_request(d: Daemon, fd: std.os.Fd, q: SessionCommand) -> bool needs { 
     true
 }
 
-fn session_cli(args: Vec<str>, pin: LocalIdentity) -> u8
+priv fn session_cli(args: Vec<str>, pin: LocalIdentity) -> u8
     needs { std.os.Libc, std.sys.Stdio, std.sys.Clock, TerminalPeer } fails { std.sys.IoError } {
     if args.len() < 3 || args.len() > 4 { return report("Expected OP SESSION [MESSAGE].", 2)? }
     let q = SessionCommand { pin, op: args[1].clone(), session: args[2].clone(),

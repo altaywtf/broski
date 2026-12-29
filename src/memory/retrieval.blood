@@ -1,6 +1,6 @@
 namespace broski
 
-fn open_reader(binding: str) -> bool needs { Storage } {
+priv fn open_reader(binding: str) -> bool needs { Storage } {
     Storage.reader() == 1 && execute("PRAGMA temp_store=MEMORY") &&
     authorized_grants() &&
     execute("CREATE TEMP TABLE reader(binding TEXT PRIMARY KEY, generation INTEGER, constraints_only INTEGER, as_of INTEGER) STRICT") &&
@@ -25,7 +25,7 @@ fn open_reader(binding: str) -> bool needs { Storage } {
     execute("CREATE TEMP TABLE hits(run INTEGER PRIMARY KEY, score REAL NOT NULL) STRICT")
 }
 
-fn load_corpus(query: str) -> bool needs { Storage } {
+priv fn load_corpus(query: str) -> bool needs { Storage } {
     if !execute("DELETE FROM hits") || !execute("DELETE FROM corpus") ||
         Storage.step("UPDATE reader SET constraints_only=(?1='')", query, "") != 0 ||
         !execute("BEGIN") { return false }
@@ -38,7 +38,7 @@ fn load_corpus(query: str) -> bool needs { Storage } {
     false
 }
 
-fn rank_evidence(query: str) -> bool needs { Storage } {
+priv fn rank_evidence(query: str) -> bool needs { Storage } {
     if query.is_empty() { return true }
     if !execute("CREATE VIRTUAL TABLE temp.terms USING fts5(body)") { return false }
     let ranked = execute("INSERT INTO terms(rowid,body) SELECT run,body FROM corpus WHERE mandatory=0") &&
@@ -49,7 +49,7 @@ fn rank_evidence(query: str) -> bool needs { Storage } {
     execute("DROP TABLE temp.terms") && ranked
 }
 
-fn lookup(query: str) -> str needs { Storage } {
+priv fn lookup(query: str) -> str needs { Storage } {
     let unavailable = "{\"kind\":\"unavailable\"}"
     let allowed = Storage.step("SELECT count(*) FROM permitted", "", "")
     if allowed == 0 { return "{\"kind\":\"denied\"}" }
@@ -86,7 +86,7 @@ fn lookup(query: str) -> str needs { Storage } {
     result
 }
 
-fn retrieve(binding: str) needs { std.sys.Stdio, Storage } fails { std.sys.IoError } {
+priv fn retrieve(binding: str) needs { std.sys.Stdio, Storage } fails { std.sys.IoError } {
     let ready = open_reader(binding)
     defer Storage.close()
     if !ready {

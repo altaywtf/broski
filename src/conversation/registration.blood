@@ -1,6 +1,6 @@
 namespace broski
 
-fn client_schema() -> bool needs { Storage } {
+priv fn client_schema() -> bool needs { Storage } {
     consent_schema() &&
     execute("CREATE TABLE IF NOT EXISTS loopback_endpoint(binding TEXT PRIMARY KEY,generation INTEGER NOT NULL,port INTEGER NOT NULL) STRICT") &&
     execute(r#"CREATE TABLE IF NOT EXISTS client_registrations(

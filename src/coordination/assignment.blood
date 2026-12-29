@@ -1,7 +1,7 @@
 namespace broski
 
 @derive(std.Json)
-struct WorkerOffer {
+priv struct WorkerOffer {
     kind: str
     host: str
     project: str
@@ -10,13 +10,13 @@ struct WorkerOffer {
 }
 
 @derive(std.Json)
-struct Assignment {
+priv struct Assignment {
     offer: WorkerOffer
     request: Answer
 }
 
 @derive(std.Json)
-struct WorkerReport {
+priv struct WorkerReport {
     kind: str
     host: str
     project: str
@@ -29,7 +29,7 @@ struct WorkerReport {
 
 // The trusted launcher identifies the worker and chooses the project. A
 // disconnect does not release the existing uncertain transport hold.
-fn worker_control(c: Control, run: i64) -> Answer needs { Storage } {
+priv fn worker_control(c: Control, run: i64) -> Answer needs { Storage } {
     if c.op == "report" {
         let receipt = std.json.decode<WorkerReport>(c.text) catch { std.json.Bad { .. } => return c.answer("stale") }
         if receipt.host != c.destination || receipt.attempt != c.attempt ||

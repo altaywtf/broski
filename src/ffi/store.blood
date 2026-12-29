@@ -2,13 +2,13 @@ namespace broski
 
 @repr(C)
 @derive(Copy, Eq)
-struct Snapshot {
+priv struct Snapshot {
     id: u64 = 0
     phase: i32 = 0
     revoked: i32 = 0
 }
 
-extern service Storage {
+priv extern service Storage {
     fn gate(presenting: i32) -> i32 = "store_gate"
     fn ungate() = "store_ungate"
     fn exclusive(local: i32) -> i32 = "store_exclusive"

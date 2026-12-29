@@ -1,6 +1,6 @@
 namespace broski
 
-fn context_versions() -> bool needs { Storage } {
+priv fn context_versions() -> bool needs { Storage } {
     execute(r#"CREATE TABLE IF NOT EXISTS context_versions(
         source TEXT NOT NULL, account TEXT NOT NULL, epoch INTEGER NOT NULL,
         PRIMARY KEY(source,account)) STRICT"#) &&
@@ -24,7 +24,7 @@ fn context_versions() -> bool needs { Storage } {
         ON CONFLICT(source,account) DO UPDATE SET epoch=epoch+1; END"#)
 }
 
-fn context_reader(binding: str, private: bool) -> bool needs { Storage } {
+priv fn context_reader(binding: str, private: bool) -> bool needs { Storage } {
     open_reader(binding) &&
     (!private || (execute("CREATE TEMP TABLE reader_pins AS SELECT binding,generation FROM reader") &&
         execute(r#"INSERT INTO reader_pins SELECT c.binding,c.generation FROM client_registrations c
@@ -35,7 +35,7 @@ fn context_reader(binding: str, private: bool) -> bool needs { Storage } {
         run INTEGER,query TEXT,token TEXT)"#)
 }
 
-fn context_stamp(job: i64) -> bool needs { Storage } {
+priv fn context_stamp(job: i64) -> bool needs { Storage } {
     execute("DELETE FROM stamp") &&
     read_record(r#"INSERT INTO stamp
         SELECT coalesce(v.epoch,0),g.generation,unixepoch(),
@@ -54,7 +54,7 @@ fn context_stamp(job: i64) -> bool needs { Storage } {
     execute("UPDATE reader SET as_of=(SELECT since FROM stamp)")
 }
 
-fn context_snapshot(job: i64) -> str needs { Storage } {
+priv fn context_snapshot(job: i64) -> str needs { Storage } {
     if !context_stamp(job) { return "{}" }
     let .Some(query) = read_record("SELECT query FROM stamp WHERE ?1=?2", 0, 0) else { return "{}" }
     let ready = load_corpus(query) &&
@@ -86,7 +86,7 @@ fn context_snapshot(job: i64) -> str needs { Storage } {
         'token',token) FROM stamp WHERE ?1=?2"#, 0, 0) ?? "{}"
 }
 
-fn context_pipe(binding: str, private: bool) needs { Storage, std.sys.Stdio } fails { std.sys.IoError } {
+priv fn context_pipe(binding: str, private: bool) needs { Storage, std.sys.Stdio } fails { std.sys.IoError } {
     defer Storage.close()
     if !context_reader(binding, private) { return }
     let chunk = std.bytes.Bytes.new()
@@ -122,7 +122,7 @@ fn context_pipe(binding: str, private: bool) needs { Storage, std.sys.Stdio } fa
     }
 }
 
-fn context_schema() -> bool needs { Storage } {
+priv fn context_schema() -> bool needs { Storage } {
     context_versions() &&
     execute(r#"CREATE TABLE IF NOT EXISTS input_context(
         attempt INTEGER NOT NULL REFERENCES turns, steering INTEGER NOT NULL, token TEXT NOT NULL,
@@ -148,17 +148,17 @@ fn context_schema() -> bool needs { Storage } {
         END"#)
 }
 
-struct ContextPipe {
-    private: bool = false
-    replacement: bool = false
-    job: i64 = 0
-    previous: i64 = 0
-    history: i64 = 0
-    rotate: bool = false
-    reply: std.bytes.Bytes = std.bytes.Bytes.new()
+pub struct ContextPipe {
+    priv private: bool = false
+    priv replacement: bool = false
+    priv job: i64 = 0
+    priv previous: i64 = 0
+    priv history: i64 = 0
+    priv rotate: bool = false
+    priv reply: std.bytes.Bytes = std.bytes.Bytes.new()
 }
 
-fn next_context(previous: i64, history: bool) -> Option<str> needs { Storage } {
+priv fn next_context(previous: i64, history: bool) -> Option<str> needs { Storage } {
     let steering: i64 = if previous < 0 { 1 } else { 0 }
     if history {
         return read_record(r#"SELECT ifnull((SELECT CASE WHEN c.steering THEN -c.attempt ELSE c.attempt END
@@ -177,7 +177,7 @@ fn next_context(previous: i64, history: bool) -> Option<str> needs { Storage } {
         previous, steering)
 }
 
-fn save_context(job: i64, result: str) -> bool needs { Storage } {
+priv fn save_context(job: i64, result: str) -> bool needs { Storage } {
     if result == "{}" { return true }
     if result == "{\"retire\":true}" {
         return Storage.step(r#"UPDATE input_context SET invalid=1 WHERE attempt=abs(CAST(?1 AS INTEGER))
@@ -196,7 +196,7 @@ fn save_context(job: i64, result: str) -> bool needs { Storage } {
     saved == 0
 }
 
-fn ContextPipe.advance(mut p: ContextPipe, mut reader: std.sys.IoChild) -> bool needs { Storage } {
+pub fn ContextPipe.advance(mut p: ContextPipe, mut reader: std.sys.IoChild) -> bool needs { Storage } {
     if p.job == 0 {
         let history = p.rotate
         let .Some(command) = next_context(if history { p.history } else { p.previous }, history) else { return false }

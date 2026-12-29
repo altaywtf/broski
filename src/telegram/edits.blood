@@ -1,6 +1,6 @@
 namespace broski
 
-fn private_edit_schema() -> bool needs { Storage } {
+priv fn private_edit_schema() -> bool needs { Storage } {
     execute(r#"CREATE TABLE IF NOT EXISTS private_edits(
         binding TEXT NOT NULL, generation INTEGER NOT NULL, message INTEGER NOT NULL,
         edited INTEGER NOT NULL, update_id INTEGER NOT NULL, body TEXT,
@@ -22,7 +22,7 @@ fn private_edit_schema() -> bool needs { Storage } {
             WHERE n.source=d.source AND n.account=d.account AND n.case_id=d.case_id)"#)
 }
 
-fn stage_private_edit(binding: str, input: PrivateInput, update: i64) -> bool needs { Storage } {
+priv fn stage_private_edit(binding: str, input: PrivateInput, update: i64) -> bool needs { Storage } {
     let key = "{\"message\":${input.event.id},\"edited\":${input.edit},\"update\":$update,\"body\":${std.json.encode(input.event.text)}}"
     Storage.step(r#"INSERT INTO private_edits(binding,generation,message,edited,update_id,body)
         SELECT binding,generation,?2->>'message',?2->>'edited',?2->>'update',?2->>'body'
@@ -37,7 +37,7 @@ fn stage_private_edit(binding: str, input: PrivateInput, update: i64) -> bool ne
         WHERE (excluded.edited,excluded.update_id)>(private_edits.edited,private_edits.update_id)"#, binding, key) == 0
 }
 
-fn apply_private_edit(binding: str, event: Delivery) -> bool needs { Storage } {
+priv fn apply_private_edit(binding: str, event: Delivery) -> bool needs { Storage } {
     let message = event.case_id.to_i64()
     let revision = Storage.step("SELECT coalesce(max(revision),0) FROM pending_private_edits WHERE binding=?1 AND message=?2",
         binding, "$message")

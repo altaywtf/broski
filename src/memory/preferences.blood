@@ -1,7 +1,7 @@
 namespace broski
 
 @derive(std.Json)
-struct PreferenceMessage {
+priv struct PreferenceMessage {
     id: u64
     case_id: u64
     expected: u64
@@ -12,12 +12,12 @@ struct PreferenceMessage {
 }
 
 @derive(std.Json)
-struct PreferenceIntent {
+priv struct PreferenceIntent {
     op: str
     value: str = ""
 }
 
-fn preference_intent(message: PreferenceMessage) -> PreferenceIntent {
+priv fn preference_intent(message: PreferenceMessage) -> PreferenceIntent {
     if message.origin == "quote" || message.origin == "assistant" { return PreferenceIntent { op: "ignore" } }
     if message.origin != "owner" { return PreferenceIntent { op: "refuse" } }
     let text = message.text
@@ -39,7 +39,7 @@ fn preference_intent(message: PreferenceMessage) -> PreferenceIntent {
     PreferenceIntent { op: "refuse" }
 }
 
-fn initialize_preference_events() -> bool needs { Storage } {
+priv fn initialize_preference_events() -> bool needs { Storage } {
     let columns = Storage.step(r#"SELECT count(*) FROM pragma_table_info('preference_events')
         WHERE name IN ('observed','token')"#, "", "")
     if columns == 2 { return true }
@@ -56,7 +56,7 @@ fn initialize_preference_events() -> bool needs { Storage } {
     execute("DROP TABLE previous_preference_events")
 }
 
-fn create_preference_events() -> bool needs { Storage } {
+priv fn create_preference_events() -> bool needs { Storage } {
     execute(r#"CREATE TABLE preference_events(
         seq INTEGER PRIMARY KEY, binding TEXT NOT NULL, generation INTEGER NOT NULL,
         source TEXT NOT NULL, account TEXT NOT NULL, principal TEXT NOT NULL, audience TEXT NOT NULL,
@@ -67,7 +67,7 @@ fn create_preference_events() -> bool needs { Storage } {
         UNIQUE(source,account,event), UNIQUE(source,account,case_id,revision)) STRICT"#)
 }
 
-fn initialize_preferences(binding: str, registered: bool = false) -> bool needs { Storage } {
+priv fn initialize_preferences(binding: str, registered: bool = false) -> bool needs { Storage } {
     if !execute("BEGIN IMMEDIATE") { return false }
     if execute(r#"CREATE TABLE IF NOT EXISTS preference_clients(
         binding TEXT PRIMARY KEY, generation INTEGER NOT NULL, principal TEXT NOT NULL, audience TEXT NOT NULL
@@ -80,7 +80,7 @@ fn initialize_preferences(binding: str, registered: bool = false) -> bool needs 
     false
 }
 
-fn preference_views(binding: str, registered: bool) -> bool needs { Storage } {
+priv fn preference_views(binding: str, registered: bool) -> bool needs { Storage } {
     (if registered {
         execute(r#"CREATE TEMP VIEW private_clients AS SELECT c.*,confirmed,'instance:'||c.instance AS owner_key
             FROM registered_clients c NATURAL JOIN preference_owners WHERE (c.binding='terminal' AND c.source='terminal')
@@ -126,7 +126,7 @@ fn preference_views(binding: str, registered: bool) -> bool needs { Storage } {
         LEFT JOIN preference_inferences i ON i.principal=c.owner_key AND i.members=signals.members"#)
 }
 
-fn preference_reply(task: i64, receipt: i64) -> str needs { Storage } {
+priv fn preference_reply(task: i64, receipt: i64) -> str needs { Storage } {
     if task == 0 && !execute(r#"INSERT INTO preference_inferences(principal,members,token)
         SELECT owner_key,members,lower(hex(randomblob(16))) FROM preference_client,preference_signals,reply_choice
         WHERE basis='inferred' AND choice_ref IS NULL
@@ -162,7 +162,7 @@ fn preference_reply(task: i64, receipt: i64) -> str needs { Storage } {
     reply
 }
 
-fn apply_preference(message: PreferenceMessage, intent: PreferenceIntent) -> str needs { Storage } {
+priv fn apply_preference(message: PreferenceMessage, intent: PreferenceIntent) -> str needs { Storage } {
     let unavailable = "{\"kind\":\"unavailable\"}"
     let allowed = Storage.step("SELECT coalesce(max(CASE WHEN binding=?1 THEN 1 ELSE 2 END),0) FROM preference_client",
         message.original, "")
@@ -217,7 +217,7 @@ fn apply_preference(message: PreferenceMessage, intent: PreferenceIntent) -> str
     preference_reply(0, inserted)
 }
 
-fn preference_request(line: std.bytes.Bytes) -> str needs { Storage } {
+priv fn preference_request(line: std.bytes.Bytes) -> str needs { Storage } {
     let invalid = "{\"kind\":\"invalid\"}"
     let text = line.to_str() catch { std.Malformed { .. } => return invalid }
     let message = std.json.decode<PreferenceMessage>(text) catch { std.json.Bad { .. } => return invalid }
@@ -234,7 +234,7 @@ fn preference_request(line: std.bytes.Bytes) -> str needs { Storage } {
     unavailable
 }
 
-fn preference_pipe(binding: str) needs { std.sys.Stdio, Storage } fails { std.sys.IoError } {
+priv fn preference_pipe(binding: str) needs { std.sys.Stdio, Storage } fails { std.sys.IoError } {
     let session = reopen(500)
     defer Storage.close()
     if session.state is .Unavailable || initialize_intake() != 0 || !initialize_preferences(binding) {

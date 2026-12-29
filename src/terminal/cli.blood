@@ -1,13 +1,13 @@
 namespace broski
 
 @derive(std.Json, Copy)
-struct LocalSnapshot {
+priv struct LocalSnapshot {
     observed_ms: i64
     opened: i64
     coverage_loss: i64 = 0
 }
 
-fn receive_line(fd: std.os.Fd, deadline: u64, limit: u64 = 8192) -> str needs { std.os.Libc, std.sys.Clock } {
+priv fn receive_line(fd: std.os.Fd, deadline: u64, limit: u64 = 8192) -> str needs { std.os.Libc, std.sys.Clock } {
     let line = std.bytes.Bytes.new()
     while std.sys.Clock.now() < deadline {
         let fds = std.os.poll_batch_fd(fd.borrow(), std.os.POLLIN)
@@ -20,7 +20,7 @@ fn receive_line(fd: std.os.Fd, deadline: u64, limit: u64 = 8192) -> str needs { 
     ""
 }
 
-fn writer_locked() -> bool needs { std.os.Libc } {
+priv fn writer_locked() -> bool needs { std.os.Libc } {
     let fd = std.os.open("broski.writer", std.os.O_RDONLY | std.os.O_CLOEXEC, 0) catch {
         std.os.Errno { .. } => return false
     }
@@ -29,7 +29,7 @@ fn writer_locked() -> bool needs { std.os.Libc } {
     false
 }
 
-fn exchange(pin: LocalIdentity, request: str, limit: u64 = 8192) -> str needs { std.os.Libc, std.sys.Clock, TerminalPeer } {
+priv fn exchange(pin: LocalIdentity, request: str, limit: u64 = 8192) -> str needs { std.os.Libc, std.sys.Clock, TerminalPeer } {
     let fd = std.os.unix_connect_nonblocking("broski.sock") catch {
         std.os.Errno { code } => {
             if code == std.os.ENOENT || code == std.os.ECONNREFUSED { return "offline" }
@@ -51,7 +51,7 @@ fn exchange(pin: LocalIdentity, request: str, limit: u64 = 8192) -> str needs { 
     receive_line(fd, deadline, limit)
 }
 
-fn inspect_local(pin: LocalIdentity) -> u8 needs { std.os.Libc, std.sys.Stdio, std.sys.Clock, TerminalPeer } fails { std.sys.IoError } {
+priv fn inspect_local(pin: LocalIdentity) -> u8 needs { std.os.Libc, std.sys.Stdio, std.sys.Clock, TerminalPeer } fails { std.sys.IoError } {
     let reply = exchange(pin, "status 1 ${std.json.encode(pin)}")
     if reply == "peer" { return report("Unverified peer.", 2)? }
     if reply == "identity" { return report("Unverified instance or daemon owner.", 2)? }
@@ -71,12 +71,12 @@ fn inspect_local(pin: LocalIdentity) -> u8 needs { std.os.Libc, std.sys.Stdio, s
     report("Online for ${now / 1000 - snapshot.opened}s. Committed snapshot age: ${now - snapshot.observed_ms}ms.$warning", 0)?
 }
 
-fn number(value: str) -> u64 {
+priv fn number(value: str) -> u64 {
     let id = std.json.decode<u64>(value) catch { std.json.Bad { .. } => return 0 }
     if "$id" == value { id } else { 0 }
 }
 
-fn message() -> str needs { std.sys.Stdio } fails { std.sys.IoError } {
+priv fn message() -> str needs { std.sys.Stdio } fails { std.sys.IoError } {
     let bytes = std.bytes.Bytes.new()
     while bytes.len() < 2050 {
         let n = std.sys.Stdio.read_in_max(mut bytes, 2050 - bytes.len())?
@@ -87,14 +87,14 @@ fn message() -> str needs { std.sys.Stdio } fails { std.sys.IoError } {
     bytes.to_str() catch { std.Malformed { .. } => return "" }
 }
 
-enum Display {
+priv enum Display {
     Answer(CaseCommand)
     Recover(RecoveryQuery)
     Progress(FollowRequest)
     Choice(ChoiceRequest)
 }
 
-fn display_current(pin: LocalIdentity, request: Display) -> u8 needs { Storage, std.os.Libc, std.sys.Clock, TerminalPeer } {
+priv fn display_current(pin: LocalIdentity, request: Display) -> u8 needs { Storage, std.os.Libc, std.sys.Clock, TerminalPeer } {
     defer Storage.close()
     if Storage.observer() != 1 { return 2 }
     let flags = std.os.Libc.fcntl(1, std.os.F_GETFL, 0) catch { std.os.Errno { .. } => return 2 }
@@ -181,7 +181,7 @@ fn display_current(pin: LocalIdentity, request: Display) -> u8 needs { Storage, 
     2
 }
 
-fn case_cli(args: Vec<str>, pin: LocalIdentity) -> u8 needs { Storage, std.os.Libc, std.sys.Stdio, std.sys.Clock, TerminalPeer } fails { std.sys.IoError } {
+priv fn case_cli(args: Vec<str>, pin: LocalIdentity) -> u8 needs { Storage, std.os.Libc, std.sys.Stdio, std.sys.Clock, TerminalPeer } fails { std.sys.IoError } {
     let op = args[0]
     let writing = op == "chat" || op == "correct"
     let count: u64 = if op == "correct" { 4 } else { 3 }

@@ -2,7 +2,7 @@ namespace broski
 
 // The target opts in to one source. An offer shares only its relationship
 // and reference, never the source text or the right to change either case.
-fn note_schema() -> bool needs { Storage } {
+priv fn note_schema() -> bool needs { Storage } {
     execute(r#"CREATE TABLE IF NOT EXISTS note_watch(
         id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL, target TEXT NOT NULL,
         task TEXT NOT NULL, needs TEXT NOT NULL, UNIQUE(source,target)) STRICT"#) &&
@@ -17,7 +17,7 @@ fn note_schema() -> bool needs { Storage } {
             AND n.case_id=d.case_id AND n.revision>d.revision)"#)
 }
 
-fn valid_note(q: SessionCommand) -> bool {
+priv fn valid_note(q: SessionCommand) -> bool {
     if !sdk_id(q.message,"ses_") || q.session == q.message { return false }
     if q.op == "unwatch" || q.op == "note" { return q.text.is_empty() }
     if q.op == "offer" { return sdk_id(q.text,"task_") }
@@ -25,7 +25,7 @@ fn valid_note(q: SessionCommand) -> bool {
     keys.len() == 2 && sdk_id(keys[0],"task_") && (keys[1] == "-" || sdk_id(keys[1],"task_"))
 }
 
-fn session_note(q: SessionCommand) -> SessionView needs { Storage } {
+priv fn session_note(q: SessionCommand) -> SessionView needs { Storage } {
     let denied = SessionView { kind: "denied" }
     let failed = SessionView { kind: "unavailable" }
     if q.op == "unwatch" {

@@ -1,14 +1,14 @@
 namespace broski
 
 @derive(std.Json)
-struct ReplySections {
+priv struct ReplySections {
     summary: str
     context: str
     detail: str
     required: str
 }
 
-fn render_answer(raw: str, binding: str) -> str needs { Storage } {
+priv fn render_answer(raw: str, binding: str) -> str needs { Storage } {
     let prefix = "broski.reply.v1:"
     if !raw.starts_with(prefix) { return raw.clone() }
     let data = raw[prefix.len()..]

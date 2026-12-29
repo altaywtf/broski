@@ -1,6 +1,6 @@
 namespace broski
 
-fn Daemon.supervisor_notice(d: Daemon, instance: i64, ready: bool) -> bool needs { std.os.Libc, std.sys.Clock, std.sys.Fs } {
+priv fn Daemon.supervisor_notice(d: Daemon, instance: i64, ready: bool) -> bool needs { std.os.Libc, std.sys.Clock, std.sys.Fs } {
     if d.local.listener >= 0 {
         if !ready { return false }
         return d.local_ready()
@@ -9,7 +9,7 @@ fn Daemon.supervisor_notice(d: Daemon, instance: i64, ready: bool) -> bool needs
     emit(Answer { kind: "ready", owner: d.owner, instance: instance.to_u64() })
 }
 
-fn Daemon.supervise(mut d: Daemon, instance: i64, parent: i32 = 0) needs { Storage, TerminalPeer, std.os.Libc, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sim.ClockCtrl, std.sys.Process } {
+pub fn Daemon.supervise(mut d: Daemon, instance: i64, parent: i32 = 0) needs { Storage, TerminalPeer, std.os.Libc, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sim.ClockCtrl, std.sys.Process } {
     let private = d.local.listener >= 0 && d.replies.enabled
     if !pair_schema(private) || !reply_schema(d.replies.enabled, private) {
         let _ = d.supervisor_notice(instance, false)
@@ -115,7 +115,7 @@ fn Daemon.supervise(mut d: Daemon, instance: i64, parent: i32 = 0) needs { Stora
     }
 }
 
-fn Daemon.helper_available(d: Daemon) -> bool needs { std.sys.Fs } {
+pub fn Daemon.helper_available(d: Daemon) -> bool needs { std.sys.Fs } {
     if !d.paired { return true }
     if d.helper_lost || d.local.restart_helper { return false }
     let stat = std.bytes.Bytes.new()
@@ -133,19 +133,19 @@ fn Daemon.helper_available(d: Daemon) -> bool needs { std.sys.Fs } {
     false
 }
 
-fn record_exit(owner: u64, exit: str) -> i64 needs { Storage } {
+priv fn record_exit(owner: u64, exit: str) -> i64 needs { Storage } {
     Storage.step(r#"UPDATE children SET reason=?2->>'reason',outcome=?2->>'outcome',
         ended=CASE WHEN (?2->>'outcome')<>'unknown' THEN unixepoch() END
         WHERE owner=?1 RETURNING 1"#, "$owner", exit)
 }
 
 @derive(std.Json)
-struct ChildExit {
+priv struct ChildExit {
     reason: str
     outcome: str
 }
 
-fn pair_owned(mut child: std.sys.IoChild) -> bool needs { std.sys.Clock, Storage } {
+priv fn pair_owned(mut child: std.sys.IoChild) -> bool needs { std.sys.Clock, Storage } {
     let bytes = std.bytes.Bytes.new()
     let deadline = std.sys.Clock.now() + 5000000000
     let expected = "{\"v\":1,\"event\":\"owned\"}\n"

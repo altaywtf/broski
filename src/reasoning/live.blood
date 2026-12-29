@@ -2,7 +2,7 @@ namespace broski
 
 // Generation has no receiver receipt, reconciliation handle or tool approval.
 // One explicit submission can cross the pipe at most once, even across crashes.
-fn live_schema(live: bool) -> bool needs { Storage } {
+priv fn live_schema(live: bool) -> bool needs { Storage } {
     if !live {
         let installed = Storage.step("SELECT count(*) FROM sqlite_schema WHERE name='live_requests'", "", "")
         if installed < 0 { return false }
@@ -55,7 +55,7 @@ fn live_schema(live: bool) -> bool needs { Storage } {
         FROM live_requests l LEFT JOIN current_live c USING(run)"#)
 }
 
-fn queue_live(owner: u64, run: i64) -> str needs { Storage } {
+priv fn queue_live(owner: u64, run: i64) -> str needs { Storage } {
     let busy = Storage.step("SELECT count(*) FROM live_requests WHERE owner=?1 AND (stage='live_queued' OR stage='live_running')", "$owner", "")
     if busy < 0 { return "unavailable" }
     if busy > 0 { return "busy" }
@@ -82,7 +82,7 @@ priv struct LiveRequest {
     input: str
 }
 
-fn Daemon.live_current(d: Daemon, q: LiveRequest) -> bool needs { Storage } {
+pub fn Daemon.live_current(d: Daemon, q: LiveRequest) -> bool needs { Storage } {
     q.instance == d.local.instance && !d.blocked(q.case_id, q.revision) && current("${q.run}") == 1 &&
         Storage.step(r#"SELECT count(*) FROM current_live WHERE owner=?1 AND reader=owner
             AND (run,instance,case_id,revision,event,generation,input)=(?2->>'run',?2->>'instance',?2->>'case_id',
@@ -91,7 +91,7 @@ fn Daemon.live_current(d: Daemon, q: LiveRequest) -> bool needs { Storage } {
             "${d.owner}", std.json.encode(q)) == 1
 }
 
-fn Daemon.mark_live(d: Daemon, q: LiveRequest) -> i64 needs { Storage } {
+pub fn Daemon.mark_live(d: Daemon, q: LiveRequest) -> i64 needs { Storage } {
     let begin = Storage.step("BEGIN IMMEDIATE", "", "")
     if begin != 0 { return begin }
     if d.live_current(q) && Storage.step(r#"UPDATE live_requests SET stage='live_running'
@@ -101,7 +101,7 @@ fn Daemon.mark_live(d: Daemon, q: LiveRequest) -> i64 needs { Storage } {
     -1
 }
 
-fn Daemon.handoff_live(d: Daemon, q: LiveRequest, mut child: std.sys.IoChild) -> i64 needs { Storage, std.sys.Process } {
+pub fn Daemon.handoff_live(d: Daemon, q: LiveRequest, mut child: std.sys.IoChild) -> i64 needs { Storage, std.sys.Process } {
     let begin = Storage.step("BEGIN IMMEDIATE", "", "")
     if begin != 0 { return begin }
     // The entire input fits Linux PIPE_BUF. Hold authority through one
@@ -121,22 +121,37 @@ priv fn live_answer(text: str) -> bool {
         !text.starts_with("broski.reply.v1:")
 }
 
-priv struct LiveResult {
-    answer: str = ""
-    reason: str = ""
+@derive(Copy)
+priv enum LiveFailure { Service, Launcher, Timeout, Handoff, Transport, InvalidResponse, Stale }
+
+priv fn LiveFailure.code(f: LiveFailure) -> str {
+    match f {
+        .Service => "service"
+        .Launcher => "launcher"
+        .Timeout => "timeout"
+        .Handoff => "handoff"
+        .Transport => "transport"
+        .InvalidResponse => "invalid_response"
+        .Stale => "stale"
+    }
 }
 
-fn Daemon.finish_live(d: Daemon, q: LiveRequest, result: LiveResult) -> i64 needs { Storage } {
+priv enum LiveResult {
+    Answer(str)
+    Failed(LiveFailure)
+}
+
+pub fn Daemon.finish_live(d: Daemon, q: LiveRequest, result: LiveResult) -> i64 needs { Storage } {
     let begin = Storage.step("BEGIN IMMEDIATE", "", "")
     if begin != 0 { return begin }
-    let saved = if !result.answer.is_empty() && d.live_current(q) {
+    let saved = if result is .Answer(text) && d.live_current(q) {
         Storage.step(r#"UPDATE live_requests SET stage='live_answered',answer=?2
-            WHERE run=?1 AND stage='live_running' RETURNING 1"#, "${q.run}", result.answer) == 1
+            WHERE run=?1 AND stage='live_running' RETURNING 1"#, "${q.run}", text) == 1
     } else {
+        let reason = match result { .Failed(f) => f.code(), .Answer(_) => "stale" }
         Storage.step(r#"UPDATE live_requests SET reason=?2,
             stage=CASE WHEN stage='live_queued' OR ?2='handoff' THEN 'live_failed' ELSE 'live_unknown' END
-            WHERE run=?1 AND stage IN ('live_queued','live_running')"#, "${q.run}",
-            if result.reason.is_empty() { "stale" } else { result.reason }) == 0
+            WHERE run=?1 AND stage IN ('live_queued','live_running')"#, "${q.run}", reason) == 0
     }
     if saved && execute("COMMIT") { return 1 }
     let _ = execute("ROLLBACK")

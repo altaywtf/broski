@@ -2,7 +2,7 @@ namespace broski
 
 // Only entries shipped in the reviewed package are candidates. Never turn
 // a name from chat into a path, module specifier or executable command.
-fn extension_schema() -> bool needs { Storage } {
+priv fn extension_schema() -> bool needs { Storage } {
     execute(r#"CREATE TABLE IF NOT EXISTS extensions(
         name TEXT PRIMARY KEY, version INTEGER NOT NULL DEFAULT 0, previous INTEGER NOT NULL DEFAULT 0,
         generation INTEGER, revision INTEGER NOT NULL DEFAULT 1, manifest TEXT) STRICT"#) &&
@@ -36,7 +36,7 @@ fn extension_schema() -> bool needs { Storage } {
         WHERE NOT EXISTS(SELECT 1 FROM incompatible_extensions i WHERE i.manifest=c.manifest)"#)
 }
 
-fn extension_selection() -> Option<str> needs { Storage } {
+priv fn extension_selection() -> Option<str> needs { Storage } {
     if !execute("BEGIN IMMEDIATE") { return .None }
     let committed = false
     defer { if !committed { let _ = execute("ROLLBACK") } }
@@ -50,7 +50,7 @@ fn extension_selection() -> Option<str> needs { Storage } {
     if committed { .Some(selection) } else { .None }
 }
 
-fn incompatible_extensions(frame: str) -> bool needs { Storage } {
+priv fn incompatible_extensions(frame: str) -> bool needs { Storage } {
     // Only a package selected for this launch can report an unsupported API.
     Storage.step(r#"WITH rejected AS (SELECT value AS name FROM json_each(?1,'$.incompatible')
         WHERE type='text'), matches AS (SELECT manifest FROM selected_extensions JOIN rejected USING(name))
@@ -62,7 +62,7 @@ fn incompatible_extensions(frame: str) -> bool needs { Storage } {
 }
 
 @derive(std.Json)
-struct ExtensionRequest {
+priv struct ExtensionRequest {
     pin: LocalIdentity
     text: str
     reference: str
@@ -110,7 +110,7 @@ priv fn inspect_extension(text: str) -> Option<str> needs { Storage } {
         WHERE c.rowid=?1 AND ?2=0"#, row, 0)
 }
 
-fn Daemon.extension(mut d: Daemon, fd: std.os.Fd, q: ExtensionRequest) -> bool needs { Storage, std.os.Libc } {
+pub fn Daemon.extension(mut d: Daemon, fd: std.os.Fd, q: ExtensionRequest) -> bool needs { Storage, std.os.Libc } {
     if !execute("BEGIN IMMEDIATE") {
         let _ = send_line(fd, "{\"kind\":\"busy\"}")
         return true

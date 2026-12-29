@@ -1,6 +1,6 @@
 namespace broski
 
-fn poll_preferences(binding: str) -> bool needs { Storage } {
+priv fn poll_preferences(binding: str) -> bool needs { Storage } {
     let installed = Storage.step("SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='client_registrations'", "", "")
     if installed == 0 {
         return execute("CREATE TEMP VIEW preference_client(binding,confirmed) AS SELECT NULL,NULL WHERE 0") &&
@@ -12,7 +12,7 @@ fn poll_preferences(binding: str) -> bool needs { Storage } {
             UNION ALL SELECT account,message FROM control_messages"#)
 }
 
-fn choice_schema() -> bool needs { Storage } {
+priv fn choice_schema() -> bool needs { Storage } {
     execute(r#"CREATE TABLE IF NOT EXISTS control_messages(
         account TEXT NOT NULL, message INTEGER NOT NULL, PRIMARY KEY(account,message)) STRICT"#) &&
     execute(r#"CREATE TABLE IF NOT EXISTS choice_messages(
@@ -27,7 +27,7 @@ fn choice_schema() -> bool needs { Storage } {
     execute("CREATE INDEX IF NOT EXISTS pending_choices ON choice_replies(id) WHERE state='queued'")
 }
 
-fn choice_delivery() -> bool needs { Storage } {
+priv fn choice_delivery() -> bool needs { Storage } {
     choice_schema() &&
     execute(r#"CREATE TEMP VIEW sendable_choices AS
         SELECT f.id,f.revision,f.audience,f.sender,f.state,g.instance,'preference' AS channel,
@@ -58,14 +58,14 @@ fn choice_delivery() -> bool needs { Storage } {
 }
 
 @derive(std.Json)
-struct SelectedChoice {
+priv struct SelectedChoice {
     id: u64
     expected: u64
     op: str
     value: str
 }
 
-fn record_choice(input: PrivateInput, update: i64) -> bool needs { Storage } {
+priv fn record_choice(input: PrivateInput, update: i64) -> bool needs { Storage } {
     let message = input.event.id
     let op = input.choice.op
     let reversal = op == "undo" || op == "reject"

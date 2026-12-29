@@ -2,7 +2,7 @@ namespace broski
 
 // Recording tools propose an empty object. The receiver records the
 // approved investigation input, so the decision binds both argument sets.
-fn tool_schema() -> bool needs { Storage } {
+priv fn tool_schema() -> bool needs { Storage } {
     execute(r#"CREATE TABLE IF NOT EXISTS tool_approvals(
         attempt INTEGER PRIMARY KEY REFERENCES attempts, scope TEXT NOT NULL,
         approved INTEGER NOT NULL, expires INTEGER NOT NULL, consumed INTEGER) STRICT"#) &&
@@ -28,7 +28,7 @@ fn tool_schema() -> bool needs { Storage } {
         AND a.approved<=unixepoch() AND a.expires>unixepoch()"#)
 }
 
-fn review_tool(c: Control, run: i64) -> Answer needs { Storage } {
+priv fn review_tool(c: Control, run: i64) -> Answer needs { Storage } {
     if c.op == "approve_tool" {
         let seen = Storage.step("SELECT count(*) FROM tool_approvals p JOIN attempts a USING(attempt)
             WHERE p.attempt=?1 AND a.run=$run AND p.scope=?2", "${c.attempt}", c.text)
@@ -57,7 +57,7 @@ fn review_tool(c: Control, run: i64) -> Answer needs { Storage } {
 
 // The launcher may resume the specific call it observed, or submit an
 // explicit send. Only the stored decision supplies callback arguments.
-fn tool_callback(c: Control, run: i64) -> Answer needs { Storage } {
+priv fn tool_callback(c: Control, run: i64) -> Answer needs { Storage } {
     let .Some(scope) = read_record("SELECT scope FROM current_tool_approvals
         WHERE run=?1 AND attempt=?2 AND owner=${c.owner} AND eligible AND consumed IS NULL",
         run, c.attempt.to_i64()) else { return c.answer("denied") }
@@ -72,7 +72,7 @@ fn tool_callback(c: Control, run: i64) -> Answer needs { Storage } {
         revision: c.revision, destination: destination.clone(), text: text.clone() }, run)
 }
 
-fn send_tool(c: Control, run: i64) -> Answer needs { Storage } {
+priv fn send_tool(c: Control, run: i64) -> Answer needs { Storage } {
     let allowed = Storage.step(r#"SELECT count(*) FROM current_tool_approvals
         WHERE run=?1 AND attempt=?2 AND eligible AND consumed IS NULL"#, "$run", "${c.attempt}")
     if allowed != 1 { return c.answer(if allowed < 0 { "unavailable" } else { "denied" }) }
@@ -83,7 +83,7 @@ fn send_tool(c: Control, run: i64) -> Answer needs { Storage } {
     request
 }
 
-fn tool_receipt(c: Control, run: i64) -> bool needs { Storage } {
+priv fn tool_receipt(c: Control, run: i64) -> bool needs { Storage } {
     let outcome = if c.op == "confirm" { "recorded" } else { "absent" }
     let .Some(prefix) = read_record("SELECT '$outcome-'||i.instance||'-'||a.owner||'-'||a.attempt||'-'||d.event||'-'||d.revision||'-'
         FROM attempts a JOIN deliveries d USING(run) JOIN turns t USING(attempt)

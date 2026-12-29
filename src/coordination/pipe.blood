@@ -1,6 +1,6 @@
 namespace broski
 
-fn handle(mut session: Session, binding: str, line: std.bytes.Bytes) -> str needs { Storage } {
+priv fn handle(mut session: Session, binding: str, line: std.bytes.Bytes) -> str needs { Storage } {
     let text = line.to_str() catch {
         std.Malformed { .. } => {
             if !binding.is_empty() { return std.json.encode(Receipt { kind: "invalid" }) }
@@ -17,7 +17,7 @@ fn handle(mut session: Session, binding: str, line: std.bytes.Bytes) -> str need
     std.json.encode(session.apply(input))
 }
 
-fn run(binding: str) needs { std.sys.Stdio, Storage } fails { std.sys.IoError } {
+priv fn run(binding: str) needs { std.sys.Stdio, Storage } fails { std.sys.IoError } {
     let chunk = std.bytes.Bytes.new()
     if binding.is_empty() && std.sys.Stdio.read_in_max(mut chunk, 4096)? == 0 { return }
     let session = reopen(if binding.is_empty() { 0 } else { 500 })

@@ -8,7 +8,7 @@ priv fn open_restore(receiver: str) -> i64 needs { Storage } {
         !open_locked_writer(false) || Storage.step("ATTACH DATABASE ?1 AS sink",receiver,"") != 0 { return 0 }
     let .Some(binding) = read_record("SELECT h.binding FROM sink.authority h JOIN identity i USING(instance)
         JOIN restore_scope k USING(operation) WHERE i.slot=?1 AND k.slot=?2",1,1) else { return 0 }
-    let owner = start_owner(binding,false,true)
+    let owner = start_owner(binding, .Restore)
     if owner <= 0 ||
         !execute(r#"CREATE TEMP VIEW restore_target AS
             SELECT d.run,d.event,d.revision,d.body,d.audience,o.owner,v.generation,
@@ -23,7 +23,7 @@ priv fn open_restore(receiver: str) -> i64 needs { Storage } {
     owner
 }
 
-struct Transfer {
+priv linear struct Transfer {
     owner: i64
     epoch: i64 = -1
     serial: i64 = -1
@@ -101,13 +101,14 @@ priv fn Transfer.step(mut t: Transfer, raw: str, line: std.bytes.Bytes) -> str n
     "recorded"
 }
 
-fn restore_pipe(receiver: str) needs { Storage, std.sys.Stdio, std.os.Libc, std.sys.Clock } fails { std.sys.IoError } {
+priv fn restore_pipe(receiver: str) needs { Storage, std.sys.Stdio, std.os.Libc, std.sys.Clock } fails { std.sys.IoError } {
     defer Storage.close()
     let owner = open_restore(receiver)
     if owner <= 0 { let _ = emit(Answer { kind: "unavailable" }); return }
     let instance = Storage.step("SELECT instance FROM identity","","")
     if !emit(Answer { kind: "ready",owner: owner.to_u64(),instance: instance.to_u64() }) { return }
     let transfer = Transfer { owner }
+    defer { let Transfer { .. } = move transfer }
     let chunk = std.bytes.Bytes.new()
     let line = std.bytes.Bytes.new()
     while std.sys.Stdio.read_in_max(mut chunk,4096)? > 0 {

@@ -9,7 +9,7 @@ priv fn stop_polling(move worker: Option<std.sys.IoChild>) needs { std.sys.Proce
     if move worker is .Some(child) { let _ = close_child(move child, 50000000) }
 }
 
-fn Daemon.observe_polling(mut d: Daemon, move worker: Option<std.sys.IoChild>) -> Option<std.sys.IoChild> needs { std.sys.Process, std.sys.Clock } {
+pub fn Daemon.observe_polling(mut d: Daemon, move worker: Option<std.sys.IoChild>) -> Option<std.sys.IoChild> needs { std.sys.Process, std.sys.Clock } {
     if move worker is .Some(child) {
         let status = child.try_wait() catch { std.sys.IoError { .. } => .Some(std.sys.Exit.Unknown) }
         if status is .None { return .Some(move child) }

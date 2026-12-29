@@ -1,7 +1,7 @@
 namespace broski
 
 @derive(std.Json, Copy, std.Eq)
-struct PollConfig {
+priv struct PollConfig {
     port: i32
     bot: u64
     sender: u64
@@ -9,7 +9,7 @@ struct PollConfig {
 }
 
 @derive(std.Json)
-struct PollTick {
+priv struct PollTick {
     start: i64
     elapsed: i64
     awake: i64
@@ -17,7 +17,7 @@ struct PollTick {
 }
 
 @derive(std.Json)
-struct PollReport {
+priv struct PollReport {
     kind: str = "error"
     text_reads: u64 = 0
     decoded: u64 = 0
@@ -25,13 +25,13 @@ struct PollReport {
     loss: bool = false
 }
 
-struct PollState {
+priv struct PollState {
     next: i64 = 0
     limit: i32 = 100
     previous: PollTick
 }
 
-fn distinct_fields(object: std.json.Cursor) -> bool fails { std.json.Bad } {
+priv fn distinct_fields(object: std.json.Cursor) -> bool fails { std.json.Bad } {
     let fields = object
     let keys = Set.new<str>()
     while true {
@@ -41,7 +41,7 @@ fn distinct_fields(object: std.json.Cursor) -> bool fails { std.json.Bad } {
     true
 }
 
-fn bot_identity(bytes: [u8], bot: u64) -> bool fails { std.json.Bad } {
+priv fn bot_identity(bytes: [u8], bot: u64) -> bool fails { std.json.Bad } {
     let docs = std.json.Cursor.new(bytes)
     let .Some(root) = docs.next_doc()? else { return false }
     if !docs.at_end() || !distinct_fields(root)? || !root.field("ok")?.as_bool()? { return false }
@@ -49,7 +49,7 @@ fn bot_identity(bytes: [u8], bot: u64) -> bool fails { std.json.Bad } {
     distinct_fields(user)? && user.field("is_bot")?.as_bool()? && user.field("id")?.as_u64()? == bot
 }
 
-fn poll_allowed(binding: str, cfg: PollConfig, automatic: bool = false) -> bool needs { Storage } {
+priv fn poll_allowed(binding: str, cfg: PollConfig, automatic: bool = false) -> bool needs { Storage } {
     if automatic && endpoint() != .Some(cfg) { return false }
     Storage.step(r#"SELECT count(*) FROM authorized_grants g JOIN grant_versions v USING(binding)
         JOIN pipe_versions p USING(binding) WHERE g.binding=?1 AND v.generation=p.generation
@@ -58,7 +58,7 @@ fn poll_allowed(binding: str, cfg: PollConfig, automatic: bool = false) -> bool 
         binding, std.json.encode(cfg)) == 1
 }
 
-fn private_envelope(update: std.json.Cursor, cfg: PollConfig, edited: bool = false) -> Option<std.json.Cursor> fails { std.json.Bad } {
+priv fn private_envelope(update: std.json.Cursor, cfg: PollConfig, edited: bool = false) -> Option<std.json.Cursor> fails { std.json.Bad } {
     let envelope = if edited { update.get_field("edited_message")? } else { update.get_field("message")? }
     let .Some(message) = envelope else { return .None }
     if update.get_field(if edited { "message" } else { "edited_message" })?.is_some() { return .None }
@@ -73,7 +73,7 @@ fn private_envelope(update: std.json.Cursor, cfg: PollConfig, edited: bool = fal
     .Some(message)
 }
 
-fn consent_schema() -> bool needs { Storage } {
+priv fn consent_schema() -> bool needs { Storage } {
     execute("CREATE TABLE IF NOT EXISTS setup_messages(account TEXT,message INTEGER,PRIMARY KEY(account,message)) STRICT") &&
     execute(r#"CREATE TABLE IF NOT EXISTS private_consent(binding TEXT PRIMARY KEY,generation INTEGER NOT NULL,confirmed INTEGER NOT NULL) STRICT"#) &&
     execute(r#"CREATE TABLE IF NOT EXISTS poll_baseline(bot TEXT PRIMARY KEY, start INTEGER NOT NULL,
@@ -82,14 +82,14 @@ fn consent_schema() -> bool needs { Storage } {
         elapsed INTEGER NOT NULL, rejected INTEGER NOT NULL, loss INTEGER NOT NULL) STRICT"#)
 }
 
-struct PrivateInput {
+priv struct PrivateInput {
     event: Delivery
     edit: i64
     choice: PreferenceIntent
     reference: str
 }
 
-fn private_message(message: std.json.Cursor, edited: bool, cfg: PollConfig, start: i64, confirmed: i64, preferences: i64, mut report: PollReport) -> Option<PrivateInput> fails { std.json.Bad } {
+priv fn private_message(message: std.json.Cursor, edited: bool, cfg: PollConfig, start: i64, confirmed: i64, preferences: i64, mut report: PollReport) -> Option<PrivateInput> fails { std.json.Bad } {
     let registered = preferences > 0
     let date = if confirmed > 0 || registered { message.field("date")?.as_i64()? } else { 0i64 }
     if confirmed > 0 && date <= confirmed { return .None }
@@ -135,7 +135,7 @@ fn private_message(message: std.json.Cursor, edited: bool, cfg: PollConfig, star
         text: if edited && (reversal || text.starts_with("/case ")) { "[redacted]" } else { text } } })
 }
 
-fn stage_updates(binding: str, cfg: PollConfig, bytes: [u8], tick: PollTick, offset: i64, limit: i32, mut report: PollReport) -> i64
+priv fn stage_updates(binding: str, cfg: PollConfig, bytes: [u8], tick: PollTick, offset: i64, limit: i32, mut report: PollReport) -> i64
     needs { Storage, std.sys.Process } fails { std.json.Bad } {
     let docs = std.json.Cursor.new(bytes)
     let .Some(root) = docs.next_doc()? else { return -1 }
@@ -228,7 +228,7 @@ fn stage_updates(binding: str, cfg: PollConfig, bytes: [u8], tick: PollTick, off
     next
 }
 
-fn poll_once(binding: str, cfg: PollConfig, tick: PollTick, mut state: PollState, live_clock: bool = false) -> PollReport
+priv fn poll_once(binding: str, cfg: PollConfig, tick: PollTick, mut state: PollState, live_clock: bool = false) -> PollReport
     needs { Storage, Poll, std.sys.Process } {
     let report = PollReport {}
     let offset = state.next
@@ -276,7 +276,7 @@ fn poll_once(binding: str, cfg: PollConfig, tick: PollTick, mut state: PollState
     report
 }
 
-fn poll_config() -> Option<PollConfig> needs { std.sys.Fs } {
+priv fn poll_config() -> Option<PollConfig> needs { std.sys.Fs } {
     let text = std.sys.Fs.read_text("poll.json") catch { std.sys.IoError { .. } => return .None, std.Malformed { .. } => return .None }
     let cfg = std.json.decode<PollConfig>(text) catch { std.json.Bad { .. } => return .None }
     if text != std.json.encode(cfg) || cfg.bot == 0 || cfg.sender == 0 || cfg.chat == 0 ||
@@ -285,14 +285,14 @@ fn poll_config() -> Option<PollConfig> needs { std.sys.Fs } {
     .Some(cfg)
 }
 
-fn verify_bot(cfg: PollConfig) -> bool needs { Poll } {
+priv fn verify_bot(cfg: PollConfig) -> bool needs { Poll } {
     let bytes = std.bytes.Bytes.zeroed(65536)
     let n = Poll.request(cfg.port, -1, 100, mut bytes.slice_mut(0, bytes.len()))
     if n <= 0 { return false }
     bot_identity(bytes.view_of()[0..n.to_u64()], cfg.bot) catch { std.json.Bad { .. } => false }
 }
 
-fn endpoint() -> Option<PollConfig> needs { Storage } {
+priv fn endpoint() -> Option<PollConfig> needs { Storage } {
     let .Some(raw) = read_record(r#"SELECT json_object('port',port,'bot',CAST(account AS INTEGER),
         'sender',CAST(principal AS INTEGER),'chat',CAST(audience AS INTEGER))
         FROM loopback_endpoint JOIN registered_clients USING(binding,generation)
@@ -302,7 +302,7 @@ fn endpoint() -> Option<PollConfig> needs { Storage } {
     .Some(cfg)
 }
 
-fn polling(binding: str, automatic: bool = false) needs { Storage, Poll, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+priv fn polling(binding: str, automatic: bool = false) needs { Storage, Poll, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
     if Poll.owner() != 1 { return }
     let session = reopen(500)
     defer Storage.close()

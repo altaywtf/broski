@@ -1,13 +1,13 @@
 namespace broski
 
 @derive(std.Json, Copy)
-struct FollowRequest {
+priv struct FollowRequest {
     pin: LocalIdentity
     reference: i64
 }
 
 @derive(std.Json)
-struct Progress {
+priv struct Progress {
     kind: str = "missing"
     reference: i64 = 0
     revision: i64 = 0
@@ -15,7 +15,7 @@ struct Progress {
     delivery: str = ""
 }
 
-fn follow_schema(paired: bool) -> bool needs { Storage } {
+priv fn follow_schema(paired: bool) -> bool needs { Storage } {
     investigation_schema() &&
     execute(r#"CREATE TABLE IF NOT EXISTS progress_refs(
         reference INTEGER PRIMARY KEY, first_run INTEGER NOT NULL UNIQUE REFERENCES deliveries) STRICT"#) &&
@@ -56,7 +56,7 @@ fn follow_schema(paired: bool) -> bool needs { Storage } {
             AND n.case_id=d.case_id AND n.revision>d.revision)"#)
 }
 
-fn follow(fd: std.os.Fd, request: FollowRequest, lost: bool, retrying: i64) -> bool needs { Storage, std.os.Libc } {
+priv fn follow(fd: std.os.Fd, request: FollowRequest, lost: bool, retrying: i64) -> bool needs { Storage, std.os.Libc } {
     let begin = presentation_snapshot()
     if begin == -2 { let _ = send_line(fd, std.json.encode(Progress { kind: "busy" })); return true }
     if begin != 0 { return false }

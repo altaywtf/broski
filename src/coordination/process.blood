@@ -6,7 +6,7 @@ priv enum Child {
     Poller { parent: i32 }
 }
 
-fn isolate_descriptors() needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+priv fn isolate_descriptors() needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
     if !std.os.linux() { fail std.sys.io(.Denied, "Linux only") }
     let descriptors = std.sys.Fs.list("/proc/self/fd")?
     for entry in descriptors {

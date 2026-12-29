@@ -1,7 +1,7 @@
 namespace broski
 
 @derive(std.Json)
-struct Schedule {
+priv struct Schedule {
     v: u64
     op: str
     owner: u64
@@ -14,7 +14,7 @@ struct Schedule {
 }
 
 @derive(std.Json)
-struct ClockFrame {
+priv struct ClockFrame {
     v: u64
     op: str
     owner: u64
@@ -22,7 +22,7 @@ struct ClockFrame {
 }
 
 @derive(std.Json)
-struct Timer {
+priv struct Timer {
     slot: i64
     revision: u64
     zone: str
@@ -35,7 +35,7 @@ struct Timer {
 }
 
 @derive(std.Json, Copy)
-struct Occurrence {
+priv struct Occurrence {
     slot: i64
     revision: u64
     intended: i64
@@ -46,7 +46,7 @@ struct Occurrence {
     now: i64
 }
 
-fn initialize_schedules() -> bool needs { Storage } {
+priv fn initialize_schedules() -> bool needs { Storage } {
     execute(r#"CREATE TABLE IF NOT EXISTS schedules(
         slot INTEGER PRIMARY KEY, source TEXT NOT NULL, account TEXT NOT NULL,
         principal TEXT NOT NULL, audience TEXT NOT NULL, schedule INTEGER NOT NULL, revision INTEGER NOT NULL,
@@ -69,7 +69,7 @@ fn initialize_schedules() -> bool needs { Storage } {
         FROM schedules s JOIN schedule_owners o USING(source,account,principal,audience)"#)
 }
 
-fn resolve(zone: time.TimeZone, local: i64) -> i64 {
+priv fn resolve(zone: time.TimeZone, local: i64) -> i64 {
     match zone.resolve_local(local) {
         .Unique(info) => local - info.offset_secs.to_i64()
         .Ambiguous { earlier, .. } => local - earlier.offset_secs.to_i64()
@@ -77,7 +77,7 @@ fn resolve(zone: time.TimeZone, local: i64) -> i64 {
     }
 }
 
-fn zone_for(name: str) -> Option<time.TimeZone> needs { std.sys.Fs } {
+priv fn zone_for(name: str) -> Option<time.TimeZone> needs { std.sys.Fs } {
     let zone = time.load_system(name) catch {
         time.TzError { .. } => return .None
         std.sys.IoError { .. } => return .None
@@ -85,7 +85,7 @@ fn zone_for(name: str) -> Option<time.TimeZone> needs { std.sys.Fs } {
     .Some(zone)
 }
 
-fn schedule(s: Schedule) -> Answer needs { Storage, std.sys.Fs } {
+priv fn schedule(s: Schedule) -> Answer needs { Storage, std.sys.Fs } {
     let result = Answer { kind: "invalid", owner: s.owner, id: s.id, revision: s.revision }
     if s.v != 1 || s.op != "schedule" || s.id <= 0 || s.revision == 0 || s.revision > 9223372036854775807 ||
         s.local < 31536000 || s.local > 7258118400 || s.period < 0 || s.period > 31536000 ||
@@ -118,7 +118,7 @@ fn schedule(s: Schedule) -> Answer needs { Storage, std.sys.Fs } {
     result
 }
 
-fn plan(timer: Timer, now: i64, zone: time.TimeZone) -> Occurrence {
+priv fn plan(timer: Timer, now: i64, zone: time.TimeZone) -> Occurrence {
     let item = Occurrence { slot: timer.slot, revision: timer.revision, intended: timer.due, civil: timer.local, previous: timer.due, now }
     let step = timer.period
     if step == 0 { return item }
@@ -152,7 +152,7 @@ fn plan(timer: Timer, now: i64, zone: time.TimeZone) -> Occurrence {
     item
 }
 
-fn enqueue_occurrence(owner: u64, timer: Timer, item: Occurrence) -> i64 needs { Storage } {
+priv fn enqueue_occurrence(owner: u64, timer: Timer, item: Occurrence) -> i64 needs { Storage } {
     let data = std.json.encode(item)
     let eligible = Storage.step(r#"SELECT count(*) FROM visible_timers
         WHERE owner=?1 AND slot=(?2->>'slot') AND state='active' AND held=0 AND revision=(?2->>'revision')
@@ -182,7 +182,7 @@ fn enqueue_occurrence(owner: u64, timer: Timer, item: Occurrence) -> i64 needs {
     run
 }
 
-fn stop_schedule(c: Control) -> Answer needs { Storage } {
+priv fn stop_schedule(c: Control) -> Answer needs { Storage } {
     let changed = Storage.step(r#"UPDATE schedules SET state='stopped'
         WHERE revision=(?2->>'revision') AND slot IN (
             SELECT slot FROM visible_timers WHERE owner=?1 AND schedule=(?2->>'id'))
@@ -195,7 +195,7 @@ fn stop_schedule(c: Control) -> Answer needs { Storage } {
     c.answer(if visible == 0 { "denied" } else if visible == 1 { "stale" } else { "unavailable" })
 }
 
-fn wake(owner: u64, id: i64, revision: u64, now: i64, inspect: bool) -> Answer needs { Storage, std.sys.Fs } {
+priv fn wake(owner: u64, id: i64, revision: u64, now: i64, inspect: bool) -> Answer needs { Storage, std.sys.Fs } {
     let result = Answer { kind: "unavailable", owner, id, revision }
     let .Some(data) = read_record(r#"SELECT coalesce((SELECT json_object('slot',slot,'revision',revision,
         'zone',zone,'origin',origin,'local',local,'due',due,'period',period,'serial',serial,'state',state,'held',held,
@@ -249,7 +249,7 @@ fn wake(owner: u64, id: i64, revision: u64, now: i64, inspect: bool) -> Answer n
     result
 }
 
-fn Daemon.configure(d: Daemon, line: std.bytes.Bytes) -> Answer needs { Storage, std.sys.Fs, std.sim.ClockCtrl } {
+pub fn Daemon.configure(d: Daemon, line: std.bytes.Bytes) -> Answer needs { Storage, std.sys.Fs, std.sim.ClockCtrl } {
     let invalid = Answer { kind: "invalid" }
     let text = line.to_str() catch { std.Malformed { .. } => return invalid }
     let fields = std.json.decode<std.json.Value>(text) catch { std.json.Bad { .. } => return invalid }
@@ -268,12 +268,12 @@ fn Daemon.configure(d: Daemon, line: std.bytes.Bytes) -> Answer needs { Storage,
     schedule(s)
 }
 
-fn Daemon.seconds(d: Daemon) -> i64 needs { std.sys.Clock, std.sim.ClockCtrl } {
+pub fn Daemon.seconds(d: Daemon) -> i64 needs { std.sys.Clock, std.sim.ClockCtrl } {
     let stamp = if d.controlled { std.sim.ClockCtrl.wall_now() } else { std.sys.Clock.wall() }
     stamp.ns / 1000000000
 }
 
-fn Daemon.due(d: Daemon, now: i64) -> i64 needs { Storage } {
+pub fn Daemon.due(d: Daemon, now: i64) -> i64 needs { Storage } {
     Storage.step(r#"SELECT coalesce((SELECT schedule FROM visible_timers WHERE owner=?1
         AND state='active' AND due<=?2 AND held=0 ORDER BY due,slot LIMIT 1),0)"#, "${d.owner}", "$now")
 }

@@ -2,7 +2,7 @@ namespace broski
 
 // One selected incident per binding. Changing the selection or disabling it
 // retires outstanding work without refunding the day's starts.
-fn exploration_schema() -> bool needs { Storage } {
+priv fn exploration_schema() -> bool needs { Storage } {
     execute(r#"CREATE TABLE IF NOT EXISTS exploration(
         choice INTEGER PRIMARY KEY AUTOINCREMENT, binding TEXT UNIQUE NOT NULL,
         generation INTEGER NOT NULL, account TEXT NOT NULL, case_id INTEGER NOT NULL,
@@ -23,7 +23,7 @@ fn exploration_schema() -> bool needs { Storage } {
         WHERE o.source='incident' AND r.state='pending' AND d.level IN ('warning','critical')"#)
 }
 
-fn exploration_control(c: Control, run: i64) -> Answer needs { Storage } {
+priv fn exploration_control(c: Control, run: i64) -> Answer needs { Storage } {
     if c.op == "explore_off" {
         let removed = Storage.step(r#"DELETE FROM exploration WHERE binding IN (
             SELECT binding FROM schedule_owners WHERE owner=?1 AND source='incident')
@@ -45,7 +45,7 @@ fn exploration_control(c: Control, run: i64) -> Answer needs { Storage } {
 
 // Reserve on one idle turn, then look back at most 32 observations on
 // another. The second statement rechecks the exact choice and current lead.
-fn Daemon.explore(d: Daemon, now: i64) -> bool needs { Storage } {
+pub fn Daemon.explore(d: Daemon, now: i64) -> bool needs { Storage } {
     let owner = d.owner
     let day = now / 86400
     let run = Storage.step(r#"SELECT coalesce(max(l.run),0) FROM exploration_lead l

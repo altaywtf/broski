@@ -44,7 +44,7 @@ priv fn generate_text(program: str, prompt: str) -> std.sys.Output
     child.close()?
 }
 
-fn talk() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, std.os.Libc } fails { std.sys.IoError } {
+priv fn talk() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, std.os.Libc } fails { std.sys.IoError } {
     if !std.os.linux() {
         std.sys.Stdio.eprintln("Terminal chat currently requires Linux.")
         return 2

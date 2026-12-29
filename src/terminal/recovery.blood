@@ -1,26 +1,26 @@
 namespace broski
 
 @derive(std.Json, Copy)
-struct RecoveryQuery {
-    pin: LocalIdentity
-    case_id: u64
+pub struct RecoveryQuery {
+    priv pin: LocalIdentity
+    priv case_id: u64
 }
 
 @derive(std.Json)
-struct CasePreview {
+priv struct CasePreview {
     case_id: u64
     revision: u64
     preview: str
 }
 
 @derive(std.Json)
-struct RecentCases {
+priv struct RecentCases {
     kind: str = "recent"
     cases: Vec<CasePreview>
 }
 
 @derive(std.Json)
-struct Inspection {
+priv struct Inspection {
     kind: str = "inspect"
     case_id: u64
     revision: u64
@@ -36,7 +36,7 @@ struct Inspection {
     reason: str
 }
 
-fn RecoveryQuery.accepts(q: RecoveryQuery, line: str) -> bool {
+pub fn RecoveryQuery.accepts(q: RecoveryQuery, line: str) -> bool {
     if q.case_id == 0 {
         let recent = std.json.decode<RecentCases>(line) catch { std.json.Bad { .. } => return false }
         return recent.kind == "recent" && recent.cases.len() <= 8 && line == std.json.encode(recent)
@@ -48,7 +48,7 @@ fn RecoveryQuery.accepts(q: RecoveryQuery, line: str) -> bool {
 
 // JSON already escapes C0. Quote terminal controls and direction overrides
 // too, without losing the original text when the owner decodes the record.
-fn recovery_frame(line: str) -> str {
+priv fn recovery_frame(line: str) -> str {
     let out = std.text.Builder.new()
     for cp in line.chars() {
         if (cp >= 0x7f && cp <= 0x9f) || (cp >= 0x2028 && cp <= 0x202e) ||
@@ -64,7 +64,7 @@ fn recovery_frame(line: str) -> str {
 // Determine latest before filtering visibility: a hidden correction must never
 // make an older request current again. Linked sessions use the same intake
 // path but have separate consent, including after a link is removed.
-fn recovery_view() -> bool needs { Storage } {
+priv fn recovery_view() -> bool needs { Storage } {
     execute(r#"CREATE TEMP VIEW recoverable_cases AS
         SELECT d.run,d.case_id,d.revision,
             CASE WHEN NOT p.pending AND (p.observed IS NULL OR p.observed<=unixepoch())
@@ -186,7 +186,7 @@ priv fn Daemon.inspect_case(d: Daemon, q: RecoveryQuery) -> str needs { Storage,
         receiver: status.receiver, saved: status.saved, remote, next, reason })
 }
 
-fn Daemon.recover_cases(d: Daemon, fd: std.os.Fd, q: RecoveryQuery) -> bool needs { Storage, std.os.Libc, std.sys.Fs } {
+pub fn Daemon.recover_cases(d: Daemon, fd: std.os.Fd, q: RecoveryQuery) -> bool needs { Storage, std.os.Libc, std.sys.Fs } {
     let begin = presentation_snapshot()
     if begin == -2 {
         let _ = send_line(fd, "busy")

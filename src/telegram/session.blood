@@ -2,7 +2,7 @@ namespace broski
 
 // Poll intake, cancellation and the reply hold share the batch transaction.
 // Telegram edits never create or alter a control instruction.
-fn private_control(input: PrivateInput, update: i64) -> bool needs { Storage } {
+priv fn private_control(input: PrivateInput, update: i64) -> bool needs { Storage } {
     // A command rejected before the answer must stay rejected on redelivery.
     let fresh = Storage.step("INSERT OR IGNORE INTO control_messages VALUES(?1,?2) RETURNING 1",
         input.event.account, "${input.event.id}")

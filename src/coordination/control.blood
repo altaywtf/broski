@@ -1,20 +1,20 @@
 namespace broski
 
 @derive(std.Json)
-struct Control {
-    after: u64 = 0
-    v: u64
-    op: str
-    owner: u64
-    id: i64
-    revision: u64
-    attempt: u64
-    destination: str
-    text: str
+pub struct Control {
+    priv after: u64 = 0
+    priv v: u64
+    priv op: str
+    priv owner: u64
+    priv id: i64
+    priv revision: u64
+    priv attempt: u64
+    priv destination: str
+    priv text: str
 }
 
 @derive(std.Json)
-struct Answer {
+priv struct Answer {
     v: u64 = 1
     kind: str
     id: i64 = 0
@@ -27,11 +27,11 @@ struct Answer {
     text: str = ""
 }
 
-fn Control.answer(c: Control, kind: str) -> Answer {
+pub fn Control.answer(c: Control, kind: str) -> Answer {
     Answer { kind: kind.clone(), id: c.id, revision: c.revision, attempt: c.attempt, owner: c.owner }
 }
 
-fn initialize_identity() -> bool needs { Storage } {
+priv fn initialize_identity() -> bool needs { Storage } {
     execute("CREATE TABLE IF NOT EXISTS identity(slot INTEGER PRIMARY KEY CHECK(slot=1), instance INTEGER NOT NULL) STRICT") &&
         execute("INSERT INTO identity SELECT 1,(random() & 4503599627370495)+1 WHERE NOT EXISTS(SELECT 1 FROM identity)")
 }
@@ -57,7 +57,12 @@ priv fn attempt_schema() -> bool needs { Storage } {
         execute("DROP TABLE prior_attempts") && Storage.step("SELECT count(*) FROM pragma_foreign_key_check", "", "") == 0))
 }
 
-fn start_owner(binding: str, paired: bool, restoring: bool = false) -> i64 needs { Storage } {
+@derive(Copy)
+priv enum OwnerMode { Local, Paired, Restore }
+
+priv fn start_owner(binding: str, mode: OwnerMode) -> i64 needs { Storage } {
+    let paired = mode is .Paired
+    let restoring = mode is .Restore
     if !execute("BEGIN IMMEDIATE") { return -1 }
     if Storage.step("SELECT count(*) FROM sqlite_schema WHERE name='restore_scope'","","") !=
         (if restoring { 1 } else { 0 }) || !initialize_identity() ||
@@ -137,7 +142,7 @@ fn start_owner(binding: str, paired: bool, restoring: bool = false) -> i64 needs
     -1
 }
 
-fn scoped_run(c: Control) -> i64 needs { Storage } {
+priv fn scoped_run(c: Control) -> i64 needs { Storage } {
     Storage.step(r#"SELECT coalesce(max(d.run),0) FROM owners o
         JOIN grants g USING(binding,source,account,principal,audience)
         JOIN deliveries d USING(source,account,principal,audience)
@@ -145,7 +150,7 @@ fn scoped_run(c: Control) -> i64 needs { Storage } {
         AND d.event=(?2->>'id') AND d.revision=(?2->>'revision')"#, "${c.owner}", std.json.encode(c))
 }
 
-fn read_record(sql: str, run: i64, after: i64) -> Option<str> needs { Storage } {
+priv fn read_record(sql: str, run: i64, after: i64) -> Option<str> needs { Storage } {
     let bytes = std.bytes.Bytes.zeroed(65536)
     let n = Storage.read(sql, run, after, mut bytes.slice_mut(0, 65536))
     if n < 0 { return .None }
@@ -153,7 +158,7 @@ fn read_record(sql: str, run: i64, after: i64) -> Option<str> needs { Storage } 
     .Some(record)
 }
 
-fn status(c: Control, run: i64) -> Answer needs { Storage } {
+priv fn status(c: Control, run: i64) -> Answer needs { Storage } {
     let result = c.answer("status")
     let .Some(record) = read_record(r#"SELECT json_object('case_id',d.case_id,'run',d.run,
         'state',r.state,'effect',e.state,'attempt',coalesce(a.attempt,0),'owner',a.owner,
@@ -205,7 +210,7 @@ fn status(c: Control, run: i64) -> Answer needs { Storage } {
     result
 }
 
-fn current(run: str) -> i64 needs { Storage } {
+priv fn current(run: str) -> i64 needs { Storage } {
     Storage.step(r#"SELECT count(*) FROM deliveries d JOIN runs r USING(run)
         WHERE d.run=?1 AND r.state IN ('pending','waiting')
         AND (d.event>0 OR EXISTS(SELECT 1 FROM occurrences o JOIN schedules s ON s.slot=o.slot
@@ -219,7 +224,7 @@ fn current(run: str) -> i64 needs { Storage } {
             AND a.sent IS NOT NULL AND a.resolved IS NULL))))"#, run, "")
 }
 
-fn save_stop(c: Control, key: str) -> Answer needs { Storage } {
+priv fn save_stop(c: Control, key: str) -> Answer needs { Storage } {
     let result = c.answer("saved")
     let attempt = Storage.step("SELECT coalesce(max(attempt),0) FROM attempts WHERE run=?1 AND sent IS NOT NULL", key, "")
     if attempt < 0 { return c.answer("unavailable") }

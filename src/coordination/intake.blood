@@ -1,7 +1,7 @@
 namespace broski
 
 @derive(std.Json)
-struct Delivery {
+priv struct Delivery {
     source: str
     account: str
     id: u64
@@ -12,25 +12,25 @@ struct Delivery {
 }
 
 @derive(std.Json)
-struct Receipt {
+priv struct Receipt {
     kind: str
     id: u64 = 0
     revision: u64 = 0
 }
 
-fn commit_write() -> i64 needs { Storage } {
+priv fn commit_write() -> i64 needs { Storage } {
     let gate = Storage.gate(0)
     if gate != 1 { return if gate == 0 { -2 } else { -1 } }
     defer Storage.ungate()
     Storage.step("COMMIT", "", "")
 }
 
-fn execute(sql: str) -> bool needs { Storage } {
+priv fn execute(sql: str) -> bool needs { Storage } {
     if sql == "COMMIT" { return commit_write() == 0 }
     Storage.step(sql, "", "") == 0
 }
 
-fn snapshot_grants() -> i64 needs { Storage } {
+priv fn snapshot_grants() -> i64 needs { Storage } {
     let installed = Storage.step("SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='grant_versions'", "", "")
     if installed < 0 { return installed }
     if installed == 0 {
@@ -39,7 +39,7 @@ fn snapshot_grants() -> i64 needs { Storage } {
     Storage.step("CREATE TEMP TABLE IF NOT EXISTS pipe_versions AS SELECT binding,generation FROM grant_versions", "", "")
 }
 
-fn initialize_grants() -> bool needs { Storage } {
+priv fn initialize_grants() -> bool needs { Storage } {
     execute(r#"CREATE TABLE IF NOT EXISTS grant_versions(
         binding TEXT PRIMARY KEY, generation INTEGER NOT NULL) STRICT"#) &&
     execute("INSERT OR IGNORE INTO grant_versions SELECT binding,1 FROM grants") &&
@@ -63,14 +63,14 @@ fn initialize_grants() -> bool needs { Storage } {
     authorized_grants()
 }
 
-fn authorized_grants() -> bool needs { Storage } {
+priv fn authorized_grants() -> bool needs { Storage } {
     execute(r#"CREATE TEMP VIEW authorized_grants AS SELECT g.* FROM grants g
         WHERE g.enabled=1 AND g.principal<>'' AND g.audience<>''
         AND coalesce((SELECT d.principal=g.principal AND d.audience=g.audience FROM deliveries d
             WHERE d.source=g.source AND d.account=g.account ORDER BY run LIMIT 1),1)"#)
 }
 
-fn initialize_intake() -> i64 needs { Storage } {
+priv fn initialize_intake() -> i64 needs { Storage } {
     let snapshot = snapshot_grants()
     if snapshot != 0 { return snapshot }
     let begin = Storage.step("BEGIN IMMEDIATE", "", "")
@@ -101,11 +101,11 @@ fn initialize_intake() -> i64 needs { Storage } {
     -1
 }
 
-fn valid_field(value: str) -> bool {
+priv fn valid_field(value: str) -> bool {
     !value.is_empty() && std.bytes.find_byte(value, 0, value.len(), 0) == value.len()
 }
 
-fn intake(mut session: Session, binding: str, text: str) -> Receipt needs { Storage } {
+priv fn intake(mut session: Session, binding: str, text: str) -> Receipt needs { Storage } {
     let invalid = Receipt { kind: "invalid" }
     let event = std.json.decode<Delivery>(text) catch { std.json.Bad { .. } => return invalid }
     let fields = std.json.decode<std.json.Value>(text) catch { std.json.Bad { .. } => return invalid }
@@ -138,7 +138,7 @@ fn intake(mut session: Session, binding: str, text: str) -> Receipt needs { Stor
     result
 }
 
-fn record(binding: str, data: str, event: Delivery) -> Receipt needs { Storage } {
+priv fn record(binding: str, data: str, event: Delivery) -> Receipt needs { Storage } {
     let id = event.id
     let unavailable = Receipt { kind: "unavailable", id }
     let allowed = Storage.step(r#"SELECT count(*) FROM authorized_grants g
@@ -172,7 +172,7 @@ fn record(binding: str, data: str, event: Delivery) -> Receipt needs { Storage }
     Receipt { kind: "queued", id, revision }
 }
 
-fn queue_work(run: i64, due: i64) -> bool needs { Storage } {
+priv fn queue_work(run: i64, due: i64) -> bool needs { Storage } {
     let key = "$run"
     Storage.step("INSERT INTO runs VALUES(?1,?2,'pending') RETURNING run", key, "$due") == run &&
         Storage.step("INSERT INTO effects VALUES(?1,'investigate','proposed') RETURNING run", key, "") == run

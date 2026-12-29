@@ -24,8 +24,8 @@ priv fn worker_store() -> bool needs { Storage } {
         END"#)
 }
 
-@derive(std.Json)
-struct WorkKey {
+@derive(Copy, std.Json)
+priv struct WorkKey {
     instance: i64
     attempt: i64
 }
@@ -95,7 +95,7 @@ priv fn worker_request(host: str, line: str) -> str needs { Storage } {
     if saved == 1 { "{\"kind\":\"accepted\"}" } else if saved == 0 { denied } else { failed }
 }
 
-fn worker_pipe(host: str) needs { Storage, std.sys.Stdio } fails { std.sys.IoError } {
+priv fn worker_pipe(host: str) needs { Storage, std.sys.Stdio } fails { std.sys.IoError } {
     let session = reopen(500)
     defer Storage.close()
     if session.state is .Unavailable || !worker_store() { return }

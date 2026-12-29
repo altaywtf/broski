@@ -2,7 +2,7 @@ namespace broski
 
 // Notification authority belongs to one incident and its original audience.
 // A new opt-in cannot revive a handoff prepared under an earlier one.
-fn notice_schema() -> bool needs { Storage } {
+priv fn notice_schema() -> bool needs { Storage } {
     execute(r#"CREATE TABLE IF NOT EXISTS incident_watches(
         watch INTEGER PRIMARY KEY AUTOINCREMENT, binding TEXT NOT NULL, generation INTEGER NOT NULL,
         account TEXT NOT NULL, case_id INTEGER NOT NULL, audience TEXT NOT NULL,
@@ -54,7 +54,7 @@ priv fn notice_current(key: str, owner: u64) -> bool needs { Storage } {
           AND r.state='completed' AND e.action='refresh' AND e.state='completed')"#,key,"$owner") == 1
 }
 
-fn incident_control(c: Control, run: i64) -> Answer needs { Storage } {
+priv fn incident_control(c: Control, run: i64) -> Answer needs { Storage } {
     let key = "$run"
     let denied = c.answer("denied")
     if c.op == "confirm_notice" {
@@ -98,7 +98,7 @@ fn incident_control(c: Control, run: i64) -> Answer needs { Storage } {
     result
 }
 
-fn Daemon.handoff_notice(d: Daemon, c: Control, result: Answer) -> bool needs { Storage, std.os.Libc, std.sys.Clock } {
+pub fn Daemon.handoff_notice(d: Daemon, c: Control, result: Answer) -> bool needs { Storage, std.os.Libc, std.sys.Clock } {
     if !execute("BEGIN IMMEDIATE") { return emit(c.answer("uncertain")) }
     let run = scoped_run(c)
     let payload = read_record(r#"SELECT json_object('instance',instance,'case_id',case_id,

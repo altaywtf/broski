@@ -1,28 +1,28 @@
 namespace broski
 
-struct LocalServer {
-    restart_helper: bool = false
-    polling_paused: bool = false
-    setup: Option<PollConfig> = .None
-    listener: i32 = -1
-    instance: i64 = 0
-    clients: std.VecDeque<LocalClient> = std.VecDeque.new()
+priv struct LocalServer {
+    priv restart_helper: bool = false
+    priv polling_paused: bool = false
+    priv setup: Option<PollConfig> = .None
+    priv listener: i32 = -1
+    priv instance: i64 = 0
+    priv clients: std.VecDeque<LocalClient> = std.VecDeque.new()
 }
 
-struct LocalClient {
-    raw: i32
-    deadline: u64
-    verified: bool = false
-    line: std.bytes.Bytes = std.bytes.Bytes.new()
+priv struct LocalClient {
+    priv raw: i32
+    priv deadline: u64
+    priv verified: bool = false
+    priv line: std.bytes.Bytes = std.bytes.Bytes.new()
 }
 
-fn same_user(fd: std.os.Fd) -> bool needs { std.os.Libc } {
+priv fn same_user(fd: std.os.Fd) -> bool needs { std.os.Libc } {
     let .Some(uid) = std.os.current_euid() else { return false }
     let peer = std.os.unix_peer(fd) catch { std.os.Errno { .. } => return false }
     peer.uid() == uid
 }
 
-fn clear_stale() -> bool needs { std.os.Libc } {
+priv fn clear_stale() -> bool needs { std.os.Libc } {
     let path = "broski.sock"
     let before = std.os.lstat(path) catch { std.os.Errno { code } => return code == std.os.ENOENT }
     if !owned(path, 0o140000, false) { return false }
@@ -40,7 +40,7 @@ fn clear_stale() -> bool needs { std.os.Libc } {
     false
 }
 
-fn Daemon.local_ready(d: Daemon) -> bool needs { std.sys.Fs, std.os.Libc } {
+pub fn Daemon.local_ready(d: Daemon) -> bool needs { std.sys.Fs, std.os.Libc } {
     if !publish(LocalIdentity { instance: d.local.instance, owner: d.owner }) { return false }
     let _ = writer_notice("Ready.", 0)
     true
@@ -59,7 +59,7 @@ priv fn serve_local(instance: i64, paired: bool, setup: Option<PollConfig>, priv
     if !client_schema() || !follow_schema(paired) { return writer_notice("Registration unavailable.", 2) }
     if !initialize_preferences("terminal", true) { return writer_notice("Preferences unavailable.", 2) }
     if !paired && !extension_schema() { return writer_notice("Extensions unavailable.", 2) }
-    let owner = start_owner("terminal", paired)
+    let owner = start_owner("terminal", if paired { .Paired } else { .Local })
     if owner <= 0 || !case_views(paired) || !live_schema(live) || (!paired && !execute("PRAGMA busy_timeout=0")) { return writer_notice("Startup failed.", 2) }
     let writer = Daemon { owner: owner.to_u64(), controlled: false, paired, live,
         replies: ReplyWorker { enabled: private, choices: private },
@@ -78,13 +78,13 @@ priv fn serve_local(instance: i64, paired: bool, setup: Option<PollConfig>, priv
     writer_notice("Daemon unavailable.", 2)
 }
 
-fn send_line(fd: std.os.Fd, line: str) -> bool needs { std.os.Libc } {
+priv fn send_line(fd: std.os.Fd, line: str) -> bool needs { std.os.Libc } {
     let bytes = "$line\n"
     let sent = std.os.send(fd, bytes) catch { std.os.Errno { .. } => return false }
     sent == bytes.len()
 }
 
-fn read_line(fd: std.os.Fd, mut line: std.bytes.Bytes, limit: u64) -> i32 needs { std.os.Libc } {
+priv fn read_line(fd: std.os.Fd, mut line: std.bytes.Bytes, limit: u64) -> i32 needs { std.os.Libc } {
     let chunk = std.bytes.Bytes.zeroed(4097)
     let n = std.os.recv(fd, mut chunk.slice_mut(0, 4097)) catch {
         std.os.Errno { code } => return if code == std.os.EAGAIN || code == std.os.EINTR { 0 } else { -1 }
@@ -99,7 +99,7 @@ fn read_line(fd: std.os.Fd, mut line: std.bytes.Bytes, limit: u64) -> i32 needs 
     0
 }
 
-fn LocalServer.accept(mut server: LocalServer, pin: LocalIdentity) needs { std.os.Libc, std.sys.Clock } {
+priv fn LocalServer.accept(mut server: LocalServer, pin: LocalIdentity) needs { std.os.Libc, std.sys.Clock } {
     let listener = std.os.from_raw(server.listener)
     defer { let _ = std.os.into_raw(move listener) }
     let fd = std.os.unix_accept(listener) catch { std.os.Errno { .. } => return }
@@ -134,7 +134,7 @@ priv fn local_status(fd: std.os.Fd, line: std.bytes.Bytes, pin: LocalIdentity, p
     let _ = send_line(fd, if lost { "lost $state" } else { state })
 }
 
-fn LocalClient.read(mut client: LocalClient, fd: std.os.Fd) -> i32 needs { std.os.Libc, TerminalPeer } {
+priv fn LocalClient.read(mut client: LocalClient, fd: std.os.Fd) -> i32 needs { std.os.Libc, TerminalPeer } {
     if std.os.linux() && !client.verified {
         let result = TerminalPeer.proof(client.raw, 0)
         if result < 0 { return -1 }
@@ -144,7 +144,7 @@ fn LocalClient.read(mut client: LocalClient, fd: std.os.Fd) -> i32 needs { std.o
     read_line(fd, mut client.line, 4096)
 }
 
-fn Daemon.poll_local(mut d: Daemon, wait: i32) -> bool needs { std.os.Libc, std.sys.Clock, Storage, TerminalPeer, std.sys.Fs } {
+pub fn Daemon.poll_local(mut d: Daemon, wait: i32) -> bool needs { std.os.Libc, std.sys.Clock, Storage, TerminalPeer, std.sys.Fs } {
     let fds = std.os.poll_batch(d.local.listener, std.os.POLLIN)
     let count = d.local.clients.len()
     for i in 0..count {

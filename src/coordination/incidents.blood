@@ -1,14 +1,14 @@
 namespace broski
 
 @derive(std.Json)
-struct Observation {
+priv struct Observation {
     level: str
     detail: str
 }
 
 // Only a dedicated incident source uses monotonically increasing event IDs.
 // The source owns required alarms. Collection grants no right to notify.
-fn collect_incident(binding: str, data: str, event: Delivery) -> Receipt needs { Storage } {
+priv fn collect_incident(binding: str, data: str, event: Delivery) -> Receipt needs { Storage } {
     let invalid = Receipt { kind: "invalid" }
     let observation = std.json.decode<Observation>(event.text) catch { std.json.Bad { .. } => return invalid }
     let fields = std.json.decode<std.json.Value>(event.text) catch { std.json.Bad { .. } => return invalid }

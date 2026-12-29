@@ -1,6 +1,6 @@
 namespace broski
 
-fn investigation_schema() -> bool needs { Storage } {
+priv fn investigation_schema() -> bool needs { Storage } {
     execute(r#"CREATE TABLE IF NOT EXISTS investigations(
         run INTEGER PRIMARY KEY REFERENCES deliveries, attempt INTEGER UNIQUE, refused INTEGER) STRICT"#) &&
     execute("CREATE INDEX IF NOT EXISTS waiting_investigations ON investigations(run) WHERE attempt IS NULL AND refused IS NULL")
@@ -8,7 +8,7 @@ fn investigation_schema() -> bool needs { Storage } {
 
 // The dispatcher commits the transition to create before writing to the pipe.
 // Only replacement_claimed proves session creation has not been attempted.
-fn recover_replacements() -> bool needs { Storage } {
+priv fn recover_replacements() -> bool needs { Storage } {
     execute(r#"CREATE TEMP TABLE resume_creations AS
         SELECT t.attempt,t.run,g.owner FROM pair_context t JOIN investigations i USING(run,attempt)
         JOIN attempts a USING(run,attempt) JOIN effects e USING(run) JOIN deliveries d USING(run)
@@ -27,7 +27,7 @@ fn recover_replacements() -> bool needs { Storage } {
     execute("DROP TABLE resume_creations")
 }
 
-fn remember_unsent() -> bool needs { Storage } {
+priv fn remember_unsent() -> bool needs { Storage } {
     // Only the worker can distinguish a failed connection from a lost receipt.
     execute(r#"CREATE TEMP TRIGGER remember_unsent AFTER UPDATE OF state ON final_replies
         WHEN old.state IN ('queued','held') AND new.state='cancelled' AND new.receipt IS NULL BEGIN
@@ -41,7 +41,7 @@ fn remember_unsent() -> bool needs { Storage } {
         END"#)
 }
 
-fn attach_private() -> bool needs { Storage } {
+priv fn attach_private() -> bool needs { Storage } {
     investigation_schema() &&
     execute(r#"CREATE TABLE IF NOT EXISTS changed_investigations(
         run INTEGER PRIMARY KEY REFERENCES investigations, previous INTEGER NOT NULL UNIQUE REFERENCES turns) STRICT"#) &&
@@ -140,7 +140,7 @@ priv fn check_replacement(job: i64, result: str) -> bool needs { Storage } {
 }
 
 @derive(std.Json)
-struct Investigation {
+priv struct Investigation {
     previous: i64
     event: i64
     revision: u64
@@ -148,7 +148,7 @@ struct Investigation {
     audience: str
 }
 
-fn Daemon.investigate(d: Daemon) -> bool needs { Storage, std.sys.Fs } {
+pub fn Daemon.investigate(d: Daemon) -> bool needs { Storage, std.sys.Fs } {
     !d.helper_available() || claim_investigation(d.owner)
 }
 

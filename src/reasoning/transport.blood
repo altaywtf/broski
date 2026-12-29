@@ -6,7 +6,7 @@ priv struct PairPipe {
     offset: u64 = 0
 }
 
-fn Daemon.accept_reply(d: Daemon, text: str) -> bool needs { Storage } {
+priv fn Daemon.accept_reply(d: Daemon, text: str) -> bool needs { Storage } {
     if d.fences.len() > 0 {
         let run = Storage.step(r#"SELECT coalesce((SELECT t.run FROM active_pair t
             WHERE t.attempt=CAST(ltrim(?1->>'request','abcdefghijklmnopqrstuvwxyz') AS INTEGER)
@@ -71,7 +71,7 @@ priv fn drain_replies(mut pipe: PairPipe, mut child: std.sys.IoChild, d: Daemon)
     ""
 }
 
-fn permit_model(mut child: std.sys.IoChild, owner: u64, ticket: i64) -> bool needs { Storage } {
+priv fn permit_model(mut child: std.sys.IoChild, owner: u64, ticket: i64) -> bool needs { Storage } {
     let attempt = Storage.step("SELECT attempt FROM admissions WHERE ticket=?1", "$ticket", "")
     let run = Storage.step("SELECT run FROM attempts WHERE attempt=?1", "$attempt", "")
     if attempt <= 0 || run <= 0 { return false }
@@ -93,7 +93,7 @@ fn permit_model(mut child: std.sys.IoChild, owner: u64, ticket: i64) -> bool nee
     n == bytes.len() && Storage.step("UPDATE admissions SET permitted=unixepoch() WHERE ticket=?1 RETURNING 1", "$ticket", "") == 1
 }
 
-fn pair_write(mut child: std.sys.IoChild, owner: u64, fenced: bool) -> bool needs { Storage } {
+priv fn pair_write(mut child: std.sys.IoChild, owner: u64, fenced: bool) -> bool needs { Storage } {
     let revoked = Storage.step(r#"SELECT EXISTS(SELECT 1 FROM owners WHERE owner=?1 AND active=0)
         AND EXISTS(SELECT 1 FROM pair_context WHERE stage IN ('running','dispatch','dispatch_sent','reserve','reserve_sent','steer','steer_sent','proposed'))"#, "$owner", "")
     if revoked < 0 { return false }
@@ -144,7 +144,7 @@ fn pair_write(mut child: std.sys.IoChild, owner: u64, fenced: bool) -> bool need
     false
 }
 
-fn pair_write_locked(mut child: std.sys.IoChild, owner: u64, attempt: i64) -> bool needs { Storage } {
+priv fn pair_write_locked(mut child: std.sys.IoChild, owner: u64, attempt: i64) -> bool needs { Storage } {
     let run = Storage.step("SELECT run FROM pair_context WHERE attempt=?1 AND stage NOT IN ('stop','status','reconcile','recover')", "$attempt", "")
     if run < 0 { return false }
     if run > 0 && (!pair_allowed(attempt, owner) || current("$run") != 1) {

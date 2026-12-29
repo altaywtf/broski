@@ -2,7 +2,7 @@ namespace broski
 
 // Only the offline observation lookup is read-only. Its retirement can
 // release a corrected revision without asserting success or nonexecution.
-fn retire_lookup(c: Control, run: i64) -> Answer needs { Storage } {
+priv fn retire_lookup(c: Control, run: i64) -> Answer needs { Storage } {
     let changed = Storage.step(r#"UPDATE attempts SET resolved=unixepoch(),
         evidence=(SELECT proof FROM stops WHERE run=?1)
         WHERE run=?1 AND attempt=?2 AND sent IS NOT NULL AND resolved IS NULL
@@ -20,7 +20,7 @@ fn retire_lookup(c: Control, run: i64) -> Answer needs { Storage } {
 
 // The offline operator supplies an independent, append-only observation
 // history in the dispatcher store. Workers have no access to this store.
-fn verification_schema() -> bool needs { Storage } {
+priv fn verification_schema() -> bool needs { Storage } {
     execute(r#"CREATE TABLE IF NOT EXISTS observations_checked(
         artifact INTEGER PRIMARY KEY AUTOINCREMENT, verifier TEXT NOT NULL,
         attempt INTEGER NOT NULL REFERENCES attempts, revision INTEGER NOT NULL,
@@ -38,7 +38,7 @@ fn verification_schema() -> bool needs { Storage } {
         BEGIN SELECT raise(ABORT,'keep verification evidence'); END"#)
 }
 
-fn verify_report(c: Control, run: i64) -> Answer needs { Storage } {
+priv fn verify_report(c: Control, run: i64) -> Answer needs { Storage } {
     if current("$run") != 1 { return c.answer("stale") }
     // Check the named artifact and settle the hold in the same writer transaction.
     let artifact = Storage.step(r#"SELECT coalesce(max(v.artifact),0)

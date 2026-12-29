@@ -1,11 +1,11 @@
 namespace broski
 
-fn connect_loopback(instance: i64, port: u64) -> u8 needs { Storage, Poll, std.sys.Stdio } fails { std.sys.IoError } {
+priv fn connect_loopback(instance: i64, port: u64) -> u8 needs { Storage, Poll, std.sys.Stdio } fails { std.sys.IoError } {
     if port < 1024 || port > 65535 || !client_schema() || !follow_schema(false) ||
         Storage.step("SELECT count(*) FROM client_registrations", "", "") != 0 || Poll.owner() != 1 {
         return report("Pairing unavailable. Use a new instance and a loopback port from 1024 to 65535.", 2)?
     }
-    let owner = start_owner("terminal", false)
+    let owner = start_owner("terminal", .Local)
     let .Some(phrase) = read_record("SELECT 'pair '||lower(hex(randomblob(12))) WHERE ?1>0 AND ?2=0", owner, 0)
         else { return report("Pairing unavailable.", 2)? }
     std.sys.Stdio.write_out("Send this phrase in the synthetic private chat: $phrase\n")?
@@ -19,23 +19,23 @@ fn connect_loopback(instance: i64, port: u64) -> u8 needs { Storage, Poll, std.s
 }
 
 @derive(std.Json, Copy)
-struct PairPreview {
+priv struct PairPreview {
     pin: LocalIdentity
     bot: u64
     sender: u64
     chat: u64
 }
 
-fn pair_preview(pin: LocalIdentity, cfg: PollConfig) -> str {
+priv fn pair_preview(pin: LocalIdentity, cfg: PollConfig) -> str {
     std.json.encode(PairPreview { pin, bot: cfg.bot, sender: cfg.sender, chat: cfg.chat })
 }
 
-fn setup_current(cfg: PollConfig) -> bool needs { std.sys.Fs } {
+priv fn setup_current(cfg: PollConfig) -> bool needs { std.sys.Fs } {
     let .Some(current) = poll_config() else { return false }
     std.json.encode(current) == std.json.encode(cfg)
 }
 
-fn pair_cli(pin: LocalIdentity) -> u8 needs { std.os.Libc, std.sys.Fs, std.sys.Stdio, std.sys.Clock, TerminalPeer } fails { std.sys.IoError } {
+priv fn pair_cli(pin: LocalIdentity) -> u8 needs { std.os.Libc, std.sys.Fs, std.sys.Stdio, std.sys.Clock, TerminalPeer } fails { std.sys.IoError } {
     let .Some(cfg) = poll_config() else { return report("Invalid synthetic configuration.", 2)? }
     let preview = pair_preview(pin, cfg)
     if exchange(pin, "pair 1 ${std.json.encode(pin)}") != preview {

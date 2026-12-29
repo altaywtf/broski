@@ -1,12 +1,12 @@
 namespace broski
 
 @derive(std.Json, Copy)
-struct LocalIdentity {
+priv struct LocalIdentity {
     instance: i64
     owner: u64
 }
 
-fn owned(path: str, kind: u16, optional: bool) -> bool needs { std.os.Libc } {
+priv fn owned(path: str, kind: u16, optional: bool) -> bool needs { std.os.Libc } {
     let .Some(uid) = std.os.current_euid() else { return false }
     let st = std.os.lstat(path) catch { std.os.Errno { code } => return optional && code == std.os.ENOENT }
     let mode = std.sys.stat_mode(st)
@@ -15,14 +15,14 @@ fn owned(path: str, kind: u16, optional: bool) -> bool needs { std.os.Libc } {
     std.sys.stat_nlink(st) == 1 && (mode & 0o077) == 0
 }
 
-fn local_files() -> bool needs { std.os.Libc } {
+priv fn local_files() -> bool needs { std.os.Libc } {
     owned(".", 0o040000, false) && owned("broski.writer", 0o100000, true) &&
         owned("broski.db", 0o100000, true) && owned("broski.db-wal", 0o100000, true) &&
         owned("broski.db-shm", 0o100000, true) && owned("broski.db-journal", 0o100000, true) &&
         owned("broski.local", 0o100000, true) && owned("broski.sock", 0o140000, true)
 }
 
-fn local_identity() -> Option<LocalIdentity> needs { std.os.Libc } {
+priv fn local_identity() -> Option<LocalIdentity> needs { std.os.Libc } {
     let st = std.os.lstat("broski.local") catch { std.os.Errno { .. } => return .None }
     if std.sys.stat_size(st) > 128 { return .None }
     let bytes = std.bytes.Bytes.new()
@@ -33,7 +33,7 @@ fn local_identity() -> Option<LocalIdentity> needs { std.os.Libc } {
     .Some(pin)
 }
 
-fn publish(pin: LocalIdentity) -> bool needs { std.sys.Fs } {
+priv fn publish(pin: LocalIdentity) -> bool needs { std.sys.Fs } {
     let file = std.sys.AtomicFile.create("broski.local", 0o600) catch { std.sys.IoError { .. } => return false }
     file.write_all(std.json.encode(pin)) catch {
         std.sys.IoError { .. } => {
@@ -45,12 +45,12 @@ fn publish(pin: LocalIdentity) -> bool needs { std.sys.Fs } {
     true
 }
 
-fn local_grant() -> bool needs { Storage } {
+priv fn local_grant() -> bool needs { Storage } {
     Storage.step(r#"SELECT count(*) FROM authorized_grants WHERE binding='terminal'
         AND source='terminal' AND account='offline' AND principal='owner' AND audience='private'"#, "", "") == 1
 }
 
-fn initialize_local() -> bool needs { Storage, std.sys.Fs } {
+priv fn initialize_local() -> bool needs { Storage, std.sys.Fs } {
     if !execute("BEGIN IMMEDIATE") { return false }
     if !initialize_identity() ||
         !execute("INSERT INTO grants VALUES('terminal','terminal','offline','owner','private',1)") ||
@@ -62,12 +62,12 @@ fn initialize_local() -> bool needs { Storage, std.sys.Fs } {
     instance > 0 && publish(LocalIdentity { instance, owner: 0 })
 }
 
-fn report(message: str, code: u8) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+priv fn report(message: str, code: u8) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.Stdio.write_out("$message\n")?
     code
 }
 
-fn writer_notice(message: str, code: u8) -> u8 needs { std.os.Libc } {
+priv fn writer_notice(message: str, code: u8) -> u8 needs { std.os.Libc } {
     let flags = std.os.Libc.fcntl(1, std.os.F_GETFL, 0) catch { std.os.Errno { .. } => return code }
     let _ = std.os.Libc.fcntl(1, std.os.F_SETFL, flags | std.os.O_NONBLOCK) catch { std.os.Errno { .. } => return code }
     defer { let _ = std.os.Libc.fcntl(1, std.os.F_SETFL, flags) catch { std.os.Errno { .. } => -1i32 } }
@@ -75,7 +75,7 @@ fn writer_notice(message: str, code: u8) -> u8 needs { std.os.Libc } {
     code
 }
 
-fn terminal(args: Vec<str>) -> u8 needs { Storage, Poll, TerminalPeer, std.os.Libc, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sim.ClockCtrl, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+priv fn terminal(args: Vec<str>) -> u8 needs { Storage, Poll, TerminalPeer, std.os.Libc, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sim.ClockCtrl, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
     let op = args[0]
     let live = op == "daemon" && args.len() == 2 && args[1] == "--live"
     if live && !std.os.linux() { return report("Live reasoning requires Linux.", 2)? }

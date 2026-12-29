@@ -1,19 +1,19 @@
 namespace broski
 
 @derive(std.Json)
-struct CaseCommand {
-    v: u64 = 1
-    pin: LocalIdentity
-    op: str
-    case_id: u64
-    revision: u64
-    event: u64
-    think: bool
-    text: str
+pub struct CaseCommand {
+    priv v: u64 = 1
+    priv pin: LocalIdentity
+    priv op: str
+    priv case_id: u64
+    priv revision: u64
+    priv event: u64
+    priv think: bool
+    priv text: str
 }
 
 @derive(std.Json)
-struct CaseReply {
+priv struct CaseReply {
     kind: str
     case_id: u64
     revision: u64
@@ -31,11 +31,11 @@ struct CaseReply {
     age_ms: i64 = 0
 }
 
-fn CaseCommand.reply(q: CaseCommand, kind: str) -> CaseReply {
+priv fn CaseCommand.reply(q: CaseCommand, kind: str) -> CaseReply {
     CaseReply { kind: kind.clone(), case_id: q.case_id, event: q.event, revision: q.revision }
 }
 
-fn CaseCommand.valid(q: CaseCommand, pin: LocalIdentity) -> bool {
+pub fn CaseCommand.valid(q: CaseCommand, pin: LocalIdentity) -> bool {
     let max: u64 = 9223372036854775807
     if std.json.encode(q).len() + 16 > 4096 + "${pin.owner}".len() ||
         q.v != 1 || q.pin.instance != pin.instance || q.pin.owner != pin.owner ||
@@ -47,14 +47,14 @@ fn CaseCommand.valid(q: CaseCommand, pin: LocalIdentity) -> bool {
         q.event > 0 && valid_field(q.text) && q.text.len() <= 2048
 }
 
-fn terminal_authorized(pin: LocalIdentity) -> i64 needs { Storage } {
+priv fn terminal_authorized(pin: LocalIdentity) -> i64 needs { Storage } {
     Storage.step(r#"SELECT count(*) FROM schedule_owners o CROSS JOIN identity i
         WHERE o.owner=?1 AND i.slot=1 AND i.instance=?2 AND o.binding='terminal'
         AND o.source='terminal' AND o.account='offline' AND o.principal='owner' AND o.audience='private'"#,
         "${pin.owner}", "${pin.instance}")
 }
 
-fn approve_turn(owner: u64, event: i64, revision: u64, text: str) -> str needs { Storage } {
+priv fn approve_turn(owner: u64, event: i64, revision: u64, text: str) -> str needs { Storage } {
     let c = Control { v: 1, owner, id: event, revision, attempt: 0,
         op: "approve", destination: "private", text: text.clone() }
     let approval = control_locked(c, true)
@@ -69,7 +69,7 @@ fn approve_turn(owner: u64, event: i64, revision: u64, text: str) -> str needs {
     control_locked(c, true).kind
 }
 
-fn cancel_previous(q: CaseCommand, paired: bool) -> bool needs { Storage } {
+priv fn cancel_previous(q: CaseCommand, paired: bool) -> bool needs { Storage } {
     let id = Storage.step(r#"SELECT event FROM deliveries WHERE source='terminal' AND account='offline'
         AND principal='owner' AND audience='private' AND case_id=?1 AND revision=?2"#,
         "${q.case_id}", "${q.revision}")
@@ -81,13 +81,13 @@ fn cancel_previous(q: CaseCommand, paired: bool) -> bool needs { Storage } {
 }
 
 @derive(std.Json)
-struct Correction {
+priv struct Correction {
     event: i64
     revision: u64
     body: str
 }
 
-fn Daemon.resume_correction(d: Daemon) -> bool needs { Storage } {
+pub fn Daemon.resume_correction(d: Daemon) -> bool needs { Storage } {
     let run = Storage.step(r#"SELECT coalesce((SELECT w.run FROM waiting_corrections w
         JOIN schedule_owners o USING(owner) JOIN runs r USING(run)
         WHERE w.owner=?1 AND r.state='pending'
@@ -106,14 +106,14 @@ fn Daemon.resume_correction(d: Daemon) -> bool needs { Storage } {
     Storage.step("UPDATE waiting_corrections SET owner=NULL WHERE run=?1", "$run", "") == 0
 }
 
-fn resume_locked(run: i64, owner: u64) -> str needs { Storage } {
+priv fn resume_locked(run: i64, owner: u64) -> str needs { Storage } {
     let .Some(data) = read_record(r#"SELECT json_object('event',event,'revision',revision,'body',body)
         FROM deliveries WHERE run=?1 AND ?2=0"#, run, 0) else { return "unavailable" }
     let intent = std.json.decode<Correction>(data) catch { std.json.Bad { .. } => return "unavailable" }
     approve_turn(owner, intent.event, intent.revision, intent.body)
 }
 
-fn Daemon.submit(d: Daemon, q: CaseCommand) -> CaseReply needs { Storage, std.sys.Fs } {
+pub fn Daemon.submit(d: Daemon, q: CaseCommand) -> CaseReply needs { Storage, std.sys.Fs } {
     let event = Delivery { source: "terminal", account: "offline", id: q.event, case_id: q.case_id,
         expected: q.revision, deadline: 9223372036854775807, text: q.text.clone() }
     let data = std.json.encode(event)
@@ -165,7 +165,7 @@ fn Daemon.submit(d: Daemon, q: CaseCommand) -> CaseReply needs { Storage, std.sy
     result
 }
 
-fn case_views(paired: bool) -> bool needs { Storage } {
+priv fn case_views(paired: bool) -> bool needs { Storage } {
     execute("CREATE TABLE IF NOT EXISTS terminal_choices(run INTEGER PRIMARY KEY REFERENCES deliveries, think INTEGER NOT NULL CHECK(think IN (0,1))) STRICT") &&
     execute("CREATE TABLE IF NOT EXISTS waiting_corrections(run INTEGER PRIMARY KEY REFERENCES deliveries, owner INTEGER REFERENCES owners) STRICT") &&
     execute("CREATE INDEX IF NOT EXISTS waiting_owner ON waiting_corrections(owner,run)") &&
@@ -177,7 +177,7 @@ fn case_views(paired: bool) -> bool needs { Storage } {
     })
 }
 
-fn Daemon.case_status(d: Daemon, q: CaseCommand, run: i64) -> CaseReply needs { Storage, std.sys.Fs } {
+pub fn Daemon.case_status(d: Daemon, q: CaseCommand, run: i64) -> CaseReply needs { Storage, std.sys.Fs } {
     let .Some(data) = read_record(r#"SELECT json_object('kind','status','case_id',d.case_id,
         'revision',d.revision,'event',d.event,'state',r.state,'saved',coalesce(s.saved,0),
         'observed_ms',CAST(unixepoch('subsec')*1000 AS INTEGER),
@@ -209,7 +209,7 @@ fn Daemon.case_status(d: Daemon, q: CaseCommand, run: i64) -> CaseReply needs { 
     result
 }
 
-fn case_display_lock(id: u64, stopping: bool) -> i32 needs { std.os.Libc } {
+priv fn case_display_lock(id: u64, stopping: bool) -> i32 needs { std.os.Libc } {
     let flags = if stopping { std.os.O_RDWR } else { std.os.O_RDONLY }
     let fd = std.os.open("broski.local", flags | std.os.O_CLOEXEC | std.os.O_NONBLOCK, 0) catch {
         std.os.Errno { .. } => return -1
@@ -227,7 +227,7 @@ fn case_display_lock(id: u64, stopping: bool) -> i32 needs { std.os.Libc } {
     std.os.into_raw(move fd)
 }
 
-fn Daemon.case_locked(mut d: Daemon, q: CaseCommand) -> CaseReply needs { Storage, std.sys.Clock, std.sys.Fs, std.os.Libc } {
+priv fn Daemon.case_locked(mut d: Daemon, q: CaseCommand) -> CaseReply needs { Storage, std.sys.Clock, std.sys.Fs, std.os.Libc } {
     let allowed = terminal_authorized(q.pin)
     if allowed < 0 { return q.reply("unavailable") }
     if allowed != 1 { return q.reply("denied") }
@@ -248,7 +248,7 @@ fn Daemon.case_locked(mut d: Daemon, q: CaseCommand) -> CaseReply needs { Storag
     q.reply(d.admit(move c, run, q.case_id.to_i64()).kind)
 }
 
-fn Daemon.local_request(mut d: Daemon, fd: std.os.Fd, line: std.bytes.Bytes, pin: LocalIdentity) -> bool needs { Storage, std.os.Libc, std.sys.Clock, std.sys.Fs } {
+pub fn Daemon.local_request(mut d: Daemon, fd: std.os.Fd, line: std.bytes.Bytes, pin: LocalIdentity) -> bool needs { Storage, std.os.Libc, std.sys.Clock, std.sys.Fs } {
     let text = line.to_str() catch { std.Malformed { .. } => return true }
     if text == "status 1 ${std.json.encode(pin)}" {
         local_status(fd, line, pin, d.local.polling_paused, d.paired && !d.helper_available())

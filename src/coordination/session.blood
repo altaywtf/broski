@@ -1,21 +1,21 @@
 namespace broski
 
 @derive(std.Json)
-struct Input {
+priv struct Input {
     kind: str
     id: u64
     text: str = ""
 }
 
 @derive(std.Json)
-struct Output {
+priv struct Output {
     kind: str
     id: u64
     text: str = ""
 }
 
 @derive(Copy)
-enum State {
+priv enum State {
     Idle
     Unavailable
     Pending
@@ -23,15 +23,15 @@ enum State {
     Waiting
 }
 
-struct Session {
-    intake_ready: bool = false
-    state: State = .Idle
-    last_id: u64 = 0
-    revoked: bool = false
-    body: str = ""
+pub struct Session {
+    priv intake_ready: bool = false
+    priv state: State = .Idle
+    priv last_id: u64 = 0
+    priv revoked: bool = false
+    priv body: str = ""
 }
 
-fn Session.snapshot(s: Session) -> Snapshot {
+priv fn Session.snapshot(s: Session) -> Snapshot {
     let phase: i32 = match s.state {
         .Pending => 1
         .Waiting | .Hold => 2
@@ -40,7 +40,7 @@ fn Session.snapshot(s: Session) -> Snapshot {
     Snapshot { id: s.last_id, phase, revoked: if s.revoked { 1 } else { 0 } }
 }
 
-fn Session.receive(mut s: Session, input: Input) -> Output {
+pub fn Session.receive(mut s: Session, input: Input) -> Output {
     let id = input.id
     if s.state is .Unavailable && input.kind != "status" {
         return Output { kind: "unavailable", id }
@@ -106,7 +106,7 @@ fn Session.receive(mut s: Session, input: Input) -> Output {
     }
 }
 
-fn reopen(busy_ms: i32) -> Session needs { Storage } {
+priv fn reopen(busy_ms: i32) -> Session needs { Storage } {
     let snapshot = Snapshot {}
     let bytes = std.bytes.Bytes.zeroed(65536)
     let n = Storage.open(mut snapshot, mut bytes.slice_mut(0, 65536), busy_ms)
@@ -128,7 +128,7 @@ fn reopen(busy_ms: i32) -> Session needs { Storage } {
     Session { state, last_id: snapshot.id, revoked, body }
 }
 
-fn Session.apply(mut s: Session, input: Input) -> Output needs { Storage } {
+pub fn Session.apply(mut s: Session, input: Input) -> Output needs { Storage } {
     let id = input.id
     if id > 9223372036854775807 { return Output { kind: "invalid", id } }
     if input.kind == "find" && !(s.state is .Unavailable) {
