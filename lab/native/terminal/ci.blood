@@ -11,8 +11,21 @@ fn ci_fixture(args: Vec<str>) needs { Harness } {
     let sha = "0123456789012345678901234567890123456789"
     let run = r#"{"repository":{"full_name":"Example/Test"},"id":23,"run_attempt":2,"status":"completed","conclusion":"failure","head_sha":"0123456789012345678901234567890123456789"}"#
     match args[6] {
-        "repos/example/test/actions/runs?status=failure&per_page=1" => log("{\"workflow_runs\":[$run]}")
-        "repos/example/test/actions/runs/23" => log(if mode == "rerun" { run.replace("attempt\":2","attempt\":3") } else { run })
+        "repos/example/test/actions/runs?status=failure&per_page=1" => {
+            if mode == "hold" { sleep_ms(15000) }
+            if mode == "empty" { log("{\"workflow_runs\":[]}"); return }
+            let now = std.time.format_rfc3339(std.sys.Clock.wall())
+            let date = if mode == "old" { "2000-01-01T00:00:00Z" } else { "${now[0..19]}Z" }
+            let dated = run.replace("{\"repository\"", "{\"updated_at\":\"$date\",\"repository\"")
+            log("{\"workflow_runs\":[$dated]}")
+        }
+        "repos/example/test/actions/runs/23" => {
+            if mode == "contended" {
+                let deadline = now_ns() + 5000000000
+                while !(std.sys.Fs.exists("$root/release") ?? false) && now_ns() < deadline { sleep_ms(10) }
+            }
+            log(if mode == "rerun" { run.replace("attempt\":2","attempt\":3") } else { run })
+        }
         "repos/example/test/actions/runs/23/attempts/2/jobs?per_page=100" => {
             let job = r#"{"jobs":[{"conclusion":"success"},{"id":47,"name":"private-name","status":"completed","conclusion":"failure","run_id":23,"run_attempt":2,"head_sha":"0123456789012345678901234567890123456789","steps":[{"number":5,"conclusion":"failure"}]}]}"#
             log(if mode == "wrong" { job.replace(sha, "wrong") } else { job })
@@ -97,4 +110,5 @@ fn ci_cases() needs { Harness } {
         "stale CI replay must explain without displaying either revision")
     case_close(fresh)
     log("PASS CI: read-only, rerun, mismatched job, incomplete and oversized logs, restart, replay and stop")
+    responsibility_cases()
 }

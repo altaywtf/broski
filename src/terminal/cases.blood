@@ -252,6 +252,10 @@ pub fn Daemon.local_request(mut d: Daemon, fd: std.os.Fd, line: std.bytes.Bytes,
     let text = line.to_str() catch { std.Malformed { .. } => return true }
     let .Some(request) = decode_local(text, pin) else { return true }
     match request {
+        .Responsibility(q) => {
+            let _ = send_line(fd, if d.paired { "denied" } else { responsibility_request(q, d.live) })
+            true
+        }
         .Status => {
             local_status(fd, line, pin, d.local.polling_paused, d.paired && !d.helper_available())
             true

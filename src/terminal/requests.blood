@@ -1,6 +1,7 @@
 namespace broski
 
 priv enum LocalRequest {
+    Responsibility(ResponsibilityRequest)
     Status
     Recover(RecoveryQuery)
     Extension(ExtensionRequest)
@@ -12,6 +13,13 @@ priv enum LocalRequest {
 }
 
 priv fn decode_local(text: str, pin: LocalIdentity) -> Option<LocalRequest> {
+    if text.starts_with("agency 1 ") {
+        let q = std.json.decode<ResponsibilityRequest>(text[9..]) catch { std.json.Bad { .. } => return .None }
+        if q.pin.instance != pin.instance || q.pin.owner != pin.owner || text != "agency 1 ${std.json.encode(q)}" {
+            return .None
+        }
+        return .Some(.Responsibility(q))
+    }
     if text == "status 1 ${std.json.encode(pin)}" { return .Some(.Status) }
     if text.starts_with("recover 1 ") {
         let q = std.json.decode<RecoveryQuery>(text[10..]) catch { std.json.Bad { .. } => return .None }

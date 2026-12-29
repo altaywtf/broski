@@ -1,16 +1,20 @@
 namespace broski
 
-// Only the invoking client runs gh. No credentials or raw logs cross the daemon socket.
-priv fn ci_get(path: str, deadline: u64) -> str needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
-    if std.sys.Clock.now() >= deadline { return "" }
+// No credentials or raw logs cross the daemon socket.
+priv fn github_reader(path: str, background: bool) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
     let cmd = std.sys.command("gh")
     cmd.cwd = "/"
     cmd.args = ["api", "--hostname", "github.com", "--method", "GET", "--allow-escape-sequences", path.clone()]
     let options = std.sys.SpawnOptions.piped()
     options.stderr = .Null
     // The foreground chat and its reader must receive Ctrl-C together.
-    options.own_group = false
-    let child = std.sys.spawn_io(cmd, options)?
+    options.own_group = background
+    std.sys.spawn_io(cmd, options)?
+}
+
+priv fn ci_get(path: str, deadline: u64) -> str needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    if std.sys.Clock.now() >= deadline { return "" }
+    let child = github_reader(path, false)?
     defer std.sys.IoChild.abort(move child)
     child.close_stdin()
     let bytes = std.bytes.Bytes.new()
@@ -42,6 +46,10 @@ priv fn investigate_actions(target: CiTarget) -> ToolResult needs { std.sys.Proc
     let log = ci_get("$base/jobs/${job.id}/logs", deadline) ?? ""
     if log.is_empty() { return .Failed("Job log unavailable, expired or over the read limit.") }
     let current = ci_get("$base/runs/${run.id}", deadline) ?? ""
+    verified_finding(target, run, job, log, current)
+}
+
+priv fn verified_finding(target: CiTarget, run: CiRun, job: CiJob, log: str, current: str) -> ToolResult {
     let exact = CiTarget { repo: target.repo.clone(), selection: .Attempt(run.id, run.attempt) }
     let latest = ci_run(exact, current) ?? .None
     if !(latest is .Some(check) && check.sha == run.sha) {

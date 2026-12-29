@@ -2,6 +2,10 @@ namespace lab
 
 fn talk_fixture() needs { Harness } {
     let prompt = read_bytes(0,false)
+    if prompt.ends_with("\"Keep an eye on Example/Test CI\"") && prompt.contains("watch_github_actions") {
+        log(r#"BROSKI_TOOL {"tool":"watch_github_actions","repo":"example/test","run":0,"attempt":0}"#)
+        return
+    }
     if prompt.ends_with("\"try again\"") && prompt.contains("Check the last failure in Example/Test") &&
         !prompt.contains("Offline.") && !prompt.contains("to allow once") {
         log("remembered original request")

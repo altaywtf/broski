@@ -88,6 +88,7 @@ priv fn message() -> str needs { std.sys.Stdio } fails { std.sys.IoError } {
 }
 
 priv enum Display {
+    Notice(i64)
     Answer(CaseCommand)
     Finding(CaseCommand)
     Recover(RecoveryQuery)
@@ -123,6 +124,11 @@ priv fn display_current(pin: LocalIdentity, request: Display) -> u8 needs { Stor
         if version < 0 || second < 0 { return 2 }
         let code = 0u8
         let frame = match request {
+            .Notice(notice) => {
+                let message = agency(ResponsibilityRequest { pin, op: "show", id: notice })
+                if !message.starts_with("Responsibility ") || message.len() > 1200 || !terminal_text(message) { return 2 }
+                "\nBroski: $message\n"
+            }
             .Finding(q) => {
                 let query = RecoveryQuery { pin, case_id: q.case_id }
                 let line = exchange(pin, "recover 1 ${std.json.encode(query)}", 16384)

@@ -1,0 +1,80 @@
+namespace broski
+
+@derive(std.Json)
+priv struct ResponsibilityRequest {
+    pin: LocalIdentity
+    op: str
+    target: str = ""
+    id: i64 = 0
+}
+
+priv fn responsibility_request(q: ResponsibilityRequest, live: bool) -> str needs { Storage } {
+    if terminal_authorized(q.pin) != 1 { return "denied" }
+    match q.op {
+        "watch" => {
+            if !live { return "offline" }
+            let .Some(scope) = ci_target(q.target, 0, 0) else { return "denied" }
+            if scope.repo != q.target || q.id != 0 { return "denied" }
+            let id = Storage.step(r#"INSERT INTO responsibilities(instance,generation,capability,target,started,expires,due)
+                SELECT i.instance,v.generation,'github_actions_failure',?1,unixepoch(),unixepoch()+604800,unixepoch()
+                FROM identity i CROSS JOIN grant_versions v JOIN schedule_owners o USING(binding)
+                WHERE v.binding='terminal' AND i.instance=?2 AND i.slot=1
+                AND NOT EXISTS(SELECT 1 FROM active_responsibilities WHERE target=?1)
+                AND (SELECT count(*) FROM active_responsibilities)<8 RETURNING id"#, q.target, "${q.pin.instance}")
+            if id <= 0 { return "unconfirmed" }
+            "Started responsibility $id for ${q.target}. Type /stop $id to revoke it."
+        }
+        "stop" => {
+            let id = Storage.step(r#"UPDATE responsibilities SET stopped=unixepoch()
+                WHERE id IN (SELECT id FROM active_responsibilities WHERE
+                    (id=?1 AND ?2='') OR (?1='0' AND target=?2)) RETURNING id"#, "${q.id}", q.target)
+            if id <= 0 { return "unconfirmed" }
+            "Stopped responsibility $id."
+        }
+        "list" => {
+            let list = read_record(r#"SELECT coalesce(group_concat(id||': '||capability||' for '||target||
+                ' until '||datetime(expires,'unixepoch')||' UTC', '; '),'No active responsibilities.')
+                FROM active_responsibilities WHERE instance=?1 AND id>?2"#, q.pin.instance, 0) ?? "unconfirmed"
+            if live { list } else { "Paused while offline. $list" }
+        }
+        "next" => {
+            let id = Storage.step(r#"SELECT coalesce(min(notice),0) FROM updates_inbox b
+                JOIN active_responsibilities r ON r.id=b.responsibility WHERE shown IS NULL"#, "", "")
+            "$id"
+        }
+        "show" => read_record(r#"SELECT coalesce((SELECT 'Responsibility '||r.id||': '||message
+            FROM updates_inbox b JOIN active_responsibilities r ON r.id=b.responsibility
+            WHERE notice=?1 AND r.instance=?2 AND shown IS NULL),'')"#, q.id, q.pin.instance) ?? ""
+        "ack" => {
+            let id = Storage.step("UPDATE updates_inbox SET shown=unixepoch() WHERE notice=?1 AND shown IS NULL RETURNING notice", "${q.id}", "")
+            if id == q.id { "ok" } else { "unconfirmed" }
+        }
+        _ => "denied"
+    }
+}
+
+priv fn agency(q: ResponsibilityRequest) -> str needs { std.os.Libc, std.sys.Clock, TerminalPeer } {
+    exchange(q.pin, "agency 1 ${std.json.encode(q)}")
+}
+
+priv fn manage(q: ResponsibilityRequest) -> u8 needs { std.os.Libc, std.sys.Clock, TerminalPeer, std.sys.Stdio } fails { std.sys.IoError } {
+    let reply = agency(q)
+    if reply == "offline" { return report("Start broski daemon --live to monitor. A plain daemon can list or stop responsibilities.", 1)? }
+    if reply == "denied" { return report("Terminal access denied. Check the local daemon and grant.", 2)? }
+    if !terminal_text(reply) || !(q.op == "list" || reply.starts_with("Started responsibility ") || reply.starts_with("Stopped responsibility ")) {
+        return report("Change unconfirmed. Check /responsibilities for duplicates or the eight active responsibility limit.", 2)?
+    }
+    report(reply, 0)?
+}
+
+// Only acknowledge after a freshness-checked write. A crash in between may
+// repeat a notice; losing one silently would hide a request for attention.
+priv fn chat_updates() needs { Storage, std.os.Libc, std.sys.Clock, TerminalPeer } {
+    if !local_files() { return }
+    let .Some(pin) = local_identity() else { return }
+    for _ in 0..8 {
+        let id = std.json.decode<i64>(agency(ResponsibilityRequest { pin, op: "next" })) ?? 0
+        if id <= 0 || display_current(pin, .Notice(id)) != 0 { return }
+        if agency(ResponsibilityRequest { pin, op: "ack", id }) != "ok" { return }
+    }
+}

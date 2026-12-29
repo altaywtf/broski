@@ -8,7 +8,7 @@ priv struct Exchange {
 
 priv fn conversation(history: Vec<Exchange>, question: str, interactive: bool = false) -> str {
     let access = if interactive { tool_instructions() } else { "You cannot access files or tools." }
-    "You are Broski, a personal assistant. Answer the latest message directly in the user's language. $access You cannot send messages or schedule work. Never claim you performed an action. Previous completed exchanges (JSON):\n${std.json.encode(history)}\nLatest user message (JSON):\n${std.json.encode(question)}"
+    "You are Broski, a personal assistant. Answer the latest message directly in the user's language. $access You cannot send external messages. Never claim you performed an action. Previous completed exchanges (JSON):\n${std.json.encode(history)}\nLatest user message (JSON):\n${std.json.encode(question)}"
 }
 
 priv fn terminal_text(text: str) -> bool {
@@ -70,12 +70,21 @@ priv fn talk() -> u8 needs { Storage, TerminalPeer, std.sys.Clock, std.sys.Rando
     if root.is_empty() { return 2 }
     let interactive = std.sys.Stdio.is_tty(0)
     if interactive {
-        std.sys.Stdio.write_out("Broski · OpenAI via OpenCode · tools require approval\nEach message goes to OpenAI. /new clears this chat · /quit exits · Ctrl-C interrupts and exits\n")?
+        std.sys.Stdio.write_out("Broski · OpenAI via OpenCode · tools require approval\nMessages go to OpenAI. Local: /responsibilities · /stop ID · /new clears chat · /quit exits\n")?
     }
     let history: Vec<Exchange> = []
     let pending = std.bytes.Bytes.new()
     while true {
-        if interactive { std.sys.Stdio.write_out("\nYou: ")? }
+        if interactive {
+            let instance = local_files() && local_identity().is_some()
+            if instance { chat_updates() }
+            std.sys.Stdio.write_out("\nYou: ")?
+            while instance && pending.len() == 0 {
+                let fds = std.os.poll_batch(0, std.os.POLLIN)
+                if (std.os.Libc.poll(mut fds, std.ffi.CNfds.from_u64(1), 5000) ?? -1) != 0 { break }
+                chat_updates()
+            }
+        }
         let bytes = std.mem.replace(mut pending, std.bytes.Bytes.new())
         // Allow one trailing LF, then probe for another byte before accepting EOF.
         while bytes.len() < 8194 && !(interactive && bytes.len() > 0 && bytes.view_of()[bytes.len()-1] == 10) {
@@ -97,6 +106,15 @@ priv fn talk() -> u8 needs { Storage, TerminalPeer, std.sys.Clock, std.sys.Rando
         } }
         if question.trim().is_empty() { continue }
         if interactive && question == "/quit" { return 0 }
+        if interactive && (question == "/responsibilities" || question == "/stop" || question.starts_with("/stop ")) {
+            if !local_files() { std.sys.Stdio.eprintln("Expected a private instance."); continue }
+            let .Some(pin) = local_identity() else { std.sys.Stdio.eprintln("Open chat in an instance."); continue }
+            let list = question == "/responsibilities"
+            let id = if question.starts_with("/stop ") { std.json.decode<i64>(question[6..]) ?? 0 } else { 0i64 }
+            if !list && id <= 0 { std.sys.Stdio.eprintln("Use /stop ID."); continue }
+            let _ = manage(ResponsibilityRequest { pin, op: if list { "list" } else { "stop" }, id })?
+            continue
+        }
         if interactive && question == "/new" {
             history.clear()
             std.sys.Stdio.write_out("New chat.\n")?

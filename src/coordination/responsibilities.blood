@@ -1,0 +1,91 @@
+namespace broski
+
+@derive(std.Json)
+priv struct Responsibility {
+    id: i64
+    capability: str
+    target: str
+    since: i64
+}
+
+priv enum CheckResult { Quiet, Attention(str, str), Unavailable }
+
+priv fn responsibility_schema() -> bool needs { Storage } {
+    execute(r#"CREATE TABLE IF NOT EXISTS responsibilities(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, instance INTEGER NOT NULL, generation INTEGER NOT NULL,
+        capability TEXT NOT NULL, target TEXT NOT NULL, started INTEGER NOT NULL,
+        expires INTEGER NOT NULL, due INTEGER NOT NULL, stopped INTEGER, failures INTEGER NOT NULL DEFAULT 0
+    ) STRICT"#) &&
+    execute(r#"CREATE TABLE IF NOT EXISTS updates_inbox(
+        notice INTEGER PRIMARY KEY AUTOINCREMENT, responsibility INTEGER NOT NULL REFERENCES responsibilities,
+        event TEXT NOT NULL, message TEXT NOT NULL, shown INTEGER, UNIQUE(responsibility,event)
+    ) STRICT"#) &&
+    execute(r#"CREATE TEMP VIEW active_responsibilities AS SELECT r.* FROM responsibilities r
+        JOIN identity i USING(instance) JOIN grant_versions v USING(generation)
+        JOIN schedule_owners o USING(binding)
+        WHERE i.slot=1 AND o.binding='terminal' AND o.source='terminal' AND o.account='offline'
+        AND o.principal='owner' AND o.audience='private' AND r.stopped IS NULL
+        AND unixepoch()>=r.started AND unixepoch()<r.expires"#)
+}
+
+priv fn responsibility_current(id: i64) -> bool needs { Storage } {
+    Storage.step("SELECT count(*) FROM active_responsibilities WHERE id=?1", "$id", "") == 1
+}
+
+// Reserve the next check before any external read. A crash spends this interval.
+priv fn due_responsibility() -> Option<Responsibility> needs { Storage } {
+    let .Some(data) = read_record(r#"SELECT coalesce((SELECT json_object(
+        'id',id,'capability',capability,'target',target,'since',started)
+        FROM active_responsibilities WHERE due<=unixepoch() ORDER BY due,id LIMIT ?1 OFFSET ?2),'')"#, 1, 0) else { return .None }
+    if data.is_empty() { return .None }
+    let task = std.json.decode<Responsibility>(data) catch { std.json.Bad { .. } => return .None }
+    if Storage.step(r#"UPDATE responsibilities SET due=unixepoch()+300
+        WHERE id=?1 AND id IN (SELECT id FROM active_responsibilities WHERE due<=unixepoch()) RETURNING id"#,
+        "${task.id}", "") != task.id { return .None }
+    .Some(task)
+}
+
+pub fn Daemon.observe(mut d: Daemon, task: Responsibility) -> CheckResult
+    needs { Storage, TerminalPeer, std.sys.Process, std.os.Libc, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sim.ClockCtrl }
+    fails { std.sys.IoError } {
+    match task.capability {
+        "github_actions_failure" => d.observe_actions(task)?
+        _ => .Unavailable
+    }
+}
+
+priv fn seen_event(id: i64, event: str) -> i64 needs { Storage } {
+    Storage.step("SELECT count(*) FROM updates_inbox WHERE responsibility=?1 AND event=?2", "$id", event)
+}
+
+@derive(std.Json)
+priv struct Update { event: str, message: str }
+
+priv fn record_observation(task: Responsibility, result: CheckResult) -> i64 needs { Storage } {
+    let begin = Storage.step("BEGIN IMMEDIATE", "", "")
+    if begin != 0 { return begin }
+    let current = Storage.step("SELECT count(*) FROM active_responsibilities WHERE id=?1", "${task.id}", "")
+    let saved = if current == 1 && save_observation(task, result) { commit_write() }
+        else if current == 0 { return Storage.step("ROLLBACK", "", "") } else { -1i64 }
+    if saved != 0 && !execute("ROLLBACK") { return -1 }
+    saved
+}
+
+priv fn save_observation(task: Responsibility, result: CheckResult) -> bool needs { Storage } {
+    let failed = result is .Unavailable
+    let failures = Storage.step(r#"UPDATE responsibilities SET failures=CASE WHEN ?2='yes'
+        THEN failures+1 ELSE 0 END WHERE id=?1 RETURNING failures"#, "${task.id}", if failed { "yes" } else { "no" })
+    if failures < 0 { return false }
+    let update = match result {
+        .Quiet => return true
+        .Attention(event, message) => Update { event: event.clone(), message: message.clone() }
+        .Unavailable => {
+            if failures != 3 { return true }
+            Update { event: "unavailable", message: "Three consecutive checks failed for ${task.target}. Check access and connectivity. I’ll keep trying." }
+        }
+    }
+    terminal_text(update.message) && update.message.len() <= 1024 &&
+        Storage.step(r#"INSERT INTO updates_inbox(responsibility,event,message)
+            VALUES(?1,?2->>'event',?2->>'message') ON CONFLICT(responsibility,event) DO NOTHING"#,
+            "${task.id}", std.json.encode(update)) == 0
+}

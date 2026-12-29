@@ -114,7 +114,27 @@ pub fn Daemon.serve_live(mut d: Daemon, state: str)
             FROM live_requests WHERE owner=?1 AND instance=?2 AND stage='live_queued'),'')"#,
             d.owner.to_i64(), d.local.instance) else { return }
         d.live_active = !data.is_empty()
-        if !d.live_active { continue }
+        if !d.live_active {
+            if due_responsibility() is .Some(task) {
+                d.live_active = true
+                let result = d.observe(task)?
+                // Retain evidence across transient writer contention without
+                // repeating external reads. Each save checks authority again.
+                let deadline = std.sys.Clock.now() + 30000000000
+                loop {
+                    let saved = record_observation(task, result)
+                    if saved == 0 { break }
+                    if saved != -2 { return }
+                    if std.sys.Clock.now() >= deadline {
+                        let _ = writer_notice("Storage remained busy. A responsibility update could not be saved.", 2)
+                        break
+                    }
+                    if !d.tick()? { return }
+                }
+                d.live_active = false
+            }
+            continue
+        }
         let q = std.json.decode<LiveRequest>(data) catch { std.json.Bad { .. } => return }
         let result = d.generate_live(q, state)?
         loop {

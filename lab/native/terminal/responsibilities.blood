@@ -1,0 +1,124 @@
+namespace lab
+
+priv fn monitor_daemon(root: str) -> i32 needs { Harness } {
+    let app = Native.spawn(root, "$root/broski", "daemon", "--live", 32 + 128)
+    close_input(app)
+    check(!silent(app, 5000) && line(app) == "Ready.\n", "monitor daemon readiness")
+    app
+}
+
+priv fn assign(root: str, allow: bool) -> str needs { Harness } {
+    let app = cli(root, "talk", 8 + 128)
+    write(app, "Keep an eye on Example/Test CI\n")
+    let scope = ""
+    for _ in 0..10 {
+        let part = line(app)
+        if part.starts_with("Type ") {
+            check(scope.contains("github.com/example/test") && scope.contains("5 minutes") &&
+                part.contains("recurring reads for 7 days"), "missing standing scope")
+            write(app, if allow { "${part.split(" ")[1]}\n" } else { "\n" })
+            write(app, "/quit\n")
+            return finish(app, false, 0)
+        }
+        scope.push(part)
+    }
+    check(false, "no approval prompt: $scope")
+    ""
+}
+
+priv fn local_chat(root: str, input: str) -> str needs { Harness } {
+    let app = cli(root, "talk", 8 + 128)
+    write(app, "$input\n/quit\n")
+    finish(app, false, 0)
+}
+
+priv fn wait_row(db: i32, statement: str, expected: str) needs { Harness } {
+    let end = now_ns() + 6000000000
+    while now_ns() < end {
+        if query(db, statement) == expected { return }
+        sleep_ms(20)
+    }
+    check(false, "$statement: ${query(db, statement)} expected $expected")
+}
+
+fn responsibility_cases() needs { Harness } {
+    let root = install()
+    defer cleanup(root)
+    let _ = local_setup(root)
+    timeout_ms(30000)
+    copy_file("lab/native/lab", "$root/broski-talk", 493)
+    copy_file("lab/native/lab", "$root/gh", 493)
+    save_file("$root/reads", "")
+    save_file("$root/scenario", "empty")
+    let offline = local_daemon(root)
+    check(assign(root, true).contains("daemon --live"), "plain daemon accepted recurring reads")
+    case_close(offline)
+    let live = monitor_daemon(root)
+    let db = db_open(root)
+    defer db_close(db)
+    check(assign(root, false).contains("Declined") && query(db, "SELECT count(*) FROM responsibilities") == "[[0]]",
+        "declined standing permission persisted")
+    let confirmation = assign(root, true)
+    check(confirmation.contains("Started responsibility 1"), "grant failed: $confirmation")
+    wait_row(db, "SELECT due>unixepoch() FROM responsibilities", "[[1]]")
+    let end = now_ns() + 4000000000
+    while read_file("$root/reads").is_empty() && now_ns() < end { sleep_ms(20) }
+    check(read_file("$root/reads") == "read\n", "initial event check")
+    case_close(live)
+    save_file("$root/scenario", "contended")
+    sql(db, "UPDATE responsibilities SET due=0")
+    let paused = local_daemon(root)
+    check(local_chat(root, "/responsibilities").contains("Paused") && read_file("$root/reads") == "read\n",
+        "plain restart performed work")
+    case_close(paused)
+    let resumed = monitor_daemon(root)
+    let recheck = now_ns() + 5000000000
+    while read_file("$root/reads").len() < 25 && now_ns() < recheck { sleep_ms(10) }
+    check(read_file("$root/reads").len() == 25, "did not reach final verification")
+    sql(db, "BEGIN IMMEDIATE")
+    save_file("$root/release", "ready")
+    sleep_ms(500)
+    sql(db, "ROLLBACK")
+    wait_row(db, "SELECT count(*) FROM updates_inbox WHERE shown IS NULL", "[[1]]")
+    check(read_file("$root/reads") == "read\nread\nread\nread\nread\n", "unexpected read count")
+    case_close(resumed)
+    let restarted = monitor_daemon(root)
+    let update = local_chat(root, "/responsibilities")
+    check(update.contains("Assertion failure") && !update.contains("private-") &&
+        !local_chat(root, "/responsibilities").contains("Assertion failure"), "notice delivery: $update")
+    sql(db, "UPDATE responsibilities SET due=0,failures=1")
+    wait_row(db, "SELECT failures FROM responsibilities", "[[0]]")
+    check(local_chat(root, "/stop 1").contains("Stopped responsibility 1"), "revoke")
+    check(read_file("$root/reads").len() == 30, "duplicate log read")
+    save_file("$root/scenario", "hold")
+    check(assign(root, true).contains("Started responsibility 2"), "regrant")
+    let limit = now_ns() + 4000000000
+    while read_file("$root/reads").len() < 35 && now_ns() < limit { sleep_ms(20) }
+    check(read_file("$root/reads").len() == 35 && local_chat(root, "/stop 2").contains("Stopped responsibility 2"),
+        "could not stop blocked reader")
+    check(query(db, "SELECT count(*) FROM updates_inbox") == "[[1]]", "stale notice")
+    save_file("$root/scenario", "wrong")
+    check(assign(root, true).contains("Started responsibility 3"), "reassign after interrupted check")
+    for count in 1..5 {
+        if count > 1 { sql(db, "UPDATE responsibilities SET due=0 WHERE id=3") }
+        wait_row(db, "SELECT failures FROM responsibilities WHERE id=3", "[[$count]]")
+        let expected = if count >= 3 { "[[1]]" } else { "[[0]]" }
+        check(query(db, "SELECT count(*) FROM updates_inbox WHERE responsibility=3 AND event='unavailable'") == expected,
+            "unexpected access warning count")
+    }
+    check(local_chat(root, "/responsibilities").contains("Three consecutive checks failed"), "missing attention request")
+    sql(db, "UPDATE responsibilities SET expires=unixepoch(),due=0 WHERE id=3")
+    check(local_chat(root, "/responsibilities").contains("No active responsibilities"), "expired authority")
+    save_file("$root/scenario", "old")
+    check(assign(root, true).contains("Started responsibility 4"), "renew after expiry")
+    wait_row(db, "SELECT due>unixepoch() FROM responsibilities WHERE id=4", "[[1]]")
+    sql(db, "BEGIN IMMEDIATE; UPDATE grants SET enabled=0; UPDATE grants SET enabled=1; UPDATE responsibilities SET due=0; COMMIT")
+    let after = local_chat(root, "/responsibilities")
+    check(after.contains("Terminal access denied"), "old daemon owner retained authority: $after")
+    case_close(restarted)
+    let final = monitor_daemon(root)
+    check(local_chat(root, "/responsibilities").contains("No active responsibilities") &&
+        query(db, "SELECT count(*) FROM responsibilities WHERE due<>0") == "[[0]]", "restart revived permission")
+    case_close(final)
+    log("PASS responsibilities: consent, pause, restart, notification, duplicate, blocked reader, escalation, expiry and revocation")
+}

@@ -70,6 +70,7 @@ priv fn serve_local(instance: i64, mode: LocalMode) -> u8 needs { Storage, Poll,
     if !initialize_preferences("terminal", true) { return writer_notice("Preferences unavailable.", 2) }
     if !paired && !extension_schema() { return writer_notice("Extensions unavailable.", 2) }
     let owner = start_owner("terminal", if paired { .Paired } else { .Local })
+    if !paired && !responsibility_schema() { return writer_notice("Responsibilities unavailable.", 2) }
     if owner <= 0 || !case_views(paired) || !live_schema(live) || (!paired && !execute("PRAGMA busy_timeout=0")) { return writer_notice("Startup failed.", 2) }
     let writer = Daemon { owner: owner.to_u64(), controlled: false, paired, live,
         replies: ReplyWorker { enabled: private, choices: private },
