@@ -229,3 +229,18 @@ priv fn case_cli(args: Vec<str>, pin: LocalIdentity) -> u8 needs { Storage, std.
     }
     2
 }
+
+priv fn extension_cli(args: Vec<str>, pin: LocalIdentity) -> u8 needs { std.os.Libc, std.sys.Stdio, std.sys.Clock, TerminalPeer } fails { std.sys.IoError } {
+    if args.len() > 2 { return report("Expected an optional extension reference.", 2)? }
+    if args.len() == 2 && args[1].len() != 32 {
+        return report("Expected the 32-character reference from inspection.", 2)?
+    }
+    let q = ExtensionRequest { pin, text: message()?, reference: if args.len() == 2 { args[1].clone() } else { "" } }
+    if !valid_field(q.text) || q.text.len() > 128 {
+        return report("Expected an extension command of 1 to 128 bytes.", 2)?
+    }
+    let reply = exchange(pin, "extension 1 ${std.json.encode(q)}")
+    if reply.is_empty() { return report("Extension request unconfirmed. Inspect again.", 2)? }
+    let ok = reply.starts_with("{\"kind\":\"extension\",") || reply == "{\"kind\":\"changed\",\"restart\":true}"
+    return report(reply, if ok { 0 } else { 2 })?
+}

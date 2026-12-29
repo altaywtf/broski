@@ -144,10 +144,10 @@ fn build_probe(output: str, probe: Probe) needs { Harness } {
     match probe {
         .Pairing => {
             // Exercise registration against the lab stubs. Supervision stays Linux-only.
-            let source = read_file("src/terminal/instance.blood")
-            let anchor = "let registration = setup || op == \"pair\""
+            let source = read_file("src/terminal/commands.blood")
+            let anchor = "registration_supported() -> bool { std.os.linux() }"
             check(source.split(anchor).len() == 2, "pairing probe anchor")
-            save_file("$stage/src/terminal/instance.blood", source.replace(anchor,"let registration = false"))
+            save_file("$stage/src/terminal/commands.blood", source.replace(anchor,"registration_supported() -> bool { true }"))
         }
         .FixedOwners => {
             let source = read_file("src/coordination/control.blood")

@@ -247,6 +247,34 @@ priv fn Daemon.transport(d: Daemon, c: Control, request: Answer) -> bool needs {
     sent
 }
 
+priv fn Daemon.reply_control(mut d: Daemon, text: str) -> Option<bool> needs { Storage, std.os.Libc, std.sys.Clock, std.sys.Fs } {
+    if d.replies.choices && text == "investigate" {
+        return .Some(!d.stops_pending() && claim_investigation(d.owner) && emit(Answer { kind: "advanced" }))
+    }
+    if d.replies.choices && text == "recover" {
+        return .Some(recover_turns(true) && emit(Answer { kind: "advanced" }))
+    }
+    if d.replies.choices && text.starts_with("preflight ") {
+        let job = replacement_job()
+        return .Some(job > 0 && check_replacement(job, text[10..].clone()) && emit(Answer { kind: "advanced" }))
+    }
+    if d.replies.choices && text.starts_with("retire ") {
+        let attempt = std.json.decode<i64>(text[7..]) catch { std.json.Bad { .. } => return .Some(false) }
+        return .Some(attempt > 0 && save_context(attempt, "{\"retire\":true}") && emit(Answer { kind: "advanced" }))
+    }
+    if text == "advance" {
+        return .Some(d.advance_reply() && emit(Answer { kind: "advanced" }))
+    }
+    if d.replies.choices && text == "retrying" {
+        let waiting = d.replies.phase is .Reserved && d.replies.reconnect_at > 0
+        return .Some(emit(Answer { kind: if waiting { "retrying" } else { "inactive" }, id: d.replies.retries.to_i64() }))
+    }
+    if text.starts_with("frame ") {
+        return .Some(pair_reply(text[6..text.len()].clone(), d.owner) && emit(Answer { kind: "frame" }))
+    }
+    .None
+}
+
 pub fn Daemon.receive(mut d: Daemon, line: std.bytes.Bytes) -> bool needs { Storage, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sim.ClockCtrl } {
     if d.controlled && !d.paired && line.len() == 4 {
         let token = line.to_str() catch { std.Malformed { .. } => return false }
@@ -256,33 +284,14 @@ pub fn Daemon.receive(mut d: Daemon, line: std.bytes.Bytes) -> bool needs { Stor
     }
     if line.len() <= 4096 && d.controlled && d.replies.enabled {
         let text = line.to_str() catch { std.Malformed { .. } => return false }
-        if d.replies.choices && text == "investigate" {
-            return !d.stops_pending() && claim_investigation(d.owner) && emit(Answer { kind: "advanced" })
-        }
-        if d.replies.choices && text == "recover" {
-            return recover_turns(true) && emit(Answer { kind: "advanced" })
-        }
-        if d.replies.choices && text.starts_with("preflight ") {
-            let job = replacement_job()
-            return job > 0 && check_replacement(job, text[10..].clone()) && emit(Answer { kind: "advanced" })
-        }
-        if d.replies.choices && text.starts_with("retire ") {
-            let attempt = std.json.decode<i64>(text[7..]) catch { std.json.Bad { .. } => return false }
-            return attempt > 0 && save_context(attempt, "{\"retire\":true}") && emit(Answer { kind: "advanced" })
-        }
-        if text == "advance" {
-            return d.advance_reply() && emit(Answer { kind: "advanced" })
-        }
-        if d.replies.choices && text == "retrying" {
-            let waiting = d.replies.phase is .Reserved && d.replies.reconnect_at > 0
-            return emit(Answer { kind: if waiting { "retrying" } else { "inactive" }, id: d.replies.retries.to_i64() })
-        }
-        if text.starts_with("frame ") {
-            return pair_reply(text[6..text.len()].clone(), d.owner) && emit(Answer { kind: "frame" })
-        }
+        if d.reply_control(text) is .Some(ok) { return ok }
     }
     let .Some(c) = parse_control(line) else { return line.len() <= 4096 && emit(d.configure(line)) }
-    if line.len() > 4096 && !(if d.paired { c.op == "approve_tool" } else { c.op == "report" || c.op == "confirm_notice" }) { return false }
+    d.dispatch_control(move c, line.len() > 4096)
+}
+
+priv fn Daemon.dispatch_control(mut d: Daemon, move c: Control, oversized: bool) -> bool needs { Storage, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sim.ClockCtrl } {
+    if oversized && !(if d.paired { c.op == "approve_tool" } else { c.op == "report" || c.op == "confirm_notice" }) { return false }
     if c.owner != d.owner { return emit(c.answer("stale")) }
     if c.op == "schedule_wake" || c.op == "schedule_status" || c.op == "schedule_stop" {
         if d.stops_pending() { return emit(c.answer("busy")) }

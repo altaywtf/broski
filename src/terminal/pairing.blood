@@ -1,5 +1,18 @@
 namespace broski
 
+priv fn registration_request(fd: std.os.Fd, text: str, pin: LocalIdentity, cfg: PollConfig) needs { Storage, std.os.Libc, std.sys.Fs } {
+    let preview = pair_preview(pin, cfg)
+    if text == "pair 1 ${std.json.encode(pin)}" {
+        if terminal_authorized(pin) == 1 && setup_current(cfg) { let _ = send_line(fd, preview) }
+        return
+    }
+    let preferences = text == "share progress and preferences 1 $preview"
+    if text == "share progress 1 $preview" || preferences {
+        let paired = setup_current(cfg) && register_clients(pin, cfg, preferences)
+        let _ = send_line(fd, if paired { "paired 1 $preview" } else { "denied" })
+    }
+}
+
 priv fn connect_loopback(instance: i64, port: u64) -> u8 needs { Storage, Poll, std.sys.Stdio } fails { std.sys.IoError } {
     if port < 1024 || port > 65535 || !client_schema() || !follow_schema(false) ||
         Storage.step("SELECT count(*) FROM client_registrations", "", "") != 0 || Poll.owner() != 1 {

@@ -250,58 +250,31 @@ priv fn Daemon.case_locked(mut d: Daemon, q: CaseCommand) -> CaseReply needs { S
 
 pub fn Daemon.local_request(mut d: Daemon, fd: std.os.Fd, line: std.bytes.Bytes, pin: LocalIdentity) -> bool needs { Storage, std.os.Libc, std.sys.Clock, std.sys.Fs } {
     let text = line.to_str() catch { std.Malformed { .. } => return true }
-    if text == "status 1 ${std.json.encode(pin)}" {
-        local_status(fd, line, pin, d.local.polling_paused, d.paired && !d.helper_available())
-        return true
-    }
-    if text.starts_with("recover 1 ") {
-        let q = std.json.decode<RecoveryQuery>(text[10..]) catch { std.json.Bad { .. } => return true }
-        if q.pin.instance != pin.instance || q.pin.owner != pin.owner || q.case_id > 9223372036854775807 ||
-            text != "recover 1 ${std.json.encode(q)}" { return true }
-        return d.recover_cases(fd, q)
-    }
-    if text.starts_with("extension 1 ") {
-        let q = std.json.decode<ExtensionRequest>(text[12..]) catch { std.json.Bad { .. } => return true }
-        if q.pin.instance != pin.instance || q.pin.owner != pin.owner || text != "extension 1 ${std.json.encode(q)}" ||
-            q.text.len() > 128 || !valid_field(q.text) || (!q.reference.is_empty() && q.reference.len() != 32) { return true }
-        return d.extension(fd, q)
-    }
-    if text.starts_with("session 1 ") {
-        let q = std.json.decode<SessionCommand>(text[10..]) catch { std.json.Bad { .. } => return true }
-        if q.pin.instance != pin.instance || q.pin.owner != pin.owner || text != "session 1 ${std.json.encode(q)}" || !q.valid() { return true }
-        return session_request(d, fd, q)
-    }
-    if text.starts_with("preference 1 ") {
-        let q = std.json.decode<ChoiceRequest>(text[13..text.len()]) catch { std.json.Bad { .. } => return true }
-        if q.pin.instance != pin.instance || q.pin.owner != pin.owner ||
-            text != "preference 1 ${std.json.encode(q)}" || !q.valid() { return true }
-        return terminal_preference(fd, q)
-    }
-    if text.starts_with("follow 1 ") {
-        let request = std.json.decode<FollowRequest>(text[9..text.len()]) catch { std.json.Bad { .. } => return true }
-        if request.reference < -4503599627370496 || request.reference > 4503599627370496 ||
-            request.pin.instance != pin.instance || request.pin.owner != pin.owner ||
-            text != "follow 1 ${std.json.encode(request)}" { return true }
-        let retrying = if d.replies.phase is .Reserved && !d.replies.choice && d.replies.retries > 0 {
-            d.replies.attempt
-        } else { 0i64 }
-        return follow(fd, request, d.paired && !d.helper_available(), retrying)
-    }
-    if d.local.setup is .Some(cfg) {
-        let preview = pair_preview(pin, cfg)
-        if text == "pair 1 ${std.json.encode(pin)}" {
-            if terminal_authorized(pin) == 1 && setup_current(cfg) { let _ = send_line(fd, preview) }
-            return true
+    let .Some(request) = decode_local(text, pin) else { return true }
+    match request {
+        .Status => {
+            local_status(fd, line, pin, d.local.polling_paused, d.paired && !d.helper_available())
+            true
         }
-        let preferences = text == "share progress and preferences 1 $preview"
-        if text == "share progress 1 $preview" || preferences {
-            let paired = setup_current(cfg) && register_clients(pin, cfg, preferences)
-            let _ = send_line(fd, if paired { "paired 1 $preview" } else { "denied" })
-            return true
+        .Recover(q) => d.recover_cases(fd, q)
+        .Extension(q) => d.extension(fd, q)
+        .Session(q) => session_request(d, fd, q)
+        .Preference(q) => terminal_preference(fd, q)
+        .Follow(q) => {
+            let retrying = if d.replies.phase is .Reserved && !d.replies.choice && d.replies.retries > 0 {
+                d.replies.attempt
+            } else { 0i64 }
+            follow(fd, q, d.paired && !d.helper_available(), retrying)
         }
+        .Registration => {
+            if d.local.setup is .Some(cfg) { registration_request(fd, text, pin, cfg) }
+            true
+        }
+        .Case(q) => d.case_request(fd, q)
     }
-    let q = std.json.decode<CaseCommand>(text) catch { std.json.Bad { .. } => return true }
-    if !q.valid(pin) || text != std.json.encode(q) { return true }
+}
+
+priv fn Daemon.case_request(mut d: Daemon, fd: std.os.Fd, q: CaseCommand) -> bool needs { Storage, std.os.Libc, std.sys.Clock, std.sys.Fs } {
     if q.op == "status" {
         let begin = presentation_snapshot()
         if begin == -2 {

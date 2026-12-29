@@ -1,0 +1,50 @@
+namespace broski
+
+priv enum LocalRequest {
+    Status
+    Recover(RecoveryQuery)
+    Extension(ExtensionRequest)
+    Session(SessionCommand)
+    Preference(ChoiceRequest)
+    Follow(FollowRequest)
+    Registration
+    Case(CaseCommand)
+}
+
+priv fn decode_local(text: str, pin: LocalIdentity) -> Option<LocalRequest> {
+    if text == "status 1 ${std.json.encode(pin)}" { return .Some(.Status) }
+    if text.starts_with("recover 1 ") {
+        let q = std.json.decode<RecoveryQuery>(text[10..]) catch { std.json.Bad { .. } => return .None }
+        if q.pin.instance != pin.instance || q.pin.owner != pin.owner || q.case_id > 9223372036854775807 ||
+            text != "recover 1 ${std.json.encode(q)}" { return .None }
+        return .Some(.Recover(q))
+    }
+    if text.starts_with("extension 1 ") {
+        let q = std.json.decode<ExtensionRequest>(text[12..]) catch { std.json.Bad { .. } => return .None }
+        if q.pin.instance != pin.instance || q.pin.owner != pin.owner || text != "extension 1 ${std.json.encode(q)}" ||
+            q.text.len() > 128 || !valid_field(q.text) || (!q.reference.is_empty() && q.reference.len() != 32) { return .None }
+        return .Some(.Extension(q))
+    }
+    if text.starts_with("session 1 ") {
+        let q = std.json.decode<SessionCommand>(text[10..]) catch { std.json.Bad { .. } => return .None }
+        if q.pin.instance != pin.instance || q.pin.owner != pin.owner || text != "session 1 ${std.json.encode(q)}" || !q.valid() { return .None }
+        return .Some(.Session(q))
+    }
+    if text.starts_with("preference 1 ") {
+        let q = std.json.decode<ChoiceRequest>(text[13..]) catch { std.json.Bad { .. } => return .None }
+        if q.pin.instance != pin.instance || q.pin.owner != pin.owner ||
+            text != "preference 1 ${std.json.encode(q)}" || !q.valid() { return .None }
+        return .Some(.Preference(q))
+    }
+    if text.starts_with("follow 1 ") {
+        let request = std.json.decode<FollowRequest>(text[9..]) catch { std.json.Bad { .. } => return .None }
+        if request.reference < -4503599627370496 || request.reference > 4503599627370496 ||
+            request.pin.instance != pin.instance || request.pin.owner != pin.owner ||
+            text != "follow 1 ${std.json.encode(request)}" { return .None }
+        return .Some(.Follow(request))
+    }
+    if text.starts_with("pair 1 ") || text.starts_with("share progress ") { return .Some(.Registration) }
+    let q = std.json.decode<CaseCommand>(text) catch { std.json.Bad { .. } => return .None }
+    if !q.valid(pin) || text != std.json.encode(q) { return .None }
+    .Some(.Case(q))
+}

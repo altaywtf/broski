@@ -46,8 +46,18 @@ pub fn Daemon.local_ready(d: Daemon) -> bool needs { std.sys.Fs, std.os.Libc } {
     true
 }
 
-priv fn serve_local(instance: i64, paired: bool, setup: Option<PollConfig>, private: bool = false, live: bool = false, state: str = "") -> u8 needs { Storage, Poll, TerminalPeer, std.os.Libc, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sim.ClockCtrl, std.sys.Process } fails { std.sys.IoError } {
-    if live && (!std.os.linux() || paired || private || setup is .Some) {
+priv enum LocalMode { Offline, Live(str), Synthetic, SyntheticPrivate, Setup }
+
+priv fn serve_local(instance: i64, mode: LocalMode) -> u8 needs { Storage, Poll, TerminalPeer, std.os.Libc, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sim.ClockCtrl, std.sys.Process } fails { std.sys.IoError } {
+    let paired = supervised(mode)
+    let private = mode is .SyntheticPrivate
+    let live = mode is .Live
+    let setup: Option<PollConfig> = if mode is .Setup {
+        let .Some(cfg) = poll_config() else { return writer_notice("Invalid synthetic configuration.", 2) }
+        if !verify_conversation(cfg) { return writer_notice("Private conversation unverified.", 2) }
+        .Some(cfg)
+    } else { .None }
+    if live && !std.os.linux() {
         return writer_notice("Live reasoning requires a plain Linux instance.", 2)
     }
     if !clear_stale() { return writer_notice("Socket already in use or unsafe.", 2) }
@@ -69,7 +79,7 @@ priv fn serve_local(instance: i64, paired: bool, setup: Option<PollConfig>, priv
     if automatic == 1 && endpoint().is_none() { return writer_notice("Private registration unavailable.", 2) }
     if paired { writer.supervise(instance, if automatic == 1 { Poll.pid() } else { 0 }) }
     else if writer.local_ready() {
-        if live { writer.serve_live(state)? }
+        if mode is .Live(state) { writer.serve_live(state)? }
         else { while writer.tick()? {} }
     }
     while writer.local.clients.pop_front() is .Some(client) {
