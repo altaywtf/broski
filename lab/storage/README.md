@@ -17,7 +17,7 @@ From the repository root, after reviewing and trusting `mise.toml`:
 mise install
 mise exec -- blood run lab/setup_sqlite.blood
 work=$(mktemp -d)
-curl -fLsS https://codeload.github.com/anomalyco/blood/tar.gz/427981f4d5a53da52eaa1f70b75170bd23c2de46 -o "$work/source.tgz"
+curl -fLsS https://codeload.github.com/anomalyco/blood/tar.gz/5e39bf1df33b6f948a10ad29dc8060682bf0233d -o "$work/source.tgz"
 mkdir "$work/src"
 tar xzf "$work/source.tgz" -C "$work/src" --strip-components=1
 mise exec -- sh lab/storage/build.sh "$work/src"
@@ -25,7 +25,7 @@ mise exec -- sh lab/storage/build.sh "$work/src"
 ```
 
 Set `BLOOD_CC` to the Clang executable if needed. The build adds the driver
-to a fresh v0.0.25 workspace for its `sql`, `sql.sqlite` and `bsqlite`
+to a fresh v0.0.26 workspace for its `sql`, `sql.sqlite` and `bsqlite`
 packages. It copies the pinned SQLite header and archive from `native/sqlite`
 into the comparison package. Keep the executable for offline runs. Delete the
 temporary workspace when finished. Each trial uses a fresh temporary directory

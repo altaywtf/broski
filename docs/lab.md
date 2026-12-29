@@ -13,7 +13,7 @@ the loaded libcurl version, TLS backend, HTTPS support and registration of
 the pre-request callback without connecting or taking the polling lock.
 Its exit status still describes the local instance. The loopback polling
 tests separately reject a mismatched hostname and an untrusted chain.
-The lab targets these [Blood 0.0.25 platforms](https://github.com/anomalyco/blood/blob/v0.0.25/README.md):
+The lab targets these [Blood 0.0.26 platforms](https://github.com/anomalyco/blood/blob/v0.0.26/README.md):
 
 - macOS 15+ on Apple Silicon with Xcode Command Line Tools.
 - Linux with glibc 2.27+ and Clang 16+. Default x86-64 builds require
@@ -68,6 +68,8 @@ and the [SDK client](../lab/subscriber/main.blood) with
 `lab/native/lab subscriber lab/native/subscriber`. The fixture installs Broski
 in a temporary directory and pairs two synthetic clients. The SDK runs offline
 with caching disabled. Only the lab client depends on the SDK.
+Setup installs Blood 0.0.25 for this client because MCP SDK 0.5.0 uses
+the older HTTP API. The packaged application uses Blood 0.0.26.
 
 `--mcp-test REFERENCE` exposes one `broski://progress/REFERENCE` over stdio.
 It uses the terminal's local authority and explicit progress share. It is a
