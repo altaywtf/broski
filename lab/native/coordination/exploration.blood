@@ -1,6 +1,6 @@
 namespace lab
 
-priv fn idle(c: Client) needs { Harness } {
+fn idle(c: Client) needs { Harness } {
     write(c.app,"idle\n")
     let _ = c.read("advanced",0)
 }

@@ -247,8 +247,11 @@ receiver. Restarting the daemon alone does not restart these processes.
 
 Use `broski daemon --synthetic` only in the [isolated installation](lab/pair/clients/terminal.blood)
 with the [confined helper](helper/README.md) and loopback fixture.
-Restart a paired database in the same mode. Request one synthetic turn
-by appending `--think` to `chat` or `correct`:
+Restart the synthetic pair with the same build and mode. Status hides
+saved answers that lack an input snapshot. Never run earlier binaries
+on upgraded state: they can show stale replies.
+
+Request one synthetic turn by appending `--think` to `chat` or `correct`:
 
 ```sh
 echo finish | /broski chat 8 103 --think

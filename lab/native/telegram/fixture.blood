@@ -18,9 +18,9 @@ fn openssl(root: str, args: Vec<str>) needs { Harness } {
     }
 }
 
-fn test_ca(root: str) needs { Harness } {
+fn test_ca(root: str, name: str) needs { Harness } {
     openssl(root, ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
-        "-subj", "/CN=Lab", "-keyout", "ca.key", "-out", "poll-ca.pem", "-addext", "basicConstraints=critical,CA:TRUE"])
+        "-subj", "/CN=$name", "-keyout", "ca.key", "-out", "poll-ca.pem", "-addext", "basicConstraints=critical,CA:TRUE"])
 }
 
 fn poll_transport(mode: str) -> str needs { Harness } {
@@ -30,14 +30,14 @@ fn poll_transport(mode: str) -> str needs { Harness } {
 }
 
 fn serve_poll(root: str, mode: str) needs { Harness } {
-    test_ca(root)
+    test_ca(root, "Lab")
     openssl(root, ["req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
         "-subj", "/CN=Fixture", "-keyout", "server.key", "-out", "request"])
     let address = if mode == "mismatch" { "127.0.0.2" } else { "127.0.0.1" }
     save_file("$root/ext", "subjectAltName=IP:$address\nextendedKeyUsage=serverAuth\n")
     openssl(root, ["x509", "-req", "-in", "request", "-CA", "poll-ca.pem", "-CAkey", "ca.key",
         "-set_serial", "1", "-extfile", "ext", "-out", "server.pem"])
-    if mode == "chain" { test_ca(root) }
+    if mode == "chain" { test_ca(root, "Unrelated Lab CA") }
     let port = Native.tls_listen("$root/server.pem\0", "$root/server.key\0")
     check(port >= 1024, "loopback TLS listener")
     save_file("$root/poll.json", "{\"port\":$port,\"bot\":9,\"sender\":11,\"chat\":22}")

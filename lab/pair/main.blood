@@ -35,6 +35,8 @@ fn Lab.exercise(mut l: Lab, scenario: str) needs { TerminalLab } {
         "follow" => l.private_cases()
         "chosen" => l.chosen()
         "incident" => l.private_incident()
+        "complete" => l.complete_replies()
+        "chain" | "mismatch" => l.rejected_pairing()
         "automatic" => l.automatic_cases()
         "context" => l.context_changes()
         "ordering" => l.context_order()
@@ -43,6 +45,8 @@ fn Lab.exercise(mut l: Lab, scenario: str) needs { TerminalLab } {
         "history" => l.history()
         "boundary" => l.boundary("/tmp/storage-probe")
         "installed" => l.installed("/tmp/storage-probe")
+        "startup" => l.startup()
+        "clean" => l.clean_terminal()
         "terminal" | "extensions" | "terminal-proposals" | "terminal-pending" | "terminal-workload" => l.terminal(scenario)
         _ => check(false, "unknown scenario $scenario")
     }
@@ -67,6 +71,7 @@ fn supervise(mode: str) needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.
     let ok = output.status is .Code(0) && cleanup.is_ok()
     let stats = totals(output.stdout, !ok)
     if mode == "report-control" {
+        reply_peak_control()
         cleanup?
         assert !exists(sandbox) && output.status is .Code(1) && output.stderr.contains("deliberate timeout")
         assert stats.errors == 1 && stats.timeouts == 1 && stats.requests == 1 && stats.replies == 0
@@ -76,6 +81,10 @@ fn supervise(mode: str) needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.
     stats.report()
     cleanup?
     check(ok, "pair $mode: ${output.status}")
+    if mode == "complete" {
+        check(stats.reply_scans > 0 && !stats.missing_fixture, "incomplete first reply RSS measurement")
+        std.sys.Stdio.eprintln("First synthetic reply sampled application peak RSS bytes ${stats.reply_peak} across ${stats.reply_scans} scans")
+    }
 }
 
 pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
@@ -98,12 +107,13 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, s
             return
         }
         let scenarios: Vec<str> = match args[0] {
-            "storage" => ["boundary", "installed", "update"]
+            "storage" => ["boundary", "installed", "startup", "update", "clean"]
             "run" => ["priority", "lost", "missing", "fenced", "survival", "recovery", "backlog"]
             "due" => ["due", "incidents", "incident"]
+            "complete" => ["complete"]
             "answers" => ["answers", "history", "context", "ordering", "transport", "gate", "bypass", "replies"]
-            "terminal" => ["terminal", "terminal-proposals", "terminal-pending", "terminal-workload", "follow", "automatic", "extensions", "chosen"]
-            "automatic" => ["automatic"]
+            "terminal" => ["terminal", "terminal-proposals", "terminal-pending", "terminal-workload", "follow", "chain", "mismatch", "automatic", "extensions", "chosen"]
+            "automatic" => ["chain", "mismatch", "automatic"]
             "follow" => ["follow"]
             _ => { check(false, "unknown pair suite"); return }
         }
@@ -114,10 +124,10 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, s
         for scenario in scenarios {
             std.sys.Stdio.eprintln("Starting $scenario")
             let host = match scenario {
-                "follow" | "automatic" | "chosen" | "incident" => "$scenario-host"
+                "follow" | "chain" | "mismatch" | "automatic" | "chosen" | "incident" | "complete" => "$scenario-host"
                 _ => "ledger"
             }
-            let l = installation(move suite, "/tmp/broski", receiver, args[1], host)?
+            let l = installation(move suite, "/tmp/broski", receiver, args[1], host, scenario == "clean")?
             if scenario == "chosen" { copy_binary("helper/broski-chosen", "${l.root}/broski-chosen") }
             if scenario == "incidents" {
                 let zone = "${l.root}/usr/share/zoneinfo/Etc"

@@ -162,6 +162,13 @@ fn Lab.retry_correction(mut l: Lab) needs { TerminalLab } {
     let _ = l.invoke("correct 1 1 13", "finish", "conflict", 2)
 }
 
+fn Lab.retry_invalidated_answer(mut l: Lab) needs { TerminalLab } {
+    let hidden = parse(r#"{"event":101,"turn":"answered","answer":"","superseded":0}"#)
+    assert matches(l.terminal_status(10, 1), hidden)
+    let _ = l.invoke("chat 10 101 --think", "finish", "duplicate")
+    assert matches(l.terminal_status(10, 1), hidden)
+}
+
 fn Lab.terminal_cases(mut l: Lab) needs { TerminalLab } {
     let start = l.p.requests.len()
     let app = l.paired()
@@ -272,9 +279,49 @@ fn Lab.terminal_cases(mut l: Lab) needs { TerminalLab } {
     l.await_status(6, 1, r#"{"answer":"done"}"#)
     let _ = l.invoke("chat 7 71 --think", boundary, "queued")
     l.await_status(7, 1, r#"{"answer":"done"}"#)
+    l.await_status(6, 1, r#"{"answer":"done"}"#)
+    assert l.traffic(start + 6) == [escaped.clone(), boundary.clone()]
+
+    let posts = l.p.traffic.len()
+    let _ = l.invoke("chat 10 101 --think", "finish", "queued")
+    l.await_status(10, 1, r#"{"turn":"answered","answer":"done"}"#)
+    let db = l.db
+    let original = db.num("SELECT attempt FROM attempts JOIN deliveries USING(run) WHERE event=101")
+    let before = db.num("SELECT count(*) FROM attempts")
+    let traffic = l.p.traffic.len()
+    assert l.p.traffic.slice(posts, traffic) == ["/initial", "/v1/chat/completions"]
+    let _ = l.invoke("chat 11 111", "finish newer", "queued")
+    let _ = l.until(db, "SELECT 1 FROM input_context WHERE attempt=$original AND steering=0 AND invalid=1", "", "", 5)
+    l.retry_invalidated_answer()
+    l.await_status(7, 1, r#"{"answer":"done"}"#)
     l.end_paired(move fresh)
+    assert l.p.traffic.len() == traffic
     l.p.clear("escaped_dispatch")
-    assert l.traffic(start + 6) == [escaped, boundary]
+
+    let attempts = l.db.num("SELECT count(*) FROM attempts")
+    assert attempts == before
+    let saved = l.db.num(r#"SELECT attempt FROM attempts JOIN deliveries USING(run)
+        WHERE source='terminal' AND case_id=6 AND event=61"#)
+    assert l.db.num("SELECT count(*) FROM input_context c JOIN turns t USING(attempt)
+        WHERE attempt=$saved AND c.steering=0 AND c.token=t.prompt AND c.generation=t.generation") == 1
+    l.db.exec("DELETE FROM input_context WHERE attempt=$saved")
+    let restored = l.paired()
+    l.retry_invalidated_answer()
+    let hidden = parse(r#"{"turn":"answered","answer":""}"#)
+    assert matches(l.terminal_status(6, 1), hidden)
+    let _ = l.invoke("chat 6 61 --think", escaped, "duplicate")
+    assert matches(l.terminal_status(6, 1), hidden)
+    assert text(l.terminal_status(7, 1), "answer") == "done"
+    l.end_paired(move restored)
+    assert l.db.num("SELECT count(*) FROM attempts") == attempts
+    assert l.db.num("SELECT stage='answered' AND answer='done' AND answered_input=prompt
+        FROM turns WHERE attempt=$saved") == 1
+    assert l.db.num("SELECT count(*) FROM input_context WHERE attempt=$saved") == 0
+    assert db.num("SELECT count(*) FROM turns t JOIN input_context c USING(attempt)
+        WHERE attempt=$original AND t.stage='answered' AND t.answer='done' AND t.answered_input=t.prompt
+        AND c.steering=0 AND c.token=t.prompt AND c.invalid=1") == 1
+    assert l.traffic(start + 6) == [escaped, boundary, "finish"]
+    assert l.p.traffic.len() == traffic
     assert !exists("${l.root}/sink")
 }
 
@@ -458,6 +505,36 @@ priv fn polling_available(diagnostic: str) -> bool {
     let tls = std.text.split_once(library.after,": ") catch { std.NotFound { .. } => return false }
     library.before.split(".").len() >= 3 && !tls.before.trim().is_empty() &&
         tls.after == "HTTPS and pre-request callbacks available."
+}
+
+fn Lab.clean_terminal(mut l: Lab) needs { TerminalLab } {
+    l.reset()
+    let start = l.p.requests.len()
+    let root = l.root.clone()
+    for path in ["bin","usr/bin","usr/local","node_modules","ambient","reply-sink","broski-chosen"] {
+        assert !exists("$root/$path")
+    }
+    assert names("$root/state","").is_empty() && names("$root/other","").is_empty()
+    assert l.terminal_output(terminal_spawn(root,"init"),0,5) == "Initialized offline.\n"
+    assert polling_available(l.terminal_output(terminal_spawn(root,"doctor"),1,5))
+    l.db = database("$root/other/broski.db",1)
+    let app = l.paired()
+    let instance = l.db.num("SELECT instance FROM identity")
+    let _ = l.invoke("chat 1 11 --think","finish","queued")
+    l.await_status(1,1,r#"{"answer":"done"}"#)
+    l.end_paired(move app)
+    let restarted = l.paired()
+    assert instance > 0 && l.db.num("SELECT instance FROM identity") == instance
+    let _ = l.invoke("chat 1 11 --think","finish","duplicate")
+    assert text(l.terminal_status(1,1),"answer") == "done"
+    l.end_paired(move restarted)
+    assert l.db.num("SELECT count(*) FROM deliveries") == 1
+    assert l.db.num("SELECT count(*) FROM attempts") == 1
+    assert l.db.one("SELECT stage FROM turns") == "answered"
+    assert l.db.num("SELECT count(*) FROM waiting_corrections") == 0
+    l.p.finish()
+    assert l.traffic(start) == ["finish"]
+    std.sys.Stdio.eprintln("Clean root: offline init, doctor, one synthetic answer, restart and duplicate without a second request")
 }
 
 fn Lab.terminal(mut l: Lab, scenario: str) needs { TerminalLab } {

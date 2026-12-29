@@ -1,12 +1,29 @@
 namespace lab
 
-fn automatic_host() needs { Harness } {
+fn automatic_host(mode: str) needs { Harness } {
     timeout_ms(60000)
-    serve_poll(".", "")
+    serve_poll(".", mode)
     defer Native.tls_close(1)
+    if !mode.is_empty() {
+        check(Native.tls_no_tickets() == 1, "disable fixture session tickets")
+    }
     log("ready")
     let phrase = line(0).trim().clone()
     check(phrase.starts_with("pair ") && phrase.len() == 29, "bad verification phrase")
+    if !mode.is_empty() {
+        check(Native.ready(Native.tls_fd(), -1, 4000), "missing $mode connection")
+        timeout_ms(4000)
+        if mode == "chain" {
+            check(Native.tls_unknown_ca() == 1, "expected fatal unknown_ca from client")
+        } else {
+            check(Native.tls_accept() == 1, "IP mismatch must complete TLS handshake")
+            check(Native.tls_peer_close() == 1, "expected peer close without application data")
+        }
+        Native.tls_close(0)
+        timeout_ms(10000)
+        check(line(0).is_empty() && !Native.ready(Native.tls_fd(), -1, 0), "extra connection after $mode rejection")
+        return
+    }
     let pending = poll_update(1, 99).replace("body-99", phrase)
     for id in 0u64..5 {
         check(Native.ready(Native.tls_fd(), -1, 15000), "missing bot verification")
@@ -52,19 +69,36 @@ fn automatic_host() needs { Harness } {
     check(line(0).is_empty() && !Native.ready(Native.tls_fd(), -1, 0), "unexpected extra private traffic")
 }
 
-fn incident_host() needs { Harness } {
-    timeout_ms(60000)
+priv fn private_host_setup() needs { Harness } {
     serve_poll(".", "")
-    defer Native.tls_close(1)
     log("ready")
     for n in 0u64..2 {
-        check(tls_request("getMe").is_empty(), "incident bot verification")
+        check(tls_request("getMe").is_empty(), "private bot verification")
         tls_reply(r#"{"ok":true,"result":{"id":9,"is_bot":true}}"#)
         if n == 0 {
-            check(tls_request("getUpdates") == "limit=1&timeout=5", "incident setup")
+            check(tls_request("getUpdates") == "limit=1&timeout=5", "private setup")
             tls_reply(telegram([poll_update(1,99)]))
         }
     }
+}
+
+fn complete_host() needs { Harness } {
+    timeout_ms(180000)
+    private_host_setup()
+    defer Native.tls_close(1)
+    for id in 1u64..21 {
+        let prefix = if id == 1 { "" } else { "offset=$id&" }
+        check(Native.ready(Native.tls_fd(),-1,20000),"missing reply sample")
+        check(tls_request("getUpdates") == "${prefix}limit=100&timeout=5","reply sample offset")
+        tls_reply(telegram([poll_update(id).replace("body-$id","/think finish")]))
+    }
+    check(line(0).is_empty() && !Native.ready(Native.tls_fd(),-1,0),"extra reply sample")
+}
+
+fn incident_host() needs { Harness } {
+    timeout_ms(60000)
+    private_host_setup()
+    defer Native.tls_close(1)
     for n in 1u64..6 {
         let prefix = if n == 1 { "" } else { "offset=$n&" }
         check(Native.ready(Native.tls_fd(), -1, 20000), "missing incident poll")
@@ -86,18 +120,9 @@ fn incident_host() needs { Harness } {
 }
 
 fn chosen_host() needs { Harness } {
-    timeout_ms(60000)
-    serve_poll(".", "")
+    timeout_ms(90000)
+    private_host_setup()
     defer Native.tls_close(1)
-    log("ready")
-    for n in 0u64..2 {
-        check(tls_request("getMe").is_empty(), "chosen bot verification")
-        tls_reply(r#"{"ok":true,"result":{"id":9,"is_bot":true}}"#)
-        if n == 0 {
-            check(tls_request("getUpdates") == "limit=1&timeout=5", "chosen setup")
-            tls_reply(telegram([poll_update(1, 99)]))
-        }
-    }
     let reference = line(0).trim().clone()
     for n in 1u64..4 {
         let prefix = if n == 1 { "" } else { "offset=$n&" }
@@ -106,6 +131,19 @@ fn chosen_host() needs { Harness } {
         let id = std.num.min(n, 2)
         tls_reply(telegram([poll_update(n,id).replace("body-$id", "/case $op $reference 1")]))
     }
+    check(line(0) == "reopened\n", "missing SDK reopen")
+    check(Native.ready(Native.tls_fd(), -1, 5000), "missing restarted poller")
+    check(tls_request("getMe").is_empty(), "restarted bot verification")
+    tls_reply(r#"{"ok":true,"result":{"id":9,"is_bot":true}}"#)
+    check(tls_request("getUpdates") == "limit=100&timeout=5", "offset survived poller restart")
+    tls_reply(telegram([
+        poll_update(3,2).replace("body-2", "/case stop $reference 1"),
+        poll_update(4).replace("body-4", "/case status $reference 1")
+    ]))
+    check(line(0) == "removed\n", "missing link removal")
+    check(tls_request("getUpdates") == "offset=5&limit=100&timeout=5", "reopened status offset")
+    tls_reply(telegram([poll_update(5).replace("body-5", "/case status $reference 1")]))
+    check(line(0).is_empty() && !Native.ready(Native.tls_fd(),-1,0), "extra chosen traffic")
 }
 
 fn follow_host() needs { Harness } {

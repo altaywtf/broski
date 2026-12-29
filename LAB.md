@@ -134,6 +134,12 @@ model output stay out of the chat. A saved stop can still report unknown
 remote cessation after restart. Removing the link ends access through the
 adapter and retains the case, stop and evidence.
 
+After restarting the dispatcher and reopening the SDK session, the lab
+starts a fresh private poller. The first batch repeats the last stop and
+asks for status. Only the new status request gets a reply. Both clients
+must see the same reference, revision and uncertainty about remote
+cessation. A status request after unlinking must produce no reply.
+
 ### Advisory notes between sessions
 
 The owner can opt an independent session into comparisons with one linked
@@ -216,6 +222,26 @@ kills the helper, collects updates and checks that the daemon queues an
 unrelated reminder automatically before restart. It counts requests at the
 synthetic provider through restart and a one-second idle window.
 
+### Idle summary comparison
+
+Run `lab/native/lab summaries` after `mise run lab-build`. Two fresh
+installations receive the same outage, correction and five decisions.
+Both use the installed intake and scoped reader. A second account has
+its own matching report. Its reader must see the marker and the first
+account must never receive it.
+
+The lab simulates two idle opportunities. When enabled, a deterministic
+provider extracts the region. The lab reuses that summary only while the
+entire retrieval response matches. The first query after correction must
+use fresh evidence before the next idle opportunity. A fixture token is
+one whitespace-delimited word, including the operation and response.
+
+CPU includes the harness, intake and reaped readers after the private
+control. Database growth counts allocated SQLite pages. Peak cache bytes
+count the retained serialized response and summary, excluding allocator
+overhead. One fixed-order run cannot establish a CPU advantage. This
+experiment leaves the runtime unchanged and measures no live model costs.
+
 ### Private incident exercise
 
 The installed Linux `due` suite starts a fresh instance and pairs the
@@ -228,8 +254,27 @@ After restart, a new dispatcher retains the original report, correction and
 withdrawal. An unrelated request receives one confirmed reply through the
 private sink. A second restart checks for replay. The single duration includes
 daemon startup, synthetic inference, delivery and the confirmation read.
+After the terminal dispatcher exits, the trusted private control pipe
+checks who acts next. The withdrawn revision has no attempt and requires
+operator approval. The confirmed reply needs no further action. The
+terminal's shared progress view stays unchanged.
 The `chosen` scenario separately exercises explicit status and stop from
 the private chat on a linked SDK session. That link grants no editing rights.
+
+### Complete reply latency
+
+`sudo /tmp/installed-pair complete` measures 20 synthetic private requests
+on Linux. Pair once and keep the manual poller, provider and receiver alive.
+For each request, start the clock before launching a fresh daemon and helper.
+Poll one message over loopback HTTPS, run a new SDK session, confirm the
+reply at the local sink and stop timing when the journal shows confirmation.
+The fixture checks the audience, attempt, revision and full reply body.
+
+The reported p95 is the 19th sorted duration. It includes fixture overhead
+and the delay before the journal read. It excludes pairing, installation
+and shutdown. The instance accumulates history and the OS may cache files.
+Any missing, duplicate or unexpected reply fails the run. This measurement
+is separate from the stalled-model workload and live provider latency.
 
 ### Incident notifications
 
@@ -262,6 +307,21 @@ receipt from the frame's `attempt` field and empty `text`. Only the original wat
 can accept it. Retry the recovery check after confirmation. Without a
 complete frame, leave the hold unresolved and never replay the warning.
 
+### Upgrade and roll back an incident database
+
+Build the earlier daemon in a separate trusted checkout of
+`472d06e0c6698dab3acb730e0fb837bf7f1115a3` with `mise run setup` and
+`blood build -o broski`. In the current checkout, run `mise run setup`,
+`mise run lab-build` and `lab/native/lab upgrade-notices /path/to/earlier/broski`.
+The lab executes that binary with your permissions. Use only a build you trust.
+
+The earlier daemon hands off a warning. The current daemon adds incident
+history tables and spends one authorized start. After rollback the earlier
+daemon hands off the recovery. On upgrade again, the original daily limit
+still applies until the operator increases it. Each launch uses the same
+instance after all previous connections close. This checks one native
+database upgrade path. It does not switch helper versions or simulate power loss.
+
 ### Optional incident history
 
 The unpaired dispatcher defaults to off. Use `explore_on` with the current
@@ -291,6 +351,18 @@ poller independently of the dispatcher. The fixture creates a temporary CA,
 `poll-ca.pem`, and a canonical `poll.json` with `port`, `bot`, `sender` and
 `chat` in that order. Its `telegram` grant stores the last three IDs as
 account, principal and audience respectively. Never supply a real token.
+
+The installed Linux `terminal` suite runs `pair --loopback` in three fresh
+instances. The rejection checks target Ubuntu 24.04 with libcurl 8.5.0
+and OpenSSL 3.0.13. Other versions or TLS backends may report different
+alerts or reject the certificate at a different point in the handshake.
+These expectations apply only to the lab.
+
+With an untrusted chain the fixture must receive a fatal
+`unknown_ca` alert. With a mismatched IP the handshake must finish and the
+client must close without sending application data. Neither failure may
+retry or save private access. A valid certificate must allow pairing and
+automatic polling.
 
 `broski --poll-test BINDING` checks `getMe` before reporting `ready`.
 If a tick cannot verify the original grant, the poller reports `retired`
@@ -499,6 +571,24 @@ builds `broski-linux-x86_64.tar` offline. The archive contains the daemon,
 launcher, compiled helper, versions, checksums, license and notices. It
 excludes credentials, test clients, certificate authorities and instance data.
 
+Build on the oldest target you intend to test. The lab uses GNU `readelf`
+from binutils to record direct shared libraries and imported symbol versions
+for the daemon and helper in `VERSIONS`. It checks those entries again after
+extraction. The launcher links statically. These entries cannot establish
+compatibility with every transitive dependency or kernel.
+
+At staging and after extraction, GNU `readelf` also checks the helper's
+embedded Bun revision independently of `bun` on `PATH`. For Bun 1.5.0 on
+Linux x86-64, the `.bun_aot` host record starts at section offset `0x28`
+and contains the full commit at `0x38`. The lab checks the record tags,
+size and pinned commit. Review this layout when changing Bun. This check
+detects revision mismatches but cannot authenticate the executable.
+
+On a minimal Ubuntu 24.04 system the daemon needs `libcurl4t64` even for
+`doctor`. The dynamic loader runs before the command. A daemon built on
+Ubuntu 26.04 required `GLIBC_2.42` and failed on 24.04 with glibc 2.39.
+Rebuilding the daemon on 24.04 allowed the same helper and launcher to start.
+
 The installed-pair job extracts this checkout's own archive under umask
 `027`, checks that the three programs retain mode `0755`, then exercises
 the extracted binaries in the isolated lab below. The host supplies system
@@ -508,24 +598,183 @@ They do not authenticate downloaded archives. No package is published.
 `helper/broski-inputs.json` lists the helper compiler's inputs. The Blood
 packager collects notices from those package directories, including nested
 dependencies, and verifies pinned upstream notices for missing files.
-This inventory still needs a redistribution review, including Bun's linked
-components and relinking requirements. `@npmcli/agent` 4.0.2 declares ISC
-but omits a copyright notice in the package and release tree. The inventory
-flags that gap. Keep this archive in the lab.
+`NOTICES` includes JavaScriptCore `COPYING.LIB`, TinyCC `COPYING`, lsquic
+`LICENSE` and `LICENSE.chrome`, ls-qpack `LICENSE`, BoringSSL `LICENSE` and
+its `third_party/fiat/LICENSE` and `third_party/fiat/AUTHORS`, ICU 79.1
+`LICENSE`, lol-html `LICENSE`, and Highway `LICENSE` in full. Highway's
+license and Fiat's `AUTHORS` have no final newline. The packager verifies
+ls-qpack's complete `deps/xxhash/xxhash.c` and includes only its 32-line
+license header. Bun embeds the full `src/runtime/ffi/libtcc1.c` source in
+the helper. The packager verifies the complete source and includes its
+opening comment (lines 1–29), including the linking exception, in `NOTICES`.
+Redistribution of the embedded source remains unresolved.
+
+For Bun's ten Linux x86-64 TinyCC translation units, the packager verifies
+seven complete source files and includes seven distinct opening notices.
+`libtcc.c` supplies the identical lines 1–19 shared with `tccgen.c`,
+`tccdbg.c` and `tcc.h`. `tccpp.c` keeps its extra space on line 3.
+Its notice and those of `tccelf.c`, `tccasm.c` and `tccrun.c` end at
+line 19. The notices in `x86_64-gen.c` and `i386-asm.c` end at lines 21
+and 20 respectively. `x86_64-link.c` has no opening notice. Bun's patches
+leave these openings unchanged.
+
+`tcc.h` includes `elf.h`, `dwarf.h` and `stab.h`, which includes `stab.def`.
+The packager verifies the complete `elf.h`, `dwarf.h` and `stab.def` files
+and copies their first 17, 27 and 20 lines respectively. `stab.def` keeps
+both comments and the blank line between them, ending after the Cygnus
+Support credit and before the form feed on line 21.
+
+For five generated JavaScriptCore members, the packager verifies three
+complete WebKit `98ba5155` generator sources as inert `.txt` inputs.
+The evidence below comes from the Linux LTO build log and templates.
+The generated `.cpp` files were unavailable for direct comparison.
+
+- `BytecodeDumperGenerated.cpp`: `generator/DSL.ts` selects the non-assembly
+  banner in `generator/GeneratedFile.ts` (lines 27–65). Step 601 ran on
+  2026-12-18. The packager fixes the year at 2026. All 26 lines, including
+  the autogenerated line, matched `Bytecodes.h`, `BytecodeStructs.h` and
+  `BytecodeIndices.h` from that step byte for byte.
+- `InspectorBackendDispatchers.cpp`, `InspectorFrontendDispatchers.cpp`
+  and `InspectorProtocolObjects.cpp` share the `CopyrightBlock` from
+  `inspector/scripts/codegen/generator_templates.py` (33–58). Removing
+  the opening string prefix gave the exact first 26 lines of each
+  corresponding header from step 1871.
+- `YarrCanonicalizeUnicode.cpp` (step 3262): template evidence only.
+  `yarr/generateYarrCanonicalizeUnicode` (34–57) supplies the 24-line
+  comment after removing the assignment prefix.
+
+JavaScriptCore's `CMakeLists.txt` (2228–2231) passes `ucd/CaseFolding.txt`
+directly to the Yarr generator. The pinned file matches Unicode 17.0.0
+(`SHA-256 ff8d8fefbf123574205085d6714c36149eb946d717a0c585c27f0f4ef58c4183`).
+The packager verifies the complete file and copies lines 1–5 verbatim,
+including the 2025 copyright, trademark notice and terms URL. That section
+points to Unicode License V3 in the existing ICU 79.1 `LICENSE` section.
+Whether the generated tables are in the shipped binary and whether the
+notices meet all legal requirements remain unresolved. Redistribution
+stays on hold.
+
+The packager also verifies three complete JavaScriptCore `runtime` sources
+and includes their opening notices: `VM.cpp` (lines 1–27),
+`JSGlobalObject.cpp` (1–30) and `JSONObject.cpp` (1–25). It preserves
+contributor lines, trailing spaces and the final line feed.
+
+Four more source notices come from the same WebKit revision. The packager
+checks each complete file and copies these lines verbatim:
+
+- `JavaScriptCore/inspector/InjectedScriptSource.js` (1–28): Apple and
+  Google credits and all three conditions, including the endorsement clause.
+- `JavaScriptCore/JavaScriptCorePrefix.h` (1–24): Apple's 2018 notice.
+- `WTF/wtf/generic/RunLoopGeneric.cpp` (1–25): Konstantin Tokavev and
+  Yusuke Suzuki. `WTF/wtf/bun/RunLoopBun.cpp` includes this file on line 6.
+- `WTF/wtf/PreciseSum.cpp` (1–59): Apple's opening comment, the blank
+  line and the full MIT notice for Radford M. Neal's xsum implementation
+  and Keita Nonaka's C++ port, including trailing spaces.
+
+These ranges describe the source files. Binary inclusion and legal review
+remain open. Redistribution stays on hold.
+
+The reconstructed Linux x86-64 target identifies four candidate Rust build
+inputs. Inclusion in the helper and source availability remain unverified.
+`NOTICES` includes `encoding_rs` 0.8.35 `COPYRIGHT`, `LICENSE-APACHE`,
+`LICENSE-MIT` and `LICENSE-WHATWG` in full. It keeps separate `LICENSE`
+files for `cssparser` 0.36.0 and `dtoa-short` 0.3.5 because only the former
+has a trailing space on line 38. For `selectors` 0.33.0 the packager checks
+all of `selectors/lib.rs` and copies the MPL notice on lines 1–3, including
+the final line feed.
+
+After extraction, the lab checks each text against its pinned SHA3-256
+digest. Review of individual file headers,
+relinking requirements and Bun's other native dependencies remains open.
+`@npmcli/agent` 4.0.2 declares ISC but omits a copyright notice in the
+package and release tree. The inventory flags that gap. Keep this archive
+in the lab. Do not redistribute it.
+
+## Start with empty Linux state
+
+The `storage` suite also runs the extracted programs in an empty Linux
+root. The lab supplies their shared libraries, a service account entry,
+procfs, a temporary directory and two empty private directories. No shell,
+JS runtime command, SDK client or lab receiver is installed inside.
+The service runs with an empty environment and loopback only.
+
+The `clean` scenario runs `init`, `doctor` and one synthetic terminal
+request. After killing the dispatcher and reopening the same instance,
+the lab repeats the event and checks the saved answer and provider count.
+This exercises a minimal filesystem on the CI kernel. A fresh operating
+system installation and a production installer remain untested.
+
+The installed Linux [terminal suite](lab/pair/clients/terminal.blood) answers
+`finish`, then records `finish newer` in another case without `--think`.
+Once the new evidence invalidates the original context, `status` hides the
+stored answer. Replaying the event before and after restart leaves it hidden,
+adds no attempt or provider traffic, and leaves an unrelated answer visible.
+
+## Measure installed startup
+
+The Linux `storage` suite times the first paired launch and a restart of
+the same instance from spawn through the ready frame and helper PID lookup.
+The lab has initialized the intake database and grants. The first launch
+starts without a helper ownership database. Ready signals protocol
+ownership. SDK loading can continue afterwards. OS file caches may be warm.
+
+At each ready frame the lab sums resident bytes from `/proc/PID/statm`
+for the daemon, helper and context reader. It excludes the supervisor and
+synthetic receiver and checks the sum against the remaining namespace.
+These snapshots can count shared pages more than once. The suite's
+separate sampled peak includes the receiver and other storage scenarios.
+
+`complete` also reports peak summed RSS from scans strictly inside the first
+timed reply, from before spawn through saved confirmation. Scans tied with
+either endpoint are excluded because their order is uncertain. The existing
+sampler sleeps 10 ms between scans. It excludes PID 1, the TLS host and the
+reply sink for this peak, retaining the manual poller and any transient
+children. Short spikes can be missed. The first confirmation snapshot is
+taken separately after timing stops.
 
 ## Check the installation switch
 
-The Linux `storage` suite stages two copies of the same archive in
-different roots. A partial stage and an uncommitted `next` link leave the
-original installation selected. With the database writer held, the test
-waits for the original daemon to execute, switches `current` by rename,
-then releases the writer. It compares the running helper's device and
-inode with the original file. Restart and rollback must select both
-executables together, keep the same instance and finish a fresh request.
+The Linux `storage` suite uses the archive just built by this checkout.
+It cuts the archive after the first 512 bytes of the helper. GNU tar must
+report failure. The lab compares the complete daemon and partial helper
+with the originals and checks that `current` still selects the original
+root. It leaves the interrupted extraction in place for the first launch.
+This simulates a truncated transfer. It does not simulate a power failure.
 
-This tests the launch order with a trusted supervisor, shared state and
-both roots retained. It does not test schema changes between releases,
-power loss, package authentication or removal of old roots.
+The suite stages two copies of the same build in different roots.
+All restarts and switches back use that build. Synthetic terminal status
+hides saved answers with missing input snapshots. Never run earlier
+binaries on upgraded state: they can show stale replies.
+
+A partial stage and an uncommitted `next` link leave the original
+installation selected. With the database writer held, the test starts
+the first daemon through `current`, verifies the original executable,
+switches `current` by rename, then releases the writer. It compares the
+delayed helper's device and inode with the original file. After the pair
+finishes the first request and shuts down, the lab removes the four files
+in `interrupted` and the empty directory. Restart and rollback must select
+both executables together, keep the same instance and finish a fresh request.
+
+On the first launch from the newly selected root, the test kills the
+dispatcher after it claims work and before inference. It waits for the
+helper to exit. The restarted dispatcher must reject the old owner's
+command and the same claim under the new owner. The lab reads the first
+request's answer through the daemon with the original attempt and checks
+that the helper journal ties the answer to the same session, attempt and
+original prompt. Replaying the first delivery through intake must return
+`duplicate`, preserve the answer in both places, leave the attempt count
+unchanged and make no provider request. Fresh approval for the second
+request permits one inference. Rollback must finish one further request.
+
+The lab keeps the staged copy while selected and while an intake still
+runs from it across rollback. After rollback and shutdown, the supervisor
+checks that it and the ledger receiver are alone in the private PID
+namespace. It unmounts the shared directories and removes only the staged
+copy. After restarting from `current`, the lab checks the saved answer
+through the daemon and in the helper journal, then finishes one fresh request.
+
+This exercise assumes a trusted supervisor that serializes launches.
+It does not test production cleanup, schema changes between releases,
+power loss or package authentication.
 
 ## Run the installed pair
 

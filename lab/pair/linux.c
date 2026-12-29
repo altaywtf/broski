@@ -60,8 +60,13 @@ int64_t pair_rss(int32_t *pids, size_t cap, int64_t *sizes, size_t max) {
     DIR *dir = opendir("/proc");
     if (!dir) return -1;
     size_t i = 0;
-    struct dirent *e;
-    while ((e = readdir(dir))) {
+    for (;;) {
+        errno = 0;
+        struct dirent *e = readdir(dir);
+        if (!e) {
+            if (errno) { closedir(dir); return -1; }
+            break;
+        }
         char *end;
         long pid = strtol(e->d_name, &end, 10);
         if (*end || pid <= 0) continue;
@@ -84,6 +89,10 @@ int64_t pair_rss(int32_t *pids, size_t cap, int64_t *sizes, size_t max) {
 }
 
 extern int64_t pair_sample(void);
+static _Atomic uint64_t fixtures;
+uint64_t pair_fixtures(void) { return atomic_load(&fixtures); }
+void pair_set_fixtures(uint64_t value) { atomic_store(&fixtures, value); }
+
 static pthread_t thread;
 static atomic_int stop;
 static int64_t peak;

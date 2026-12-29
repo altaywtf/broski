@@ -15,11 +15,57 @@ priv fn same_executable(pid: i32, path: str) -> bool needs { Kernel } {
     true
 }
 
+priv fn interrupted_extraction(stage: str, original: str) needs { Kernel, std.sys.Process, std.os.Libc } {
+    let _ = run("mkdir",["-m","700",stage.clone()])
+    let daemon = Kernel.stat("$original/broski\0",2)
+    assert daemon > 0 && Kernel.stat("$original/broski-helper\0",2) > 512
+    // Lab archive: padded daemon plus three headers, one SHA256SUMS
+    // block and just the first block of broski-helper.
+    let blocks = (daemon+511)/512 + 5
+    let _ = run("dd",["if=broski-linux-x86_64.tar","of=$stage/prefix.tar","bs=512","count=$blocks","status=none"])
+    assert Kernel.stat("$stage/prefix.tar\0",2) == blocks*512
+    let tar = std.sys.command("tar")
+    tar.args = ["-xpf","$stage/prefix.tar","-C",stage.clone(),"SHA256SUMS","broski","broski-helper"]
+    tar.timeout_ns = 10000000000
+    let out = std.sys.Process.run_status(tar) catch { _ => { assert false; return } }
+    if out.timed_out { timeout("extracting the truncated lab archive") }
+    check(out.status is .Code(2),"interrupted tar ${out.status}: ${out.stderr}")
+    let _ = run("cmp",["$original/broski","$stage/broski"])
+    assert Kernel.stat("$stage/broski-helper\0",2) == 512
+    let _ = run("cmp",["-n","512","$original/broski-helper","$stage/broski-helper"])
+}
+
+// Between launches in this private PID namespace, only the supervisor
+// (excluded by residents) and the original root's ledger receiver may remain.
+priv fn Lab.retire_staged(l: Lab, base: str, original: str) -> bool needs { Kernel, std.sys.Fs, std.sys.Process, std.os.Libc } {
+    if link_target("$base/current") != original { return false }
+    let live = residents()
+    if live.bytes.len() != 1 || !live.bytes.contains(l.receiver.pid().to_i32()) { return false }
+
+    let staged = "$base/staged"
+    assert names("$staged/tmp","marker-").is_empty()
+    for path in ["proc","state","ambient"] { let _ = run("umount",["$staged/$path"]) }
+    std.sys.Fs.remove_tree(staged) catch { _ => { assert false } }
+    true
+}
+
+priv fn Lab.check_update_answer(mut l: Lab, id: u64, attempt: u64, session: str) needs { Sql, std.os.Libc, std.sys.Clock } {
+    let saved = l.wait(id,attempt,"answered",1,DONE)
+    assert integer(saved,"attempt") == attempt && text(saved,"session") == session
+    let sdk = l.sdk("turns")
+    assert sdk.bind("SELECT answer FROM turns WHERE session=? AND attempt=? AND phase='completed'
+        AND answered_input=prompt",session,"a$attempt") == "done"
+    sdk.close()
+}
+
 fn Lab.update_order(mut l: Lab, base: str) needs { TerminalLab, std.sys.Process } {
     let old = l.root.clone()
     let new = "$base/staged"
     let current = "$base/current"
+    let interrupted = "$base/interrupted"
     select_root(base,old)
+    interrupted_extraction(interrupted,old)
+    assert link_target(current) == old
     let _ = run("mkdir",["-m","755",new.clone()])
     copy_binary("/tmp/broski","$new/broski")
     // Abandon a partial stage and a prepared link before the atomic rename.
@@ -50,22 +96,78 @@ fn Lab.update_order(mut l: Lab, base: str) needs { TerminalLab, std.sys.Process 
     l.ready()
     assert same_executable(l.pid,"$old/broski-helper")
     let instance = l.instance
-    let _ = l.finish(1,1)
+    let original = l.finish(1,1)
+    let original_attempt = integer(original,"attempt")
+    let original_session = text(original,"session")
+    assert !original_session.is_empty()
     l.shutdown()
-    for id in [2u64,3] {
-        if id == 3 { select_root(base,old) }
+    for name in ["prefix.tar","SHA256SUMS","broski","broski-helper"] { remove_file("$interrupted/$name") }
+    let _ = run("rmdir",[interrupted.clone()])
+    std.sys.Stdio.eprintln("Interrupted extraction: complete daemon, one helper block, original pair finished the first request")
+    let staged_attempt = 0u64
+    let staged_session = ""
+    for id in [2u64,3,4] {
+        if id == 3 {
+            // Even idle, the selected copy must stay. Pin it across rollback
+            // with one intake that has already answered from the staged root.
+            assert !l.retire_staged(base,old)
+            l.begin("first")
+            l.feed(Delivery { id: 2, case_id: 2, text: "finish" }, "duplicate")
+            select_root(base,old)
+            assert link_target(current) == old && !l.retire_staged(base,old)
+            assert same_executable(l.intake.child.pid,"$new/broski")
+            l.end()
+        }
+        if id == 4 {
+            assert l.retire_staged(base,old)
+            assert !exists(new) && link_target(current) == old
+        }
         l.reset()
         l.single(id,"finish")
+        let traffic = l.p.requests.len()
+        let expected = if id == 2 { new } else { old }
         l.app = Pipe { child: spawn(current,"/broski","--pair","first","pair") }
         l.ready()
-        let expected = if id == 2 { new.clone() } else { old.clone() }
         assert l.instance == instance && same_executable(l.app.child.pid,"$expected/broski")
         assert same_executable(l.pid,"$expected/broski-helper")
-        let _ = l.finish(id,1)
+        if id == 2 {
+            // Interrupt the first dispatcher on the selected root after claim,
+            // before it can submit the request to the helper.
+            let owner = l.owner
+            let attempt = l.claim(id,"finish",1)
+            l.crash()
+            assert link_target(current) == new
+            l.app = Pipe { child: spawn(current,"/broski","--pair","first","pair") }
+            l.ready()
+            assert l.owner != owner && l.instance == instance
+            assert same_executable(l.app.child.pid,"$new/broski") && same_executable(l.pid,"$new/broski-helper")
+            let _ = l.exchange(command(owner,"think",id,attempt,"",1),"stale")
+            l.expect("think","stale",id,attempt,"")
+            assert l.db.num("SELECT count(*) FROM turns WHERE attempt=$attempt") == 0
+            l.check_update_answer(1,original_attempt,original_session)
+            let attempts = l.db.num("SELECT count(*) FROM attempts")
+            l.begin("first")
+            l.feed(Delivery { id: 1, case_id: 1, text: "finish" }, "duplicate")
+            l.end()
+            l.check_update_answer(1,original_attempt,original_session)
+            assert l.db.num("SELECT count(*) FROM attempts") == attempts
+            assert l.traffic(traffic).is_empty()
+        }
+        if id == 4 {
+            l.check_update_answer(2,staged_attempt,staged_session)
+        }
+        let turn = l.finish(id,1)
+        if id == 2 {
+            staged_attempt = integer(turn,"attempt")
+            staged_session = text(turn,"session")
+            assert !staged_session.is_empty()
+        }
         l.shutdown()
+        l.p.finish()
+        assert l.traffic(traffic) == ["finish"]
     }
-    assert names("$new/tmp","marker-").is_empty()
-    for path in ["proc","state","ambient"] { let _ = run("umount",["$new/$path"]) }
     l.root = old.clone()
     std.sys.Stdio.eprintln("Update: partial stage ignored, delayed helper pinned, restart and rollback shared one instance")
+    std.sys.Stdio.eprintln("Interrupted first launch: stale claim rejected, one fresh request after recovery and one after rollback")
+    std.sys.Stdio.eprintln("Retirement: staged copy retained while selected or pinned; restart read its saved answer and finished one fresh request")
 }

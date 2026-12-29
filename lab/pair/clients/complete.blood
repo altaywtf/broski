@@ -1,0 +1,70 @@
+namespace fixture
+
+priv fn reply_transport(poller: i32, sink: i32) -> bool needs { std.sys.Fs } {
+    contents("/proc/$poller/cmdline") == "/broski\0--poll-test\0private\0" &&
+        contents("/proc/$sink/cmdline") == "/reply-sink\0reply-sink\0"
+}
+
+priv fn Lab.reply_rss(l: Lab, daemon: i32, poller: i32, sink: i32) needs { TerminalLab } {
+    let rss = residents()
+    let receiver = l.receiver.pid().to_i32()
+    let writer = rss.bytes_for(daemon)
+    let helper = rss.bytes_for(l.pid)
+    assert contents("/proc/${l.pid}/status").contains("\nPPid:\t$daemon\n")
+    let known: Vec<i32> = [receiver, daemon, l.pid, poller, sink]
+    let reader = rss.context_bytes(daemon, known, "/proc/self/exe\0--context-private\0terminal\0")
+    // Swapping the manual broski poller and the lab sink still balances the namespace.
+    assert reply_transport(poller, sink) && !reply_transport(sink, poller)
+    let polling = rss.bytes_for(poller)
+    let host = rss.bytes_for(receiver)
+    let delivery = rss.bytes_for(sink)
+    let subtotal = writer + helper + reader
+    let total = subtotal + polling
+    assert total == rss.total - host - delivery
+    std.sys.Stdio.eprintln("first confirmed synthetic reply RSS bytes: daemon $writer helper $helper context $reader subtotal $subtotal manual poller $polling total $total")
+    std.sys.Stdio.eprintln("excluded fixture RSS bytes: TLS host $host reply sink $delivery; PID 1 includes synthetic provider. Shared pages can count more than once.")
+}
+
+// Keep the transport fixtures alive. Each sample pays for a new daemon,
+// helper and SDK session, including the first request on an empty journal.
+fn Lab.complete_replies(mut l: Lab) needs { TerminalLab } {
+    l.reset()
+    l.p.set("context")
+    let start = l.p.requests.len()
+    l.private_setup()
+    l.instance = l.db.num("SELECT instance FROM identity")
+    let poller = terminal_spawn(l.root,"--poll-test private","",true)
+    terminal_line(poller.output,5,"ready\n")
+    let sink = terminal_spawn(l.root,"reply-sink","",true)
+    terminal_line(sink.output,5,"ready\n")
+    let requests = ""
+    let samples: Vec<u64> = []
+    Kernel.set_fixtures(reply_fixtures(l.receiver.pid().to_i32(), sink.pid))
+    for id in 1u64..21 {
+        let began = now()
+        let app = l.paired("--synthetic-private")
+        l.private_poll(poller)
+        l.private_request(sink,id,"done",mut requests)
+        accept_final(sink,"confirm")
+        let end = deadline(5)
+        let sql = "SELECT count(*) FROM final_replies JOIN deliveries USING(run) WHERE source='telegram' AND case_id=$id AND final_replies.state='confirmed'"
+        while l.db.num(sql) != 1 { l.pause(end,"confirmed reply $id") }
+        let ended = now()
+        samples.push(ended-began)
+        assert l.p.requests.len() == start+id && l.p.requests[start+id-1] == "finish"
+        if id == 1 {
+            assert Kernel.fixtures() == reply_fixtures(l.receiver.pid().to_i32(), sink.pid)
+            Kernel.set_fixtures(0)
+            l.reply_rss(app.child.pid, poller.pid, sink.pid)
+            event("window $began $ended")
+        }
+        l.end_paired(move app)
+    }
+    l.done(Pipe { child: poller },0,3,true)
+    l.done(Pipe { child: sink },0,3,true)
+    assert contents("${l.root}/other/accepted") == requests && contents("${l.root}/other/requests") == requests
+    assert l.db.num("SELECT count(*) FROM final_replies") == 20
+    assert l.db.num("SELECT count(DISTINCT session) FROM turns") == 20
+    assert l.traffic(start).len() == 20
+    terminal_p95("synthetic complete replies including daemon and helper startup through saved confirmation",mut samples)
+}
