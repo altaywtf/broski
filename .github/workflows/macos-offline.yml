@@ -33,6 +33,8 @@ jobs:
           openssl="$(brew --prefix openssl@3)"
           echo "$openssl/bin" >> "$GITHUB_PATH"
           export CPATH="$openssl/include" LIBRARY_PATH="$openssl/lib"
+          echo "CPATH=$CPATH" >> "$GITHUB_ENV"
+          echo "LIBRARY_PATH=$LIBRARY_PATH" >> "$GITHUB_ENV"
           blood pkg fetch
           blood run lab/setup_sqlite.blood
           mise run lab-build

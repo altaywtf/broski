@@ -620,7 +620,9 @@ fn client_tests() needs { Harness } {
     stop_advisory()
     chosen_session()
     interactive_pair()
+    log("PASS advisory, chosen session and interactive pairing")
     investigation_recovery()
+    log("PASS investigation recovery")
     for stale in ["terminal", "private", "unshared"] { client_setup(stale) }
     log("PASS synthetic private registration")
 }

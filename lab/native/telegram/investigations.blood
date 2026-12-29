@@ -23,7 +23,12 @@ priv fn investigation_cost(c: Client) -> (u64,u64) needs { Harness } {
 }
 
 priv fn retired_investigations() needs { Harness } {
+    // Compiling the probe must not inherit the last pairing client's 9 s deadline.
+    log("Building retired investigation probe")
+    timeout_ms(120000)
     let root = probe_install(.Store(INVESTIGATION_PROBE))
+    timeout_ms(30000)
+    log("Checking retired investigations")
     serve_poll(root, "")
     local_command(root, "init", 0, "Initialized")
     let f = PollLab { root: root.clone(), db: db_open(root) }

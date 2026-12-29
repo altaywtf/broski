@@ -827,7 +827,13 @@ isolation in [#158](https://github.com/altaywtf/broski/issues/158).
   The daemon checks for misrouting. The launcher remains responsible for
   obtaining authentic evidence.
 - `idle` records local SDK clearance. Supply independent cessation evidence
-  through `ended`. A live helper holds an exclusive lock. If restart returns
+  through `ended`. In the [pair recovery fixture](lab/pair/clients/conversations.blood),
+  the synthetic provider hands the stalled request to a separate worker.
+  After disconnect and local idle, the fixture checks that the worker is
+  still running and the stop has no proof. It releases the worker, reaps it
+  and checks its discarded completion before reporting `ended`. Both interrupt
+  orders check the saved proof after restart and count requests to catch replay.
+  A live helper holds an exclusive lock. If restart returns
   `unavailable`, check the old process before retrying. Restart inspects
   unfinished prompts and cancels them without resubmission.
 - If the helper exits or sends malformed output after `ready`, keep the
