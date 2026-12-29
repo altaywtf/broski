@@ -2,7 +2,7 @@ namespace broski
 
 pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     let args = std.os.args()
-    let usage = "Usage: broski talk | init | doctor | daemon [--live | --synthetic | --setup-synthetic | --synthetic-private] | pair (--synthetic | --loopback PORT) | follow (latest | [before] REFERENCE) | recent | inspect CASE | status [CASE REV] | chat CASE EVENT [--think] | correct CASE REV EVENT [--think] | stop CASE REV\n"
+    let usage = "Usage: broski talk | init | doctor | daemon [--live | --synthetic | --setup-synthetic | --synthetic-private] | pair (--synthetic | --loopback PORT) | follow (latest | [before] REFERENCE) | ci OWNER/REPO (latest | RUN ATTEMPT) | recent | inspect CASE | status [CASE REV] | chat CASE EVENT [--think] | correct CASE REV EVENT [--think] | stop CASE REV\n"
     if args.len() == 1 && args[0] == "talk" {
         provide { std.os.Libc } {
             let code = talk()?

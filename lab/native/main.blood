@@ -73,6 +73,7 @@ pub fn main() {
         }
         check(!args.is_empty(), "expected a scenario")
         match args[0] {
+            "api" => ci_fixture(args)
             "sources" => log(std.json.encode(runtime_sources(runtime_definitions())))
             "pairing-fixture" => {
                 let dir = std.sys.Fs.resolve("lab/native") ?? ""

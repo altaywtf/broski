@@ -12,6 +12,7 @@ priv enum TerminalCommand {
     Recent
     Inspect
     Follow
+    Ci(CiTarget)
     Case
 }
 priv struct InvalidArguments { message: str }
@@ -46,6 +47,7 @@ priv fn terminal_command(args: Vec<str>) -> Option<TerminalCommand> needs { std.
     let single = args.len() == 1
     let command: TerminalCommand = match args[0] {
         "daemon" => daemon_command(args)?
+        "ci" => .Ci(ci_target(args)?)
         "pair" => {
             if !registration_supported() {
                 fail InvalidArguments { message: "Synthetic mode requires the isolated Linux lab." }
