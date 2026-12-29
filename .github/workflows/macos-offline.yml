@@ -31,9 +31,14 @@ jobs:
         run: |
           test "$(uname -m)" = arm64
           openssl="$(brew --prefix openssl@3)"
+          echo "$openssl/bin" >> "$GITHUB_PATH"
           export CPATH="$openssl/include" LIBRARY_PATH="$openssl/lib"
+          echo "CPATH=$CPATH" >> "$GITHUB_ENV"
+          echo "LIBRARY_PATH=$LIBRARY_PATH" >> "$GITHUB_ENV"
           blood pkg fetch
           blood run lab/setup_sqlite.blood
           mise run lab-build
       - name: Check offline startup, isolation and supervised mode refusals
         run: lab/native/lab local
+      - name: Exercise private registration with loopback stubs
+        run: lab/native/lab clients

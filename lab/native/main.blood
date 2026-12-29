@@ -73,6 +73,11 @@ pub fn main() {
         check(!args.is_empty(), "expected a scenario")
         match args[0] {
             "sources" => log(std.json.encode(runtime_sources()))
+            "pairing-fixture" => {
+                let dir = std.sys.Fs.resolve("lab/native") ?? ""
+                check(!dir.is_empty(), "missing native lab")
+                build_probe("$dir/pairing-fixture", .Pairing)
+            }
             "extensions" => extensions()
             "worker" => worker(args[1])
             "drop" => drop()

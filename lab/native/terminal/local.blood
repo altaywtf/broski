@@ -53,11 +53,26 @@ fn invocation() needs { Harness } {
     check(entries(root).is_empty(), "usage created state")
     if std.os.macos() {
         for mode in ["--synthetic", "--synthetic-private"] {
-            let app = Native.spawn(root, "./broski", "daemon", mode, 4 + 32)
-            close_input(app)
-            check(finish(app, false, 2) == "Synthetic mode requires the isolated Linux lab.\n",
-                "daemon $mode must refuse supervision on macOS")
-            check(entries(root).is_empty(), "daemon $mode created state")
+            let probe = Native.spawn(root, pairing_program(root), "daemon", mode, 4 + 32)
+            close_input(probe)
+            check(finish(probe, false, 2) == "Synthetic mode requires the isolated Linux lab.\n",
+                "pairing fixture allowed $mode")
+            check(entries(root).is_empty(), "pairing fixture created state")
+        }
+        for args in ["daemon --synthetic", "daemon --synthetic-private", "daemon --setup-synthetic",
+                     "pair --synthetic", "pair --loopback 18473"] {
+            let cmd = std.sys.command(std.sys.Fs.resolve("./broski") ?? "")
+            cmd.cwd = root.clone()
+            cmd.env = .Some([])
+            cmd.args = args.split(" ")
+            cmd.timeout_ns = 2000000000
+            let result = std.sys.Process.run_status(cmd) catch {
+                std.sys.IoError { kind, .. } => { check(false, "$args: ${kind.message()}"); return }
+            }
+            check(result.status is .Code(2) && result.stderr.is_empty() &&
+                result.stdout == "Synthetic mode requires the isolated Linux lab.\n",
+                "$args must refuse supervision on macOS")
+            check(entries(root).is_empty(), "$args created state")
         }
     }
     let init = Native.spawn(root, "./broski", "init", "", 4 + 32)

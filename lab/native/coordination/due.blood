@@ -319,7 +319,7 @@ fn due() needs { Harness } {
         log("PASS due: $name")
     }
     timeout_ms(0)
-    let probe = probe_install(REFRESH_PROBE)
+    let probe = probe_install(.Store(REFRESH_PROBE))
     timeout_ms(45000)
     for name in ["committed_change", "measured_refresh"] {
         let root = temp_root()
