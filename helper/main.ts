@@ -9,7 +9,9 @@ function start() {
   process.umask(0o077)
   for (const key of Object.keys(process.env)) delete process.env[key]
   const [, , root, instance] = process.argv
-  const supervised = process.argv.length === 5 && process.argv[4] === "--supervised"
+  const extensions = process.argv[5] ?? "[]"
+  const supervised = (process.argv.length === 5 || process.argv.length === 6) &&
+    process.argv[4] === "--supervised" && extensions.length <= 4096
   const synthetic = supervised || (process.argv.length === 5 && process.argv[4] === "--synthetic")
   if ((!synthetic && process.argv.length !== 4) || !/^[A-Za-z0-9_-]{1,64}$/.test(instance)) throw Error()
   if (process.platform !== "linux" || lstatSync("/etc/opencode", { throwIfNoEntry: false })) throw Error()
@@ -71,19 +73,23 @@ function start() {
     XDG_DATA_HOME: join(home, "data"), XDG_CACHE_HOME: join(home, "cache"),
     XDG_STATE_HOME: join(home, "state"),
   })
-  return { home, instance, database, directory, synthetic, journal, ownerFile, supervised, lock }
+  return { home, instance, database, directory, synthetic, journal, ownerFile, supervised, lock, extensions }
 }
 
 async function main() {
-  const state = start()
+  const startup = start()
   try {
-    if (state.supervised) writeSync(1, '{"v":1,"event":"owned"}\n')
+    const { loadExtensions } = await import("./registry")
+    const state = { ...startup, extensions: await loadExtensions(startup.extensions) }
+    if (state.extensions.rejected.length) {
+      writeSync(1, JSON.stringify({ v: 1, event: "owned", incompatible: state.extensions.rejected }) + "\n")
+    } else if (state.supervised) writeSync(1, '{"v":1,"event":"owned"}\n')
     const { run } = await import("./host")
     await run(state)
   } finally {
-    rmSync(state.home, { recursive: true, force: true })
-    rmSync(state.ownerFile)
-    state.lock.close()
+    rmSync(startup.home, { recursive: true, force: true })
+    rmSync(startup.ownerFile)
+    startup.lock.close()
   }
 }
 

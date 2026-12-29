@@ -4,6 +4,7 @@ import { Deferred, Effect, Schema } from "effect"
 import { writeSync } from "node:fs"
 import type { Frame } from "./host"
 import { matches, pin, select } from "./synthetic"
+import type { Extensions } from "./registry"
 
 type Control = Exclude<Frame, { op: "create" | "resume" }>
 type Dispatch = Extract<Control, { op: "dispatch" | "steer" }>
@@ -25,6 +26,7 @@ type Running = {
   failure?: "quota" | "unavailable"
 }
 type Journal = {
+  skills: Extensions["skills"]
   db: Database
   live: Map<string, Running>
   directory: string
@@ -40,7 +42,7 @@ export function send(frame: Frame, data: object) {
   if (bytes.length > 4096 || writeSync(1, bytes) !== bytes.length) throw Error()
 }
 
-export function openJournal(path: string, directory: string) {
+export function openJournal(path: string, directory: string, skills: Extensions["skills"]) {
   return Effect.acquireRelease(Effect.sync(() => {
     const db = new Database(path, { create: true, strict: true })
     db.exec(`
@@ -66,7 +68,7 @@ export function openJournal(path: string, directory: string) {
     if (!db.query("SELECT 1 FROM pragma_table_info('turns') WHERE name='answered_input'").get()) {
       db.exec("ALTER TABLE turns ADD COLUMN answered_input TEXT")
     }
-    return { db, directory, live: new Map<string, Running>() }
+    return { db, directory, skills, live: new Map<string, Running>() }
   }), journal => Effect.sync(() => journal.db.close()))
 }
 
@@ -86,7 +88,7 @@ function transition(db: Database, session: string, next: typeof phase.Type) {
   db.run("UPDATE turns SET phase=? WHERE session=?", [next, session])
 }
 
-export function propose(journal: Journal, session: string, call: string) {
+export function propose(journal: Journal, session: string, call: string, extension?: string) {
   return Effect.sync(() => {
     const active = journal.live.get(session)
     if (!active || !current(journal, session) || !/^[A-Za-z0-9_-]{1,128}$/.test(call)) throw Error()
@@ -94,7 +96,8 @@ export function propose(journal: Journal, session: string, call: string) {
       "UPDATE turns SET call=? WHERE session=? AND phase='running' AND call IS NULL", [call, session],
     )
     if (!changed.changes) throw Error()
-    send(active.frame, { event: "proposal", tool: "record", call })
+    if (extension) send(active.frame, { event: "proposal", tool: extension, call })
+    else { send(active.frame, { event: "proposal", tool: "record", call }) }
     return "Proposal received. External outcome unknown."
   })
 }
@@ -109,6 +112,7 @@ function submit(
     const id = SessionMessage.ID.make(steering ? frame.input : frame.prompt)
     yield* Effect.gen(function* () {
       const entry = yield* host.sessions.prompt({
+        skills: journal.skills.map(({ id }) => ({ id })),
         sessionID, id, text: frame.text, resume: false, delivery: steering ? "steer" : "queue",
         metadata: { steering },
       })

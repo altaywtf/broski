@@ -1,6 +1,7 @@
 import { Plugin } from "@opencode/plugin/effect"
-import { Model, Provider, type Session } from "@opencode/sdk/effect"
+import { AbsolutePath, Model, Provider, type Session } from "@opencode/sdk/effect"
 import { Effect, Schema } from "effect"
+import type { Extensions } from "./registry"
 
 const catalog = [
   { provider: "synthetic", endpoint: "http://127.0.0.1:18473", models: ["fixture", "mini"] },
@@ -42,6 +43,7 @@ export const inputHeader = "x-broski-synthetic-input"
 export function synthetic(
   current: (session: string) => ReturnType<typeof select>,
   record: (session: Session.ID, call: string) => Effect.Effect<string>,
+  { allowed, skills }: Extensions,
 ) {
   return Plugin.define({
     id: "broski.synthetic",
@@ -76,10 +78,15 @@ export function synthetic(
         const input = context.messages.findLast(message => message.role === "user")?.id
         if (input) inputs.set(context.sessionID, input)
         else inputs.delete(context.sessionID)
-        for (const name of Object.keys(context.tools)) if (name !== "record") delete context.tools[name]
+        for (const name of Object.keys(context.tools)) if (!allowed.has(name)) delete context.tools[name]
       }))
+      if (skills.length) yield* ctx.skill.transform(registry => {
+        for (const skill of skills) registry.add({
+          ...skill, description: skill.name, path: AbsolutePath.make(`skill://${skill.id}`),
+        })
+      })
       yield* ctx.tool.hook("execute.before", event =>
-        event.tool === "record" && !event.codemode ? Effect.void : Effect.die("unexpected tool"))
+        allowed.has(event.tool) && !event.codemode ? Effect.void : Effect.die("unexpected tool"))
       yield* ctx.provider.transform(providers => {
         for (const entry of catalog) {
           const providerID = Provider.ID.make(entry.provider)
@@ -95,7 +102,7 @@ export function synthetic(
         }
       })
       yield* ctx.tool.transform(tools => {
-        for (const tool of tools.list()) tools.remove(tool.id)
+        for (const tool of tools.list()) if (!allowed.has(tool.id)) tools.remove(tool.id)
         tools.add({
           name: "record",
           description: "Propose one synthetic recording.",

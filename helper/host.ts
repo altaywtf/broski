@@ -3,6 +3,7 @@ import { Effect, Schema } from "effect"
 import { join } from "node:path"
 import { inputHeader, kindHeader, matches, pin, select, sessionHeader, synthetic, wireModel } from "./synthetic"
 import { control, current, openJournal, propose, send } from "./turns"
+import type { Extensions } from "./registry"
 
 const id = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]{1,128}$/))
 const version = Schema.Int.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(Number.MAX_SAFE_INTEGER))
@@ -48,10 +49,12 @@ async function* frames() {
 
 export function run(state: {
   home: string; instance: string; database: string; directory: string; synthetic: boolean; journal: string; supervised: boolean
+  extensions: Extensions
 }) {
   return Effect.runPromise(Effect.scoped(Effect.gen(function* () {
     const directory = join(state.home, "private")
-    const journal = state.synthetic ? yield* openJournal(state.journal, state.directory) : undefined
+    const { extensions } = state
+    const journal = state.synthetic ? yield* openJournal(state.journal, state.directory, extensions.skills) : undefined
     const permits = new Map<number, (frame: Extract<Frame, { op: "permit" }>) => void>()
     let sequence = 0
     const host = yield* OpenCode.create({
@@ -60,7 +63,11 @@ export function run(state: {
       instructions: { claude: false },
       fs: { filewatcher: false, fff: false },
       models: { fetch: false, snapshot: false },
-      plugins: journal ? [synthetic(session => current(journal, session), (session, call) => propose(journal, session, call))] : [],
+      plugins: journal ? [
+        synthetic(session => current(journal, session), (session, call) => propose(journal, session, call), extensions),
+        ...extensions.plugins.map(({ create, proposal }) => create(proposal
+          ? (session, call) => propose(journal, session, call, proposal) : undefined)),
+      ] : [],
       fetch: async (url, init) => {
         if (!journal || init?.method !== "POST") throw Error()
         const headers = new Headers(init.headers)
@@ -116,7 +123,8 @@ export function run(state: {
     const location = Location.Ref.make({ directory: AbsolutePath.make(state.directory) })
     const entries = yield* host.config.get({ location })
     if (entries.length !== 1 || entries[0].type !== "directory" || entries[0].path !== directory) throw Error()
-    if ((yield* host.plugin.list({ location })).data.some(p => !journal || p.id !== "broski.synthetic")) throw Error()
+    if ((yield* host.plugin.list({ location })).data.some(p => !journal ||
+      (p.id !== "broski.synthetic" && !extensions.plugins.some(plugin => plugin.id === p.id)))) throw Error()
     const input = frames()
     while (true) {
       const next = yield* Effect.promise(() => input.next())

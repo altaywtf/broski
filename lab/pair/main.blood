@@ -47,7 +47,7 @@ fn Lab.exercise(mut l: Lab, scenario: str) needs { TerminalLab } {
         "installed" => l.installed("/tmp/storage-probe")
         "startup" => l.startup()
         "clean" => l.clean_terminal()
-        "terminal" | "terminal-proposals" | "terminal-pending" | "terminal-workload" => l.terminal(scenario)
+        "terminal" | "extensions" | "terminal-proposals" | "terminal-pending" | "terminal-workload" => l.terminal(scenario)
         _ => check(false, "unknown scenario $scenario")
     }
 }
@@ -112,7 +112,7 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, s
             "due" => ["due", "incidents", "incident"]
             "complete" => ["complete"]
             "answers" => ["answers", "history", "context", "ordering", "transport", "gate", "bypass", "replies"]
-            "terminal" => ["terminal", "terminal-proposals", "terminal-pending", "terminal-workload", "follow", "chain", "mismatch", "automatic", "chosen"]
+            "terminal" => ["terminal", "terminal-proposals", "terminal-pending", "terminal-workload", "follow", "chain", "mismatch", "automatic", "extensions", "chosen"]
             "automatic" => ["chain", "mismatch", "automatic"]
             "follow" => ["follow"]
             _ => { check(false, "unknown pair suite"); return }

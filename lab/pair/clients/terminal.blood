@@ -551,9 +551,10 @@ fn Lab.terminal(mut l: Lab, scenario: str) needs { TerminalLab } {
         std.sys.Stdio.eprintln(diagnostic)
     }
     l.db.close()
-    l.db = database("${l.root}/other/broski.db", if scenario == "terminal" { 2 } else { 1 })
+    l.db = database("${l.root}/other/broski.db", if scenario == "terminal" || scenario == "extensions" { 2 } else { 1 })
     match scenario {
         "terminal" => l.terminal_cases()
+        "extensions" => l.extensions()
         "terminal-proposals" => l.terminal_proposals()
         "terminal-pending" => l.terminal_pending()
         "terminal-workload" => l.terminal_workload()
