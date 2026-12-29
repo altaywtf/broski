@@ -5,6 +5,8 @@ struct Daemon {
     local: LocalServer = LocalServer {}
     controlled: bool
     paired: bool
+    live: bool = false
+    live_active: bool = false
     replies: ReplyWorker = ReplyWorker {}
     helper_pid: u32 = 0
     helper_lost: bool = false
@@ -410,7 +412,7 @@ fn Daemon.tick(mut d: Daemon) -> bool needs { Storage, TerminalPeer, std.os.Libc
         if d.local.listener < 0 { let _ = emit(Answer { kind: "unavailable" }) }
         return false
     }
-    let wait: i32 = if due > 0 || refresh > 0 { 0 } else if d.paired || waiting || refresh < 0 { 10 }
+    let wait: i32 = if due > 0 || refresh > 0 { 0 } else if d.paired || d.live_active || waiting || refresh < 0 { 10 }
         else if d.controlled { -1 } else { 1000 }
     if d.local.listener >= 0 {
         if !d.poll_local(wait) { return false }

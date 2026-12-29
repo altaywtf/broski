@@ -548,6 +548,12 @@ priv fn chosen_session() needs { Harness } {
     let _ = case_reply(root, ["--session-test","investigate","ses_fork","msg_one"], "check", "denied", 2)
     let _ = case_reply(root, ["--session-test","investigate","ses_chosen","msg_one"], "check", "question")
     kill(app)
+    if std.os.linux() {
+        let live = installed_live_daemon(root)
+        let _ = case_reply(root, ["--session-test","answer","ses_chosen","msg_two"], "private", "unavailable", 2)
+        check(query(f.db, "SELECT count(*) FROM deliveries") == "[[0]]", "session sharing authorized live reasoning")
+        kill(live)
+    }
     let restart = local_daemon(root)
     let _ = case_reply(root, ["--session-test","investigate","ses_chosen","msg_one"], "check", "denied", 2)
     let waiting = case_reply(root, ["--session-test","status","ses_chosen"], "", "question")

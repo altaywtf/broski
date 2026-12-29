@@ -1,5 +1,6 @@
 
 #define _GNU_SOURCE
+#include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
@@ -303,6 +304,12 @@ int lab_unix(STR(path), int server) {
         OK(listen(fd, SOMAXCONN));
     } else OK(connect(fd, (struct sockaddr *)&addr, sizeof addr));
     return fd;
+}
+int lab_port(int fd) {
+    struct sockaddr_in addr;
+    socklen_t size = sizeof addr;
+    OK(getsockname(fd, (struct sockaddr *)&addr, &size));
+    return ntohs(addr.sin_port);
 }
 int lab_accept(int fd, int allow_reset) {
     int c = accept(fd, NULL, NULL);

@@ -21,6 +21,39 @@ model. If the service is unavailable, start your signed-in OpenCode service
 and try again. Broski keeps this history in memory only. Clearing it
 cannot remove data already sent to OpenCode or OpenAI.
 
+## Live investigations (Linux)
+
+Build both binaries with `mise run talk-build`. OpenCode discovery uses
+an absolute `XDG_STATE_HOME`, or `$HOME/.local/state` when unset.
+In a private instance
+directory initialized with `broski init`, run `broski daemon --live`.
+From another terminal in that directory, use the same binary:
+
+```sh
+printf '[run-17 / test] Expected 8 rows, got 7.\nWhich step failed? Quote the evidence.\n' | broski chat 7 101 --think
+broski recent
+broski inspect 7
+```
+
+Use synthetic text only. `--think` authorizes one request through the
+signed-in local OpenCode service to `openai/gpt-6.3-astra`. The prompt
+contains the submitted text. There is no automatic history, log retrieval
+or tool access. Without `--think`, the text stays local. The daemon saves
+the request before contacting OpenCode. A `queued` receipt lets you close
+the client. Keep the daemon running until the answer arrives.
+
+One live request runs at a time. A second case may return `busy`.
+Answers must fit 2,048 UTF-8 bytes and 3,072 bytes when JSON encoded.
+`live_queued` and `live_running` indicate work in progress. Check `inspect`
+for the answer or the reason work stopped. `live_unknown` means the request
+may have reached the service. Restarting or repeating the same event
+does not send it again. To authorize a new attempt, supply the whole
+question again with `broski correct 7 1 102 --think` on revision 1.
+To cancel instead, run `broski stop 7 1`. A saved stop hides the answer
+and blocks further dispatch for that revision. It cannot retract a prompt
+already sent. Restart with plain `broski daemon` to inspect saved work
+without enabling inference.
+
 ## Offline terminal
 
 Use synthetic data only. The terminal starts without a provider or helper.
@@ -72,6 +105,46 @@ Stop the foreground daemon with Ctrl-C. Restart in the same directory.
 The next daemon checks the old socket under the writer lock. It removes
 only a stale socket. Leave the lock file in place.
 
+## Recover a terminal case
+
+After restarting the daemon, use `recent` from the same instance directory.
+Pick a `case_id` by the preview, then inspect that case:
+
+```sh
+../broski recent
+../broski inspect 7
+```
+
+`recent` shows up to eight cases, newest submission or correction first.
+It checks the last 2,048 terminal deliveries. Each entry includes the
+current revision and up to 48 characters of the submitted text. Neither
+command includes private conversations or linked sessions. Access requires
+the terminal grant that recorded the revision.
+
+`inspect` reads the latest revision in one snapshot. `request` contains
+the submitted question and any evidence you pasted, including source labels.
+Broski does not independently verify that text. An empty `request` means
+the evidence is no longer current or is pending. An empty `answer` means
+there is no answer eligible for display. Check `next` and `reason` before
+acting. For example, `turn: none` on a plain offline request leaves the
+decision with you. To correct revision 1 and then stop the new revision:
+
+```sh
+printf '[example-run-18 / publish] Upload failed.\nWhich step failed? Cite the supplied line.\n' | ../broski correct 7 1 102
+../broski inspect 7
+../broski stop 7 2
+```
+
+`waiting_for_storage` with `saved: 0` means the daemon admitted a stop
+and has yet to commit it. A positive `saved` timestamp confirms local
+cancellation. `remote: not_dispatched` means the case has no dispatch
+through this revision. `unknown` can include earlier work still running
+remotely, even after a local stop. Check before authorizing another attempt.
+
+Both commands use the same display checks as answers. Keep output private
+and discard incomplete lines. `missing` can mean the case is outside the
+current grant. If the daemon is offline, start it and run `recent` again.
+
 ## Follow a case
 
 Supply a case number and a unique event number. Put the text on stdin.
@@ -105,12 +178,15 @@ bytes of text, within a 4,096-byte encoded request. This limit reserves
 16 digits for the daemon owner across restarts. The CLI strips one
 final LF. It reads a line interactively or piped input through EOF.
 
-`--think` must also fit the helper's 4,096-byte frame, including JSON
+In synthetic mode `--think` must also fit the helper's 4,096-byte frame, including JSON
 escaping, identifiers and the final LF. The daemon reserves the maximum
 attempt width only when approval must wait. If the frame is too large,
 `invalid` leaves the current revision and its turn intact.
 
-`stop` covers the named case through the supplied revision. The CLI prints
+`stop` covers the named case through the supplied revision. While the CLI
+is displaying an answer, a competing stop may briefly return `busy`.
+The stop client retries before admission within its six-second deadline.
+The CLI prints
 `Stopping. Waiting for storage.` on stderr after admission. It uses fresh
 status connections to check for the committed `saved` timestamp. Closing
 the client or reaching its six-second deadline leaves the stop queued

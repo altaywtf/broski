@@ -75,11 +75,17 @@ fn writer_notice(message: str, code: u8) -> u8 needs { std.os.Libc } {
     code
 }
 
-fn terminal(args: Vec<str>) -> u8 needs { Storage, Poll, TerminalPeer, std.os.Libc, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sim.ClockCtrl, std.sys.Process } fails { std.sys.IoError } {
+fn terminal(args: Vec<str>) -> u8 needs { Storage, Poll, TerminalPeer, std.os.Libc, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sim.ClockCtrl, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
     let op = args[0]
+    let live = op == "daemon" && args.len() == 2 && args[1] == "--live"
+    if live && !std.os.linux() { return report("Live reasoning requires Linux.", 2)? }
+    let state = if live { live_state() } else { "" }
+    if live && !state.starts_with("/") {
+        return report("Set an absolute XDG_STATE_HOME or HOME for OpenCode discovery.", 2)?
+    }
     let private = op == "daemon" && args.len() == 2 && args[1] == "--synthetic-private"
     let paired = private || (op == "daemon" && args.len() == 2 && args[1] == "--synthetic")
-    let command = op == "chat" || op == "correct" || op == "stop" || (op == "status" && args.len() > 1) || op == "follow" || op == "preference"
+    let command = op == "chat" || op == "correct" || op == "stop" || (op == "status" && args.len() > 1) || op == "follow" || op == "preference" || op == "inspect"
     let setup = op == "daemon" && args.len() == 2 && args[1] == "--setup-synthetic"
     let registration = setup || op == "pair"
     if !std.os.linux() && (paired || registration) {
@@ -87,7 +93,7 @@ fn terminal(args: Vec<str>) -> u8 needs { Storage, Poll, TerminalPeer, std.os.Li
     }
     let connect = op == "pair" && args.len() == 3 && args[1] == "--loopback"
     if op == "pair" && !connect && (args.len() != 2 || args[1] != "--synthetic") { return report("Expected pair --synthetic or pair --loopback PORT.", 2)? }
-    if args.len() != 1 && !paired && !setup && op != "pair" && !command && op != "extension" &&
+    if args.len() != 1 && !live && !paired && !setup && op != "pair" && !command && op != "extension" &&
         op != "--session-test" { return report("Unexpected arguments.", 2)? }
     if !local_files() { return report("Unsafe instance. Check directory ownership, mode 0700 and files.", 2)? }
     let exists = owned("broski.db", 0o100000, false)
@@ -116,6 +122,13 @@ fn terminal(args: Vec<str>) -> u8 needs { Storage, Poll, TerminalPeer, std.os.Li
         return report(reply, if ok { 0 } else { 2 })?
     }
     if op == "--session-test" { return session_cli(args, pin)? }
+    if op == "recent" || op == "inspect" {
+        let id = if args.len() == 2 { number(args[1]) } else { 0u64 }
+        if op == "inspect" && (id == 0 || id > 9223372036854775807) {
+            return report("Expected a positive case number.", 2)?
+        }
+        return display_current(pin, .Recover(RecoveryQuery { pin, case_id: id }))
+    }
     if op == "follow" {
         if args.len() == 3 && args[1] == "before" { return follow_cli(pin, args[2], true)? }
         if args.len() != 2 { return report("Expected latest, REFERENCE or before REFERENCE.", 2)? }
@@ -150,5 +163,5 @@ fn terminal(args: Vec<str>) -> u8 needs { Storage, Poll, TerminalPeer, std.os.Li
         if !verify_conversation(cfg) { return writer_notice("Private conversation unverified.", 2) }
         return serve_local(pin.instance, false, .Some(cfg))?
     }
-    serve_local(pin.instance, paired, .None, private)?
+    serve_local(pin.instance, paired, .None, private, live, state)?
 }

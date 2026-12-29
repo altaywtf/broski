@@ -1,0 +1,230 @@
+namespace broski
+
+@derive(std.Json, Copy)
+struct RecoveryQuery {
+    pin: LocalIdentity
+    case_id: u64
+}
+
+@derive(std.Json)
+struct CasePreview {
+    case_id: u64
+    revision: u64
+    preview: str
+}
+
+@derive(std.Json)
+struct RecentCases {
+    kind: str = "recent"
+    cases: Vec<CasePreview>
+}
+
+@derive(std.Json)
+struct Inspection {
+    kind: str = "inspect"
+    case_id: u64
+    revision: u64
+    event: u64
+    request: str
+    answer: str
+    state: str
+    turn: str
+    receiver: str
+    saved: i64
+    remote: str
+    next: str
+    reason: str
+}
+
+fn RecoveryQuery.accepts(q: RecoveryQuery, line: str) -> bool {
+    if q.case_id == 0 {
+        let recent = std.json.decode<RecentCases>(line) catch { std.json.Bad { .. } => return false }
+        return recent.kind == "recent" && recent.cases.len() <= 8 && line == std.json.encode(recent)
+    }
+    let r = std.json.decode<Inspection>(line) catch { std.json.Bad { .. } => return false }
+    r.kind == "inspect" && r.case_id == q.case_id && r.revision > 0 && r.revision <= 256 &&
+        r.event > 0 && r.request.len() <= 2048 && line == std.json.encode(r)
+}
+
+// JSON already escapes C0. Quote terminal controls and direction overrides
+// too, without losing the original text when the owner decodes the record.
+fn recovery_frame(line: str) -> str {
+    let out = std.text.Builder.new()
+    for cp in line.chars() {
+        if (cp >= 0x7f && cp <= 0x9f) || (cp >= 0x2028 && cp <= 0x202e) ||
+            (cp >= 0x2066 && cp <= 0x2069) {
+            out.push_str("\\u")
+            out.push_hex(cp.to_u64(), 4, .Lower)
+        } else { let _ = out.push_scalar(cp) }
+    }
+    out.push_str("\n")
+    out.finish()
+}
+
+// Determine latest before filtering visibility: a hidden correction must never
+// make an older request current again. Linked sessions use the same intake
+// path but have separate consent, including after a link is removed.
+fn recovery_view() -> bool needs { Storage } {
+    execute(r#"CREATE TEMP VIEW recoverable_cases AS
+        SELECT d.run,d.case_id,d.revision,
+            CASE WHEN NOT p.pending AND (p.observed IS NULL OR p.observed<=unixepoch())
+                AND (p.expires IS NULL OR p.expires>unixepoch()) THEN d.body ELSE '' END AS request
+        FROM deliveries d JOIN terminal_choices c USING(run)
+        JOIN provenance p USING(run) JOIN grant_versions v USING(binding,generation)
+        WHERE d.source='terminal' AND d.account='offline' AND d.principal='owner' AND d.audience='private'
+            AND p.binding='terminal' AND d.case_id>0 AND d.event>0 AND d.revision BETWEEN 1 AND 256
+            AND NOT EXISTS(SELECT 1 FROM session_links l WHERE l.reference=d.case_id AND l.run IS NOT NULL)
+            AND NOT EXISTS(SELECT 1 FROM deliveries n WHERE n.source=d.source AND n.account=d.account
+                AND n.case_id=d.case_id AND n.revision>d.revision)"#)
+}
+
+priv fn recent_cases() -> str needs { Storage } {
+    // Eight cases can span at most 8 * 256 terminal revisions. Bound the
+    // history walk even when an old grant has many inaccessible cases.
+    let .Some(data) = read_record(r#"SELECT json_group_array(json_object(
+        'case_id',case_id,'revision',revision,'preview',substr(request,1,48))) FROM (
+        SELECT c.case_id,c.revision,c.request FROM (
+            SELECT run FROM deliveries WHERE source='terminal' AND account='offline'
+            ORDER BY run DESC LIMIT ?1
+        ) windowed CROSS JOIN recoverable_cases c USING(run) ORDER BY windowed.run DESC LIMIT ?2)"#,
+        2048, 8) else { return "unavailable" }
+    let cases = std.json.decode<Vec<CasePreview>>(data) catch { std.json.Bad { .. } => return "unavailable" }
+    std.json.encode(RecentCases { cases })
+}
+
+@derive(std.Json)
+priv struct LatestRequest {
+    run: i64 = 0
+    revision: u64 = 0
+    request: str = ""
+    failure: str = ""
+    local_only: i64 = 0
+}
+
+priv fn live_failure(code: str) -> str {
+    match code {
+        "restart" => "The daemon restarted before saving a result."
+        "launcher" => "Check that broski-talk is installed beside broski."
+        "service" => "Check the local OpenCode service and its registration."
+        "transport" => "The transport exited without an answer. Check OpenCode login and model access."
+        "timeout" => "The local reasoning deadline expired."
+        "handoff" => "The transport could not accept the request."
+        "invalid_response" => "The service returned an invalid or oversized answer."
+        "withheld" | "stale" => "The request is no longer eligible. Check the input and permissions."
+        "stopped" => "Local reasoning was interrupted."
+        _ => "No answer was saved."
+    }
+}
+
+priv fn next_action(status: CaseReply, fresh: bool, remote: str, failure: str = "") -> (str, str) {
+    if status.state == "waiting_for_storage" {
+        return ("daemon", "Stop admitted but not saved. Inspect again; repeat the stop after a restart if still unsaved.")
+    }
+    if status.receiver != "none" {
+        return ("operator", "Reconcile the original receiver record before further work. Do not resend.")
+    }
+    if status.saved > 0 {
+        if remote == "not_dispatched" { return ("none", "Stop saved locally. No request was dispatched.") }
+        if remote == "confirmed" { return ("none", "Stop saved and remote end confirmed.") }
+        return ("owner", "Stop saved locally. Remote work may still be active. Check before submitting again.")
+    }
+    if !fresh {
+        return ("owner", if status.revision == 256 { "Evidence is not current. Check the source and start a new case." }
+            else { "Evidence is not current. Check the source and correct this revision." })
+    }
+    if !status.answer.is_empty() { return ("owner", "Review the answer against the supplied text.") }
+    if status.revision == 256 && (status.turn == "none" || status.turn == "live_answered" || status.turn == "answered" ||
+        status.turn == "expired" || status.turn == "abandoned" || status.turn == "idle" || status.turn == "reconciled") {
+        return ("owner", if remote == "unknown" { "Check earlier work before starting a new case. Revision limit reached." }
+            else { "Revision limit reached. Start a new case or stop this revision." })
+    }
+    match status.turn {
+        "live_queued" => ("daemon", "Request queued. Inspect again or stop this revision.")
+        "live_running" => ("daemon", "Awaiting a response. Inspect again or stop this revision.")
+        "live_unknown" | "unknown" => ("owner", "${live_failure(failure)} Remote work may still be active. Check before authorizing another attempt.")
+        "live_failed" => ("owner", "${live_failure(failure)} Review before authorizing another attempt.")
+        "live_answered" | "answered" => ("owner", "Answer no longer current. Check the source and submit a correction.")
+        "none" => if remote == "unknown" {
+            ("owner", "No turn on this revision. Earlier work may still be active. Check before submitting again.")
+        } else {
+            ("owner", "Request saved without a turn. Correct it to request reasoning, or stop this revision.")
+        }
+        "expired" | "abandoned" | "idle" | "reconciled" => ("owner", "No current answer. Review the request before authorizing a correction.")
+        _ => if status.helper == "available" {
+            ("daemon", "Waiting for the helper. Inspect again or stop this revision.")
+        } else {
+            ("owner", "Reasoning unavailable. Check daemon status before requesting more work.")
+        }
+    }
+}
+
+priv fn Daemon.inspect_case(d: Daemon, q: RecoveryQuery) -> str needs { Storage, std.sys.Fs } {
+    let .Some(data) = read_record(r#"SELECT coalesce((SELECT json_object(
+        'run',c.run,'revision',c.revision,'request',c.request,'failure',coalesce(live.reason,''),
+        'local_only',NOT EXISTS(SELECT 1 FROM stop_scope x LEFT JOIN terminal_choices t ON t.run=x.member
+            LEFT JOIN terminal_live l ON l.run=x.member
+            WHERE x.target=c.run AND (coalesce(l.possible,t.think) IS NOT 0
+                OR EXISTS(SELECT 1 FROM attempts a WHERE a.run=x.member))))
+        FROM recoverable_cases c LEFT JOIN terminal_live live ON live.run=c.run
+        WHERE c.case_id=?1 AND ?2=0),'{}')"#, q.case_id.to_i64(), 0)
+        else { return "unavailable" }
+    let current = std.json.decode<LatestRequest>(data) catch { std.json.Bad { .. } => return "unavailable" }
+    if current.run == 0 { return "missing" }
+    let command = CaseCommand { pin: q.pin, op: "status", case_id: q.case_id, revision: current.revision,
+        event: 0, think: false, text: "" }
+    let status = d.case_status(command, current.run)
+    if status.kind != "status" || status.superseded != 0 || status.revision != current.revision { return "unavailable" }
+    let fresh = !current.request.is_empty()
+    if !fresh || status.saved > 0 || status.state == "waiting_for_storage" { status.answer = "" }
+    let remote = if current.local_only == 1 && status.receiver == "none" &&
+        (status.turn == "none" || status.turn == "live_failed" || status.turn == "live_queued") {
+        "not_dispatched"
+    } else { status.remote.clone() }
+    let (next, reason) = next_action(status, fresh, remote, current.failure)
+    std.json.encode(Inspection { case_id: q.case_id, revision: status.revision, event: status.event,
+        request: current.request, answer: status.answer, state: status.state, turn: status.turn,
+        receiver: status.receiver, saved: status.saved, remote, next, reason })
+}
+
+fn Daemon.recover_cases(d: Daemon, fd: std.os.Fd, q: RecoveryQuery) -> bool needs { Storage, std.os.Libc, std.sys.Fs } {
+    let begin = presentation_snapshot()
+    if begin == -2 {
+        let _ = send_line(fd, "busy")
+        return true
+    }
+    if begin != 0 { return false }
+    let allowed = terminal_authorized(q.pin)
+    let reply = if allowed != 1 { "denied" } else if q.case_id == 0 { recent_cases() } else { d.inspect_case(q) }
+    let _ = send_line(fd, reply)
+    finish_presentation() && allowed >= 0 && reply != "unavailable"
+}
+
+test "terminal recovery quotes controls without changing the supplied evidence" {
+    let expected = "\"İzmir 🌊\\u007f\\u009b[31m\\u202e\"\n"
+    let text = std.json.decode<str>(expected) catch { std.json.Bad { .. } => { assert false; return } }
+    assert recovery_frame(std.json.encode(text)) == expected
+}
+
+test "inspection assigns live progress to the daemon and ambiguous outcomes to the owner" {
+    let status = CaseReply { kind: "status", case_id: 7, revision: 2, event: 102, receiver: "none" }
+    for stage in ["live_queued", "live_running", "live_unknown", "live_failed", "live_answered"] {
+        status.turn = stage.clone()
+        let (actor, reason) = next_action(status, true, "unknown")
+        assert actor == (if stage == "live_queued" || stage == "live_running" { "daemon" } else { "owner" })
+        if stage == "live_unknown" { assert reason.contains("may still be active") }
+    }
+    status.answer = "Check publish."
+    let (actor, action) = next_action(status, true, "unknown")
+    assert actor == "owner" && action.contains("Review")
+    status.saved = 1
+    let (after, reason) = next_action(status, true, "unknown")
+    assert after == "owner" && reason.contains("may still be active")
+}
+
+test "inspection never advises a correction beyond the revision limit" {
+    let status = CaseReply { kind: "status", case_id: 7, revision: 256, event: 500, receiver: "none", turn: "none" }
+    for fresh in [true, false] {
+        let (_, reason) = next_action(status, fresh, "not_dispatched")
+        assert reason.contains("new case") && !reason.contains("correct")
+    }
+}
