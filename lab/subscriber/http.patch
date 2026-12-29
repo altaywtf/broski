@@ -1,0 +1,34 @@
+--- a/mcp/waits/flights.blood
++++ b/mcp/waits/flights.blood
+@@ -102,3 +102,3 @@
+     }
+-    let ticket = f.core.submit_open(move open, now)
++    let .Ok(ticket) = try f.core.submit_open(move open, now) else { return .Err("The request could not be started") }
+     if ticket.gen == 0 { return .Err("The request could not be started") }
+@@ -126,3 +126,3 @@
+     let now = std.sys.Clock.now()
+-    if move body is .Some(b) { let _ = core.submit_close(move b, true, now) } else { let _ = core.submit_cancel(ticket, now) }
++    if move body is .Some(b) { let _ = try core.submit_close(move b, .Abort, now) } else { let _ = core.submit_cancel(ticket, now) }
+ }
+@@ -148,3 +148,3 @@
+                     read_on(mut f, mut out, move it, move body, now)
+-                } else { let _ = f.core.submit_close(move body, true, now) }
++                } else { let _ = try f.core.submit_close(move body, .Abort, now) }
+             }
+@@ -170,4 +170,4 @@
+ priv fn read_on(mut f: Fetches, mut out: Vec<Ended>, move it: Flight, move body: http.BodyHandle, now: u64) needs { Wires, std.sys.Clock, std.sys.Random } {
+-    let started = f.core.submit_read(body, FETCH_CHUNK, now).is_ok()
+-    if move std.mem.replace(mut it.body, .Some(move body)) is .Some(old) { let _ = f.core.submit_close(move old, true, now) }
++    let started = (try f.core.submit_read(body, FETCH_CHUNK, now)).is_ok()
++    if move std.mem.replace(mut it.body, .Some(move body)) is .Some(old) { let _ = try f.core.submit_close(move old, .Abort, now) }
+     if started { put_flight(mut f, move it) } else { fail_flight(mut f, mut out, move it, "The response could not be read") }
+@@ -181,3 +181,3 @@
+     // Closing an ended body returns its connection to the pool.
+-    let _ = f.core.submit_close(move body, false, now)
++    let _ = try f.core.submit_close(move body, .Graceful, now)
+     let got = Fetched { status: it.status, headers: it.headers.clone(), body: it.data.view_of().to_vec() }
+@@ -185,3 +185,3 @@
+     let Flight { body: none, .. } = move it
+-    if move none is .Some(b) { let _ = f.core.submit_close(move b, true, now) }
++    if move none is .Some(b) { let _ = try f.core.submit_close(move b, .Abort, now) }
+ }
