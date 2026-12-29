@@ -22,6 +22,18 @@ bun install --frozen-lockfile --ignore-scripts
 bun build talk.ts --compile --outfile ../broski-talk
 """
 
+[tasks.live-cases]
+description = "Exercise installed Linux live cases against a disposable loopback service"
+depends = ["lab-build"]
+run = """
+cd helper
+bun install --frozen-lockfile --ignore-scripts
+bun build talk.ts --compile --outfile ../broski-talk
+cd ..
+lab/native/lab live
+lab/native/lab installed-live
+"""
+
 [tasks.bundle-setup]
 description = "Fetch locked helper packages and pinned notices for the offline bundle"
 dir = "helper"

@@ -24,6 +24,31 @@ to exit. Keep sensitive information out of prompts.
 This preview only answers questions. It has no tools, access to your files
 or connection to the offline daemon. [Terminal details](CLI.md)
 
+## Save an investigation on Linux
+
+With the same build and OpenCode login, start a private instance:
+
+```sh
+mkdir -m 700 pilot
+cd pilot
+../broski init
+../broski daemon --live
+```
+
+In another terminal, from `pilot`:
+
+```sh
+echo '[run-17 / test] Expected 8 rows, got 7. What failed?' | ../broski chat 7 101 --think
+../broski recent
+../broski inspect 7
+```
+
+Use synthetic examples. `--think` sends the supplied text through OpenCode
+to OpenAI. Each request stands alone. The daemon saves your question and
+returns a receipt while it works. You can read a saved answer after restarting
+with plain `../broski daemon`. If a reply was lost, check `inspect` before
+asking again. The provider may still be working.
+
 ## Try it offline
 
 Start in a checkout with [mise](https://mise.jdx.dev/), Clang, `ar`,

@@ -136,11 +136,14 @@ fn Daemon.submit(d: Daemon, q: CaseCommand) -> CaseReply needs { Storage, std.sy
         "${q.event}", if q.think { "1" } else { "0" })
     if run <= 0 { return q.reply("unavailable") }
     if q.think {
-        if !d.paired || !d.helper_available() { return q.reply("no_helper") }
+        if !d.live && (!d.paired || !d.helper_available()) { return q.reply("no_helper") }
         if d.stops_pending() { return q.reply("busy") }
     }
     if q.op == "correct" && !cancel_previous(q, d.paired) { return q.reply("unavailable") }
-    if q.think {
+    if q.think && d.live {
+        let result = queue_live(d.owner, run)
+        if result != "queued" { return q.reply(result) }
+    } else if q.think {
         let defer_turn = q.op == "correct" && Storage.step(r#"SELECT EXISTS(
             SELECT 1 FROM stop_scope x JOIN effects e ON e.run=x.member WHERE x.target=?1 AND e.state='uncertain')
             OR EXISTS(SELECT 1 FROM blocked_approvals WHERE target=?1)"#, "$run", "") == 1
@@ -180,8 +183,8 @@ fn Daemon.case_status(d: Daemon, q: CaseCommand, run: i64) -> CaseReply needs { 
         'observed_ms',CAST(unixepoch('subsec')*1000 AS INTEGER),
         'superseded',EXISTS(SELECT 1 FROM deliveries n WHERE n.source=d.source AND n.account=d.account
             AND n.case_id=d.case_id AND n.revision>d.revision),
-        'turn',coalesce(t.stage,CASE WHEN w.run IS NULL THEN 'none' WHEN r.state<>'pending' THEN 'abandoned'
-            WHEN w.owner=(SELECT owner FROM schedule_owners) THEN 'waiting' ELSE 'expired' END),'answer',coalesce(t.visible_answer,''),
+        'turn',coalesce(l.stage,t.stage,CASE WHEN w.run IS NULL THEN 'none' WHEN r.state<>'pending' THEN 'abandoned'
+            WHEN w.owner=(SELECT owner FROM schedule_owners) THEN 'waiting' ELSE 'expired' END),'answer',coalesce(l.answer,t.visible_answer,''),
         'idle',CASE WHEN NOT EXISTS(SELECT 1 FROM stop_scope x JOIN terminal_turns p ON p.run=x.member
             WHERE x.target=d.run) THEN -1 ELSE NOT EXISTS(SELECT 1 FROM stop_scope x JOIN terminal_turns p ON p.run=x.member
             WHERE x.target=d.run AND p.idle IS NULL AND p.stage NOT IN ('answered','abandoned','reconciled')) END,
@@ -191,15 +194,16 @@ fn Daemon.case_status(d: Daemon, q: CaseCommand, run: i64) -> CaseReply needs { 
             WHEN EXISTS(SELECT 1 FROM stop_scope x JOIN terminal_turns p ON p.run=x.member
                 WHERE x.target=d.run AND p.call IS NOT NULL AND p.stage<>'reconciled') THEN 'proposal' ELSE 'none' END)
         FROM deliveries d JOIN runs r USING(run) LEFT JOIN stops s USING(run)
+        LEFT JOIN terminal_live l ON l.run=d.run
         LEFT JOIN waiting_corrections w USING(run)
         LEFT JOIN terminal_turns t ON t.attempt=(SELECT max(attempt) FROM attempts WHERE run=d.run)
         WHERE d.run=?1 AND d.case_id=?2"#, run, q.case_id.to_i64()) else { return q.reply("unavailable") }
     let result = std.json.decode<CaseReply>(data) catch { std.json.Bad { .. } => return q.reply("unavailable") }
-    result.helper = if !d.paired { "offline" } else if d.helper_available() { "available" } else { "lost" }
+    result.helper = if d.live { "live" } else if !d.paired { "offline" } else if d.helper_available() { "available" } else { "lost" }
     if d.blocked(q.case_id.to_i64(), q.revision) {
         result.answer = ""
         if result.saved == 0 { result.state = "waiting_for_storage" }
-    } else if !result.answer.is_empty() {
+    } else if !result.answer.is_empty() && !result.turn.starts_with("live_") {
         result.answer = render_answer(result.answer, "terminal")
     }
     result
@@ -277,7 +281,7 @@ fn Daemon.local_request(mut d: Daemon, fd: std.os.Fd, line: std.bytes.Bytes, pin
     }
     let q = std.json.decode<CaseCommand>(text) catch { std.json.Bad { .. } => return true }
     if !q.valid(pin) || text != std.json.encode(q) { return true }
-    if d.paired && q.op == "status" {
+    if q.op == "status" {
         let begin = presentation_snapshot()
         if begin == -2 {
             let _ = send_line(fd, std.json.encode(q.reply("busy")))

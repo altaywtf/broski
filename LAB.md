@@ -39,6 +39,13 @@ Repeat setup after changing the compiler, SQLite pin or a lockfile.
 Run `mise run verify` offline. It checks the Blood package, lint, unit tests,
 isolated processes, SQLite recovery, work counts and receipt replay.
 
+On Linux, run `mise run live-cases` separately after setup. It installs the
+locked helper dependencies and builds the real `broski-talk` transport.
+The [driver](lab/native/terminal/installed_live.blood) sets a temporary home and
+registers a loopback stand-in for OpenCode. It checks the requests that reach
+that service, including after a daemon crash. No login is needed. Closing
+the local connection does not establish that a provider stopped generating.
+
 - `mise run lab` installs two copies in temporary directories. One worker
   answers while the other stalls. The driver checks stop and status after
   killing the worker, then verifies late answers stay stale after restart.

@@ -75,8 +75,10 @@ fn writer_notice(message: str, code: u8) -> u8 needs { std.os.Libc } {
     code
 }
 
-fn terminal(args: Vec<str>) -> u8 needs { Storage, Poll, TerminalPeer, std.os.Libc, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sim.ClockCtrl, std.sys.Process } fails { std.sys.IoError } {
+fn terminal(args: Vec<str>) -> u8 needs { Storage, Poll, TerminalPeer, std.os.Libc, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sim.ClockCtrl, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
     let op = args[0]
+    let live = op == "daemon" && args.len() == 2 && args[1] == "--live"
+    if live && !std.os.linux() { return report("Live reasoning requires Linux.", 2)? }
     let private = op == "daemon" && args.len() == 2 && args[1] == "--synthetic-private"
     let paired = private || (op == "daemon" && args.len() == 2 && args[1] == "--synthetic")
     let command = op == "chat" || op == "correct" || op == "stop" || (op == "status" && args.len() > 1) || op == "follow" || op == "preference" || op == "inspect"
@@ -87,7 +89,7 @@ fn terminal(args: Vec<str>) -> u8 needs { Storage, Poll, TerminalPeer, std.os.Li
     }
     let connect = op == "pair" && args.len() == 3 && args[1] == "--loopback"
     if op == "pair" && !connect && (args.len() != 2 || args[1] != "--synthetic") { return report("Expected pair --synthetic or pair --loopback PORT.", 2)? }
-    if args.len() != 1 && !paired && !setup && op != "pair" && !command && op != "extension" &&
+    if args.len() != 1 && !live && !paired && !setup && op != "pair" && !command && op != "extension" &&
         op != "--session-test" { return report("Unexpected arguments.", 2)? }
     if !local_files() { return report("Unsafe instance. Check directory ownership, mode 0700 and files.", 2)? }
     let exists = owned("broski.db", 0o100000, false)
@@ -157,5 +159,5 @@ fn terminal(args: Vec<str>) -> u8 needs { Storage, Poll, TerminalPeer, std.os.Li
         if !verify_conversation(cfg) { return writer_notice("Private conversation unverified.", 2) }
         return serve_local(pin.instance, false, .Some(cfg))?
     }
-    serve_local(pin.instance, paired, .None, private)?
+    serve_local(pin.instance, paired, .None, private, live, if live { live_state() } else { "" })?
 }

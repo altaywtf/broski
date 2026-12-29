@@ -21,6 +21,35 @@ model. If the service is unavailable, start your signed-in OpenCode service
 and try again. Broski keeps this history in memory only. Clearing it
 cannot remove data already sent to OpenCode or OpenAI.
 
+## Live investigations (Linux)
+
+Build both binaries with `mise run talk-build`. In a private instance
+directory initialized with `broski init`, run `broski daemon --live`.
+From another terminal in that directory, use the same binary:
+
+```sh
+printf '[run-17 / test] Expected 8 rows, got 7.\nWhich step failed? Quote the evidence.\n' | broski chat 7 101 --think
+broski recent
+broski inspect 7
+```
+
+Use synthetic text only. `--think` authorizes one request through the
+signed-in local OpenCode service to `openai/gpt-6.3-astra`. The prompt
+contains the submitted text. There is no automatic history, log retrieval
+or tool access. Without `--think`, the text stays local. The daemon saves
+the request before contacting OpenCode. A `queued` receipt lets you close
+the client. Keep the daemon running until the answer arrives.
+
+`live_queued` and `live_running` indicate work in progress. Check `inspect`
+for the answer or the reason work stopped. `live_unknown` means the request
+may have reached the service. Restarting or repeating the same event
+does not send it again. To authorize a new attempt, supply the whole
+question again with `broski correct 7 1 102 --think` on revision 1.
+To cancel instead, run `broski stop 7 1`. A saved stop hides the answer
+and blocks further dispatch for that revision. It cannot retract a prompt
+already sent. Restart with plain `broski daemon` to inspect saved work
+without enabling inference.
+
 ## Offline terminal
 
 Use synthetic data only. The terminal starts without a provider or helper.
@@ -145,7 +174,7 @@ bytes of text, within a 4,096-byte encoded request. This limit reserves
 16 digits for the daemon owner across restarts. The CLI strips one
 final LF. It reads a line interactively or piped input through EOF.
 
-`--think` must also fit the helper's 4,096-byte frame, including JSON
+In synthetic mode `--think` must also fit the helper's 4,096-byte frame, including JSON
 escaping, identifiers and the final LF. The daemon reserves the maximum
 attempt width only when approval must wait. If the frame is too large,
 `invalid` leaves the current revision and its turn intact.

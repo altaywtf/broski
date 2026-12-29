@@ -97,10 +97,26 @@ priv struct LatestRequest {
     run: i64 = 0
     revision: u64 = 0
     request: str = ""
+    failure: str = ""
     local_only: i64 = 0
 }
 
-priv fn next_action(status: CaseReply, fresh: bool, remote: str) -> (str, str) {
+priv fn live_failure(code: str) -> str {
+    match code {
+        "restart" => "The daemon restarted before saving a result."
+        "launcher" => "Check that broski-talk is installed beside broski."
+        "service" => "Check the local OpenCode service and its registration."
+        "transport" => "The transport exited without an answer. Check OpenCode login and model access."
+        "timeout" => "The local reasoning deadline expired."
+        "handoff" => "The transport could not accept the request."
+        "invalid_response" => "The service returned an invalid or oversized answer."
+        "withheld" | "stale" => "The request is no longer eligible. Check the input and permissions."
+        "stopped" => "Local reasoning was interrupted."
+        _ => "No answer was saved."
+    }
+}
+
+priv fn next_action(status: CaseReply, fresh: bool, remote: str, failure: str = "") -> (str, str) {
     if status.state == "waiting_for_storage" {
         return ("daemon", "Stop admitted but not saved. Inspect again; repeat the stop after a restart if still unsaved.")
     }
@@ -117,8 +133,8 @@ priv fn next_action(status: CaseReply, fresh: bool, remote: str) -> (str, str) {
     match status.turn {
         "live_queued" => ("daemon", "Request queued. Inspect again or stop this revision.")
         "live_running" => ("daemon", "Awaiting a response. Inspect again or stop this revision.")
-        "live_unknown" | "unknown" => ("owner", "Remote work may still be active. Check before authorizing another attempt.")
-        "live_failed" => ("owner", "No answer saved. Check the service before authorizing another attempt.")
+        "live_unknown" | "unknown" => ("owner", "${live_failure(failure)} Remote work may still be active. Check before authorizing another attempt.")
+        "live_failed" => ("owner", "${live_failure(failure)} Review before authorizing another attempt.")
         "live_answered" | "answered" => ("owner", "Answer no longer current. Check the source and submit a correction.")
         "none" => if remote == "unknown" {
             ("owner", "No turn on this revision. Earlier work may still be active. Check before submitting again.")
@@ -136,10 +152,13 @@ priv fn next_action(status: CaseReply, fresh: bool, remote: str) -> (str, str) {
 
 priv fn Daemon.inspect_case(d: Daemon, q: RecoveryQuery) -> str needs { Storage, std.sys.Fs } {
     let .Some(data) = read_record(r#"SELECT coalesce((SELECT json_object(
-        'run',c.run,'revision',c.revision,'request',c.request,
+        'run',c.run,'revision',c.revision,'request',c.request,'failure',coalesce(live.reason,''),
         'local_only',NOT EXISTS(SELECT 1 FROM stop_scope x LEFT JOIN terminal_choices t ON t.run=x.member
-            WHERE x.target=c.run AND (t.think IS NOT 0 OR EXISTS(SELECT 1 FROM attempts a WHERE a.run=x.member))))
-        FROM recoverable_cases c WHERE c.case_id=?1 AND ?2=0),'{}')"#, q.case_id.to_i64(), 0)
+            LEFT JOIN terminal_live l ON l.run=x.member
+            WHERE x.target=c.run AND (coalesce(l.possible,t.think) IS NOT 0
+                OR EXISTS(SELECT 1 FROM attempts a WHERE a.run=x.member))))
+        FROM recoverable_cases c LEFT JOIN terminal_live live ON live.run=c.run
+        WHERE c.case_id=?1 AND ?2=0),'{}')"#, q.case_id.to_i64(), 0)
         else { return "unavailable" }
     let current = std.json.decode<LatestRequest>(data) catch { std.json.Bad { .. } => return "unavailable" }
     if current.run == 0 { return "missing" }
@@ -149,10 +168,11 @@ priv fn Daemon.inspect_case(d: Daemon, q: RecoveryQuery) -> str needs { Storage,
     if status.kind != "status" || status.superseded != 0 || status.revision != current.revision { return "unavailable" }
     let fresh = !current.request.is_empty()
     if !fresh || status.saved > 0 || status.state == "waiting_for_storage" { status.answer = "" }
-    let remote = if current.local_only == 1 && status.turn == "none" && status.receiver == "none" {
+    let remote = if current.local_only == 1 && status.receiver == "none" &&
+        (status.turn == "none" || status.turn == "live_failed" || status.turn == "live_queued") {
         "not_dispatched"
     } else { status.remote.clone() }
-    let (next, reason) = next_action(status, fresh, remote)
+    let (next, reason) = next_action(status, fresh, remote, current.failure)
     std.json.encode(Inspection { case_id: q.case_id, revision: status.revision, event: status.event,
         request: current.request, answer: status.answer, state: status.state, turn: status.turn,
         receiver: status.receiver, saved: status.saved, remote, next, reason })

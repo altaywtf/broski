@@ -52,6 +52,10 @@ fn invocation() needs { Harness } {
     check(finish(typo, false, 2).contains("Usage:"), "unknown command")
     check(entries(root).is_empty(), "usage created state")
     if std.os.macos() {
+        let live = Native.spawn(root, "./broski", "daemon", "--live", 4 + 32)
+        close_input(live)
+        check(finish(live, false, 2) == "Live reasoning requires Linux.\n" && entries(root).is_empty(),
+            "live daemon must refuse before accessing state")
         for mode in ["--synthetic", "--synthetic-private"] {
             let probe = Native.spawn(root, pairing_program(root), "daemon", mode, 4 + 32)
             close_input(probe)

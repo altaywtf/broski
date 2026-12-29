@@ -87,6 +87,8 @@ priv fn answer_session(d: Daemon, q: SessionCommand, reference: i64) -> SessionV
         return SessionView { kind: "unavailable" }
     }
     if body.is_empty() { return SessionView { kind: "denied" } }
+    // Session sharing does not authorize sending a conversation to OpenAI.
+    if !d.paired { return SessionView { kind: "unavailable" } }
     let event = Storage.step("SELECT (random() & 4503599627370495)+1", "", "")
     if event <= 0 { return SessionView { kind: "unavailable" } }
     let command = CaseCommand { pin: q.pin, op: "chat", event: event.to_u64(), case_id: reference.to_u64(),
