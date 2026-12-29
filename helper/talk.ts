@@ -1,8 +1,20 @@
 import { OpenCode } from "@opencode/client"
 import { Service } from "@opencode/client/service"
+import { dlopen } from "bun:ffi"
 import { Effect } from "effect"
 
 const maxBytes = 65_536
+const live = process.argv[2] === "--live"
+
+if (live) {
+  // Arm PR_SET_PDEATHSIG before checking whether the parent already died.
+  // A local exit discards the response; it cannot confirm remote cancellation.
+  const libc = dlopen("libc.so.6", {
+    prctl: { args: ["i32", "u64", "u64", "u64", "u64"], returns: "i32" },
+  })
+  if (libc.symbols.prctl(1, 9, 0, 0, 0) !== 0 || String(process.ppid) !== process.argv[3] ||
+      !process.env.XDG_STATE_HOME?.startsWith("/")) process.exit(1)
+}
 
 async function readText(stream: ReadableStream<Uint8Array>, limit: number) {
   const bytes = new Uint8Array(limit)
@@ -20,15 +32,19 @@ async function readText(stream: ReadableStream<Uint8Array>, limit: number) {
 // Discovery probes the registration with global fetch before returning an endpoint.
 // This process handles exactly one turn, so guard both discovery and generation.
 const direct = globalThis.fetch
+let posted = false
 globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = new URL(input instanceof Request ? input.url : input)
   if (url.protocol !== "http:" || !["127.0.0.1", "[::1]"].includes(url.hostname) ||
       url.username || url.password) throw Error()
+  const method = init?.method ?? (input instanceof Request ? input.method : "GET")
+  if (method === "POST" && !posted && url.pathname === "/api/experimental/generate/text") posted = true
+  else if (method !== "GET" || url.pathname !== "/api/info") throw Error()
   const response = await direct(input, { ...init, proxy: false, redirect: "error", verbose: false })
   if (!response.body) return response
   // Bound decoded bytes before the SDK buffers JSON. Allow six bytes per
   // escaped character plus framing, and reject corrupted UTF-8 on the wire.
-  const text = await readText(response.body, 6 * maxBytes + 4096)
+  const text = await readText(response.body, live ? maxBytes : 6 * maxBytes + 4096)
   return new Response(text, {
     status: response.status,
     headers: { "content-type": response.headers.get("content-type") ?? "" },
@@ -41,17 +57,6 @@ const input = Effect.tryPromise({
 })
 
 const talk = Effect.gen(function* () {
-  const live = process.argv[2] === "--live"
-  const parent = Number(process.argv[3])
-  if (live) {
-    if (!Number.isSafeInteger(parent) || parent <= 0 || parent !== process.ppid) {
-      return yield* Effect.fail("missing live daemon")
-    }
-    // A local exit can discard the response. It cannot confirm remote cancellation.
-    setInterval(() => {
-      if (process.ppid !== parent) process.exit(1)
-    }, 100).unref()
-  }
   const preview = live ? undefined : yield* input
   const unavailable = "check the local OpenCode service"
   const endpoint = yield* Effect.tryPromise({
@@ -63,12 +68,11 @@ const talk = Effect.gen(function* () {
   // The daemon rechecks the grant and stop fence before releasing any text.
   if (live) {
     yield* Effect.tryPromise({
-      try: () => Bun.write(Bun.stdout, "ready\n"),
+      try: () => Bun.write(Bun.stderr, "ready\n"),
       catch: () => "could not signal readiness",
     })
   }
   const prompt = preview ?? (yield* input)
-  if (live && parent !== process.ppid) return yield* Effect.fail("lost live daemon")
   const client = OpenCode.make({ baseUrl: endpoint.url, headers: Service.headers(endpoint) })
   const result = yield* Effect.tryPromise({
     try: signal => client.experimental.generate.text({
