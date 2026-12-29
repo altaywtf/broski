@@ -91,7 +91,8 @@ fn native_notices(jsc: str, tinycc: str) -> str {
     "\n## JavaScriptCore (COPYING.LIB)\n\n$jsc\n\n## TinyCC (COPYING)\n\n$tinycc\n"
 }
 
-const JSC_ROOT: str = "oven-sh/WebKit/98ba5155977261a0fdb17431816ab17b7fff031b/Source/JavaScriptCore"
+const WEBKIT_SOURCE: str = "oven-sh/WebKit/98ba5155977261a0fdb17431816ab17b7fff031b/Source"
+const JSC_ROOT: str = "$WEBKIT_SOURCE/JavaScriptCore"
 const TINYCC_ROOT: str = "oven-sh/tinycc/05f0fafaa3be31e31d7b4b5c17dc60f62c991171"
 
 struct OpeningComment {
@@ -246,6 +247,28 @@ fn native_notice_pins() -> Vec<NativeNotice> {
         extraction: .Opening(OpeningComment { start: "/*\n", end: "\n */\n", lines: 25,
             source_digest: "b2d9eabd8964a143ddac5f5f383ca75d78507a406292a09d5d897fd0661c5202" }),
         digest: "0755cd91660e0744a74d3d11a680c124341b98d3286429de396d1dfeb0045403" })
+    pins.push(NativeNotice { name: "InjectedScriptSource.txt",
+        title: "JavaScriptCore (inspector/InjectedScriptSource.js, lines 1-28)",
+        source: "$JSC_ROOT/inspector/InjectedScriptSource.js",
+        extraction: .Opening(OpeningComment { start: "/*\n", end: "\n */\n", lines: 28,
+            source_digest: "6c0229ae10b826cd362c8aad5ecd0ef006dc9518572b42e563ce48b84a0bdfd5" }),
+        digest: "9a18f53ca14970455c9c7c876f24020bfad171f16a99ddbdd506c656af8f5f5d" })
+    pins.push(NativeNotice { name: "JavaScriptCorePrefix.h", title: "JavaScriptCore (JavaScriptCorePrefix.h, lines 1-24)",
+        source: "$JSC_ROOT/JavaScriptCorePrefix.h",
+        extraction: .Opening(OpeningComment { start: "/*\n", end: "\n */\n", lines: 24,
+            source_digest: "7c78154481a59ec9ab127eef504d0d2e87c543b23390c7dae887089956f6af15" }),
+        digest: "5b92a9e6810b74e467e043737311630a0ca321cb9d7dd63359b5ba0b35b76795" })
+    pins.push(NativeNotice { name: "RunLoopGeneric.cpp", title: "WTF (wtf/generic/RunLoopGeneric.cpp, lines 1-25)",
+        source: "$WEBKIT_SOURCE/WTF/wtf/generic/RunLoopGeneric.cpp",
+        extraction: .Opening(OpeningComment { start: "/*\n", end: "\n */\n", lines: 25,
+            source_digest: "cb21d11395d562622a4de771f0681f80bcf4ea589f762de3cd6f4190146e3b65" }),
+        digest: "14dd90e51aacda2e81abef59cadb17c37162854298102811caaf0ff7507eb863" })
+    pins.push(NativeNotice { name: "PreciseSum.cpp", title: "WTF (wtf/PreciseSum.cpp, lines 1-59)",
+        source: "$WEBKIT_SOURCE/WTF/wtf/PreciseSum.cpp",
+        extraction: .Opening(OpeningComment { start: "/*\n", lines: 59,
+            end: " * WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.\n */\n",
+            source_digest: "bbc322a7da1d3bc3974c59128195d098862baeb0cbd82e3973465636e0ad0fdb" }),
+        digest: "99da02e4b8d5e22d8b98653f0cd952f499dc40617d9763c3005121e5eaeb8c39" })
     // Candidate inputs from the reconstructed Linux x86-64 target. The MPL
     // copies differ by one trailing space on line 38 of cssparser's LICENSE.
     let encoding = "hsivonen/encoding_rs/2fa58aecf537cc76ff52c0eb3d5e9f8fda466844"
@@ -334,6 +357,35 @@ test "JavaScriptCore opening notices preserve contributor lines, spaces and the 
         for bad in [header.replace(" * Contributor\n",""),header.replace(" */","*/"),header.trim().clone()] {
             assert (fixture_notice(name,bad) ?? "rejected") == "rejected"
         }
+    }
+}
+
+test "WebKit source openings exclude code and keep each credit and condition" {
+    for name in ["InjectedScriptSource.txt","JavaScriptCorePrefix.h","RunLoopGeneric.cpp"] {
+        let lines = if name == "InjectedScriptSource.txt" { 28u64 } else if name == "JavaScriptCorePrefix.h" { 24u64 } else { 25u64 }
+        let credit = if name == "InjectedScriptSource.txt" { " * Apple\n * Google\n * 3.  Neither the name of Apple Inc.\n" }
+            else if name == "RunLoopGeneric.cpp" { " * Konstantin Tokavev\n * Yusuke Suzuki\n" }
+            else { " * 2018 Apple Inc.\n" }
+        let header = "/*\n$credit"
+        for i in header.split("\n").len()..lines { header.push(" * line $i\n") }
+        header.push(" */\n")
+        assert fixture_notice(name,"${header}\ncode\n")? == header
+        for bad in [header.replace(credit,""),header.trim().clone()] {
+            assert (fixture_notice(name,bad) ?? "rejected") == "rejected"
+        }
+    }
+}
+
+test "PreciseSum includes the xsum port through its MIT disclaimer" {
+    let first = "/*\n * Apple\n"
+    for i in 3..24 { first.push(" * line $i\n") }
+    first.push(" */\n")
+    let both = "${first}\n/*\n * C++ port of xsum, \n * Radford M. Neal and Keita Nonaka\n"
+    for i in 29..58 { both.push(" * line $i \n") }
+    both.push(" * WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.\n */\n")
+    assert fixture_notice("PreciseSum.cpp","${both}\n#include \"config.h\"\n")? == both
+    for bad in [first,both.replace("\n\n/*","\n/*"),both.replace("OTHER DEALINGS",""),both.trim().clone()] {
+        assert (fixture_notice("PreciseSum.cpp",bad) ?? "rejected") == "rejected"
     }
 }
 
