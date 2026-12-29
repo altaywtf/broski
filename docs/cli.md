@@ -54,21 +54,25 @@ and blocks further dispatch for that revision. It cannot retract a prompt
 already sent. Restart with plain `broski daemon` to inspect saved work
 without enabling inference.
 
-## GitHub Actions (Linux)
+## Tools in interactive chat (Linux)
 
-Use a private instance with `broski daemon` running and a trusted `gh`
-on your PATH (tested with GitHub CLI 2.108.0). Sign in to github.com with
-Actions read access to the selected repository. From the instance directory:
+Start `broski talk` in a [private instance](#offline-terminal) with the
+daemon running. Ask in your own words, for example:
 
-```sh
-broski ci OWNER/REPO latest
-broski ci OWNER/REPO RUN ATTEMPT
-broski inspect JOB
-```
+> Investigate the latest failed GitHub Actions run in owner/repo.
 
-Each invocation authorizes one check. `latest` selects the newest failure
-GitHub returns, even if a later run succeeded. For an event, pass its
-numeric workflow run ID and attempt instead. Broski checks the first
+OpenCode receives the question, including the repository name. If the
+model proposes a tool, Broski shows its scope. Check the target and type
+the displayed code to approve once, or press Enter to decline. Piped input
+and `--think` cannot approve tools. The approval, raw log and finding stay
+out of model history. Follow-up messages include only the original question
+and a note that a private result was displayed. Clearing chat with `/new`
+leaves saved cases in the instance.
+
+The GitHub reader uses a trusted `gh` on your PATH (tested with GitHub CLI
+2.108.0). Sign in to github.com with Actions read access. The latest failure
+may predate a successful run. To specify one run, include its numeric ID
+and attempt in your question. Broski checks the first
 failed job among the first 100 jobs, reads its full log and rechecks the
 run before saving. A newer attempt invalidates the old one during that
 check. A saved finding is a snapshot. Nothing watches for later changes.
@@ -79,14 +83,13 @@ reads and mismatched metadata produce no finding. The first failed step
 comes from GitHub. The suggestion comes from fixed markers anywhere in
 the job log and can be wrong. Follow the job link to confirm the cause.
 
-The GitHub job ID doubles as the local case and event ID. `ci` returns
-the finding as JSON. `inspect` shows it in `request` after restart.
-Repeating the command reads GitHub again but saves no duplicate. A
+The GitHub job ID doubles as the local case and event ID. Chat shows the
+finding directly. `broski inspect JOB` shows it in `request` after restart.
+Approving another check reads GitHub again but saves no duplicate. A
 conflicting case is never overwritten. The local record includes the
 repository, commit, IDs and diagnosis. Keep the instance private.
-An offline daemon returns exit code 1. A stopped or corrected case
-returns 2 and withholds the original finding on replay.
-Raw logs stay out of the case and no model is called. Ctrl-C interrupts
+A stopped or corrected case withholds the original finding on replay.
+Raw logs stay out of the case. Ctrl-C interrupts
 the foreground check; if interrupted during save, inspect the job ID.
 
 ## Offline terminal

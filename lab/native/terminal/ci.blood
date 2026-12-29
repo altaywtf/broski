@@ -4,7 +4,10 @@ namespace lab
 fn ci_fixture(args: Vec<str>) needs { Harness } {
     check(args.len() == 7 && args[1] == "--hostname" && args[2] == "github.com" &&
         args[3] == "--method" && args[4] == "GET" && args[5] == "--allow-escape-sequences", "unexpected GitHub command")
-    let mode = std.sys.Env.var("SCENARIO") ?? ""
+    let root = std.path.parent(std.sys.Fs.resolve("/proc/self/exe") ?? "") ?? ""
+    check(!root.is_empty(), "missing fixture path")
+    append_sync("$root/reads", "read\n")
+    let mode = read_file("$root/scenario")
     let sha = "0123456789012345678901234567890123456789"
     let run = r#"{"repository":{"full_name":"Example/Test"},"id":23,"run_attempt":2,"status":"completed","conclusion":"failure","head_sha":"0123456789012345678901234567890123456789"}"#
     match args[6] {
@@ -25,50 +28,63 @@ fn ci_fixture(args: Vec<str>) needs { Harness } {
     }
 }
 
-priv fn ci_call(root: str, mode: str, code: u8) -> str needs { Harness } {
-    let cmd = std.sys.command("$root/broski")
-    cmd.cwd = root.clone()
-    cmd.env = .Some(["PATH=$root", "SCENARIO=$mode"])
-    cmd.args = if mode == "exact" { ["ci", "example/test", "23", "2"] } else { ["ci", "Example/Test", "latest"] }
-    let app = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch {
-        std.sys.IoError { .. } => { check(false, "launch ci"); return "" }
+priv fn ci_call(root: str, mode: str) -> str needs { Harness } {
+    save_file("$root/scenario", mode)
+    let app = cli(root, "talk", 8 + 128)
+    write(app, if mode == "exact" { "Check run 23 attempt 2\n" } else { "Check the last failure in Example/Test\n" })
+    let scope = ""
+    let code = ""
+    for _ in 0..8 {
+        let part = line(app)
+        if part.starts_with("Type ") { code = part.split(" ")[1].clone(); break }
+        scope.push(part)
     }
-    app.close_stdin()
-    case_output(move app, code)
+    check(scope.contains("github.com/example/test") && code.len() == 6 &&
+        scope.contains(if mode == "exact" { "run 23, attempt 2" } else { "latest failed run" }), "wrong approval scope: $scope")
+    write(app, if mode == "deny" { "no\n" } else { "$code\n" })
+    if mode == "latest" { write(app, "what did you see?\n") }
+    write(app, "/quit\n")
+    finish(app, false, 0)
 }
 
 fn ci_cases() needs { Harness } {
     let root = install()
     defer cleanup(root)
-    for repo in ["../test", "owner/..", "a/b?x", "a/b/c", "owner/%2f"] {
-        let .Some(invalid) = case_spawn(root, ["ci", repo.clone(), "latest"], "") else { return }
-        check(case_output(move invalid, 2).starts_with("Expected ci "), "accepted unsafe repository")
-    }
     let _ = local_setup(root)
+    timeout_ms(30000)
+    copy_file("lab/native/lab", "$root/broski-talk", 493)
     copy_file("lab/native/lab", "$root/gh", 493)
-    check(ci_call(root, "latest", 1).starts_with("Offline."), "CI offline exit")
+    save_file("$root/reads", "")
+    check(ci_call(root, "offline").contains("Offline."), "offline tool")
     let app = local_daemon(root)
     let db = db_open(root)
     defer db_close(db)
+    check(ci_call(root, "deny").contains("Declined."), "tool consent")
+    let piped = cli(root, "talk", 128)
+    write(piped, "Check the last failure in Example/Test\n")
+    close_input(piped)
+    check(read_bytes(Native.error(piped), false).contains("interactive approval") &&
+        finish(piped, false, 2).is_empty() && read_file("$root/reads").is_empty(),
+        "unauthorized tool execution")
     for mode in ["rerun", "wrong", "partial", "large"] {
-        let _ = ci_call(root, mode, 2)
+        let _ = ci_call(root, mode)
         check(query(db, "SELECT count(*) FROM deliveries") == "[[0]]", "saved $mode evidence")
     }
-    let first = ci_call(root, "latest", 0)
-    let result = received_json(first)
-    let finding = string_field(result, "finding")
-    check(number(result, "case_id") == 47 && finding.contains("step 5") && finding.contains("Assertion failure") &&
-        !finding.contains("private-") && !finding.contains("instructions"), "unsafe or missing finding")
+    let first = ci_call(root, "latest")
+    let finding = string_field(inspect_terminal(root, 47), "request")
+    check(first.contains("Local case 47") && first.contains(finding) && first.contains("result stayed local") &&
+        finding.contains("step 5") && finding.contains("Assertion failure") &&
+        !finding.contains("private-") && !finding.contains("instructions"), "unsafe or missing finding: $first")
     case_close(app)
     let fresh = local_daemon(root)
     check(string_field(inspect_terminal(root, 47), "request") == finding, "lost CI evidence")
-    check(ci_call(root, "exact", 0) == first, "CI replay changed the finding")
+    check(ci_call(root, "exact").contains(finding), "CI replay changed the finding")
     check(query(db, "SELECT count(*),sum(think) FROM terminal_choices") == "[[1,0]]", "CI replay or reasoning")
     let .Some(stop) = case_admitted(root, 47) else { return }
     check(number(received_json(case_output(move stop, 0)), "saved") > 0, "CI stop failed")
-    check(ci_call(root, "latest", 2).contains("Inspect case 47"), "stopped finding displayed")
+    check(ci_call(root, "stopped").contains("Inspect case 47"), "stopped finding displayed")
     let _ = case_reply(root, ["correct","47","1","48"], "private replacement", "queued")
-    let stale = ci_call(root, "exact", 2)
+    let stale = ci_call(root, "exact")
     check(stale.contains("Inspect case 47") && !stale.contains("private") && !stale.contains("Assertion"),
         "stale CI replay must explain without displaying either revision")
     case_close(fresh)

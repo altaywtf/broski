@@ -62,11 +62,12 @@ fn invocation() needs { Harness } {
         check(finish(live, false, 2) == "Set an absolute XDG_STATE_HOME or HOME for OpenCode discovery.\n" &&
             entries(root).is_empty(), "missing discovery directory must fail before opening state")
     }
+    let ci = Native.spawn(root, "./broski", "ci", "example/test", 4 + 32)
+    close_input(ci)
+    let usage = finish(ci, false, 2)
+    check(usage.starts_with("Usage:") && !usage.contains(" ci ") && entries(root).is_empty(),
+        "internal tool leaked into the CLI")
     if std.os.macos() {
-        let ci = Native.spawn(root, "./broski", "ci", "example/test", 4 + 32)
-        close_input(ci)
-        check(finish(ci, false, 2) == "CI investigation requires Linux.\n" && entries(root).is_empty(),
-            "CI must refuse before accessing state")
         let live = Native.spawn(root, "./broski", "daemon", "--live", 4 + 32)
         close_input(live)
         check(finish(live, false, 2) == "Live reasoning requires Linux.\n" && entries(root).is_empty(),

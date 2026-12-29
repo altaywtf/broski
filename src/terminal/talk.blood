@@ -6,8 +6,9 @@ priv struct Exchange {
     assistant: str
 }
 
-priv fn conversation(history: Vec<Exchange>, question: str) -> str {
-    "You are Broski, a personal assistant in a text-only terminal. Answer the latest message directly in the user's language. You cannot access files or tools, send messages or schedule work. Never claim you performed an action. Previous completed exchanges (JSON):\n${std.json.encode(history)}\nLatest user message (JSON):\n${std.json.encode(question)}"
+priv fn conversation(history: Vec<Exchange>, question: str, interactive: bool = false) -> str {
+    let access = if interactive { tool_instructions() } else { "You cannot access files or tools." }
+    "You are Broski, a personal assistant. Answer the latest message directly in the user's language. $access You cannot send messages or schedule work. Never claim you performed an action. Previous completed exchanges (JSON):\n${std.json.encode(history)}\nLatest user message (JSON):\n${std.json.encode(question)}"
 }
 
 priv fn terminal_text(text: str) -> bool {
@@ -44,7 +45,7 @@ priv fn generate_text(program: str, prompt: str) -> std.sys.Output
     child.close()?
 }
 
-priv fn talk() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, std.os.Libc } fails { std.sys.IoError } {
+priv fn talk() -> u8 needs { Storage, TerminalPeer, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, std.os.Libc } fails { std.sys.IoError } {
     if !std.os.linux() {
         std.sys.Stdio.eprintln("Terminal chat currently requires Linux.")
         return 2
@@ -54,7 +55,7 @@ priv fn talk() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys
     if root.is_empty() { return 2 }
     let interactive = std.sys.Stdio.is_tty(0)
     if interactive {
-        std.sys.Stdio.write_out("Broski · OpenAI via OpenCode · text only\nEach line sends a message. /new clears this chat · /quit exits · Ctrl-C interrupts and exits\n")?
+        std.sys.Stdio.write_out("Broski · OpenAI via OpenCode · tools require approval\nEach message goes to OpenAI. /new clears this chat · /quit exits · Ctrl-C interrupts and exits\n")?
     }
     let history: Vec<Exchange> = []
     while true {
@@ -86,7 +87,7 @@ priv fn talk() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys
             std.sys.Stdio.write_out("New chat.\n")?
             continue
         }
-        let prompt = conversation(history,question)
+        let prompt = conversation(history,question,interactive)
         if prompt.len() > 65536 {
             std.sys.Stdio.eprintln("Chat is full. Use /new to start over. Nothing sent.")
             if interactive { continue }
@@ -111,6 +112,17 @@ priv fn talk() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys
             return 2
         }
         let answer = reply.stdout.trim().clone()
+        let prefix = "BROSKI_TOOL "
+        if answer.starts_with(prefix) {
+            if !interactive {
+                std.sys.Stdio.eprintln("Tools require interactive approval. Nothing ran.")
+                return 2
+            }
+            let code = handle_tool(answer[prefix.len()..])?
+            // Neither the approval nor the local evidence belongs in model history.
+            if code == 0 { history.push(Exchange { user: question, assistant: "A local tool displayed a private result. Its contents are unavailable to you." }) }
+            continue
+        }
         if interactive { std.sys.Stdio.write_out("\nBroski: ")? }
         std.sys.Stdio.write_out("$answer\n")?
         if !interactive { return 0 }

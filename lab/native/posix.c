@@ -83,7 +83,7 @@ void lab_chmod(STR(path), int mode) { COPY(path); OK(chmod(path_z, mode)); }
 void lab_chown(STR(path), int uid) { COPY(path); OK(chown(path_z, uid, uid)); }
 void lab_quit(int code) { _exit(code); }
 
-enum { SOCKET_OUT=1, DUP_OUT=2, EMPTY_ENV=4, TTY=8, NOBODY=16, CAPTURE_ERR=32, FULL_OUT=64 };
+enum { SOCKET_OUT=1, DUP_OUT=2, EMPTY_ENV=4, TTY=8, NOBODY=16, CAPTURE_ERR=32, FULL_OUT=64, FIXTURE_PATH=128 };
 uint64_t lab_fill(int app, STR(data), int retain);
 
 int lab_spawn(STR(root), STR(program), STR(a), STR(b), int flags) {
@@ -100,7 +100,9 @@ int lab_spawn(STR(root), STR(program), STR(a), STR(b), int flags) {
     char exe[PATH_MAX], home[PATH_MAX+5];
     if (!realpath(program_z, exe)) { perror(program_z); exit(1); }
     snprintf(home, sizeof home, "HOME=%s", root_z);
-    char *env[] = {flags & EMPTY_ENV ? NULL : home, NULL};
+    char path[PATH_MAX+5];
+    snprintf(path, sizeof path, "PATH=%s", root_z);
+    char *env[] = {flags & FIXTURE_PATH ? path : (flags & EMPTY_ENV ? NULL : home), NULL};
     char *args[] = {exe, a_len ? a_z : NULL, b_len ? b_z : NULL, NULL};
     int in[2], out[2], err[2] = {-1,-1};
     if (flags & TTY) OK(openpty(&in[1], &in[0], NULL, NULL, NULL));
