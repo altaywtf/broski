@@ -18,6 +18,7 @@ pub struct Provider {
     pub messages: Vec<str> = Vec.new()
     pub traffic: Vec<str> = Vec.new()
     pub held_prompt: str = ""
+    pub worker_input: i32 = -1
     pub quota: str = ""
 }
 
@@ -121,7 +122,7 @@ fn Provider.advance(mut p: Provider, mut c: Connection) -> bool needs { std.os.L
         }
     } else {
         if !p.seen(c.gate) {
-            if c.gate == "release" && c.response != "" && ready(c.fd, 0) {
+            if (c.gate == "worker" || (c.gate == "release" && c.response != "")) && ready(c.fd, 0) {
                 check(read_chunk(c.fd, mut c.data) == 0, "expected stalled disconnect")
                 p.set("disconnected")
                 return true
@@ -191,7 +192,7 @@ fn http(status: str, mime: str, body: str) -> str {
     "HTTP/1.0 $status\r\nConnection: close\r\n${content}Content-Length: ${body.len()}\r\n\r\n$body"
 }
 
-priv fn completion(model: str, content: str, stream: bool, tool: bool, name: str = "record", args: str = "{}") -> str {
+fn completion(model: str, content: str, stream: bool, tool: bool, name: str = "record", args: str = "{}") -> str {
     let kind = if stream { "chat.completion.chunk" } else { "chat.completion" }
     let key = if stream { "delta" } else { "message" }
     let reason = if tool { "tool_calls" } else { "stop" }
@@ -302,6 +303,12 @@ fn Provider.turn(mut p: Provider, mut c: Connection, body: std.json.Value) needs
         prompt == "investigate outage east" || prompt == "investigate outage west" ||
         prompt == "Investigate the synthetic incident\nSymptom: stall" {
         p.set("stalled")
+        if p.worker_input >= 0 {
+            send_bytes(p.worker_input, "$prompt-${p.requests.len()}")
+            p.worker_input = -1
+            c.hold("worker", 15)
+            return
+        }
         c.hold("release", if p.seen("terminal_workload") { 360 } else { 15 })
         answer = "obsolete"
     } else if text(last, "role") == "tool" {

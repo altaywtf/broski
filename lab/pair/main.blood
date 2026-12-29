@@ -91,6 +91,11 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, s
     provide { Terminal, Kernel, Linux, Sql, std.os.Libc } {
         let args = std.os.args()
         assert args.len() >= 1
+        if args[0] == "completion-worker" {
+            assert args.len() == 2 && args[1].starts_with("stall-")
+            completion_worker(args[1])
+            return
+        }
         if args[0] == "controls" { faults(); return }
         if args.len() == 1 {
             if args[0] == "storage" { supervise("report-control")? }
@@ -128,6 +133,10 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, s
                 _ => "ledger"
             }
             let l = installation(move suite, "/tmp/broski", receiver, args[1], host, scenario == "clean")?
+            if scenario == "recovery" {
+                copy_binary("/tmp/installed-pair", "${l.root}/completion-worker")
+                libraries(l.root, "/tmp/installed-pair")
+            }
             if scenario == "chosen" { copy_binary("helper/broski-chosen", "${l.root}/broski-chosen") }
             if scenario == "incidents" {
                 let zone = "${l.root}/usr/share/zoneinfo/Etc"

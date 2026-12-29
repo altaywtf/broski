@@ -1,6 +1,7 @@
 namespace fixture
 
 const BIG: u64 = 9007199254740993
+const STOP_PENDING: str = r#"{"state":"stopping","ended":null,"proof":null,"reply":null}"#
 
 fn Lab.finish(mut l: Lab, id: u64, revision: u64) -> std.json.Value needs { std.os.Libc, std.sys.Clock } {
     let a = l.think(id, "finish", revision)
@@ -37,6 +38,42 @@ fn no_obsolete(db: Db, a: u64) -> bool needs { Sql } {
     db.one("SELECT answer FROM turns WHERE attempt=$a") == "<null>"
 }
 
+fn expect_bytes(fd: i32, expected: str) needs { std.os.Libc } {
+    let data = std.bytes.Bytes.new()
+    while data.len() < expected.len() {
+        assert ready(fd, 30000) && read_chunk(fd, mut data) > 0
+    }
+    assert (data.to_str() ?? "") == expected
+}
+
+fn completion_worker(job: str) needs { std.os.Libc } {
+    expect_bytes(0, job)
+    send_bytes(1, job)
+    expect_bytes(0, "finish")
+    send_bytes(1, completion("fixture", "obsolete $job", true, false))
+}
+
+fn Lab.worker(mut l: Lab, job: str) -> Child needs { Linux, std.os.Libc } {
+    let child = spawn(l.root, "/completion-worker", "completion-worker", job, "pair")
+    l.p.worker_input = child.input
+    child
+}
+
+fn Lab.witness(mut l: Lab, id: u64, a: u64, child: Child, job: str) -> str needs { Linux, std.os.Libc, std.sys.Clock } {
+    let _ = l.status(id, 1, STOP_PENDING)
+    assert child.poll() == 256 && !ready(child.output, 0)
+    single_write(child.input, "finish")
+    close_fd(child.input)
+    let status = l.reap(child, 5)
+    assert status == 0 && drain(child.error) == ""
+    let result = drain(child.output)
+    assert result.contains("\"content\":\"obsolete $job\"") && result.ends_with("data: [DONE]\n\n")
+    let _ = l.status(id, 1, STOP_PENDING)
+    let proof = "$job attempt $a worker ${child.pid} exit $status"
+    l.expect("ended", "stopped", id, 0, proof)
+    proof
+}
+
 fn Lab.conversations(mut l: Lab) needs { Kernel, Linux, Sql, std.os.Libc, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     l.reset()
     let db = l.db
@@ -47,8 +84,11 @@ fn Lab.conversations(mut l: Lab) needs { Kernel, Linux, Sql, std.os.Libc, std.sy
     l.deliver(BIG+1, "finish")
     l.end()
     l.daemon("", "first")
+    let job = "stall-${start+1}"
+    let child = l.worker(job)
     let a = l.think(BIG, "stall", 1)
     assert l.p.wait("stalled", 8)
+    expect_bytes(child.output, job)
     let first = l.wait(BIG, a, "running", 1, "{}")
     assert present(first, "session") && present(first, "prompt") && present(first, "admitted")
     let proc = "/proc/${l.pid}"
@@ -77,7 +117,7 @@ fn Lab.conversations(mut l: Lab) needs { Kernel, Linux, Sql, std.os.Libc, std.sy
     check(present(idle, "cancelled") && present(idle, "interrupted") && field(idle, "answer") is .Null,
         "missing cancellation evidence or visible answer: ${idle.encode()}")
     let _ = l.status(BIG, 1, r#"{"state":"stopping","effect":"cancelled","ended":null,"superseded":1}"#)
-    l.expect("ended", "stopped", BIG, 0, "loopback disconnected")
+    let _ = l.witness(BIG, a, child, job)
     let owner = l.owner
     let _ = l.exchange(command(owner, "ended", 3, 0, "no dispatch", 2), "stopped")
     let _ = l.status(3, 2, r#"{"state":"stopped"}"#)
@@ -102,7 +142,10 @@ fn Lab.interrupt(mut l: Lab, lost: bool) needs { Kernel, Linux, Sql, std.os.Libc
     l.daemon(if lost { "lost" } else { "" }, "first")
     let owner = l.owner
     let instance = l.instance
+    let job = "stall-${start+1}"
+    let child = l.worker(job)
     let a = l.stall(id)
+    expect_bytes(child.output, job)
     l.expect("nudge", "queued", id, a, if lost { "retained" } else { "held" })
     assert l.p.wait("submitting", 5)
     let steering = if lost { db.one("SELECT input FROM turns WHERE attempt=$a") } else { "" }
@@ -110,29 +153,36 @@ fn Lab.interrupt(mut l: Lab, lost: bool) needs { Kernel, Linux, Sql, std.os.Libc
     if lost { assert steering != "" && steering != "<null>" && steering != "<none>" }
     l.stop(id, 1)
     assert l.p.wait("disconnected", 4)
+    let _ = l.status(id, 1, STOP_PENDING)
+    assert child.poll() == 256 && !ready(child.output, 0)
     if !lost {
         let _ = l.until(db, "SELECT rechecks FROM turns WHERE attempt=$a", "", "", 15)
         l.expect("ended", "stale", id, 0, "premature")
         l.p.set("admit")
         assert present(l.wait(id, a, "idle", 1, "{}"), "cancelled")
-        l.expect("ended", "stopped", id, 0, "closed after timeout")
-        l.shutdown()
-        return
+    } else {
+        let _ = l.wait(4, a, "stop_sent", 1, r#"{"interrupted":null,"answer":null}"#)
+        l.p.set("admit")
+        let sdk = l.sdk("sessions")
+        let _ = l.until(sdk, "SELECT 1 FROM session_inbox WHERE session_id=? AND id=?", session, steering, 5)
+        sdk.close()
+        l.crash()
+        l.daemon("", "first")
+        assert l.owner != owner && l.instance == instance
+        let _ = l.exchange(command(owner, "reply", 4, a, "obsolete", 1), "stale")
+        l.expect("reply", "stale", 4, a, "obsolete")
+        assert text(l.wait(4, a, "idle", 1, HIDDEN), "cancelled") == steering
     }
-    let _ = l.status(4, 1, r#"{"state":"stopping","ended":null}"#)
-    let _ = l.wait(4, a, "stop_sent", 1, r#"{"interrupted":null,"answer":null}"#)
-    l.p.set("admit")
-    let sdk = l.sdk("sessions")
-    let _ = l.until(sdk, "SELECT 1 FROM session_inbox WHERE session_id=? AND id=?", session, steering, 5)
-    sdk.close()
-    l.crash()
+    let proof = l.witness(id, a, child, job)
+    let stopped = "{\"state\":\"stopped\",\"proof\":\"$proof\",\"reply\":null}"
+    let ended = integer(l.status(id, 1, stopped), "ended")
+    let previous = l.owner
+    l.shutdown()
     l.daemon("", "first")
-    assert l.owner != owner && l.instance == instance
-    let _ = l.exchange(command(owner, "reply", 4, a, "obsolete", 1), "stale")
-    l.expect("reply", "stale", 4, a, "obsolete")
-    assert text(l.wait(4, a, "idle", 1, HIDDEN), "cancelled") == steering
-    let _ = l.status(4, 1, r#"{"state":"stopping","proof":null,"reply":null}"#)
-    l.expect("ended", "stopped", 4, 0, "provider socket closed")
+    assert l.owner != previous && l.instance == instance
+    assert ended > 0 && integer(l.status(id, 1, stopped), "ended") == ended
+    let _ = l.wait(id, a, "idle", 1, HIDDEN)
+    assert no_obsolete(db, a)
     l.shutdown()
     assert l.traffic(start) == ["stall"]
 }
