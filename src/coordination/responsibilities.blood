@@ -61,11 +61,14 @@ priv fn seen_event(id: i64, event: str) -> i64 needs { Storage } {
 @derive(std.Json)
 priv struct Update { event: str, message: str }
 
-priv fn record_observation(task: Responsibility, result: CheckResult) needs { Storage } {
-    if !execute("BEGIN IMMEDIATE") { return }
-    if !responsibility_current(task.id) || !save_observation(task, result) || !execute("COMMIT") {
-        let _ = execute("ROLLBACK")
-    }
+priv fn record_observation(task: Responsibility, result: CheckResult) -> i64 needs { Storage } {
+    let begin = Storage.step("BEGIN IMMEDIATE", "", "")
+    if begin != 0 { return begin }
+    let current = Storage.step("SELECT count(*) FROM active_responsibilities WHERE id=?1", "${task.id}", "")
+    let saved = if current == 1 && save_observation(task, result) { commit_write() }
+        else if current == 0 { return Storage.step("ROLLBACK", "", "") } else { -1i64 }
+    if saved != 0 && !execute("ROLLBACK") { return -1 }
+    saved
 }
 
 priv fn save_observation(task: Responsibility, result: CheckResult) -> bool needs { Storage } {

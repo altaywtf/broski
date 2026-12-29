@@ -19,7 +19,13 @@ fn ci_fixture(args: Vec<str>) needs { Harness } {
             let dated = run.replace("{\"repository\"", "{\"updated_at\":\"$date\",\"repository\"")
             log("{\"workflow_runs\":[$dated]}")
         }
-        "repos/example/test/actions/runs/23" => log(if mode == "rerun" { run.replace("attempt\":2","attempt\":3") } else { run })
+        "repos/example/test/actions/runs/23" => {
+            if mode == "contended" {
+                let deadline = now_ns() + 5000000000
+                while !(std.sys.Fs.exists("$root/release") ?? false) && now_ns() < deadline { sleep_ms(10) }
+            }
+            log(if mode == "rerun" { run.replace("attempt\":2","attempt\":3") } else { run })
+        }
         "repos/example/test/actions/runs/23/attempts/2/jobs?per_page=100" => {
             let job = r#"{"jobs":[{"conclusion":"success"},{"id":47,"name":"private-name","status":"completed","conclusion":"failure","run_id":23,"run_attempt":2,"head_sha":"0123456789012345678901234567890123456789","steps":[{"number":5,"conclusion":"failure"}]}]}"#
             log(if mode == "wrong" { job.replace(sha, "wrong") } else { job })

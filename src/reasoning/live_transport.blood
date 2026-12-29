@@ -118,8 +118,20 @@ pub fn Daemon.serve_live(mut d: Daemon, state: str)
             if due_responsibility() is .Some(task) {
                 d.live_active = true
                 let result = d.observe(task)?
+                // Retain evidence across transient writer contention without
+                // repeating external reads. Each save checks authority again.
+                let deadline = std.sys.Clock.now() + 30000000000
+                loop {
+                    let saved = record_observation(task, result)
+                    if saved == 0 { break }
+                    if saved != -2 { return }
+                    if std.sys.Clock.now() >= deadline {
+                        let _ = writer_notice("Storage remained busy. A responsibility update could not be saved.", 2)
+                        break
+                    }
+                    if !d.tick()? { return }
+                }
                 d.live_active = false
-                record_observation(task, result)
             }
             continue
         }

@@ -65,13 +65,20 @@ fn responsibility_cases() needs { Harness } {
     while read_file("$root/reads").is_empty() && now_ns() < end { sleep_ms(20) }
     check(read_file("$root/reads") == "read\n", "initial event check")
     case_close(live)
-    save_file("$root/scenario", "latest")
+    save_file("$root/scenario", "contended")
     sql(db, "UPDATE responsibilities SET due=0")
     let paused = local_daemon(root)
     check(local_chat(root, "/responsibilities").contains("Paused") && read_file("$root/reads") == "read\n",
         "plain restart performed work")
     case_close(paused)
     let resumed = monitor_daemon(root)
+    let recheck = now_ns() + 5000000000
+    while read_file("$root/reads").len() < 25 && now_ns() < recheck { sleep_ms(10) }
+    check(read_file("$root/reads").len() == 25, "did not reach final verification")
+    sql(db, "BEGIN IMMEDIATE")
+    save_file("$root/release", "ready")
+    sleep_ms(500)
+    sql(db, "ROLLBACK")
     wait_row(db, "SELECT count(*) FROM updates_inbox WHERE shown IS NULL", "[[1]]")
     check(read_file("$root/reads") == "read\nread\nread\nread\nread\n", "unexpected read count")
     case_close(resumed)
