@@ -84,6 +84,8 @@ the finding as JSON. `inspect` shows it in `request` after restart.
 Repeating the command reads GitHub again but saves no duplicate. A
 conflicting case is never overwritten. The local record includes the
 repository, commit, IDs and diagnosis. Keep the instance private.
+An offline daemon returns exit code 1. A stopped or corrected case
+returns 2 and withholds the original finding on replay.
 Raw logs stay out of the case and no model is called. Ctrl-C interrupts
 the foreground check; if interrupted during save, inspect the job ID.
 

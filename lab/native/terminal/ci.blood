@@ -46,6 +46,7 @@ fn ci_cases() needs { Harness } {
     }
     let _ = local_setup(root)
     copy_file("lab/native/lab", "$root/gh", 493)
+    check(ci_call(root, "latest", 1).starts_with("Offline."), "CI offline exit")
     let app = local_daemon(root)
     let db = db_open(root)
     defer db_close(db)
@@ -65,7 +66,11 @@ fn ci_cases() needs { Harness } {
     check(query(db, "SELECT count(*),sum(think) FROM terminal_choices") == "[[1,0]]", "CI replay or reasoning")
     let .Some(stop) = case_admitted(root, 47) else { return }
     check(number(received_json(case_output(move stop, 0)), "saved") > 0, "CI stop failed")
-    check(ci_call(root, "latest", 2).is_empty(), "stopped finding displayed")
+    check(ci_call(root, "latest", 2).contains("Inspect case 47"), "stopped finding displayed")
+    let _ = case_reply(root, ["correct","47","1","48"], "private replacement", "queued")
+    let stale = ci_call(root, "exact", 2)
+    check(stale.contains("Inspect case 47") && !stale.contains("private") && !stale.contains("Assertion"),
+        "stale CI replay must explain without displaying either revision")
     case_close(fresh)
     log("PASS CI: read-only, rerun, mismatched job, incomplete and oversized logs, restart, replay and stop")
 }

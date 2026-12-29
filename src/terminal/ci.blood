@@ -35,6 +35,7 @@ priv fn ci_get(path: str, deadline: u64) -> str needs { std.sys.Process, std.sys
 priv fn ci_cli(target: CiTarget, pin: LocalIdentity) -> u8
     needs { Storage, std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, TerminalPeer } fails { std.sys.IoError } {
     let status = exchange(pin, "status 1 ${std.json.encode(pin)}")
+    if status == "offline" { return report("Offline. Start broski daemon.", 1)? }
     if !((try std.json.decode<LocalSnapshot>(status)) is .Ok(_)) {
         return report("Start a plain local daemon and check terminal access.", 2)?
     }
@@ -62,6 +63,7 @@ priv fn ci_cli(target: CiTarget, pin: LocalIdentity) -> u8
         text: ci_finding(target.repo, run, job, log) }
     if !q.valid(pin) { return report("Invalid CI finding.", 2)? }
     let reply = exchange(pin, std.json.encode(q))
+    if reply == "offline" { return report("Offline. Start broski daemon.", 1)? }
     let receipt = std.json.decode<CaseReply>(reply) catch {
         std.json.Bad { .. } => return report("Save unconfirmed. Inspect case ${job.id}.", 2)?
     }
