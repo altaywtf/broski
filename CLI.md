@@ -72,6 +72,46 @@ Stop the foreground daemon with Ctrl-C. Restart in the same directory.
 The next daemon checks the old socket under the writer lock. It removes
 only a stale socket. Leave the lock file in place.
 
+## Recover a terminal case
+
+After restarting the daemon, use `recent` from the same instance directory.
+Pick a `case_id` by the preview, then inspect that case:
+
+```sh
+../broski recent
+../broski inspect 7
+```
+
+`recent` shows up to eight cases, newest submission or correction first.
+It checks the last 2,048 terminal deliveries. Each entry includes the
+current revision and up to 48 characters of the submitted text. Neither
+command includes private conversations or linked sessions. Access requires
+the terminal grant that recorded the revision.
+
+`inspect` reads the latest revision in one snapshot. `request` contains
+the submitted question and any evidence you pasted, including source labels.
+Broski does not independently verify that text. An empty `request` means
+the evidence is no longer current or is pending. An empty `answer` means
+there is no answer eligible for display. Check `next` and `reason` before
+acting. For example, `turn: none` on a plain offline request leaves the
+decision with you. To correct revision 1 and then stop the new revision:
+
+```sh
+printf '[example-run-18 / publish] Upload failed.\nWhich step failed? Cite the supplied line.\n' | ../broski correct 7 1 102
+../broski inspect 7
+../broski stop 7 2
+```
+
+`waiting_for_storage` with `saved: 0` means the daemon admitted a stop
+and has yet to commit it. A positive `saved` timestamp confirms local
+cancellation. `remote: not_dispatched` means the case has no dispatch
+through this revision. `unknown` can include earlier work still running
+remotely, even after a local stop. Check before authorizing another attempt.
+
+Both commands use the same display checks as answers. Keep output private
+and discard incomplete lines. `missing` can mean the case is outside the
+current grant. If the daemon is offline, start it and run `recent` again.
+
 ## Follow a case
 
 Supply a case number and a unique event number. Put the text on stdin.

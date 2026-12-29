@@ -166,6 +166,7 @@ fn case_views(paired: bool) -> bool needs { Storage } {
     execute("CREATE TABLE IF NOT EXISTS terminal_choices(run INTEGER PRIMARY KEY REFERENCES deliveries, think INTEGER NOT NULL CHECK(think IN (0,1))) STRICT") &&
     execute("CREATE TABLE IF NOT EXISTS waiting_corrections(run INTEGER PRIMARY KEY REFERENCES deliveries, owner INTEGER REFERENCES owners) STRICT") &&
     execute("CREATE INDEX IF NOT EXISTS waiting_owner ON waiting_corrections(owner,run)") &&
+    recovery_view() &&
     execute(if paired {
         "CREATE TEMP VIEW terminal_turns AS SELECT run,attempt,stage,idle,call,visible_answer FROM visible_turns"
     } else {
@@ -227,6 +228,12 @@ fn Daemon.local_request(mut d: Daemon, fd: std.os.Fd, line: std.bytes.Bytes, pin
     if text == "status 1 ${std.json.encode(pin)}" {
         local_status(fd, line, pin, d.local.polling_paused, d.paired && !d.helper_available())
         return true
+    }
+    if text.starts_with("recover 1 ") {
+        let q = std.json.decode<RecoveryQuery>(text[10..]) catch { std.json.Bad { .. } => return true }
+        if q.pin.instance != pin.instance || q.pin.owner != pin.owner || q.case_id > 9223372036854775807 ||
+            text != "recover 1 ${std.json.encode(q)}" { return true }
+        return d.recover_cases(fd, q)
     }
     if text.starts_with("extension 1 ") {
         let q = std.json.decode<ExtensionRequest>(text[12..]) catch { std.json.Bad { .. } => return true }

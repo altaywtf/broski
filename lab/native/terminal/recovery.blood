@@ -1,0 +1,125 @@
+namespace lab
+
+fn inspect_terminal(root: str, id: i64) -> std.json.Value needs { Harness } {
+    let result = case_reply(root, ["inspect", "$id"], "", "inspect")
+    check(number(result, "case_id") == id && !string_field(result, "reason").is_empty(), "wrong inspection")
+    result
+}
+
+priv fn recent_terminal(root: str) -> std.json.Value needs { Harness } {
+    member(case_reply(root, ["recent"], "", "recent"), "cases")
+}
+
+priv fn stall_recovery(root: str, op: str, id: str) -> i32 needs { Harness } {
+    let app = Native.spawn(root, "$root/broski", op, id, 2 + 4 + 32 + 64)
+    close_input(app)
+    let end = now_ns() + 1000000000
+    while Native.blocking(app) { check(now_ns() < end, "recovery client did not reach blocked output") }
+    check(fill_pipe(app) == 0, "expected full recovery pipe")
+    app
+}
+
+priv fn resume_recovery(app: i32, code: i32) -> std.json.Value needs { Harness } {
+    let output = read_bytes(Native.output(app), false)
+    check(finish(app, false, code).is_empty(), "extra recovery output")
+    let start = std.bytes.find_byte(output, 0, output.len(), 123)
+    check(start > 0 && start < output.len() && output[0..start] == std.text.repeat("x", start), "invalid recovery frame")
+    received_json(output[start..])
+}
+
+priv fn recovery_access(s: Scenario) needs { Harness } {
+    let root = s.root
+    let wrong = case_pin(root)
+    wrong.owner += 1
+    case_rejected(root, "recover 1 {\"pin\":${std.json.encode(wrong)},\"case_id\":7}\n")
+    for args in ["inspect", "inspect 0", "inspect 01", "inspect 9223372036854775808", "inspect 7 1", "recent 7"] {
+        let .Some(client) = case_spawn(root, args.split(" "), "") else { return }
+        check(!case_output(move client, 2).contains("example-run"), "invalid query exposed text")
+    }
+    // Private records, even with colliding numbers, are outside terminal recovery.
+    sql(s.db, r#"INSERT INTO grants VALUES('private','telegram','chat','sender','chat',1);
+        INSERT INTO deliveries SELECT NULL,'telegram','chat',7,7,3,'private message','sender','chat',unixepoch();
+        INSERT INTO deliveries SELECT NULL,'telegram','chat',8,88,1,'private message','sender','chat',unixepoch();
+        INSERT INTO provenance(run,binding,generation) SELECT run,'private',1 FROM deliveries WHERE source='telegram';"#)
+    let _ = case_reply(root, ["inspect", "88"], "", "missing", 2)
+    let _ = case_reply(root, ["follow", "latest"], "", "missing", 2)
+    check(!recent_terminal(root).encode().contains("private message") &&
+        number(inspect_terminal(root, 7), "revision") == 2, "mixed private and terminal cases")
+    sql(s.db, r#"INSERT INTO session_links(session,reference,instance,origin_generation,viewer_generation,epoch,linked,run)
+        SELECT 'ses_linked',18,instance,1,1,1,unixepoch(),run FROM identity CROSS JOIN deliveries
+        WHERE source='terminal' AND case_id=18"#)
+    let _ = case_reply(root, ["inspect", "18"], "", "missing", 2)
+    sql(s.db, "UPDATE session_links SET removed=unixepoch()")
+    check(!recent_terminal(root).encode().contains("Ferry 18:"), "removed link exposed session text")
+    let predicate = " WHERE run=(SELECT run FROM deliveries WHERE source='terminal' AND event=102)"
+    for update in ["pending=1", "pending=0,observed=unixepoch()+86400", "observed=1,expires=2"] {
+        sql(s.db, "UPDATE provenance SET $update$predicate")
+        let hidden = inspect_terminal(root, 7)
+        check(string_field(hidden, "request").is_empty() && string_field(hidden, "answer").is_empty() &&
+            !recent_terminal(root).encode().contains("example-run"), "stale evidence visible")
+    }
+    sql(s.db, "UPDATE provenance SET observed=NULL,expires=NULL,generation=generation+1$predicate")
+    let _ = case_reply(root, ["inspect", "7"], "", "missing", 2)
+    check(!recent_terminal(root).encode().contains("example-run"), "fell back to old grant or revision")
+    sql(s.db, "UPDATE provenance SET generation=generation-1$predicate")
+    let delayed = stall_recovery(root, "inspect", "7")
+    sql(s.db, "UPDATE grants SET enabled=0 WHERE binding='terminal'; UPDATE grants SET enabled=1 WHERE binding='terminal'")
+    let denied = resume_recovery(delayed, 2)
+    check(denied.len() == 1 && string_field(denied, "kind") == "denied", "stale grant crossed display fence")
+    let _ = case_reply(root, ["recent"], "", "denied", 2)
+}
+
+fn terminal_recovery() needs { Harness } {
+    let root = case_setup()
+    let s = Scenario { root: root.clone(), db: db_open(root) }
+    local_command(root, "recent", 1, "Offline")
+    timeout_ms(30000)
+    let app = local_daemon(root)
+    check(recent_terminal(root).len() == 0, "new instance contains cases")
+    let old = "[example-run-17 / test] Expected 8 rows, got 7.\nWhich step failed?"
+    let text = "[example-run-18 / publish] Upload failed.\nWhich step failed? Cite the supplied line."
+    let _ = case_reply(root, ["chat", "7", "101", "--think"], old, "no_helper", 2)
+    check(recent_terminal(root).len() == 0, "failed think recorded a case")
+    let _ = case_reply(root, ["chat", "7", "101"], old, "queued")
+    for i in 10..19 {
+        let _ = case_reply(root, ["chat", "$i", "$i"], "Ferry $i: when does boarding close?", "queued")
+    }
+    let delayed = stall_recovery(root, "inspect", "7")
+    let discovery = stall_recovery(root, "recent", "")
+    let _ = case_reply(root, ["correct", "7", "1", "102"], text, "queued")
+    check(string_field(resume_recovery(delayed, 0), "request") == text, "old request after blocked output")
+    let recent = member(resume_recovery(discovery, 0), "cases")
+    check(recent.len() == 8 && number(item_at(recent, 0), "case_id") == 7 &&
+        number(item_at(recent, 7), "case_id") == 12 && !recent.encode().contains("example-run-17"), "wrong recent order")
+    case_close(app)
+    let fresh = local_daemon(root)
+    let newest = item_at(recent_terminal(root), 0)
+    check(number(newest, "revision") == 2 && string_field(newest, "preview") == text[0..48], "wrong preview")
+    let id = number(newest, "case_id")
+    let current = inspect_terminal(root, id)
+    check(number(current, "revision") == 2 && number(current, "event") == 102 &&
+        string_field(current, "request") == text && string_field(current, "answer").is_empty() &&
+        string_field(current, "next") == "owner" && string_field(current, "remote") == "not_dispatched",
+        "offline correction misrepresented")
+    check(string_field(inspect_terminal(root, 18), "request").starts_with("Ferry 18:"), "wrong second subject")
+    let .Some(stop) = case_spawn(root, ["stop", "$id", "2"], "") else { return }
+    let out = stop.close() catch { std.sys.IoError { .. } => { check(false, "stop recovered case"); return } }
+    check(out.status is .Code(0) && number(received_json(out.stdout), "saved") > 0, "stop failed")
+    case_close(fresh)
+    let resumed = local_daemon(root)
+    let stopped = inspect_terminal(root, id)
+    check(number(stopped, "saved") > 0 && string_field(stopped, "remote") == "not_dispatched" &&
+        string_field(stopped, "next") == "none", "invented a worker after offline cancellation")
+    sql(s.db, "UPDATE terminal_choices SET think=1 WHERE run=(SELECT run FROM deliveries WHERE event=101)")
+    let uncertain = inspect_terminal(root, id)
+    check(string_field(uncertain, "remote") == "unknown" && string_field(uncertain, "next") == "owner",
+        "forgot an earlier revision could have dispatched")
+    recovery_access(s)
+    case_close(resumed)
+    let renewed = local_daemon(root)
+    check(recent_terminal(root).len() == 0, "new grant recovered old requests")
+    let _ = case_reply(root, ["inspect", "7"], "", "missing", 2)
+    case_close(renewed)
+    s.finish()
+    log("PASS terminal recovery: discovery, blocked output, corrections, cancellation, freshness and grants")
+}

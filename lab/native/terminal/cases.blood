@@ -286,6 +286,7 @@ fn case_boundary(fixed_owners: bool) needs { Harness } {
     let fresh = local_daemon(root)
     if fixed_owners { check(case_pin(root).owner == maximum.owner, "full-width owner") }
     let _ = case_reply(root, ["chat", "1", "1"], text, "duplicate")
+    check(string_field(inspect_terminal(root, 1), "request") == text, "escaped recovery boundary")
     case_close(fresh)
     save_file("$root/broski.local", std.json.encode(CasePin { instance: pin.instance, owner: 1 }))
     case_invalid(root, "1", "${text}x")
@@ -317,6 +318,9 @@ fn cases() needs { Harness, std.os.Libc } {
     sql(s.db, "BEGIN IMMEDIATE")
     let .Some(client) = case_admitted(root, 4) else { return }
     check(number(case_status(root, 4), "saved") == 0, "uncommitted stop reported saved")
+    let pending = inspect_terminal(root, 4)
+    check(number(pending, "saved") == 0 && string_field(pending, "state") == "waiting_for_storage" &&
+        string_field(pending, "next") == "daemon", "inspection lost the in-memory stop fence")
     timeout_ms(3000)
     client.abort()
     case_close(app)
@@ -324,6 +328,8 @@ fn cases() needs { Harness, std.os.Libc } {
     let fresh = local_daemon(root)
     case_rejected(root, case_frame(pin, "stop", 4, 1))
     check(number(case_status(root, 4), "saved") == 0, "admission persisted across crash")
+    let lost = inspect_terminal(root, 4)
+    check(number(lost, "saved") == 0 && string_field(lost, "next") == "owner", "lost admission described as saved")
     check(number(case_status(root, 1, 2), "saved") > 0, "lost committed stop on restart")
     let display = std.os.open(root, std.os.O_RDONLY | std.os.O_CLOEXEC, 0) catch {
         std.os.Errno { .. } => { check(false, "open display gate"); return }
@@ -344,6 +350,7 @@ fn cases() needs { Harness, std.os.Libc } {
     case_boundary(false)
     case_boundary(true)
     retry_after_approval()
+    terminal_recovery()
     timeout_ms(0)
     log("PASS terminal: lost acknowledgement, competing revisions, disconnect, contention, crash and revocation")
 }

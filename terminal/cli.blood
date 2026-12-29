@@ -7,13 +7,13 @@ struct LocalSnapshot {
     coverage_loss: i64 = 0
 }
 
-fn receive_line(fd: std.os.Fd, deadline: u64) -> str needs { std.os.Libc, std.sys.Clock } {
+fn receive_line(fd: std.os.Fd, deadline: u64, limit: u64 = 8192) -> str needs { std.os.Libc, std.sys.Clock } {
     let line = std.bytes.Bytes.new()
     while std.sys.Clock.now() < deadline {
         let fds = std.os.poll_batch_fd(fd.borrow(), std.os.POLLIN)
         let n = std.os.Libc.poll(mut fds, std.ffi.CNfds.from_u64(1), 50) catch { std.os.Errno { .. } => return "" }
         if n == 0 { continue }
-        let state = read_line(fd, mut line, 8192)
+        let state = read_line(fd, mut line, limit)
         if state < 0 { return "" }
         if state == 1 { return line.to_str() catch { std.Malformed { .. } => return "invalid encoding" } }
     }
@@ -29,7 +29,7 @@ fn writer_locked() -> bool needs { std.os.Libc } {
     false
 }
 
-fn exchange(pin: LocalIdentity, request: str) -> str needs { std.os.Libc, std.sys.Clock, TerminalPeer } {
+fn exchange(pin: LocalIdentity, request: str, limit: u64 = 8192) -> str needs { std.os.Libc, std.sys.Clock, TerminalPeer } {
     let fd = std.os.unix_connect_nonblocking("broski.sock") catch {
         std.os.Errno { code } => {
             if code == std.os.ENOENT || code == std.os.ECONNREFUSED { return "offline" }
@@ -48,7 +48,7 @@ fn exchange(pin: LocalIdentity, request: str) -> str needs { std.os.Libc, std.sy
         if sent != 1 { return "connection" }
     }
     if !send_line(fd, request) { return "connection" }
-    receive_line(fd, deadline)
+    receive_line(fd, deadline, limit)
 }
 
 fn inspect_local(pin: LocalIdentity) -> u8 needs { std.os.Libc, std.sys.Stdio, std.sys.Clock, TerminalPeer } fails { std.sys.IoError } {
@@ -89,6 +89,7 @@ fn message() -> str needs { std.sys.Stdio } fails { std.sys.IoError } {
 
 enum Display {
     Answer(CaseCommand)
+    Recover(RecoveryQuery)
     Progress(FollowRequest)
     Choice(ChoiceRequest)
 }
@@ -109,6 +110,21 @@ fn display_current(pin: LocalIdentity, request: Display) -> u8 needs { Storage, 
         if version < 0 || second < 0 { return 2 }
         let code = 0u8
         let frame = match request {
+            .Recover(q) => {
+                let line = exchange(pin, "recover 1 ${std.json.encode(q)}", 16384)
+                if line == "offline" {
+                    code = 1
+                    "Offline. Start broski daemon.\n"
+                } else if line == "missing" || line == "denied" || line == "busy" {
+                    code = 2
+                    "{\"kind\":\"$line\"}\n"
+                } else if q.accepts(line) {
+                    recovery_frame(line)
+                } else {
+                    code = 2
+                    "Recovery unavailable. Check broski status.\n"
+                }
+            }
             .Answer(q) => {
                 let line = exchange(pin, std.json.encode(q))
                 let reply = std.json.decode<CaseReply>(line) catch { std.json.Bad { .. } => return 2 }
