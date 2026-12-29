@@ -140,7 +140,10 @@ int lab_spawn(STR(root), STR(program), STR(a), STR(b), int flags) {
     return i;
 }
 
-int lab_input(int app) { return app ? children[app].in : 1; }
+int lab_input(int app) {
+    if (!app) return 1;
+    return children[app].master >= 0 ? children[app].master : children[app].in;
+}
 int lab_pid(int app) { return children[app].pid; }
 void lab_shutdown_write(int fd) { OK(shutdown(fd, SHUT_WR)); }
 void lab_proof(int fd, STR(path)) {

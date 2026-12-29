@@ -65,6 +65,11 @@ fn log(message: str) needs { Harness } { write(0, "$message\n") }
 pub fn main() {
     provide { Harness } {
         let args = std.os.args()
+        if args.is_empty() && std.os.linux() &&
+            (std.sys.Fs.resolve("/proc/self/exe") ?? "").ends_with("/broski-talk") {
+            talk_fixture()
+            return
+        }
         check(!args.is_empty(), "expected a scenario")
         match args[0] {
             "sources" => log(std.json.encode(runtime_sources()))

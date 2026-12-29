@@ -51,6 +51,15 @@ fn invocation() needs { Harness } {
     let typo = Native.spawn(root, "./broski", "typo", "", 4 + 32)
     check(finish(typo, false, 2).contains("Usage:"), "unknown command")
     check(entries(root).is_empty(), "usage created state")
+    if std.os.macos() {
+        for mode in ["--synthetic", "--synthetic-private"] {
+            let app = Native.spawn(root, "./broski", "daemon", mode, 4 + 32)
+            close_input(app)
+            check(finish(app, false, 2) == "Synthetic mode requires the isolated Linux lab.\n",
+                "daemon $mode must refuse supervision on macOS")
+            check(entries(root).is_empty(), "daemon $mode created state")
+        }
+    }
     let init = Native.spawn(root, "./broski", "init", "", 4 + 32)
     check(finish(init, false, 0).contains("Initialized"), "empty directory init")
     timeout_ms(0)
@@ -169,6 +178,7 @@ fn stale_listener(root: str, pin: str) needs { Harness } {
 }
 
 fn local() needs { Harness } {
+    if std.os.linux() { terminal_chat() }
     invocation()
     hot_journal()
     stalled_stdout()

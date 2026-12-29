@@ -5,6 +5,7 @@
     "": {
       "name": "broski-helper",
       "dependencies": {
+        "@opencode/client": "2.6.7",
         "@opencode/plugin": "2.6.7",
         "@opencode/sdk": "2.6.7",
         "effect": "4.1.0",

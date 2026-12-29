@@ -1,0 +1,47 @@
+namespace lab
+
+fn talk_fixture() needs { Harness } {
+    let prompt = read_bytes(0,false)
+    if prompt.ends_with("\"fail\"") { std.sys.Process.exit(1) }
+    if prompt.ends_with("\"first\"") { log("orchard"); return }
+    if prompt.ends_with("\"next\"") && prompt.contains("orchard") && !prompt.contains("fail") {
+        log("remembered")
+        return
+    }
+    if prompt.ends_with("\"fresh\"") && !prompt.contains("orchard") { log("cleared"); return }
+    log("unexpected request")
+}
+
+fn terminal_chat() needs { Harness } {
+    let root = install()
+    defer cleanup(root)
+    copy_file("lab/native/lab","$root/broski-talk",493)
+    timeout_ms(10000)
+    let once = cli(root,"talk")
+    write(once,"first\n")
+    close_input(once)
+    check(finish(once,false,0) == "orchard\n","one-shot terminal reply")
+    let overflow = cli(root,"talk")
+    send_bytes(Native.input(overflow),Vec.filled<u8>(8192,120))
+    write(overflow,"\nmore")
+    close_input(overflow)
+    let error = read_bytes(Native.error(overflow),false)
+    check(error.contains("Nothing sent") && finish(overflow,false,2).is_empty(),
+        "pipe reader must check for data beyond a final newline")
+    let app = cli(root,"talk",8)
+    write(app,"first\n")
+    send_bytes(Native.input(app),[255u8,10u8])
+    write(app,"fail\nnext\n/new\nfresh\n/quit\n")
+    let errors = read_bytes(Native.error(app),false)
+    let output = finish(app,false,0)
+    check(errors.contains("Expected UTF-8") && errors.contains("Could not get a reply") && output.contains("Broski: orchard") &&
+        output.contains("Broski: remembered") && output.contains("Broski: cleared") &&
+        !output.contains("unexpected request"),"terminal history, failed turn and reset: $output $errors")
+    let paste = cli(root,"talk",8)
+    send_bytes(Native.input(paste),Vec.filled<u8>(5000,120))
+    write(paste,"\n/quit\n")
+    let warning = read_bytes(Native.error(paste),false)
+    check(!finish(paste,false,0).contains("Broski:") && warning.contains("Nothing sent"),
+        "truncated terminal paste reached transport")
+    timeout_ms(0)
+}

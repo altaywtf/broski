@@ -24,6 +24,15 @@ jobs:
         working-directory: helper/fixture
       - run: bun install --frozen-lockfile --ignore-scripts
       - run: bun run check
+      - name: Check terminal chat without a local service
+        run: |
+          bun build talk.ts --compile --outfile /tmp/broski-talk
+          home=$(mktemp -d)
+          if echo hello | env -i HOME="$home" /tmp/broski-talk >"$home/out" 2>"$home/err"; then
+            exit 1
+          fi
+          test ! -s "$home/out"
+          grep -Fx 'broski-talk: check the local OpenCode service' "$home/err"
       - run: bun run build
       - run: /tmp/helper-test controls
         id: controls
