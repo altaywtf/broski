@@ -21,8 +21,10 @@ OpenCode. Try `I have 11 mugs. Two broke. How many are left?` and then
 `What if I buy three more?` Use `/new` to clear the conversation or `/quit`
 to exit. Keep sensitive information out of prompts.
 
-This preview only answers questions. It has no tools, access to your files
-or connection to the offline daemon. [Terminal details](docs/cli.md)
+In an interactive chat, Broski can ask permission to use a tool. For
+example, from a running private instance, ask “Investigate the latest
+failed GitHub Actions run in owner/repo.” Review the repository and scope
+before approving. The result stays on your machine. [Terminal details](docs/cli.md)
 
 ## Save an investigation on Linux
 
@@ -48,14 +50,6 @@ to OpenAI. Each request stands alone. The daemon saves your question and
 returns a receipt while it works. You can read a saved answer after restarting
 with plain `../broski daemon`. If a reply was lost, check `inspect` before
 asking again. The provider may still be working.
-
-## Investigate a failed GitHub Actions run
-
-On Linux, with a local daemon running and GitHub CLI signed in, run
-`broski ci OWNER/REPO latest` from the instance directory. Broski checks
-one failed job and saves a finding with a link and a suggested next step.
-It makes read-only GitHub requests and uses no model.
-[Choose a specific run and attempt](docs/cli.md#github-actions-linux)
 
 ## Try it offline
 

@@ -135,6 +135,5 @@ priv fn terminal(command: TerminalCommand, args: Vec<str>) -> u8 needs { Storage
             follow_cli(pin, args[1], false)?
         }
         .Case => case_cli(args, pin)?
-        .Ci(target) => ci_cli(target, pin)?
     }
 }

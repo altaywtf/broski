@@ -132,7 +132,7 @@ priv fn display_current(pin: LocalIdentity, request: Display) -> u8 needs { Stor
                 } else if query.accepts(line) && (try std.json.decode<Inspection>(line)) is .Ok(current) &&
                     current.event == q.event && current.revision == 1 && current.saved == 0 &&
                     current.state != "waiting_for_storage" && current.request == q.text {
-                    recovery_frame(std.json.encode(CiReport { case_id: q.case_id, finding: q.text.clone() }))
+                    "Broski: ${q.text}\nLocal case ${q.case_id}.\n"
                 } else {
                     code = 2
                     "Finding stopped, changed or unavailable. Inspect case ${q.case_id}.\n"

@@ -1,0 +1,88 @@
+namespace broski
+
+priv enum ToolCall { Actions(CiTarget) }
+priv enum ToolResult { Finding(u64, str), Failed(str) }
+
+priv fn tool_instructions() -> str {
+    "You may propose one tool only when the latest user asks for it. To investigate a failed GitHub Actions job, reply with only this line, substituting the requested repository: BROSKI_TOOL {\"tool\":\"github_actions_failure\",\"repo\":\"owner/repo\",\"run\":0,\"attempt\":0}. Both zeros mean latest failure; for a specific run supply both positive IDs. Ask for missing details. Never invent a repository. Broski asks for permission locally, reads one job and displays the finding privately. You cannot see that result, monitor future runs or act on GitHub. Otherwise answer normally."
+}
+
+// The model proposes data. Only this process chooses an executable, arguments
+// and the text of the permission prompt.
+priv fn proposed_tool(data: str) -> Option<ToolCall> fails { std.json.Bad } {
+    if data.len() > 512 { return .None }
+    let docs = std.json.Cursor.new(data)
+    let .Some(call) = docs.next_doc()? else { return .None }
+    if !docs.at_end() || !distinct_fields(call)? { return .None }
+    let fields = call
+    while true {
+        let .Some(field) = fields.next_field()? else { break }
+        match field.key_str()? {
+            "tool" | "repo" | "run" | "attempt" => {}
+            _ => return .None
+        }
+    }
+    if call.field("tool")?.as_str()? != "github_actions_failure" { return .None }
+    let .Some(target) = ci_target(call.field("repo")?.as_str()?, call.field("run")?.as_u64()?,
+        call.field("attempt")?.as_u64()?) else { return .None }
+    .Some(.Actions(target))
+}
+
+priv fn tool_scope(call: ToolCall) -> str {
+    match call {
+        .Actions(target) => {
+            let which = match target.selection {
+                .Latest => "the latest failed run"
+                .Attempt(id, attempt) => "run $id, attempt $attempt"
+            }
+            "Read one failed job and its log from github.com/${target.repo} ($which) using gh, and save the finding in this local instance?"
+        }
+    }
+}
+
+priv fn approve_tool(call: ToolCall) -> bool needs { std.sys.Stdio, std.sys.Random } fails { std.sys.IoError } {
+    if !std.sys.Stdio.is_tty(0) { return false }
+    // A pasted answer queued before this proposal cannot grant permission.
+    let bytes = std.sys.Random.bytes(3) catch { std.os.Errno { .. } => return false }
+    let code = ""
+    std.enc.push_hex(mut code, bytes, 3)
+    std.sys.Stdio.write_out("\n${tool_scope(call)}\nType $code to allow once, or press Enter to decline.\n")?
+    let reply = std.bytes.Bytes.new()
+    let _ = std.sys.Stdio.read_in_max(mut reply, 4096)?
+    (reply.to_str() ?? "") == "$code\n"
+}
+
+priv fn save_finding(pin: LocalIdentity, id: u64, text: str) -> u8
+    needs { Storage, std.os.Libc, std.sys.Clock, std.sys.Stdio, TerminalPeer } fails { std.sys.IoError } {
+    let q = CaseCommand { pin, op: "chat", case_id: id, revision: 0, event: id, think: false, text: text.clone() }
+    if !q.valid(pin) || !terminal_text(text) { return report("Invalid finding.", 2)? }
+    let reply = exchange(pin, std.json.encode(q))
+    if reply == "offline" { return report("Offline. Start broski daemon.", 1)? }
+    let receipt = std.json.decode<CaseReply>(reply) catch {
+        std.json.Bad { .. } => return report("Save unconfirmed. Inspect case $id.", 2)?
+    }
+    if receipt.case_id != id || receipt.event != id || receipt.revision != 1 ||
+        !(receipt.kind == "queued" || receipt.kind == "duplicate") {
+        return report("Finding not confirmed. Check access and case $id for conflicts.", 2)?
+    }
+    display_current(pin, .Finding(q))
+}
+
+priv fn handle_tool(data: str) -> u8
+    needs { Storage, TerminalPeer, std.sys.Random, std.os.Libc, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let .Some(call) = proposed_tool(data) ?? .None else { return report("Invalid tool request. Nothing ran.", 2)? }
+    if !local_files() { return report("Tool access requires a private instance directory.", 2)? }
+    let .Some(pin) = local_identity() else { return report("Open chat in an initialized instance to use tools.", 2)? }
+    if !approve_tool(call)? { return report("Declined. Nothing ran.", 1)? }
+    let status = exchange(pin, "status 1 ${std.json.encode(pin)}")
+    if status == "offline" { return report("Offline. Start broski daemon.", 1)? }
+    if !((try std.json.decode<LocalSnapshot>(status)) is .Ok(_)) {
+        return report("Check the daemon and terminal access.", 2)?
+    }
+    isolate_descriptors()?
+    let result = match call { .Actions(target) => investigate_actions(target) }
+    match result {
+        .Failed(message) => report(message, 2)?
+        .Finding(id, text) => save_finding(pin, id, text)?
+    }
+}

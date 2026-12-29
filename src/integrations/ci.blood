@@ -16,21 +16,15 @@ priv fn ci_name(name: str, limit: u64) -> bool {
     true
 }
 
-priv fn ci_target(args: Vec<str>) -> CiTarget fails { InvalidArguments } {
-    if !std.os.linux() { fail InvalidArguments { message: "CI investigation requires Linux." } }
-    let usage = "Expected ci OWNER/REPO latest or ci OWNER/REPO RUN ATTEMPT."
-    if args.len() != 3 && args.len() != 4 { fail InvalidArguments { message: usage } }
-    let repo = std.text.ascii_lower_str(args[1])
+priv fn ci_target(name: str, id: u64, attempt: u64) -> Option<CiTarget> {
+    let repo = std.text.ascii_lower_str(name)
     let parts = repo.split("/")
     if parts.len() != 2 || !ci_name(parts[0], 39) || !ci_name(parts[1], 100) {
-        fail InvalidArguments { message: usage }
+        return .None
     }
-    if args.len() == 3 && args[2] == "latest" { return CiTarget { repo, selection: .Latest } }
-    if args.len() != 4 { fail InvalidArguments { message: usage } }
-    let id = number(args[2])
-    let attempt = number(args[3])
-    if id == 0 || attempt == 0 { fail InvalidArguments { message: usage } }
-    CiTarget { repo, selection: .Attempt(id, attempt) }
+    if id == 0 && attempt == 0 { return .Some(CiTarget { repo, selection: .Latest }) }
+    if id == 0 || attempt == 0 { return .None }
+    .Some(CiTarget { repo, selection: .Attempt(id, attempt) })
 }
 
 priv fn ci_run(target: CiTarget, data: str) -> Option<CiRun> fails { std.json.Bad } {
