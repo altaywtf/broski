@@ -26,6 +26,11 @@ example, from a running private instance, ask “Investigate the latest
 failed GitHub Actions run in owner/repo.” Review the repository and scope
 before approving. The result stays on your machine. [Terminal details](docs/cli.md)
 
+With `broski daemon --live` running in that instance, you can also ask
+“Keep an eye on GitHub Actions in owner/repo and tell me what fails.”
+Review the recurring permission first. You can close chat and come back
+for updates. [How to monitor and stop](docs/cli.md#ongoing-responsibilities-linux)
+
 ## Save an investigation on Linux
 
 With the same build and OpenCode login, start a private instance:

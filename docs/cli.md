@@ -54,6 +54,37 @@ and blocks further dispatch for that revision. It cannot retract a prompt
 already sent. Restart with plain `broski daemon` to inspect saved work
 without enabling inference.
 
+## Ongoing responsibilities (Linux)
+
+Start `broski daemon --live` in a private instance. Make sure the daemon
+has a trusted `gh` on its PATH, signed in with Actions read access. In a
+second terminal, open `broski talk` in the same directory and ask:
+
+> Keep an eye on GitHub Actions in owner/repo. Tell me what fails.
+
+Check the repository, interval and duration. Enter the code to grant
+recurring reads, or press Enter to decline. Only the initial conversation
+uses OpenCode. The daemon checks immediately and then at most once every
+five minutes for seven days. Up to eight repositories can be active.
+Closing chat or clearing its history leaves approved checks running.
+Restart `broski daemon --live` in the same directory after a reboot.
+A plain daemon pauses checks. Time spent offline counts toward expiry.
+
+Each check looks at the latest failed run. Failures updated before
+approval are ignored. Multiple failures between checks can be missed.
+For an unseen run and attempt, Broski reads one job using the limits
+below. Local rules identify possible causes. A verified finding appears
+in open chat or when you return. Three consecutive unsuccessful checks
+trigger one warning per responsibility. No logs or findings go to the
+model. A crash after display but before acknowledgment can repeat an update.
+
+Use `/responsibilities` to see active IDs and expiry times. Use `/stop 1`
+to revoke responsibility 1, even with the plain daemon. Both commands
+stay local. You can also ask in chat to stop watching a named repository.
+To change targets, stop the old responsibility and approve the new one.
+Stopping or expiry hides pending updates. Saved findings remain in the
+instance database. A request already received by GitHub cannot be recalled.
+
 ## Tools in interactive chat (Linux)
 
 Start `broski talk` in a [private instance](#offline-terminal) with the

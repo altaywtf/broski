@@ -102,7 +102,8 @@ int lab_spawn(STR(root), STR(program), STR(a), STR(b), int flags) {
     snprintf(home, sizeof home, "HOME=%s", root_z);
     char path[PATH_MAX+5];
     snprintf(path, sizeof path, "PATH=%s", root_z);
-    char *env[] = {flags & FIXTURE_PATH ? path : (flags & EMPTY_ENV ? NULL : home), NULL};
+    char *env[] = {flags & FIXTURE_PATH ? path : (flags & EMPTY_ENV ? NULL : home),
+                   (flags & FIXTURE_PATH && !(flags & EMPTY_ENV)) ? home : NULL, NULL};
     char *args[] = {exe, a_len ? a_z : NULL, b_len ? b_z : NULL, NULL};
     int in[2], out[2], err[2] = {-1,-1};
     if (flags & TTY) OK(openpty(&in[1], &in[0], NULL, NULL, NULL));

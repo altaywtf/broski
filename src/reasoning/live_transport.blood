@@ -114,7 +114,15 @@ pub fn Daemon.serve_live(mut d: Daemon, state: str)
             FROM live_requests WHERE owner=?1 AND instance=?2 AND stage='live_queued'),'')"#,
             d.owner.to_i64(), d.local.instance) else { return }
         d.live_active = !data.is_empty()
-        if !d.live_active { continue }
+        if !d.live_active {
+            if due_responsibility() is .Some(task) {
+                d.live_active = true
+                let result = d.observe(task)?
+                d.live_active = false
+                record_observation(task, result)
+            }
+            continue
+        }
         let q = std.json.decode<LiveRequest>(data) catch { std.json.Bad { .. } => return }
         let result = d.generate_live(q, state)?
         loop {

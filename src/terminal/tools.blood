@@ -1,10 +1,10 @@
 namespace broski
 
-priv enum ToolCall { Actions(CiTarget) }
+priv enum ToolCall { Actions(CiTarget), Watch(str), StopWatch(str) }
 priv enum ToolResult { Finding(u64, str), Failed(str) }
 
 priv fn tool_instructions() -> str {
-    "You may propose one tool only when the latest user asks for it. To investigate a failed GitHub Actions job, reply with only this line, substituting the requested repository: BROSKI_TOOL {\"tool\":\"github_actions_failure\",\"repo\":\"owner/repo\",\"run\":0,\"attempt\":0}. Both zeros mean latest failure; for a specific run supply both positive IDs. Ask for missing details. Never invent a repository. Broski asks for permission locally, reads one job and displays the finding privately. You cannot see that result, monitor future runs or act on GitHub. Otherwise answer normally."
+    "Propose at most one tool for the latest request. For a failed GitHub Actions job reply with only this line, substituting the requested repository: BROSKI_TOOL {\"tool\":\"github_actions_failure\",\"repo\":\"owner/repo\",\"run\":0,\"attempt\":0}. Both zeros mean latest failure; for a specific run supply both positive IDs. Only for an explicit ongoing monitoring request, replace the tool name with watch_github_actions (latest failure every five minutes for seven days). To revoke use stop_github_actions. Both use zeros. Ask for missing details. Never invent a repository. Broski requests approval locally and displays results privately. You cannot see results or modify GitHub. Otherwise answer normally."
 }
 
 // The model proposes data. Only this process chooses an executable, arguments
@@ -22,14 +22,22 @@ priv fn proposed_tool(data: str) -> Option<ToolCall> fails { std.json.Bad } {
             _ => return .None
         }
     }
-    if call.field("tool")?.as_str()? != "github_actions_failure" { return .None }
+    let tool = call.field("tool")?.as_str()?
     let .Some(target) = ci_target(call.field("repo")?.as_str()?, call.field("run")?.as_u64()?,
         call.field("attempt")?.as_u64()?) else { return .None }
-    .Some(.Actions(target))
+    if tool == "github_actions_failure" { return .Some(.Actions(target)) }
+    if !(target.selection is .Latest) { return .None }
+    match tool {
+        "watch_github_actions" => .Some(.Watch(target.repo.clone()))
+        "stop_github_actions" => .Some(.StopWatch(target.repo.clone()))
+        _ => .None
+    }
 }
 
 priv fn tool_scope(call: ToolCall) -> str {
     match call {
+        .Watch(repo) => "For 7 days, let the live daemon use gh every 5 minutes to check the latest failure at github.com/$repo, read one failed job log per new attempt, and save updates for local chat? This survives restarts. Use /responsibilities and /stop ID to revoke."
+        .StopWatch(repo) => "Stop checking github.com/$repo and withhold pending updates?"
         .Actions(target) => {
             let which = match target.selection {
                 .Latest => "the latest failed run"
@@ -46,7 +54,8 @@ priv fn approve_tool(call: ToolCall) -> bool needs { std.sys.Stdio, std.sys.Rand
     let bytes = std.sys.Random.bytes(3) catch { std.os.Errno { .. } => return false }
     let code = ""
     std.enc.push_hex(mut code, bytes, 3)
-    std.sys.Stdio.write_out("\n${tool_scope(call)}\nType $code to allow once, or press Enter to decline.\n")?
+    let grant = if call is .Watch(_) { "approve recurring reads for 7 days" } else { "allow once" }
+    std.sys.Stdio.write_out("\n${tool_scope(call)}\nType $code to $grant, or press Enter to decline.\n")?
     let reply = std.bytes.Bytes.new()
     let _ = std.sys.Stdio.read_in_max(mut reply, 4096)?
     (reply.to_str() ?? "") == "$code\n"
@@ -74,13 +83,18 @@ priv fn handle_tool(data: str) -> u8
     if !local_files() { return report("Tool access requires a private instance directory.", 2)? }
     let .Some(pin) = local_identity() else { return report("Open chat in an initialized instance to use tools.", 2)? }
     if !approve_tool(call)? { return report("Declined. Nothing ran.", 1)? }
+    let target = match call {
+        .Watch(repo) => return manage(ResponsibilityRequest { pin, op: "watch", target: repo.clone() })?
+        .StopWatch(repo) => return manage(ResponsibilityRequest { pin, op: "stop", target: repo.clone() })?
+        .Actions(target) => target
+    }
     let status = exchange(pin, "status 1 ${std.json.encode(pin)}")
     if status == "offline" { return report("Offline. Start broski daemon.", 1)? }
     if !((try std.json.decode<LocalSnapshot>(status)) is .Ok(_)) {
         return report("Check the daemon and terminal access.", 2)?
     }
     isolate_descriptors()?
-    let result = match call { .Actions(target) => investigate_actions(target) }
+    let result = investigate_actions(target)
     match result {
         .Failed(message) => report(message, 2)?
         .Finding(id, text) => save_finding(pin, id, text)?
