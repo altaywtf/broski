@@ -23,7 +23,9 @@ cannot remove data already sent to OpenCode or OpenAI.
 
 ## Live investigations (Linux)
 
-Build both binaries with `mise run talk-build`. In a private instance
+Build both binaries with `mise run talk-build`. OpenCode discovery uses
+an absolute `XDG_STATE_HOME`, or `$HOME/.local/state` when unset.
+In a private instance
 directory initialized with `broski init`, run `broski daemon --live`.
 From another terminal in that directory, use the same binary:
 

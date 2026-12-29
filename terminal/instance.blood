@@ -79,6 +79,10 @@ fn terminal(args: Vec<str>) -> u8 needs { Storage, Poll, TerminalPeer, std.os.Li
     let op = args[0]
     let live = op == "daemon" && args.len() == 2 && args[1] == "--live"
     if live && !std.os.linux() { return report("Live reasoning requires Linux.", 2)? }
+    let state = if live { live_state() } else { "" }
+    if live && !state.starts_with("/") {
+        return report("Set an absolute XDG_STATE_HOME or HOME for OpenCode discovery.", 2)?
+    }
     let private = op == "daemon" && args.len() == 2 && args[1] == "--synthetic-private"
     let paired = private || (op == "daemon" && args.len() == 2 && args[1] == "--synthetic")
     let command = op == "chat" || op == "correct" || op == "stop" || (op == "status" && args.len() > 1) || op == "follow" || op == "preference" || op == "inspect"
@@ -159,5 +163,5 @@ fn terminal(args: Vec<str>) -> u8 needs { Storage, Poll, TerminalPeer, std.os.Li
         if !verify_conversation(cfg) { return writer_notice("Private conversation unverified.", 2) }
         return serve_local(pin.instance, false, .Some(cfg))?
     }
-    serve_local(pin.instance, paired, .None, private, live, if live { live_state() } else { "" })?
+    serve_local(pin.instance, paired, .None, private, live, state)?
 }
