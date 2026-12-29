@@ -20,7 +20,8 @@ fn views(db: Db, names: Vec<str>) -> Vec<str> needs { Sql, std.sys.Fs } {
 }
 
 fn statement(statements: Vec<str>, prefix: str) -> str {
-    let found = statements.filter { s => s.starts_with(prefix) }
+    // Match normalized whitespace, then measure the unchanged production SQL.
+    let found = statements.filter { s => std.text.join(std.text.split_whitespace(s), " ").starts_with(prefix) }
     assert found.len() == 1
     found[0].clone()
 }
@@ -53,9 +54,8 @@ fn fence_steps(db: Db, lookup: str, attempt: u64, run: str) -> i64 needs { Sql }
 }
 
 fn fence_cost(db: Db, attempt: u64) needs { Sql, std.sys.Fs, std.sys.Stdio } {
-    let _ = views(db, ["coordination/grants", "coordination/deadlines", "reasoning/turns"])
-    let body = contents("src/reasoning/transport.blood").split("fn Daemon.accept_reply(")
-    let lookup = body[1].split("r#\"")[1].split("\"#")[0].clone()
+    let all = views(db, ["coordination/grants", "coordination/deadlines", "reasoning/turns", "reasoning/transport"])
+    let lookup = statement(all, "SELECT coalesce((SELECT t.run FROM active_pair t")
     let run = db.one("SELECT run FROM attempts WHERE attempt=$attempt")
     let _ = fence_steps(db, lookup, attempt, run)
     let base = fence_steps(db, lookup, attempt, run)
