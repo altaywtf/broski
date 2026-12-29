@@ -7,7 +7,7 @@ fn contents(path: str) -> str needs { std.sys.Fs } {
 fn views(db: Db, names: Vec<str>) -> Vec<str> needs { Sql, std.sys.Fs } {
     let statements: Vec<str> = []
     for name in names {
-        let parts = contents("$name.blood").split("r#\"")
+        let parts = contents("src/$name.blood").split("r#\"")
         for i in 1..parts.len() {
             let sql = parts[i].split("\"#")[0].clone()
             if sql.starts_with("CREATE TEMP TABLE ") || sql.starts_with("CREATE TEMP VIEW ") {
@@ -54,7 +54,7 @@ fn fence_steps(db: Db, lookup: str, attempt: u64, run: str) -> i64 needs { Sql }
 
 fn fence_cost(db: Db, attempt: u64) needs { Sql, std.sys.Fs, std.sys.Stdio } {
     let _ = views(db, ["coordination/intake", "coordination/deadlines", "reasoning/turns"])
-    let body = contents("reasoning/transport.blood").split("fn Daemon.accept_reply(")
+    let body = contents("src/reasoning/transport.blood").split("fn Daemon.accept_reply(")
     let lookup = body[1].split("r#\"")[1].split("\"#")[0].clone()
     let run = db.one("SELECT run FROM attempts WHERE attempt=$attempt")
     let _ = fence_steps(db, lookup, attempt, run)

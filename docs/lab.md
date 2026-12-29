@@ -1,7 +1,7 @@
 # Broski lab
 
 Use synthetic data in a fresh directory for each test. For an interactive
-session, follow the [terminal guide](CLI.md).
+session, follow the [terminal guide](cli.md).
 
 ## Run the lab
 
@@ -28,7 +28,7 @@ mise install
 mise run setup
 ```
 
-[SQLite setup](lab/setup_sqlite.blood) checks the SQLite 3.55.0 archive against its
+[SQLite setup](../lab/setup_sqlite.blood) checks the SQLite 3.55.0 archive against its
 published SHA3-256 and builds a static library with FTS5 and mutexes.
 `mise run setup` also fetches Blood's locked `time` package, the lab subscriber's
 dependencies and the replay tools. Install system `tzdata` for named zones.
@@ -41,7 +41,7 @@ isolated processes, SQLite recovery, work counts and receipt replay.
 
 On Linux, run `mise run live-cases` separately after setup. It installs the
 locked helper dependencies and builds the real `broski-talk` transport.
-The [driver](lab/native/terminal/installed_live.blood) sets a temporary home and
+The [driver](../lab/native/terminal/installed_live.blood) sets a temporary home and
 registers a loopback stand-in for OpenCode. It checks the requests that reach
 that service, including after a daemon crash. No login is needed. Closing
 the local connection does not establish that a provider stopped generating.
@@ -50,21 +50,21 @@ the local connection does not establish that a provider stopped generating.
   answers while the other stalls. The driver checks stop and status after
   killing the worker, then verifies late answers stay stale after restart.
   It also checks malformed input and the frame limit.
-- `mise run integrated` exercises [crash cuts and revocation](lab/integrated.md).
+- `mise run integrated` exercises [crash cuts and revocation](../lab/integrated.md).
   The installed executable uses stdio and its own `broski.db`. Blood
   supplies synthetic input and recording workers. Bun runs Tear separately.
-- `mise run coordination` checks [multi-case intake](lab/native/coordination/intake.blood),
+- `mise run coordination` checks [multi-case intake](../lab/native/coordination/intake.blood),
   including concurrent redelivery, a failed commit and a lost acknowledgment.
-- `mise run poll` checks [synthetic private intake](lab/native/telegram/poll.blood)
-  over loopback HTTPS. `mise run replay` also varies [poll order](lab/replay/poll.tear.ts).
-- `mise run recovery` runs the [daemon crash tests](lab/native/coordination/recovery.blood) with
+- `mise run poll` checks [synthetic private intake](../lab/native/telegram/poll.blood)
+  over loopback HTTPS. `mise run replay` also varies [poll order](../lab/replay/poll.tear.ts).
+- `mise run recovery` runs the [daemon crash tests](../lab/native/coordination/recovery.blood) with
   a separate recording receiver. It times admission, persistence and
   confirmed cessation from the same stop command.
 
 ## Follow one synthetic case over MCP
 
 After `mise run verify`, repeat the wire checks with `lab/native/lab resources`
-and the [SDK client](lab/subscriber/main.blood) with
+and the [SDK client](../lab/subscriber/main.blood) with
 `lab/native/lab subscriber lab/native/subscriber`. The fixture installs Broski
 in a temporary directory and pairs two synthetic clients. The SDK runs offline
 with caching disabled. Only the lab client depends on the SDK.
@@ -78,7 +78,7 @@ the connection. A slow reader can lose the connection and must refresh.
 
 The fixture uses MCP 2026-07-28. It acknowledges the allowed URI, samples
 current progress about every 100 ms while listening and sends URI-only
-notifications. Intermediate changes can coalesce. The [wire fixture](lab/native/integrations/subscriber.blood)
+notifications. Intermediate changes can coalesce. The [wire fixture](../lab/native/integrations/subscriber.blood)
 counts the SDK's requests. It holds a read while the case changes, repeats a
 notification and sends one for a different stream. The subscriber refreshes
 after acknowledgement and counts distinct revisions separately from callbacks.
@@ -98,7 +98,7 @@ printf '%s\n' 'enable checklist 2 with checklist and checklist_record' | broski 
 Replace `REFERENCE` with the value from inspection. Inspect again after
 a change, restart or lost reply. The response shows the requested version
 and its access alongside the selected version and its state. The
-[catalog](helper/catalog.ts) lists the bundled choices.
+[catalog](../helper/catalog.ts) lists the bundled choices.
 Chat cannot install code from a path or URL.
 
 Run `daemon --synthetic` in the installed Linux lab to load the selection.
@@ -181,7 +181,7 @@ pipe. Possession of the pipe authenticates that source. Keep the launcher,
 arguments and database under operator control. A binding name is public.
 Never share the pipe between accounts or expose it as a network endpoint.
 
-The first launch creates an empty `grants` table. The [offline fixture](lab/native/coordination/intake.blood)
+The first launch creates an empty `grants` table. The [offline fixture](../lab/native/coordination/intake.blood)
 provisions a synthetic source, account, principal and audience. Use a new
 binding for each identity. The launcher may provision an enabled grant on
 an open pipe only when both the binding and the source/account pair are
@@ -352,7 +352,7 @@ with the ordinary daemon.
 
 ## Poll a synthetic private conversation
 
-Use the [fixture](lab/native/telegram/fixture.blood) in a fresh private directory. Assign one
+Use the [fixture](../lab/native/telegram/fixture.blood) in a fresh private directory. Assign one
 synthetic bot to one instance. Keep `broski.poll` in place. It excludes a second
 poller independently of the dispatcher. The fixture creates a temporary CA,
 `poll-ca.pem`, and a canonical `poll.json` with `port`, `bot`, `sender` and
@@ -422,7 +422,7 @@ check `status` before issuing any commands that change work.
 ```
 
 All fields are required. Use the intake event ID and returned revision.
-The [controller](lab/native/coordination/recovery.blood) shows each exchange.
+The [controller](../lab/native/coordination/recovery.blood) shows each exchange.
 
 ### Offline restore and rollback
 
@@ -450,7 +450,7 @@ not restore live integrations, move credentials or authorize a cutover.
 ### Offline worker
 
 `lab/native/lab workers` runs a dispatcher and two worker installations with
-separate databases. The [launcher fixture](lab/native/coordination/workers.blood)
+separate databases. The [launcher fixture](../lab/native/coordination/workers.blood)
 owns the pipes and identifies each host. Never connect worker output directly
 to the daemon. This test does not authenticate a network peer.
 
@@ -568,7 +568,7 @@ observation time and completing owner.
 `next` names the daemon while queued, the receiver for an uncertain
 transport, or the operator to review the completed refresh.
 No model, notification or external write starts on a deadline.
-Run `mise run recovery` for the [restart fixtures](lab/native/coordination/due.blood).
+Run `mise run recovery` for the [restart fixtures](../lab/native/coordination/due.blood).
 
 ## Build the offline Linux archive
 
@@ -710,7 +710,7 @@ the lab repeats the event and checks the saved answer and provider count.
 This exercises a minimal filesystem on the CI kernel. A fresh operating
 system installation and a production installer remain untested.
 
-The installed Linux [terminal suite](lab/pair/clients/terminal.blood) answers
+The installed Linux [terminal suite](../lab/pair/clients/terminal.blood) answers
 `finish`, then records `finish newer` in another case without `--think`.
 Once the new evidence invalidates the original context, `status` hides the
 stored answer. Replaying the event before and after restart leaves it hidden,
@@ -785,19 +785,19 @@ power loss or package authentication.
 
 ## Run the installed pair
 
-Use `broski --pair BINDING` only in the [isolated Linux lab](lab/pair/).
-Install the [launcher and helper](helper/README.md) at `/broski-launcher`
+Use `broski --pair BINDING` only in the [isolated Linux lab](../lab/pair/).
+Install the [launcher and helper](../helper/README.md) at `/broski-launcher`
 and `/broski-helper` in the disposable root. Reserve
 `/state` for it, owned by the service user with mode `0700`. Keep the daemon
 database in a separate private working directory. Mount procfs in a fresh
 PID namespace and expose only loopback. Use synthetic data and the
 `synthetic/fixture` provider. Keep using paired mode for that database.
 
-The [launcher](helper/launcher.c) requires Linux x86-64, Landlock ABI 3
+The [launcher](../helper/launcher.c) requires Linux x86-64, Landlock ABI 3
 or newer and seccomp filters. Policy setup failure reports `unavailable`
 before the SDK starts. Only `/state` permits file writes. Keep authority
 files, receiver evidence and all aliases to them outside the helper state
-and runtime paths. See the [boundary and limits](helper/README.md#supervised-storage).
+and runtime paths. See the [boundary and limits](../helper/README.md#supervised-storage).
 On macOS the installed daemon runs offline. The `local` suite checks that
 supervised startup and private registration refuse before opening state.
 `mise run lab-build` also builds `lab/native/pairing-fixture` on macOS.
@@ -834,7 +834,7 @@ isolation in [#158](https://github.com/altaywtf/broski/issues/158).
   The daemon checks for misrouting. The launcher remains responsible for
   obtaining authentic evidence.
 - `idle` records local SDK clearance. Supply independent cessation evidence
-  through `ended`. In the [pair recovery fixture](lab/pair/clients/conversations.blood),
+  through `ended`. In the [pair recovery fixture](../lab/pair/clients/conversations.blood),
   the synthetic provider hands the stalled request to a separate worker.
   After disconnect and local idle, the fixture checks that the worker is
   still running and the stop has no proof. It releases the worker, reaps it
@@ -856,9 +856,9 @@ isolation in [#158](https://github.com/altaywtf/broski/issues/158).
 
 ## Final reply recovery
 
-`mise run recovery` runs the [installed receiver](lab/native/coordination/replies.blood).
-`mise run replay` generates [delivery orders](lab/replay/replies.tear.ts).
-The Linux [paired answers suite](lab/pair/coordination/replies.blood) runs the packaged
+`mise run recovery` runs the [installed receiver](../lab/native/coordination/replies.blood).
+`mise run replay` generates [delivery orders](../lab/replay/replies.tear.ts).
+The Linux [paired answers suite](../lab/pair/coordination/replies.blood) runs the packaged
 helper against the synthetic provider. It delays acceptance across a
 restart and returns an old receipt on a different connection.
 Use only synthetic data in a private directory. The receiver listens on
@@ -928,7 +928,7 @@ the database and submit a new revision if a wake entered that state.
   defers wakes while saving stops. It rechecks persisted deadlines at
   least once per second when idle. `--daemon-test` disables automatic
   wakes and accepts a test `clock` frame with Unix seconds in `now`.
-  See [the clock fixtures](lab/native/coordination/deadlines.blood) and run `mise run deadlines`.
+  See [the clock fixtures](../lab/native/coordination/deadlines.blood) and run `mise run deadlines`.
 
 ## Replay a receipt
 
@@ -968,7 +968,7 @@ Exit codes: `0` passed, `1` failed, `2` unavailable (including invalid tokens).
 
 ## Benchmark the installed binary
 
-`mise run verify` checks [work budgets](lab/bench/main.blood) and exact stdio
+`mise run verify` checks [work budgets](../lab/bench/main.blood) and exact stdio
 responses in CI. Empty startup reads EOF. Intake accepts one synthetic message,
 completes it and checks idle status. Restart includes intake, then reopens the
 same directory, reads the receipt, repeats the message and checks idle status.

@@ -1,5 +1,6 @@
 Package {
     name: "broski"
+    src: "src"
     version: "0.0.0"
     entry: "broski.main"
     caps: [.Stdio, .Db, .Env, .Clock, .Fs, .Process]

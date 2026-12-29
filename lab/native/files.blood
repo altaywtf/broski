@@ -101,7 +101,7 @@ priv fn runtime_sources() -> Vec<str> needs { Harness } {
         check(item.file.ends_with(".blood") && !item.file.starts_with("/") && !item.file.contains(".."), "invalid source path")
         paths.push(item.file.clone())
     }
-    check(paths.contains("main.blood"), "missing Broski entry")
+    check(paths.contains("src/main.blood"), "missing Broski entry")
     paths
 }
 
@@ -144,16 +144,16 @@ fn build_probe(output: str, probe: Probe) needs { Harness } {
     match probe {
         .Pairing => {
             // Exercise registration against the lab stubs. Supervision stays Linux-only.
-            let source = read_file("terminal/instance.blood")
+            let source = read_file("src/terminal/instance.blood")
             let anchor = "let registration = setup || op == \"pair\""
             check(source.split(anchor).len() == 2, "pairing probe anchor")
-            save_file("$stage/terminal/instance.blood", source.replace(anchor,"let registration = false"))
+            save_file("$stage/src/terminal/instance.blood", source.replace(anchor,"let registration = false"))
         }
         .FixedOwners => {
-            let source = read_file("coordination/control.blood")
+            let source = read_file("src/coordination/control.blood")
             let anchor = "(random() & 4503599627370495)+1,binding"
             check(source.split(anchor).len() == 2, "owner probe anchor")
-            save_file("$stage/coordination/control.blood", source.replace(anchor,
+            save_file("$stage/src/coordination/control.blood", source.replace(anchor,
                 "CASE WHEN EXISTS(SELECT 1 FROM owners) THEN 4503599627370496 ELSE 1 END,binding"))
         }
         .Store(injection) => {
