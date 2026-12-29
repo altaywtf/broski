@@ -1,0 +1,85 @@
+namespace broski
+
+@derive(std.Json, Copy)
+priv struct FollowRequest {
+    pin: LocalIdentity
+    reference: i64
+}
+
+@derive(std.Json)
+priv struct Progress {
+    kind: str = "missing"
+    reference: i64 = 0
+    revision: i64 = 0
+    state: str = ""
+    delivery: str = ""
+}
+
+priv fn follow_schema(paired: bool) -> bool needs { Storage } {
+    investigation_schema() &&
+    execute(r#"CREATE TABLE IF NOT EXISTS progress_refs(
+        reference INTEGER PRIMARY KEY, first_run INTEGER NOT NULL UNIQUE REFERENCES deliveries) STRICT"#) &&
+    execute(r#"CREATE TRIGGER IF NOT EXISTS assign_progress_ref AFTER INSERT ON provenance
+        WHEN new.binding='private' BEGIN
+        INSERT INTO progress_refs(reference,first_run)
+        SELECT (random() & 4503599627370495)+1,d.run
+        FROM deliveries d JOIN client_registrations c USING(source,account,principal,audience)
+        JOIN progress_shares s ON s.origin=c.binding AND s.instance=c.instance
+        WHERE c.binding=new.binding AND c.generation=new.generation AND s.origin_generation=new.generation
+        AND d.run=new.run AND d.revision=1 AND d.event>0;
+        END"#) &&
+    execute(if paired {
+        "CREATE TEMP VIEW progress_turns AS SELECT attempt,stage,call IS NOT NULL AS proposal FROM turns"
+    } else {
+        "CREATE TEMP VIEW progress_turns(attempt,stage,proposal) AS SELECT NULL,NULL,0 WHERE 0"
+    }) &&
+    execute(r#"CREATE TEMP VIEW followed_cases AS
+        SELECT h.reference,d.revision,d.run,r.state,t.stage,f.state AS delivery,f.attempt AS sending,
+            i.refused,i.run IS NOT NULL AS investigating,
+            EXISTS(SELECT 1 FROM stop_scope scope JOIN attempts a ON a.run=scope.member
+                JOIN progress_turns prior ON prior.attempt=a.attempt
+                JOIN provenance origin ON origin.run=a.run AND origin.binding=c.binding AND origin.generation=c.generation
+                WHERE scope.target=d.run AND prior.proposal AND prior.stage='idle') AS blocked_proposal
+        FROM shared_progress s JOIN registered_clients c ON c.binding=s.origin
+        JOIN deliveries first USING(source,account,principal,audience)
+        JOIN progress_refs h ON h.first_run=first.run
+        JOIN provenance p ON p.run=first.run AND p.binding=c.binding AND p.generation=c.generation
+        JOIN deliveries d USING(source,account,principal,audience,case_id)
+        JOIN provenance q ON q.run=d.run AND q.binding=c.binding AND q.generation=c.generation
+        JOIN runs r ON r.run=d.run
+        LEFT JOIN investigations i ON i.run=d.run
+        LEFT JOIN progress_turns t ON t.attempt=(SELECT max(attempt) FROM attempts WHERE run=d.run)
+        LEFT JOIN reply_status f ON f.run=d.run AND (f.state<>'cancelled' OR f.attempt=i.attempt)
+        WHERE s.viewer='terminal' AND s.origin='private' AND NOT q.pending
+        AND (q.observed IS NULL OR q.observed<=unixepoch()) AND (q.expires IS NULL OR q.expires>unixepoch())
+        AND NOT EXISTS(SELECT 1 FROM deliveries n WHERE n.source=d.source AND n.account=d.account
+            AND n.case_id=d.case_id AND n.revision>d.revision)"#)
+}
+
+priv fn follow(fd: std.os.Fd, request: FollowRequest, lost: bool, retrying: i64) -> bool needs { Storage, std.os.Libc } {
+    let begin = presentation_snapshot()
+    if begin == -2 { let _ = send_line(fd, std.json.encode(Progress { kind: "busy" })); return true }
+    if begin != 0 { return false }
+    let result: Option<str> = if terminal_authorized(request.pin) == 1 {
+        read_record(r#"SELECT coalesce((SELECT json_object('kind','progress','reference',reference,
+            'revision',revision,'state',CASE
+              WHEN state IN ('stopping','stopped') THEN state
+              WHEN refused IS NOT NULL THEN 'refused'
+              WHEN delivery='confirmed' OR state='completed' THEN 'completed'
+              WHEN delivery='held' AND sending=?2 THEN 'retrying'
+              WHEN delivery='held' THEN 'uncertain'
+              WHEN investigating AND blocked_proposal THEN 'approval_required'
+              WHEN delivery='cancelled' OR stage IN ('idle','abandoned','unknown') THEN 'paused'
+              WHEN ?2=-1 AND investigating THEN 'paused'
+              WHEN stage IS NULL THEN 'pending' WHEN ?2=-1 THEN 'paused' ELSE 'working' END,
+            'delivery',CASE WHEN delivery IN ('queued','held','confirmed','cancelled') THEN delivery ELSE 'none' END)
+            FROM followed_cases WHERE ?1=0 OR reference=?1 OR
+                (?1<0 AND run<(SELECT run FROM followed_cases WHERE reference=-?1))
+            ORDER BY run DESC LIMIT 1),'')"#,
+            request.reference, if lost { -1 } else { retrying })
+    } else { .Some("") }
+    if result is .Some(value) {
+        let _ = send_line(fd, if value.is_empty() { std.json.encode(Progress {}) } else { value })
+    }
+    finish_presentation() && result.is_some()
+}

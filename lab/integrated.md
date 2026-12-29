@@ -1,6 +1,6 @@
 # Native SQLite lab
 
-Follow the [lab setup](../LAB.md#run-the-lab) first.
+Follow the [lab setup](../docs/lab.md#run-the-lab) first.
 The [build script](setup_sqlite.blood) verifies the SHA3-256 of the
 [SQLite 3.55.0 amalgamation](https://www.sqlite.org/2026/sqlite-amalgamation-3550000.zip)
 before extraction. It builds a static library with FTS5 and serialized
@@ -25,7 +25,7 @@ Use one process and one synthetic source per directory. Only a missing
 the database also removes the record of revocation. Existing empty files
 and databases without the schema fail closed. The lab keeps only the
 latest ID and work item. Message IDs increase from 1 through 2⁶³−1.
-[Blood](../coordination/session.blood)
+[Blood](../src/coordination/session.blood)
 decides when to accept, dispatch, stop or reject a request.
 
 - Intake commits the receipt, work and index together. `enqueue` stops

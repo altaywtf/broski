@@ -2,20 +2,20 @@
 
 Run `mise run preferences` after setup. The [offline fixture](native/memory/preferences.blood)
 installs two independent agents and opens two private clients for one owner.
-The [Blood service](../memory/preferences.blood) handles one preference: reply
+The [Blood service](../src/memory/preferences.blood) handles one preference: reply
 length. It renders a synthetic draft status. Required review text stays
 visible at every length. The standalone pipe runs without inference or dispatch.
 
 The [paired fixture](pair/clients/follow.blood) uses the same rules after explicit
 permission to share preferences. It checks a private `/think draft status`
 answer and a terminal backup report before and after undo. The
-[renderer](../conversation/render.blood) selects the length at delivery or display.
+[renderer](../src/conversation/render.blood) selects the length at delivery or display.
 The synthetic provider marks structured answers with `broski.reply.v1:`
 and supplies a summary, context, detail and required text. Every length
 includes the summary and required text. Standard adds context. Detailed
 adds both context and detail. Plain answers and unrecognized formats pass
 through unchanged. The private chat can also request `Show a reply.`
-without inference. See [terminal commands](../CLI.md#reply-length).
+without inference. See [terminal commands](../docs/cli.md#reply-length).
 
 ## Conversation
 

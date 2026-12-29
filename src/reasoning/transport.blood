@@ -1,0 +1,176 @@
+namespace broski
+
+priv struct PairPipe {
+    line: std.bytes.Bytes = std.bytes.Bytes.new()
+    batch: std.bytes.Bytes = std.bytes.Bytes.new()
+    offset: u64 = 0
+}
+
+priv fn Daemon.accept_reply(d: Daemon, text: str) -> bool needs { Storage } {
+    if d.fences.len() > 0 {
+        let run = Storage.step(r#"SELECT coalesce((SELECT t.run FROM active_pair t
+            WHERE t.attempt=CAST(ltrim(?1->>'request','abcdefghijklmnopqrstuvwxyz') AS INTEGER)
+            AND EXISTS(SELECT 1 FROM deliveries d JOIN owners o USING(source,account,principal,audience)
+                WHERE d.run=t.run AND o.active=1)
+            AND t.idle IS NULL AND t.stage NOT IN ('reconcile_sent','stop_sent')
+            AND NOT EXISTS(SELECT 1 FROM stops s WHERE s.run=t.run)),0)"#, text, "")
+        if run < 0 { return false }
+        if run > 0 {
+            let number = Storage.step("SELECT abs(case_id) FROM deliveries WHERE run=?1", "$run", "")
+            let negative = Storage.step("SELECT event<0 FROM deliveries WHERE run=?1", "$run", "")
+            let revision = Storage.step("SELECT revision FROM deliveries WHERE run=?1", "$run", "")
+            if number <= 0 || negative < 0 || revision <= 0 { return false }
+            if d.blocked(if negative == 1 { -number } else { number }, revision.to_u64()) { return true }
+        }
+    }
+    pair_reply(text, d.owner)
+}
+
+priv fn drain_replies(mut pipe: PairPipe, mut child: std.sys.IoChild, d: Daemon) -> str needs { Storage } {
+    let errors = std.bytes.Bytes.new()
+    let count = child.read_stderr_within(mut errors, 0) catch {
+        std.sys.IoError { kind, .. } => {
+            if !(kind is .TimedOut) { return "read" }
+            0u64
+        }
+    }
+    if count > 0 { return "stderr" }
+    if pipe.offset == pipe.batch.len() {
+        pipe.batch.clear()
+        pipe.offset = 0
+        let n = child.read_stdout_within(mut pipe.batch, 0) catch {
+            std.sys.IoError { kind, .. } => {
+                if kind is .TimedOut { return "" }
+                return "read"
+            }
+        }
+        if n == 0 { return if pipe.line.len() == 0 { "eof" } else { "truncated" } }
+    }
+    let frames: u64 = 0
+    while pipe.offset < pipe.batch.len() && frames < 4 {
+        let byte = pipe.batch.view_of()[pipe.offset]
+        if byte == 13 { return "crlf" }
+        if byte == 10 {
+            let text = pipe.line.to_str() catch { std.Malformed { .. } => return "encoding" }
+            let _ = std.json.decode<std.json.Value>(text) catch { std.json.Bad { .. } => return "json" }
+            let begin = Storage.step("BEGIN IMMEDIATE", "", "")
+            if begin == -2 { return "" }
+            if begin != 0 { return "storage" }
+            if !d.accept_reply(text) || !execute("COMMIT") {
+                let _ = execute("ROLLBACK")
+                return "reply"
+            }
+            pipe.line.clear()
+            frames += 1
+        } else {
+            if pipe.line.len() >= 4095 { return "oversized" }
+            pipe.line.push_byte(byte)
+        }
+        pipe.offset += 1
+    }
+    ""
+}
+
+priv fn permit_model(mut child: std.sys.IoChild, owner: u64, ticket: i64) -> bool needs { Storage } {
+    let attempt = Storage.step("SELECT attempt FROM admissions WHERE ticket=?1", "$ticket", "")
+    let run = Storage.step("SELECT run FROM attempts WHERE attempt=?1", "$attempt", "")
+    if attempt <= 0 || run <= 0 { return false }
+    if !pair_allowed(attempt, owner) || current("$run") != 1 {
+        return Storage.step("UPDATE turns SET stage='stop',updated=unixepoch() WHERE attempt=?1 RETURNING 1", "$attempt", "") == 1
+    }
+    let .Some(frame) = read_record(r#"SELECT coalesce((SELECT json_set(t.base,'$.op','permit',
+        '$.request','dispatch'||t.attempt,'$.session',t.session,'$.prompt',t.prompt,'$.input',t.intent,
+        '$.ticket',g.ticket,'$.route',g.route)
+        FROM admissions g JOIN pair_context t USING(attempt,session,prompt,generation)
+        WHERE g.ticket=?1 AND t.attempt=?2 AND t.stage IN ('running','proposed')
+        AND g.input=t.intent AND t.eligible AND t.fresh),'')"#, ticket, attempt) else { return false }
+    if frame.is_empty() { return true }
+    let bytes = "$frame\n"
+    if bytes.len() > 4096 { return false }
+    let n = child.write_some(bytes) catch {
+        std.sys.IoError { kind, .. } => return kind is .WouldBlock
+    }
+    n == bytes.len() && Storage.step("UPDATE admissions SET permitted=unixepoch() WHERE ticket=?1 RETURNING 1", "$ticket", "") == 1
+}
+
+priv fn pair_write(mut child: std.sys.IoChild, owner: u64, fenced: bool) -> bool needs { Storage } {
+    let revoked = Storage.step(r#"SELECT EXISTS(SELECT 1 FROM owners WHERE owner=?1 AND active=0)
+        AND EXISTS(SELECT 1 FROM pair_context WHERE stage IN ('running','dispatch','dispatch_sent','reserve','reserve_sent','steer','steer_sent','proposed'))"#, "$owner", "")
+    if revoked < 0 { return false }
+    if revoked == 1 {
+        let changed = Storage.step(r#"UPDATE turns SET stage='stop',updated=unixepoch()
+            WHERE attempt IN (SELECT attempt FROM pair_context
+                WHERE stage IN ('running','dispatch','dispatch_sent','reserve','reserve_sent','steer','steer_sent','proposed'))"#, "", "")
+        if changed != 0 { return changed == -2 }
+    }
+    if !fenced {
+        let invalid = Storage.step(r#"SELECT coalesce((SELECT t.attempt FROM active_pair t
+            WHERE stage IN ('dispatch','dispatch_sent','running','reserve','reserve_sent','steer','steer_sent','proposed')
+            AND ((t.delegated AND (NOT t.eligible OR t.stage='proposed')) OR EXISTS(SELECT 1 FROM input_context c WHERE c.attempt=t.attempt AND c.invalid)
+              OR EXISTS(SELECT 1 FROM admissions g WHERE g.attempt=t.attempt AND
+                (g.input IS NOT t.intent OR g.generation IS NOT t.generation OR g.permitted+12<=unixepoch())))
+            LIMIT 1),0)"#, "", "")
+        if invalid < 0 { return false }
+        if invalid > 0 {
+            let changed = Storage.step("UPDATE turns SET stage='stop',updated=unixepoch() WHERE attempt=?1", "$invalid", "")
+            if changed != 0 { return changed == -2 }
+        }
+    }
+    let attempt = if fenced {
+        Storage.step(r#"SELECT coalesce((SELECT attempt FROM active_pair t
+            WHERE stage='stop' OR (stage IN ('recover','status') AND EXISTS(SELECT 1 FROM stops s WHERE s.run=t.run))
+            ORDER BY stage='stop' DESC,attempt LIMIT 1),0)"#, "", "")
+    } else {
+        Storage.step(r#"SELECT coalesce((SELECT attempt FROM pair_context t
+            WHERE stage IN ('replacement_claimed','create','prepare','recover','dispatch','reserve','steer','stop','reconcile','status')
+            AND (stage NOT IN ('dispatch','steer') OR fresh)
+            AND (stage<>'status' OR NOT eligible OR fresh OR NOT EXISTS(
+                SELECT 1 FROM pending_context c WHERE c.attempt=t.attempt))
+            ORDER BY stage='stop' DESC,attempt LIMIT 1),0)"#, "", "")
+    }
+    if attempt < 0 { return false }
+    let ticket = if fenced || attempt > 0 { 0i64 } else {
+        Storage.step(r#"SELECT coalesce((SELECT g.ticket FROM admissions g CROSS JOIN pair_context t USING(attempt)
+            WHERE g.permitted IS NULL AND t.stage IN ('running','proposed') AND (NOT t.eligible OR t.fresh)
+            ORDER BY g.ticket LIMIT 1),0)"#, "", "")
+    }
+    if ticket < 0 || (attempt == 0 && ticket == 0) { return ticket == 0 }
+    let begin = Storage.step("BEGIN IMMEDIATE", "", "")
+    if begin != 0 { return begin == -2 }
+    let ok = if ticket > 0 { permit_model(mut child, owner, ticket) }
+        else { pair_write_locked(mut child, owner, attempt) }
+    if ok && execute("COMMIT") { return true }
+    let _ = execute("ROLLBACK")
+    false
+}
+
+priv fn pair_write_locked(mut child: std.sys.IoChild, owner: u64, attempt: i64) -> bool needs { Storage } {
+    let run = Storage.step("SELECT run FROM pair_context WHERE attempt=?1 AND stage NOT IN ('stop','status','reconcile','recover')", "$attempt", "")
+    if run < 0 { return false }
+    if run > 0 && (!pair_allowed(attempt, owner) || current("$run") != 1) {
+        return Storage.step(r#"UPDATE turns SET stage=CASE WHEN prompt IS NULL THEN 'abandoned' ELSE 'stop' END
+            WHERE attempt=?1 RETURNING 1"#, "$attempt", "") == 1
+    }
+    let ready = Storage.step(r#"SELECT CASE WHEN stage='replacement_claimed' THEN 3
+        WHEN stage IN ('dispatch','steer') THEN
+        CASE WHEN NOT eligible THEN 2 WHEN NOT fresh THEN 0 ELSE 1 END ELSE 1 END
+        FROM pair_context WHERE attempt=?1"#, "$attempt", "")
+    if ready <= 0 { return ready == 0 }
+    if ready == 3 {
+        // A crash after a pipe write can roll SQLite back to create. Never replay it.
+        return Storage.step("UPDATE turns SET stage='create',updated=unixepoch() WHERE attempt=?1 RETURNING 1",
+            "$attempt", "") == 1
+    }
+    let .Some(frame) = read_record("SELECT frame FROM pair_frames WHERE attempt=?1 AND ?2=0 AND (stage NOT IN ('dispatch','steer') OR fresh)", attempt, 0) else {
+        return Storage.step("UPDATE turns SET stage='stop' WHERE attempt=?1 AND stage IN ('dispatch','steer') RETURNING 1", "$attempt", "") == 1
+    }
+    let bytes = "$frame\n"
+    if ready == 2 || bytes.len() > 4096 {
+        return Storage.step("UPDATE turns SET stage='stop' WHERE attempt=?1 AND stage IN ('dispatch','steer') RETURNING 1", "$attempt", "") == 1
+    }
+    let n = child.write_some(bytes) catch {
+        std.sys.IoError { kind, .. } => return kind is .WouldBlock
+    }
+    // Linux writes up to PIPE_BUF bytes atomically under the same authority lock.
+    n == bytes.len() && Storage.step("UPDATE turns SET stage=stage||'_sent',updated=unixepoch() WHERE attempt=?1 RETURNING 1", "$attempt", "") == 1
+}

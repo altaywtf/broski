@@ -21,9 +21,9 @@ priv fn compile_control(root: str, name: str, edits: [Edit]) needs { std.sys.Pro
     fails { std.sys.IoError, std.Malformed, ControlFailure } {
     let stage = "$root/helper"
     std.sys.Fs.make_dir_all("$stage/fixture")?
-    std.sys.Fs.make_dir_all("$root/integrations")?
+    std.sys.Fs.make_dir_all("$root/src/integrations")?
     let _ = std.sys.Fs.copy_file("fixture/future.ts", "$stage/fixture/future.ts")?
-    let _ = std.sys.Fs.copy_file("../integrations/catalog.blood", "$root/integrations/catalog.blood")?
+    let _ = std.sys.Fs.copy_file("../src/integrations/catalog.blood", "$root/src/integrations/catalog.blood")?
     std.sys.Fs.make_dir_all("controls")?
     if std.sys.Fs.stat("controls")?.kind != .Dir { fail std.sys.io(.NotDir, "controls") }
     let output = "controls/$name"

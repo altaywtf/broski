@@ -1,0 +1,162 @@
+namespace broski
+
+@derive(std.Json)
+priv struct Input {
+    kind: str
+    id: u64
+    text: str = ""
+}
+
+@derive(std.Json)
+priv struct Output {
+    kind: str
+    id: u64
+    text: str = ""
+}
+
+@derive(Copy)
+priv enum State {
+    Idle
+    Unavailable
+    Pending
+    Hold
+    Waiting
+}
+
+pub struct Session {
+    priv intake_ready: bool = false
+    priv state: State = .Idle
+    priv last_id: u64 = 0
+    priv revoked: bool = false
+    priv body: str = ""
+}
+
+priv fn Session.snapshot(s: Session) -> Snapshot {
+    let phase: i32 = match s.state {
+        .Pending => 1
+        .Waiting | .Hold => 2
+        .Idle | .Unavailable => 0
+    }
+    Snapshot { id: s.last_id, phase, revoked: if s.revoked { 1 } else { 0 } }
+}
+
+pub fn Session.receive(mut s: Session, input: Input) -> Output {
+    let id = input.id
+    if s.state is .Unavailable && input.kind != "status" {
+        return Output { kind: "unavailable", id }
+    }
+    match input.kind {
+        "receipt" => Output { kind: "receipt", id: s.last_id }
+        "status" => {
+            let text = match s.state {
+                .Idle => "idle"
+                .Unavailable => "unavailable"
+                .Pending => "pending"
+                .Hold => "hold"
+                .Waiting => "waiting"
+            }
+            Output { kind: "status", id, text }
+        }
+        "action" => Output { kind: "denied", id }
+        "revoke" => {
+            s.revoked = true
+            s.body = ""
+            if s.state is .Pending { s.state = .Idle }
+            if s.state is .Waiting { s.state = .Hold }
+            Output { kind: "revoked", id }
+        }
+        "stop" | "disconnected" | "killed" => {
+            if id != s.last_id || s.state is .Idle { return Output { kind: "stale", id } }
+            if s.state is .Pending {
+                if input.kind != "stop" { return Output { kind: "stale", id } }
+            } else if input.kind != "killed" {
+                s.state = .Hold
+                return Output { kind: "hold", id }
+            }
+            s.state = .Idle
+            Output { kind: "stopped", id }
+        }
+        "wake" => {
+            if id != s.last_id || !(s.state is .Pending) { return Output { kind: "stale", id } }
+            s.state = .Waiting
+            Output { kind: "request", id, text: s.body.clone() }
+        }
+        "message" | "enqueue" => {
+            if s.revoked { return Output { kind: "denied", id } }
+            if id != 0 && id == s.last_id { return Output { kind: "duplicate", id } }
+            if !(s.state is .Idle) { return Output { kind: "busy", id } }
+            if id <= s.last_id || input.text.is_empty() { return Output { kind: "invalid", id } }
+            s.last_id = id
+            s.body = input.text.clone()
+            if input.kind == "enqueue" {
+                s.state = .Pending
+                return Output { kind: "queued", id }
+            }
+            s.state = .Waiting
+            Output { kind: "request", id, text: input.text.clone() }
+        }
+        "completed" => {
+            if s.state is .Waiting && id == s.last_id {
+                s.state = .Idle
+                return Output { kind: "reply", id, text: input.text.clone() }
+            }
+            Output { kind: "stale", id }
+        }
+        _ => Output { kind: "invalid", id }
+    }
+}
+
+priv fn reopen(busy_ms: i32) -> Session needs { Storage } {
+    let snapshot = Snapshot {}
+    let bytes = std.bytes.Bytes.zeroed(65536)
+    let n = Storage.open(mut snapshot, mut bytes.slice_mut(0, 65536), busy_ms)
+    if n < 0 { return Session { state: .Unavailable } }
+    let body = bytes.to_str_range(0, n.to_u64()) catch {
+        std.Malformed { .. } => return Session { state: .Unavailable }
+    }
+    let revoked = snapshot.revoked == 1
+    if (snapshot.id == 0 && snapshot.phase != 0) ||
+        (revoked && snapshot.phase == 1) || (body.is_empty() != (snapshot.id == 0 || revoked)) {
+        return Session { state: .Unavailable }
+    }
+    let state: State = match snapshot.phase {
+        0 => .Idle
+        1 => .Pending
+        2 => .Hold
+        _ => .Unavailable
+    }
+    Session { state, last_id: snapshot.id, revoked, body }
+}
+
+pub fn Session.apply(mut s: Session, input: Input) -> Output needs { Storage } {
+    let id = input.id
+    if id > 9223372036854775807 { return Output { kind: "invalid", id } }
+    if input.kind == "find" && !(s.state is .Unavailable) {
+        if s.revoked { return Output { kind: "denied", id } }
+        if input.text.is_empty() || std.bytes.find_byte(input.text, 0, input.text.len(), 0) != input.text.len() {
+            return Output { kind: "invalid", id }
+        }
+        let hits = Storage.find(input.text)
+        if hits == 0 { return Output { kind: "miss", id } }
+        if hits == 1 { return Output { kind: "hit", id } }
+        s.state = .Unavailable
+        return Output { kind: "unavailable", id }
+    }
+    let before = s.snapshot()
+    let output = s.receive(input)
+    let after = s.snapshot()
+    if before == after { return output }
+    let previous = before
+    if input.kind == "message" {
+        previous = Snapshot { id, phase: 1 }
+        if Storage.save(before, previous, s.body) == 0 {
+            s.state = .Unavailable
+            return Output { kind: "unavailable", id }
+        }
+    }
+    if Storage.save(previous, after, s.body) == 0 {
+        s.state = .Unavailable
+        return Output { kind: "unavailable", id }
+    }
+    output
+}

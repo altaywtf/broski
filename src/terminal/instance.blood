@@ -1,0 +1,139 @@
+namespace broski
+
+@derive(std.Json, Copy)
+priv struct LocalIdentity {
+    instance: i64
+    owner: u64
+}
+
+priv fn owned(path: str, kind: u16, optional: bool) -> bool needs { std.os.Libc } {
+    let .Some(uid) = std.os.current_euid() else { return false }
+    let st = std.os.lstat(path) catch { std.os.Errno { code } => return optional && code == std.os.ENOENT }
+    let mode = std.sys.stat_mode(st)
+    if std.sys.stat_uid(st) != uid || (mode & 0o170000) != kind { return false }
+    if kind == 0o040000 { return (mode & 0o777) == 0o700 }
+    std.sys.stat_nlink(st) == 1 && (mode & 0o077) == 0
+}
+
+priv fn local_files() -> bool needs { std.os.Libc } {
+    owned(".", 0o040000, false) && owned("broski.writer", 0o100000, true) &&
+        owned("broski.db", 0o100000, true) && owned("broski.db-wal", 0o100000, true) &&
+        owned("broski.db-shm", 0o100000, true) && owned("broski.db-journal", 0o100000, true) &&
+        owned("broski.local", 0o100000, true) && owned("broski.sock", 0o140000, true)
+}
+
+priv fn local_identity() -> Option<LocalIdentity> needs { std.os.Libc } {
+    let st = std.os.lstat("broski.local") catch { std.os.Errno { .. } => return .None }
+    if std.sys.stat_size(st) > 128 { return .None }
+    let bytes = std.bytes.Bytes.new()
+    std.os.read_file("broski.local", mut bytes) catch { std.os.Errno { .. } => return .None }
+    let text = bytes.to_str() catch { std.Malformed { .. } => return .None }
+    let pin = std.json.decode<LocalIdentity>(text) catch { std.json.Bad { .. } => return .None }
+    if pin.instance <= 0 || text != std.json.encode(pin) { return .None }
+    .Some(pin)
+}
+
+priv fn publish(pin: LocalIdentity) -> bool needs { std.sys.Fs } {
+    let file = std.sys.AtomicFile.create("broski.local", 0o600) catch { std.sys.IoError { .. } => return false }
+    file.write_all(std.json.encode(pin)) catch {
+        std.sys.IoError { .. } => {
+            file.abort()
+            return false
+        }
+    }
+    file.commit_durable(.Stable) catch { std.sys.IoError { .. } => return false }
+    true
+}
+
+priv fn local_grant() -> bool needs { Storage } {
+    Storage.step(r#"SELECT count(*) FROM authorized_grants WHERE binding='terminal'
+        AND source='terminal' AND account='offline' AND principal='owner' AND audience='private'"#, "", "") == 1
+}
+
+priv fn initialize_local() -> bool needs { Storage, std.sys.Fs } {
+    if !execute("BEGIN IMMEDIATE") { return false }
+    if !initialize_identity() ||
+        !execute("INSERT INTO grants VALUES('terminal','terminal','offline','owner','private',1)") ||
+        !execute("COMMIT") {
+        let _ = execute("ROLLBACK")
+        return false
+    }
+    let instance = Storage.step("SELECT instance FROM identity WHERE slot=1", "", "")
+    instance > 0 && publish(LocalIdentity { instance, owner: 0 })
+}
+
+priv fn report(message: str, code: u8) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("$message\n")?
+    code
+}
+
+priv fn writer_notice(message: str, code: u8) -> u8 needs { std.os.Libc } {
+    let flags = std.os.Libc.fcntl(1, std.os.F_GETFL, 0) catch { std.os.Errno { .. } => return code }
+    let _ = std.os.Libc.fcntl(1, std.os.F_SETFL, flags | std.os.O_NONBLOCK) catch { std.os.Errno { .. } => return code }
+    defer { let _ = std.os.Libc.fcntl(1, std.os.F_SETFL, flags) catch { std.os.Errno { .. } => -1i32 } }
+    let _ = std.os.Libc.write(1, "$message\n") catch { std.os.Errno { .. } => return code }
+    code
+}
+
+priv fn run_writer(action: WriterAction, pin: LocalIdentity) -> u8 needs { Storage, Poll, TerminalPeer, std.os.Libc, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sim.ClockCtrl, std.sys.Process } fails { std.sys.IoError } {
+    defer Storage.close()
+    if Storage.exclusive(1) != 1 { return writer_notice("Writer busy or unavailable.", 2) }
+    let instance = Storage.identity()
+    if instance <= 0 { return writer_notice("Cannot verify database identity. Check storage and recovery.", 2) }
+    if instance != pin.instance { return writer_notice("Instance mismatch.", 2) }
+    let paired = if action is .Serve(mode) { supervised(mode) } else { false }
+    if !open_locked_writer(paired || action is .Init) { return writer_notice("Database unavailable.", 2) }
+    if !local_grant() { return writer_notice("Terminal grant unavailable.", 2) }
+    match action {
+        .Connect(port) => connect_loopback(instance, port)?
+        .Init => writer_notice("Already initialized.", 0)
+        .Serve(mode) => serve_local(instance, mode)?
+    }
+}
+
+priv fn doctor(pin: LocalIdentity) -> u8 needs { Poll, std.os.Libc, std.sys.Stdio, std.sys.Clock, TerminalPeer } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("Private directory and instance record present.\n")?
+    let bytes = std.bytes.Bytes.zeroed(512)
+    let n = Poll.transport(mut bytes.slice_mut(0,512))
+    let library = if n > 0 { bytes.to_str_range(0,n.to_u64()) ?? "" } else { "" }
+    if library.is_empty() {
+        std.sys.Stdio.write_out("Private polling unavailable. Check libcurl 7.80+ with HTTPS and pre-request callbacks.\n")?
+    } else {
+        std.sys.Stdio.write_out("$library: HTTPS and pre-request callbacks available.\n")?
+    }
+    inspect_local(pin)?
+}
+
+priv fn terminal(command: TerminalCommand, args: Vec<str>) -> u8 needs { Storage, Poll, TerminalPeer, std.os.Libc, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sim.ClockCtrl, std.sys.Process } fails { std.sys.IoError } {
+    if !local_files() { return report("Unsafe instance. Check directory ownership, mode 0700 and files.", 2)? }
+    let exists = owned("broski.db", 0o100000, false)
+    if command is .Writer(.Init) && !exists && !owned("broski.local", 0o100000, false) {
+        defer Storage.close()
+        if Storage.exclusive(1) != 1 || Storage.identity() != 0 || !open_locked_writer(false) ||
+            !initialize_local() { return writer_notice("Initialization failed.", 2) }
+        return writer_notice("Initialized offline.", 0)
+    }
+    if !exists { return report("Missing database. Check the instance directory.", 2)? }
+    let .Some(pin) = local_identity() else { return report("Missing or invalid instance identity.", 2)? }
+    match command {
+        .Writer(action) => run_writer(action, pin)?
+        .Doctor => doctor(pin)?
+        .Status => inspect_local(pin)?
+        .Pair => pair_cli(pin)?
+        .Preference => preference_cli(args, pin)?
+        .Extension => extension_cli(args, pin)?
+        .Session => session_cli(args, pin)?
+        .Recent => display_current(pin, .Recover(RecoveryQuery { pin, case_id: 0 }))
+        .Inspect => {
+            let id = if args.len() == 2 { number(args[1]) } else { 0u64 }
+            if id == 0 || id > 9223372036854775807 { return report("Expected a positive case number.", 2)? }
+            display_current(pin, .Recover(RecoveryQuery { pin, case_id: id }))
+        }
+        .Follow => {
+            if args.len() == 3 && args[1] == "before" { return follow_cli(pin, args[2], true)? }
+            if args.len() != 2 { return report("Expected latest, REFERENCE or before REFERENCE.", 2)? }
+            follow_cli(pin, args[1], false)?
+        }
+        .Case => case_cli(args, pin)?
+    }
+}

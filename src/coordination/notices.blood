@@ -1,0 +1,122 @@
+namespace broski
+
+// Notification authority belongs to one incident and its original audience.
+// A new opt-in cannot revive a handoff prepared under an earlier one.
+priv fn notice_schema() -> bool needs { Storage } {
+    execute(r#"CREATE TABLE IF NOT EXISTS incident_watches(
+        watch INTEGER PRIMARY KEY AUTOINCREMENT, binding TEXT NOT NULL, generation INTEGER NOT NULL,
+        account TEXT NOT NULL, case_id INTEGER NOT NULL, audience TEXT NOT NULL,
+        UNIQUE(binding,account,case_id)) STRICT"#) &&
+    execute(r#"CREATE TABLE IF NOT EXISTS incident_notices(
+        run INTEGER PRIMARY KEY REFERENCES deliveries, watch INTEGER NOT NULL, sender INTEGER NOT NULL REFERENCES owners,
+        level TEXT NOT NULL, prior INTEGER NOT NULL, handed INTEGER, receipt INTEGER) STRICT"#) &&
+    (Storage.step("SELECT count(*) FROM pragma_table_info('incident_notices') WHERE name='receipt'","","") == 1 ||
+        execute("ALTER TABLE incident_notices ADD COLUMN receipt INTEGER")) &&
+    // Earlier installations accepted plain text. Guard extraction in the
+    // expression itself, including when SQLite flattens the history view.
+    execute(r#"CREATE TEMP VIEW incident_history AS
+        SELECT d.*,CASE WHEN json_valid(d.body) THEN d.body->>'level' END AS level
+        FROM deliveries d WHERE d.source='incident' AND d.event>0"#) &&
+    execute(r#"CREATE TEMP VIEW incident_stages AS
+        SELECT d.*,p.binding,p.generation,
+          coalesce((SELECT max(n.revision) FROM incident_history n
+            WHERE n.source=d.source AND n.account=d.account AND n.case_id=d.case_id
+              AND n.revision<d.revision AND CASE WHEN d.level='recovered'
+                THEN n.level IN ('warning','critical')
+                ELSE n.level='recovered' END),0) AS prior
+        FROM incident_history d JOIN provenance p USING(run)
+        JOIN authorized_grants g USING(source,account,principal,audience,binding)
+        JOIN grant_versions USING(binding,generation)"#) &&
+    execute(r#"CREATE TEMP VIEW eligible_notices AS
+        SELECT i.*,w.watch FROM incident_stages i JOIN incident_watches w
+            USING(binding,generation,account,case_id,audience)
+        WHERE i.level IN ('warning','critical','recovered')
+          AND (i.level<>'warning' OR NOT EXISTS(
+            SELECT 1 FROM incident_history n WHERE n.source=i.source AND n.account=i.account
+              AND n.case_id=i.case_id AND n.revision>i.prior AND n.revision<i.revision
+              AND n.level='critical'))
+          AND (i.level<>'recovered' OR EXISTS(
+            SELECT 1 FROM incident_notices sent JOIN deliveries d USING(run)
+            WHERE sent.watch=w.watch AND sent.handed IS NOT NULL
+              AND d.revision<=i.prior AND sent.level IN ('warning','critical')
+              AND NOT EXISTS(SELECT 1 FROM incident_history r
+                WHERE r.source=i.source AND r.account=i.account AND r.case_id=i.case_id
+                AND r.revision>d.revision AND r.revision<i.prior AND r.level='recovered')))"#)
+}
+
+// Finishing a local refresh closes the work, not the incident watch.
+priv fn notice_current(key: str, owner: u64) -> bool needs { Storage } {
+    let active = current(key)
+    if active != 0 { return active == 1 }
+    return Storage.step(r#"SELECT EXISTS(SELECT 1 FROM refresh_scope s
+        JOIN refreshes q USING(run) JOIN runs r USING(run) JOIN effects e USING(run)
+        WHERE s.run=?1 AND s.owner=?2 AND q.result IS NOT NULL
+          AND r.state='completed' AND e.action='refresh' AND e.state='completed')"#,key,"$owner") == 1
+}
+
+priv fn incident_control(c: Control, run: i64) -> Answer needs { Storage } {
+    let key = "$run"
+    let denied = c.answer("denied")
+    if c.op == "confirm_notice" {
+        // An alert may already have been superseded by its recovery. Match
+        // the original receipt and current watch without reopening the alert.
+        let saved = Storage.step(r#"UPDATE incident_notices SET handed=coalesce(handed,unixepoch())
+            WHERE run=?1 AND receipt=(?2->>'attempt') AND watch IN (
+                SELECT watch FROM eligible_notices WHERE run=?1 AND audience=(?2->>'destination'))
+            RETURNING 1"#,key,std.json.encode(c))
+        if saved < 0 { return c.answer("unavailable") }
+        return if saved == 1 { c.answer("confirmed") } else { denied }
+    }
+    if c.op == "quiet_incident" {
+        // A watch created on an older payload must still be removable.
+        let removed = Storage.step(r#"DELETE FROM incident_watches WHERE watch IN (
+            SELECT watch FROM incident_stages JOIN incident_watches USING(binding,generation,account,case_id,audience)
+            WHERE run=?1 AND audience=?2) RETURNING 1"#,key,c.destination)
+        return if removed == 1 { c.answer("quiet") } else { denied }
+    }
+    if !notice_current(key,c.owner) { return c.answer("stale") }
+    if c.op == "watch_incident" {
+        let saved = Storage.step(r#"INSERT INTO incident_watches(binding,generation,account,case_id,audience)
+            SELECT binding,generation,account,case_id,audience FROM incident_stages
+            WHERE run=?1 AND audience=?2
+              AND level IN ('routine','warning','critical','recovered')
+            ON CONFLICT(binding,account,case_id) DO UPDATE SET generation=excluded.generation,
+                audience=excluded.audience,watch=excluded.watch
+            WHERE incident_watches.generation<>excluded.generation RETURNING 1"#,key,c.destination)
+        return if saved == 1 { c.answer("watching") } else { denied }
+    }
+    let saved = Storage.step(r#"INSERT INTO incident_notices(run,watch,sender,level,prior,receipt)
+        SELECT i.run,i.watch,?2->>'owner',i.level,i.prior,(random() & 4503599627370495)+1 FROM eligible_notices i
+        WHERE i.run=?1 AND i.audience=(?2->>'destination') AND NOT EXISTS(
+          SELECT 1 FROM incident_notices n JOIN deliveries d USING(run)
+          WHERE d.source=i.source AND d.account=i.account AND d.case_id=i.case_id
+            AND n.level=i.level AND n.prior=i.prior) RETURNING receipt"#,key,std.json.encode(c))
+    if saved < 0 { return c.answer("unavailable") }
+    if saved == 0 { return c.answer("silent") }
+    let result = c.answer("notice")
+    result.attempt = saved.to_u64()
+    result
+}
+
+pub fn Daemon.handoff_notice(d: Daemon, c: Control, result: Answer) -> bool needs { Storage, std.os.Libc, std.sys.Clock } {
+    if !execute("BEGIN IMMEDIATE") { return emit(c.answer("uncertain")) }
+    let run = scoped_run(c)
+    let payload = read_record(r#"SELECT json_object('instance',instance,'case_id',case_id,
+        'revision',revision,'audience',audience,'level',level)
+        FROM eligible_notices JOIN incident_notices USING(run,watch,level,prior) CROSS JOIN identity
+        WHERE run=?1 AND sender=?2"#,run,d.owner.to_i64())
+    if run > 0 && notice_current("$run",d.owner) && payload is .Some(body) {
+        let notice = result.clone()
+        notice.destination = c.destination.clone()
+        notice.text = body
+        // The prior hold survives a crash or short write. Only a complete
+        // handoff establishes the audience for a later recovery.
+        if write_frame("${std.json.encode(notice)}\n",true) &&
+            Storage.step("UPDATE incident_notices SET handed=unixepoch() WHERE run=?1 AND sender=?2 RETURNING 1",
+                "$run","${d.owner}") == 1 && execute("COMMIT") { return true }
+        let _ = execute("ROLLBACK")
+        return false
+    }
+    if !execute("ROLLBACK") { return false }
+    emit(c.answer("uncertain"))
+}

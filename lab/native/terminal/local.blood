@@ -50,6 +50,11 @@ fn invocation() needs { Harness } {
     clean_exit(Native.spawn(root, "./broski", "", "", 4 + 32))
     let typo = Native.spawn(root, "./broski", "typo", "", 4 + 32)
     check(finish(typo, false, 2).contains("Usage:"), "unknown command")
+    for op in ["init", "doctor", "recent", "daemon"] {
+        let invalid = Native.spawn(root, "./broski", op, "--unknown", 4 + 32)
+        close_input(invalid)
+        check(finish(invalid, false, 2) == "Unexpected arguments.\n", "$op accepted an unknown argument")
+    }
     check(entries(root).is_empty(), "usage created state")
     if std.os.linux() {
         let live = Native.spawn(root, "./broski", "daemon", "--live", 4 + 32)

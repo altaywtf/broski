@@ -85,7 +85,7 @@ priv struct Definition {
     file: str
 }
 
-priv fn runtime_sources() -> Vec<str> needs { Harness } {
+priv fn runtime_definitions() -> Vec<Definition> needs { Harness } {
     let cmd = std.sys.command("blood")
     cmd.args = ["--json", "map", "--all", "--names"]
     let result = std.sys.Process.run(cmd) catch {
@@ -95,13 +95,23 @@ priv fn runtime_sources() -> Vec<str> needs { Harness } {
     let definitions = std.json.decode<Vec<Definition>>(result.stdout) catch {
         std.json.Bad { .. } => { check(false, "invalid Blood source map"); return [] }
     }
+    definitions
+}
+
+priv fn source_of(definitions: Vec<Definition>, name: str) -> str needs { Harness } {
+    let matches = [item.file.clone() for item in definitions if item.kind == "fn" && item.name == "broski.$name"]
+    check(matches.len() == 1, "expected a unique definition for broski.$name")
+    matches[0].clone()
+}
+
+priv fn runtime_sources(definitions: Vec<Definition>) -> Vec<str> needs { Harness } {
     let paths: Vec<str> = []
     for item in definitions {
         if !item.name.starts_with("broski.") || paths.contains(item.file) { continue }
         check(item.file.ends_with(".blood") && !item.file.starts_with("/") && !item.file.contains(".."), "invalid source path")
         paths.push(item.file.clone())
     }
-    check(paths.contains("main.blood"), "missing Broski entry")
+    check(paths.contains(source_of(definitions, "main")), "missing Broski entry")
     paths
 }
 
@@ -128,7 +138,8 @@ fn build_probe(output: str, probe: Probe) needs { Harness } {
     for file in ["package.blood", "package.lock"] {
         copy_file(file, "$stage/$file", 384)
     }
-    for path in runtime_sources() {
+    let definitions = runtime_definitions()
+    for path in runtime_sources(definitions) {
         let dir = std.path.parent(path) ?? ""
         std.sys.Fs.make_dir_all("$stage/$dir") catch {
             std.sys.IoError { kind, path: target } => check(false, "stage sources: ${kind.message()} ($target)")
@@ -144,16 +155,18 @@ fn build_probe(output: str, probe: Probe) needs { Harness } {
     match probe {
         .Pairing => {
             // Exercise registration against the lab stubs. Supervision stays Linux-only.
-            let source = read_file("terminal/instance.blood")
-            let anchor = "let registration = setup || op == \"pair\""
+            let path = source_of(definitions, "registration_supported")
+            let source = read_file(path)
+            let anchor = "registration_supported() -> bool { std.os.linux() }"
             check(source.split(anchor).len() == 2, "pairing probe anchor")
-            save_file("$stage/terminal/instance.blood", source.replace(anchor,"let registration = false"))
+            save_file("$stage/$path", source.replace(anchor,"registration_supported() -> bool { true }"))
         }
         .FixedOwners => {
-            let source = read_file("coordination/control.blood")
+            let path = source_of(definitions, "start_owner")
+            let source = read_file(path)
             let anchor = "(random() & 4503599627370495)+1,binding"
             check(source.split(anchor).len() == 2, "owner probe anchor")
-            save_file("$stage/coordination/control.blood", source.replace(anchor,
+            save_file("$stage/$path", source.replace(anchor,
                 "CASE WHEN EXISTS(SELECT 1 FROM owners) THEN 4503599627370496 ELSE 1 END,binding"))
         }
         .Store(injection) => {

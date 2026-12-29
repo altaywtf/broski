@@ -22,7 +22,7 @@ OpenCode. Try `I have 11 mugs. Two broke. How many are left?` and then
 to exit. Keep sensitive information out of prompts.
 
 This preview only answers questions. It has no tools, access to your files
-or connection to the offline daemon. [Terminal details](CLI.md)
+or connection to the offline daemon. [Terminal details](docs/cli.md)
 
 ## Save an investigation on Linux
 
@@ -55,7 +55,7 @@ Start in a checkout with [mise](https://mise.jdx.dev/), Clang, `ar`,
 `curl` and `unzip`. The build needs libcurl 7.80 or later with HTTPS
 and development headers. On macOS, install the Xcode Command Line Tools.
 On Ubuntu 24.04, install `libcurl4-openssl-dev`.
-The [first build](LAB.md#run-the-lab) downloads dependencies. You can
+The [first build](docs/lab.md#run-the-lab) downloads dependencies. You can
 disconnect after setup.
 
 ```sh
@@ -94,5 +94,5 @@ The distinction matters when you stop a task. A saved stop prevents new
 work. It takes separate evidence to know whether a remote action finished.
 The [recovery tests](lab/integrated.md) kill processes between those steps.
 
-[Terminal guide](CLI.md) · [Run the tests](LAB.md#run-the-lab) ·
+[Terminal guide](docs/cli.md) · [Run the tests](docs/lab.md#run-the-lab) ·
 [Roadmap](https://github.com/altaywtf/broski/issues/1) · [MIT license](LICENSE)

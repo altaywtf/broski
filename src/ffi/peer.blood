@@ -1,0 +1,5 @@
+namespace broski
+
+priv extern service TerminalPeer {
+    fn proof(socket: i32, sending: i32) -> i32 = "terminal_proof"
+}

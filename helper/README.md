@@ -89,7 +89,7 @@ idempotent. Neither operation dispatches a prompt or grants authority.
 ## Synthetic turns
 
 Add `--synthetic` only in a Linux network namespace with only loopback.
-The [Blood daemon](../reasoning/supervisor.blood) uses `--supervised` for the same mode
+The [Blood daemon](../src/reasoning/supervisor.blood) uses `--supervised` for the same mode
 with a startup `owned` frame. Keep `ownership.db` in place. The helper
 holds an exclusive SQLite transaction across home cleanup and SDK use.
 Use synthetic text only. Default mode accepts local `create` and `resume`
@@ -126,7 +126,7 @@ answer intact. The helper never selects a fallback.
    and a one-use ticket. Blood rechecks the turn and both input snapshots
    before writing `permit` under the authority lock. The helper matches the
    binding, input and ticket, checks for cancellation and posts to the
-   one-use route on [Blood's relay](../reasoning/relay.blood) at `127.0.0.1:18475`.
+   one-use route on [Blood's relay](../src/reasoning/relay.blood) at `127.0.0.1:18475`.
    Reserve this port for the supervised pair. The relay only serves
    `synthetic/fixture`. It rechecks authority and context under
    `BEGIN IMMEDIATE` at the first nonblocking write to the provider. After that
