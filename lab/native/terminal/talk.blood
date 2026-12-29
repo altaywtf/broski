@@ -2,6 +2,11 @@ namespace lab
 
 fn talk_fixture() needs { Harness } {
     let prompt = read_bytes(0,false)
+    if prompt.ends_with("\"try again\"") && prompt.contains("Check the last failure in Example/Test") &&
+        !prompt.contains("Offline.") && !prompt.contains("to allow once") {
+        log("remembered original request")
+        return
+    }
     if prompt.ends_with("\"Check the last failure in Example/Test\"") || prompt.ends_with("\"Check run 23 attempt 2\"") {
         let exact = prompt.ends_with("\"Check run 23 attempt 2\"")
         if exact { log(r#"BROSKI_TOOL {"tool":"github_actions_failure","repo":"example/test","run":23,"attempt":2}"#) }

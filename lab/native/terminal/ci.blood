@@ -42,6 +42,7 @@ priv fn ci_call(root: str, mode: str) -> str needs { Harness } {
     check(scope.contains("github.com/example/test") && code.len() == 6 &&
         scope.contains(if mode == "exact" { "run 23, attempt 2" } else { "latest failed run" }), "wrong approval scope: $scope")
     write(app, if mode == "deny" { "no\n" } else { "$code\n" })
+    if mode == "offline" { write(app, "try again\n") }
     if mode == "latest" { write(app, "what did you see?\n") }
     write(app, "/quit\n")
     finish(app, false, 0)
@@ -55,7 +56,13 @@ fn ci_cases() needs { Harness } {
     copy_file("lab/native/lab", "$root/broski-talk", 493)
     copy_file("lab/native/lab", "$root/gh", 493)
     save_file("$root/reads", "")
-    check(ci_call(root, "offline").contains("Offline."), "offline tool")
+    let pasted = cli(root, "talk", 8 + 128)
+    write(pasted, "Check the last failure in Example/Test\nfresh\n/quit\n")
+    let conversation = finish(pasted, false, 0)
+    check(conversation.contains("Broski: cleared") && !conversation.contains("to allow once"),
+        "pasted follow-up consumed as consent")
+    let offline = ci_call(root, "offline")
+    check(offline.contains("Offline.") && offline.contains("remembered original request"), "offline retry lost request")
     let app = local_daemon(root)
     let db = db_open(root)
     defer db_close(db)

@@ -63,10 +63,13 @@ daemon running. Ask in your own words, for example:
 
 OpenCode receives the question, including the repository name. If the
 model proposes a tool, Broski shows its scope. Check the target and type
-the displayed code to approve once, or press Enter to decline. Piped input
+the displayed code to approve once, or press Enter to decline. If another
+line is already waiting, Broski skips the tool and processes that message.
+Piped input
 and `--think` cannot approve tools. The approval, raw log and finding stay
 out of model history. Follow-up messages include only the original question
-and a note that a private result was displayed. Clearing chat with `/new`
+and a note about whether a result was displayed. Retrying requires fresh
+approval. Clearing chat with `/new`
 leaves saved cases in the instance.
 
 The GitHub reader uses a trusted `gh` on your PATH (tested with GitHub CLI

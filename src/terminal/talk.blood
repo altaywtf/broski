@@ -120,7 +120,9 @@ priv fn talk() -> u8 needs { Storage, TerminalPeer, std.sys.Clock, std.sys.Rando
             }
             let code = handle_tool(answer[prefix.len()..])?
             // Neither the approval nor the local evidence belongs in model history.
-            if code == 0 { history.push(Exchange { user: question, assistant: "A local tool displayed a private result. Its contents are unavailable to you." }) }
+            let outcome = if code == 0 { "A local tool displayed a private result. Its contents are unavailable to you." }
+                else { "No tool result was displayed. A retry requires a new proposal and fresh approval." }
+            history.push(Exchange { user: question, assistant: outcome })
             continue
         }
         if interactive { std.sys.Stdio.write_out("\nBroski: ")? }
