@@ -2,16 +2,11 @@
 bun = "1.5.0"
 "github:anomalyco/blood" = "0.0.26"
 
-[env]
-# MCP SDK 0.5.0 still targets the previous HTTP client API.
-SUBSCRIBER_TOOL = "github:anomalyco/blood@0.0.25"
-
 [tasks.setup]
 description = "Build pinned SQLite and install the replay tools once per checkout"
 run = """
 blood pkg fetch
-mise install "$SUBSCRIBER_TOOL"
-(cd lab/subscriber && mise exec "$SUBSCRIBER_TOOL" -- blood pkg fetch)
+sh lab/subscriber/build.sh fetch
 blood run lab/setup_sqlite.blood
 mise run replay-setup
 """
@@ -172,7 +167,7 @@ mise run lab-build
 for scenario in run local cases integrated coordination poll resources extensions retrieval summaries preferences recovery workers incidents exploration restore replies due deadlines; do
   lab/native/lab "$scenario"
 done
-(cd lab/subscriber && mise exec "$SUBSCRIBER_TOOL" -- blood --frozen build -o ../native/subscriber)
+sh lab/subscriber/build.sh build
 lab/native/lab subscriber lab/native/subscriber
 (cd lab/bench && blood build -o bench)
 lab/bench/bench --verify

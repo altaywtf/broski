@@ -64,12 +64,14 @@ the local connection does not establish that a provider stopped generating.
 ## Follow one synthetic case over MCP
 
 After `mise run verify`, repeat the wire checks with `lab/native/lab resources`
-and the [SDK client](../lab/subscriber/main.blood) with
+and the [SDK client](../lab/subscriber/client/main.blood) with
 `lab/native/lab subscriber lab/native/subscriber`. The fixture installs Broski
 in a temporary directory and pairs two synthetic clients. The SDK runs offline
 with caching disabled. Only the lab client depends on the SDK.
-Setup installs Blood 0.0.25 for this client because MCP SDK 0.5.0 uses
-the older HTTP API. The packaged application uses Blood 0.0.26.
+Setup caches a checksum-pinned MCP SDK 0.5.0 archive. The [subscriber build](../lab/subscriber/build.sh)
+verifies it again offline and applies a [temporary HTTP API patch](../lab/subscriber/http.patch)
+in a fresh workspace. Remove the patch and return to a Git dependency when
+the SDK supports Blood 0.0.26.
 
 `--mcp-test REFERENCE` exposes one `broski://progress/REFERENCE` over stdio.
 It uses the terminal's local authority and explicit progress share. It is a
