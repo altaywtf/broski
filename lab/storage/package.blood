@@ -1,6 +1,6 @@
 Package {
-    name: "comparison"
-    entry: "comparison.main"
+    name: "storage"
+    entry: "storage.main"
     caps: [.Stdio, .Db, .Env, .Clock, .Fs, .Process]
     ffi: Ffi {
         symbols: ["up_open", "up_step", "up_close"]
