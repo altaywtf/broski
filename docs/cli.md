@@ -1,13 +1,32 @@
 # Standalone terminal and daemon
 
 For the plugin, follow [Keep an existing OpenCode conversation](opencode.md).
-The commands below use the [standalone build](../README.md#standalone-terminal-and-daemon).
-When running from a private instance directory, use the path to that build
+
+Start in a checkout with [mise](https://mise.jdx.dev/), Clang, `ar`,
+`curl`, `unzip` and libcurl 7.80+ with HTTPS and development headers.
+On Ubuntu 24.04, install `libcurl4-openssl-dev`. On macOS, install the
+Xcode Command Line Tools. Review `mise.toml` before running `mise trust`.
+
+When running from a private instance directory, use the path to your build
 (for example, `../broski`) wherever the examples say `broski`.
 
 ## Live text chat (Linux)
 
-After [building chat](../README.md#talk-to-broski), run `./broski talk`.
+Live chat requires a running OpenCode 2.6.7 service signed in to OpenAI
+with access to `gpt-6.3-astra`. From the checkout:
+
+```sh
+mise trust
+mise install
+mise run talk-build
+./broski talk
+```
+
+Each line sends the conversation to OpenAI through OpenCode. Keep sensitive
+information out of prompts. Review the permissions for
+[tools](#tools-in-interactive-chat-linux) and
+[recurring GitHub checks](#ongoing-responsibilities-linux).
+
 Enter sends one message. Pasting several lines sends each as a separate
 turn. For a single multiline question, pipe up to 8,192 bytes:
 
@@ -28,16 +47,23 @@ cannot remove data already sent to OpenCode or OpenAI.
 
 ## Live investigations (Linux)
 
-Build both binaries with `mise run talk-build`. OpenCode discovery uses
-an absolute `XDG_STATE_HOME`, or `$HOME/.local/state` when unset.
-In a private instance
-directory initialized with `broski init`, run `broski daemon --live`.
-From another terminal in that directory, use the same binary:
+Use the [live chat build and login](#live-text-chat-linux). OpenCode
+discovery uses an absolute `XDG_STATE_HOME`, or `$HOME/.local/state` when
+unset. From the checkout, start a private instance:
 
 ```sh
-printf '[run-17 / test] Expected 8 rows, got 7.\nWhich step failed? Quote the evidence.\n' | broski chat 7 101 --think
-broski recent
-broski inspect 7
+mkdir -m 700 pilot
+cd pilot
+../broski init
+../broski daemon --live
+```
+
+In another terminal, from `pilot`:
+
+```sh
+printf '[run-17 / test] Expected 8 rows, got 7.\nWhich step failed? Quote the evidence.\n' | ../broski chat 7 101 --think
+../broski recent
+../broski inspect 7
 ```
 
 Use synthetic text only. `--think` authorizes one request through the
@@ -45,7 +71,9 @@ signed-in local OpenCode service to `openai/gpt-6.3-astra`. The prompt
 contains the submitted text. There is no automatic history, log retrieval
 or tool access. Without `--think`, the text stays local. The daemon saves
 the request before contacting OpenCode. A `queued` receipt lets you close
-the client. Keep the daemon running until the answer arrives.
+the client. Keep the daemon running until the answer arrives. If a reply
+was lost, check `inspect` before asking again. The provider may still be
+working.
 
 One live request runs at a time. A second case may return `busy`.
 Answers must fit 2,048 UTF-8 bytes and 3,072 bytes when JSON encoded.
@@ -139,9 +167,13 @@ Offline chat saves work locally. It never sends a message or runs a model.
 Run `broski` in a terminal for usage. Empty stdin exits without creating
 state. Nonempty piped input with no arguments selects the legacy lab.
 
-Follow the [build instructions](../README.md#try-it-offline). From the checkout:
+The offline daemon runs on Linux and macOS. The [first build](lab.md#run-the-lab)
+downloads dependencies. You can disconnect after setup. From the checkout:
 
 ```sh
+mise trust
+mise install
+mise run setup
 mise exec -- blood build -o broski
 binary="$PWD/broski"
 mkdir -m 700 offline
@@ -166,6 +198,7 @@ Check readiness with `status` in a second terminal from the same `offline` direc
 ../broski doctor
 ```
 
+`Online` means the daemon answered and verified access to the instance.
 `status` reports uptime and the age of the SQLite snapshot at display time.
 The daemon timestamps a fresh read of committed ownership and grant state
 for each request. `doctor` also reports local directory and identity checks.
@@ -183,6 +216,16 @@ The next daemon checks the old socket under the writer lock. It removes
 only a stale socket. Leave the lock file in place.
 
 ## Recover a terminal case
+
+The [Blood](https://github.com/anomalyco/blood) daemon saves each request
+and its pending work in one SQLite transaction. A repeated request gets
+the original receipt. The [reasoning helper](../helper/README.md) runs in a
+separate process, so its exit leaves the daemon available for status and
+cancellation.
+
+A saved stop prevents new work. It takes separate evidence to know whether
+a remote action finished. The [recovery tests](../lab/integrated.md) kill
+processes between those steps.
 
 After restarting the daemon, use `recent` from the same instance directory.
 Pick a `case_id` by the preview, then inspect that case:
