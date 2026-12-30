@@ -8,8 +8,15 @@ on:
       - helper/server.ts
       - helper/fixture/companion.ts
       - helper/bun.lock
+      - helper/package.json
+      - helper/patches/**
+      - src/**
+      - native/**
+      - lab/setup_sqlite.blood
       - package.blood
+      - package.lock
       - mise.toml
+      - LICENSE
   workflow_dispatch:
     inputs:
       tag:
