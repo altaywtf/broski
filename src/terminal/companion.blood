@@ -1,0 +1,121 @@
+namespace broski
+
+priv const COMPANION_USAGE: str = "Usage: broski setup | adopt SESSION | track PROJECT_SESSION TASK | untrack PROJECT_SESSION | brief | detach"
+
+priv fn companion_command(name: str) -> bool {
+    match name {
+        "setup" | "adopt" | "track" | "untrack" | "brief" | "detach" | "--sources" | "--refresh" | "--version" => true
+        _ => false
+    }
+}
+
+priv fn install_plugin(config: str) -> bool needs { Storage, std.sys.Fs, std.os.Libc } {
+    let buf = std.bytes.Bytes.zeroed(4096)
+    let n = Storage.binary(mut buf.slice_mut(0,4096))
+    if n < 1 { return false }
+    let exe = buf.to_str_range(0,n.to_u64()) ?? ""
+    let bin = std.path.parent(exe) ?? ""
+    let prefix = std.path.parent(bin) ?? ""
+    let plugin = "$prefix/share/broski/server.js"
+    if prefix.is_empty() || !(std.sys.Fs.exists(plugin) ?? false) { return false }
+    let folder = "$config/opencode/plugins/broski"
+    std.sys.Fs.make_dir_all("$config/opencode/plugins") catch { std.sys.IoError { .. } => return false }
+    std.os.mkdir(folder,0o700) catch { std.os.Errno { code } => {
+        if code != std.os.EEXIST { return false }
+    } }
+    if !owned(folder,0o040000,false) { return false }
+    let path = "$folder/index.js"
+    let marker = "// Managed by broski setup\n"
+    if !owned(path,0o100000,true) { return false }
+    if std.sys.Fs.exists(path) ?? true {
+        let old = std.sys.Fs.read_text(path) ?? ""
+        if !old.starts_with(marker) { return false }
+    }
+    let source = "${marker}import create from ${std.json.encode(plugin)}\nexport default create(${std.json.encode(exe)})\n"
+    let file = std.sys.AtomicFile.create(path,0o600) catch { std.sys.IoError { .. } => return false }
+    file.write_all(source) catch { std.sys.IoError { .. } => {
+        file.abort()
+        return false
+    } }
+    file.commit_durable(.Stable) catch { std.sys.IoError { .. } => return false }
+    true
+}
+
+priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let op = args[0]
+    if op == "--version" { return report("broski 0.1.0",0)? }
+    let setup = op == "setup"
+    let home = std.sys.Env.var("HOME") ?? ""
+    let data = std.sys.Env.var("XDG_DATA_HOME") ?? ""
+    let config = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
+    if data.is_empty() { data = "$home/.local/share" }
+    if config.is_empty() { config = "$home/.config" }
+    if !home.starts_with("/") || !data.starts_with("/") || !config.starts_with("/") {
+        return report("Expected absolute home directories.",2)?
+    }
+    if setup {
+        if args.len() != 1 { return report(COMPANION_USAGE,2)? }
+        std.sys.Fs.make_dir_all(data)?
+    }
+    if Storage.enter("$data/broski",if setup { 1 } else { 0 }) != 1 || !local_files() {
+        return report("Missing or unsafe private store. Run broski setup and check ownership and mode 0700.",2)?
+    }
+    let session = if args.len() > 1 { args[1].clone() } else { "" }
+    if !setup && op != "brief" && op != "detach" && !sdk_id(session,"ses_") {
+        return report(COMPANION_USAGE,2)?
+    }
+    let batch = if op == "--refresh" { std.sys.Stdio.read_all_bytes(65536)? } else { std.bytes.Bytes.new() }
+    defer Storage.close()
+    if op == "--sources" || op == "brief" {
+        if Storage.reader() != 1 || !execute("BEGIN") { return report("Cannot read store.",2)? }
+        if op == "--sources" {
+            let matches = Storage.step("SELECT count(*) FROM companion WHERE session=?1",session,"")
+            if matches == 0 { return report("null",0)? }
+            if matches != 1 { return report("Cannot read adoption.",2)? }
+            return show_record(project_sources())?
+        }
+        if !has_companion() { return report("No conversation adopted.",2)? }
+        std.sys.Stdio.write_out("Last saved state. Refresh in the adopted conversation.\n")?
+        return show_record(companion_brief())?
+    }
+    if (!setup && !owned("broski.db",0o100000,false)) || Storage.exclusive(1) != 1 ||
+        reopen(250).state is .Unavailable { return report("Private store busy or unavailable.",2)? }
+    if setup {
+        if !companion_schema() { return report("Cannot initialize store.",2)? }
+        if !install_plugin(config) { return report("Store ready. Check the installed server bundle and plugin directory.",2)? }
+        return report("Ready. Run broski adopt SESSION for your private OpenCode conversation.",0)?
+    }
+    if op == "adopt" && args.len() == 2 {
+        if Storage.step("INSERT INTO companion VALUES(1,?1) ON CONFLICT DO NOTHING",session,"") == 0 && adopted(session) {
+            return report("Adopted. Use broski track PROJECT_SESSION TASK to share project updates here.",0)?
+        }
+        return report("Cannot adopt. Detach the existing conversation first.",2)?
+    }
+    if op == "detach" && args.len() == 1 {
+        if !execute("DELETE FROM companion") { return report("Detach failed.",2)? }
+        return report("Detached. Project access removed.",0)?
+    }
+    if op == "untrack" && args.len() == 2 {
+        if Storage.step("DELETE FROM projects WHERE source=?1 RETURNING 1",session,"") != 1 {
+            return report("Cannot remove project. Check broski brief.",2)?
+        }
+        return report("Project access removed.",0)?
+    }
+    if op == "track" && args.len() == 3 {
+        if !track_project(session,args[2]) { return report("Check adoption, independent source and task (1–512 bytes, up to eight projects). Untrack before changing a task.",2)? }
+        return report("Tracking. Send “Broski: cancel” in that project to cancel this responsibility.",0)?
+    }
+    if op == "--refresh" && args.len() == 2 && adopted(session) {
+        let updates = std.json.decode_bytes<Vec<ProjectUpdate>>(batch.view_of()) catch {
+            std.json.Bad { .. } => return report("Invalid project updates.",2)?
+        }
+        if reconcile_projects(updates) { return show_record(companion_brief())? }
+        return report("Project list changed or unavailable. Refresh again.",2)?
+    }
+    report(COMPANION_USAGE,2)?
+}
+
+priv fn show_record(record: Option<str>) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if record is .Some(text) { return report(text,0)? }
+    report("Snapshot unavailable.",2)?
+}

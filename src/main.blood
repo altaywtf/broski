@@ -2,6 +2,13 @@ namespace broski
 
 pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     let args = std.os.args()
+    if args.len() > 0 && companion_command(args[0]) {
+        provide { Storage, std.os.Libc } {
+            let code = companion(args)?
+            if code != 0 { std.sys.Process.exit(code) }
+        }
+        return
+    }
     let usage = "Usage: broski talk | init | doctor | daemon [--live | --synthetic | --setup-synthetic | --synthetic-private] | pair (--synthetic | --loopback PORT) | follow (latest | [before] REFERENCE) | recent | inspect CASE | status [CASE REV] | chat CASE EVENT [--think] | correct CASE REV EVENT [--think] | stop CASE REV\n"
     if args.len() == 1 && args[0] == "talk" {
         provide { std.os.Libc, Storage, TerminalPeer, std.sys.Clock.Live, std.sys.Random.Live } {
@@ -11,6 +18,7 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process } 
         return
     }
     if args.len() == 0 && std.sys.Stdio.is_tty(0) {
+        std.sys.Stdio.write_out("$COMPANION_USAGE\n")?
         std.sys.Stdio.write_out(usage)?
         return
     }

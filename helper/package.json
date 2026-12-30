@@ -6,7 +6,7 @@
   "scripts": {
     "build": "bun build.ts",
     "launcher": "cc -std=c11 -O2 -Wall -Wextra -Werror -static launcher.c -o broski-launcher",
-    "check": "tsc --types bun --noEmit --strict --skipLibCheck --module preserve --target esnext main.ts build.ts chosen.ts talk.ts"
+    "check": "tsc --types bun --noEmit --strict --skipLibCheck --module preserve --target esnext main.ts build.ts chosen.ts talk.ts server.ts fixture/companion.ts"
   },
   "dependencies": {
     "@opencode/client": "2.6.7",

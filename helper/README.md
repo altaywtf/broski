@@ -1,5 +1,8 @@
 # Session helper
 
+For `server.ts` and the OpenCode plugin test, see the [local package guide](../docs/opencode.md).
+The Linux helper below runs alongside the standalone daemon.
+
 Build on Linux with the [pinned Bun and Blood versions](../mise.toml), a C
 compiler and the SQLite CLI (3.38 or later). Run from this directory:
 

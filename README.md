@@ -1,13 +1,48 @@
 ![Broski, a self-hosted personal assistant written in Blood](assets/banner.png)
 
-Broski keeps track of work on your machine. If a model stalls on one task,
-you can still check another. If a message might have gone out before a
-crash, Broski holds it for review instead of sending it twice.
+Broski keeps track of responsibilities in one existing private OpenCode
+conversation. You choose which project sessions to follow. On your next
+turn after a restart, Broski checks what changed and brings the current
+list back into the same conversation.
 
-## Talk to Broski
+## Quickstart
 
-On Linux, with the build tools below and a running OpenCode 2.6.7 service
-signed in to OpenAI with access to `gpt-6.3-astra`:
+Use one local OpenCode 2.7.0 service. There is no published release.
+[Build the package locally and install it with mise or Homebrew](docs/opencode.md).
+
+In OpenCode, use **Copy session ID** in each conversation. Replace
+`ses_home` with the private conversation ID and `ses_project` with the
+project ID. Run these commands in a terminal:
+
+```sh
+broski setup
+broski adopt ses_home
+broski track ses_project "Follow up on the failed build"
+```
+
+Restart OpenCode to load the plugin. In the adopted conversation, ask
+“What are you responsible for and what changed?” The plugin checks on
+each turn. It runs no background checks. `broski brief` shows the last
+saved result.
+
+To cancel a responsibility, send `Broski: cancel` in its project session.
+Check the [OpenCode guide](docs/opencode.md#adopt-and-follow) for what
+the model sees and how to change or remove access.
+
+## Standalone terminal and daemon
+
+These older workflows use a separate build and store. Skip this section
+if you use the OpenCode plugin.
+
+Start in a checkout with [mise](https://mise.jdx.dev/), Clang, `ar`,
+`curl`, `unzip` and libcurl 7.80+ with HTTPS and development headers.
+On Ubuntu 24.04, install `libcurl4-openssl-dev`. Review `mise.toml` before
+running `mise trust`.
+
+### Talk to Broski
+
+Live chat requires Linux and a running OpenCode 2.6.7 service signed in
+to OpenAI with access to `gpt-6.3-astra`:
 
 ```sh
 mise trust
@@ -16,24 +51,15 @@ mise run talk-build
 ./broski talk
 ```
 
-Each line sends a message and the current conversation to OpenAI through
-OpenCode. Try `I have 11 mugs. Two broke. How many are left?` and then
-`What if I buy three more?` Use `/new` to clear the conversation or `/quit`
-to exit. Keep sensitive information out of prompts.
+Each line sends the conversation to OpenAI through OpenCode. Keep sensitive
+information out of prompts. Use `/new` to clear chat or `/quit` to exit.
+For [tools](docs/cli.md#tools-in-interactive-chat-linux) or
+[recurring GitHub checks](docs/cli.md#ongoing-responsibilities-linux),
+review the permissions in the terminal guide.
 
-In an interactive chat, Broski can ask permission to use a tool. For
-example, from a running private instance, ask “Investigate the latest
-failed GitHub Actions run in owner/repo.” Review the repository and scope
-before approving. The result stays on your machine. [Terminal details](docs/cli.md)
+### Save an investigation on Linux
 
-With `broski daemon --live` running in that instance, you can also ask
-“Keep an eye on GitHub Actions in owner/repo and tell me what fails.”
-Review the recurring permission first. You can close chat and come back
-for updates. [How to monitor and stop](docs/cli.md#ongoing-responsibilities-linux)
-
-## Save an investigation on Linux
-
-With the same build and OpenCode login, start a private instance:
+With the same build and login, start a private instance:
 
 ```sh
 mkdir -m 700 pilot
@@ -56,14 +82,11 @@ returns a receipt while it works. You can read a saved answer after restarting
 with plain `../broski daemon`. If a reply was lost, check `inspect` before
 asking again. The provider may still be working.
 
-## Try it offline
+### Try it offline
 
-Start in a checkout with [mise](https://mise.jdx.dev/), Clang, `ar`,
-`curl` and `unzip`. The build needs libcurl 7.80 or later with HTTPS
-and development headers. On macOS, install the Xcode Command Line Tools.
-On Ubuntu 24.04, install `libcurl4-openssl-dev`.
-The [first build](docs/lab.md#run-the-lab) downloads dependencies. You can
-disconnect after setup.
+The offline daemon runs on Linux and macOS without a provider. On macOS,
+install the Xcode Command Line Tools. The [first build](docs/lab.md#run-the-lab)
+downloads dependencies. You can disconnect after setup.
 
 ```sh
 mise trust
@@ -89,7 +112,7 @@ The snapshot age tells you how recently it read the database. Press
 Ctrl-C in the first terminal to stop it. Run `../broski daemon` in
 `offline` again to reopen the same instance.
 
-## What survives a restart?
+### What survives a restart?
 
 The [Blood](https://github.com/anomalyco/blood) daemon saves each request
 and its pending work in one SQLite transaction. A repeated request gets
@@ -102,4 +125,4 @@ work. It takes separate evidence to know whether a remote action finished.
 The [recovery tests](lab/integrated.md) kill processes between those steps.
 
 [Terminal guide](docs/cli.md) · [Run the tests](docs/lab.md#run-the-lab) ·
-[Roadmap](https://github.com/altaywtf/broski/issues/1) · [MIT license](LICENSE)
+[Original v1 epic](https://github.com/altaywtf/broski/issues/1) · [MIT license](LICENSE)

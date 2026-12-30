@@ -1,4 +1,9 @@
-# Terminal
+# Standalone terminal and daemon
+
+For the plugin, follow [Keep an existing OpenCode conversation](opencode.md).
+The commands below use the [standalone build](../README.md#standalone-terminal-and-daemon).
+When running from a private instance directory, use the path to that build
+(for example, `../broski`) wherever the examples say `broski`.
 
 ## Live text chat (Linux)
 
