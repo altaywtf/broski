@@ -1,4 +1,4 @@
-namespace comparison
+namespace storage
 
 fn echo_writer() -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
     let opts = std.sys.SpawnOptions.piped()
