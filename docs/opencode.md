@@ -14,14 +14,16 @@ on Ubuntu 24.04), and Apple Silicon on macOS 15. Windows is unsupported.
 GitHub signs provenance with Sigstore. The macOS CLI has no Apple Developer
 ID signature or notarization. Gatekeeper can reject quarantined downloads.
 
-For a published `v0.1.0`, use a recent [mise](https://mise.jdx.dev/):
+Once `v0.1.0` appears in Releases for your platform, use a recent
+[mise](https://mise.jdx.dev/) in a shell with mise activated:
 
 ```sh
 mise use -g github:altaywtf/broski@0.1.0
 broski --version
 ```
 
-Then [set up the plugin](#adopt-and-follow).
+Then [set up the plugin](#adopt-and-follow). For Homebrew, use the
+[local tap](#homebrew) until a formula for the published release is available.
 
 ### Verify a download
 
@@ -40,9 +42,10 @@ echo "$commit"
 ```sh
 set -eu
 gh release download "$tag" -R "$repo" -p "$archive" -p SHA256SUMS
+gh release verify-asset "$tag" "$archive" -R "$repo"
 verify() {
   gh attestation verify "$1" --repo "$repo" --deny-self-hosted-runners \
-    --signer-workflow "$repo/.github/workflows/companion.yml" \
+    --signer-workflow "$repo/.github/workflows/release.yml" \
     --source-ref refs/heads/main --source-digest "$commit" --signer-digest "$commit"
 }
 verify SHA256SUMS

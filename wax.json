@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "tracks": [{
+    "name": "stable",
+    "prefix": "v",
+    "preset": "conventionalcommits",
+    "patch": [],
+    "preOne": true,
+    "latest": true,
+    "initialVersion": "0.1.0",
+    "title": "Broski {tag}",
+    "notes": "OpenCode companion {tag} from {sha}. [Install and verify](https://github.com/altaywtf/broski/blob/{sha}/docs/opencode.md). GitHub attestations cover SHA256SUMS, each archive and the CLI inside it. The macOS CLI is not notarized.",
+    "manifest": "SHA256SUMS",
+    "assets": [
+      "broski-{version}-linux-arm64.tar.gz",
+      "broski-{version}-linux-x64.tar.gz",
+      "broski-{version}-macos-arm64.tar.gz"
+    ],
+    "package": "",
+    "destination": ""
+  }]
+}

@@ -8,7 +8,8 @@ user messages and restores the task list in the same conversation.
 ## Quickstart
 
 [Install Broski](docs/opencode.md) for one local OpenCode 2.7.0 service.
-The guide covers building locally and installing with mise or Homebrew.
+The guide covers [release verification](docs/opencode.md#verify-a-download)
+and [local installation](docs/opencode.md#build-the-local-package) with mise or Homebrew.
 
 In OpenCode, use **Copy session ID** in each conversation. Replace
 `ses_home` with the private conversation ID and `ses_project` with the
