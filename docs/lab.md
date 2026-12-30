@@ -1,7 +1,8 @@
 # Broski lab
 
-Use synthetic data in a fresh directory for each test. For an interactive
-session, follow the [terminal guide](cli.md).
+For the OpenCode plugin, run the [isolated restart test](opencode.md#verify-locally).
+The standalone lab below uses synthetic data in a fresh directory for each
+test. For an interactive session, follow the [terminal guide](cli.md).
 
 ## Run the lab
 

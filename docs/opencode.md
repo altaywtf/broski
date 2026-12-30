@@ -1,19 +1,22 @@
 # Keep an existing OpenCode conversation
 
-Use one trusted local OpenCode 2.7.0 service. Pin a private conversation
+Use one trusted local OpenCode 2.7.0 service. Choose a private conversation
 and keep using its existing agent, tools and history. You choose which
 independent project sessions it can follow. Other clients of the same
 account can still see ordinary conversation history.
 
 ## Build the local package
 
-From this checkout, use the pinned Blood and Bun tools, Clang, `ar`,
-`curl`, `unzip` and libcurl development headers. On Apple Silicon the
+From this checkout, use [mise](https://mise.jdx.dev/) for the pinned Blood
+and Bun tools. You also need Clang, `ar`, `curl`, `unzip`, `shasum` and
+libcurl 7.80+ with HTTPS and development headers. On Apple Silicon the
 Xcode Command Line Tools suffice alongside mise. Setup downloads build
 inputs. The resulting archive is specific to the build machine's OS and
-architecture. There is no published release.
+architecture. There is no published release. Review `mise.toml` before
+trusting the checkout.
 
 ```sh
+mise trust
 mise install
 mise exec -- blood pkg fetch
 mise exec -- blood run lab/setup_sqlite.blood
@@ -26,7 +29,8 @@ OpenCode supplies the plugin runtime. Pick one installation path.
 
 ### mise
 
-Use an empty installation directory. This path works without Homebrew.
+Use an empty installation directory and a shell with mise activated.
+This path works without Homebrew. `mise link` registers the local build.
 
 ```sh
 install_dir="${XDG_DATA_HOME:-$HOME/.local/share}/broski-packages/0.1.0"
@@ -65,9 +69,11 @@ broski adopt ses_home
 broski track ses_project "Check the nightly build"
 ```
 
-These commands record your choices locally. Check IDs carefully: OpenCode
-validates the sessions on the next model request. Use one responsibility
-per source, up to eight. The role, task descriptions, status, session IDs
+Restart OpenCode to load the plugin. The commands record your choices
+locally. Check IDs carefully: the plugin validates the sessions on the next
+model request. Choose independent sessions on the same service, outside
+forks and subagents. Track up to eight projects with one task each.
+The role, task descriptions, status, session IDs
 and evidence message IDs go to the adopted conversation's configured model.
 The plugin reads user messages and pending input locally. It does not copy
 project message text into the snapshot. Use a trusted account, provider and
@@ -85,7 +91,12 @@ conversation. Before a model step, the plugin reads authorized history,
 including messages before compaction. It checks up to 1,000 user messages
 per project back to enrollment. It saves cancellation once per grant in
 SQLite. It starts no turns while you're away. `broski brief` works offline
-and shows the last saved check, which may be stale.
+and shows the last saved check, which may be stale. Cancelled tasks free
+slots. The snapshot includes the 16 most recent cancellations.
+
+If a refresh fails, the plugin can warn a conversation it has already
+identified. If it cannot verify adoption after startup, it adds nothing.
+Check `broski brief` and the store permissions before relying on old answers.
 
 To change a task, run `broski untrack ses_project` and track it again.
 To remove all grants and the adoption, run `broski detach`. Neither command
