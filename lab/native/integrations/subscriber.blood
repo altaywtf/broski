@@ -1,6 +1,6 @@
 namespace lab
 
-// Observe the SDK's requests on the wire, including any unexpected retries.
+// Observe the subscriber's requests on the wire, including any unexpected retries.
 priv fn forward(app: i32, method: str) -> str needs { Harness } {
     let request = line(0)
     let frame = received_json(request)
@@ -30,6 +30,11 @@ fn subscriber_tap(reference: str) needs { Harness } {
         return
     }
     write(0, initial)
+    if mode == "revoked" {
+        check(line(app).is_empty(), "revoked listener received progress")
+        clean_exit(app)
+        return
+    }
     let first = line(app)
     let id = member(member(member(received_json(ack), "params"), "_meta"), "io.modelcontextprotocol/subscriptionId").encode()
     let key = "\"io.modelcontextprotocol/subscriptionId\":"
@@ -52,7 +57,7 @@ fn subscriber_tap(reference: str) needs { Harness } {
     clean_exit(app)
 }
 
-fn sdk_cases(mut f: PollLab, subscriber: str, reference: i64) needs { Harness } {
+fn subscriber_cases(mut f: PollLab, subscriber: str, reference: i64) needs { Harness } {
     let root = f.root
     copy_file("lab/native/lab", "$root/tap", 493)
     let requests = "$root/requests"
@@ -66,7 +71,7 @@ fn sdk_cases(mut f: PollLab, subscriber: str, reference: i64) needs { Harness } 
             save_file("$root/release", "")
         }
         save_file("$root/mode", if revision == 1 { "overlap" } else if revision == 5 { "resume" } else { "mixed" })
-        let sdk = Native.spawn(root, subscriber, "$reference", "$revision", 32)
+        let client = Native.spawn(root, subscriber, "$reference", "$revision", 32)
         if revision == 5 {
             let deadline = now_ns()+5000000000
             while !read_file(requests).ends_with("subscriptions/listen\n") {
@@ -77,25 +82,31 @@ fn sdk_cases(mut f: PollLab, subscriber: str, reference: i64) needs { Harness } 
             save_file("$root/release", "ready")
         }
         if revision == 7 {
-            check(line(sdk) == "rejected mixed response\n", "accepted mixed result")
+            check(line(client) == "rejected mixed response\n", "accepted mixed result")
         } else {
-            check(line(sdk) == "caught up $revision\n", "missing SDK catch-up")
+            check(line(client) == "caught up $revision\n", "missing subscriber catch-up")
             if revision == 1 {
                 edit_resource(mut f, 2)
                 let deadline = now_ns()+5000000000
                 while !read_file(requests).ends_with("pending\n") {
-                    check(now_ns()<deadline, "missing pending SDK read")
+                    check(now_ns()<deadline, "missing pending read")
                     sleep_ms(5)
                 }
                 edit_resource(mut f, 3)
             } else {
                 f.poll(telegram([resource_edit(6),resource_edit(7)]), 107)
             }
-            check(line(sdk) == (if revision == 1 { "updates 3 changes 2 latest 3\n" } else { "updates 1 changes 1 latest 7\n" }), "SDK wake count")
+            check(line(client) == (if revision == 1 { "updates 3 changes 2 latest 3\n" } else { "updates 1 changes 1 latest 7\n" }), "subscriber wake count")
         }
-        clean_exit(sdk)
+        clean_exit(client)
     }
+    // Revocation ends the stream without a completion. The subscriber must fail.
+    save_file("$root/mode", "revoked")
+    let revoked = Native.spawn(root, subscriber, "$reference", "7", 32)
+    check(line(revoked) == "caught up 7\n", "missing catch-up before revocation")
+    sql(f.db, "DELETE FROM progress_shares")
+    check(finish(revoked, false, 1).is_empty(), "subscriber reported success after revocation")
     let actual = read_file(requests)
-    check(actual == "$overlap$listen$read$listen", "unexpected wire traffic: $actual")
-    log("PASS SDK: ${actual.split("subscriptions/listen").len()-1} listens, ${actual.split("resources/read").len()-1} reads including mixed response")
+    check(actual == "$overlap$listen$read$listen$listen", "unexpected wire traffic: $actual")
+    log("PASS subscriber: ${actual.split("subscriptions/listen").len()-1} listens, ${actual.split("resources/read").len()-1} reads including mixed response, one revoked stream")
 }

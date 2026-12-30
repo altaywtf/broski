@@ -2,11 +2,11 @@
 set -eu
 
 case "$(blood --version)" in
-    "blood 0.0.26 "*) ;;
-    *) echo "Expected Blood 0.0.26" >&2; exit 1 ;;
+    "blood 0.0.27 "*) ;;
+    *) echo "Expected Blood 0.0.27" >&2; exit 1 ;;
 esac
 
-src=${1:?pass a fresh Blood v0.0.26 source tree}
+src=${1:?pass a fresh Blood v0.0.27 source tree}
 test ! -e "$src/apps/storage"
 lab=$(dirname "$0")
 mkdir -p "$lab/sqlite"

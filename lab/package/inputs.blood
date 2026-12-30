@@ -564,7 +564,7 @@ pub fn main() fails { std.sys.IoError, std.sys.Nonzero, std.Malformed } {
         let fetch = args.len() == 1 && args[0] == "--fetch"
         if !fetch && args.len() != 0 { fail invalid("expected --fetch or no arguments") }
         if fetch { std.sys.Fs.make_dir_all("notices")? }
-        let blood = upstream("blood","anomalyco/blood/v0.0.26/LICENSE",
+        let blood = upstream("blood","anomalyco/blood/v0.0.27/LICENSE",
             "5a70960c0b5e6a932a72ba4ba4f34e582442d2b3b7b2f72dd74a59c19da7130d",fetch)?
         let bun = upstream("bun","oven-sh/bun/9749a871ac9f4fec0bc51eea60116890314e5e37/LICENSE.md",
             "49f2e81f4198d1619f03f1c04272c278c2fedb809d5ca1df694551d6239f9bdd",fetch)?
@@ -607,7 +607,7 @@ pub fn main() fails { std.sys.IoError, std.sys.Nonzero, std.Malformed } {
             !dirs.contains("node_modules/@opencode/core") || !dirs.contains("node_modules/effect") {
             fail invalid("missing helper dependencies")
         }
-        let output = "Blood 0.0.26\n$blood\n${sqlite_notice()}\nBun 1.5.0\n$bun\n"
+        let output = "Blood 0.0.27\n$blood\n${sqlite_notice()}\nBun 1.5.0\n$bun\n"
         output.push(native_notices(jsc,tinycc))
         output.push(sections)
         output.push(native_section(RUST_SCOPE_TITLE,RUST_SCOPE))

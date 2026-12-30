@@ -13,7 +13,7 @@ the loaded libcurl version, TLS backend, HTTPS support and registration of
 the pre-request callback without connecting or taking the polling lock.
 Its exit status still describes the local instance. The loopback polling
 tests separately reject a mismatched hostname and an untrusted chain.
-The lab targets these [Blood 0.0.26 platforms](https://github.com/anomalyco/blood/blob/v0.0.26/README.md):
+The lab targets these [Blood 0.0.27 platforms](https://github.com/anomalyco/blood/blob/v0.0.27/README.md):
 
 - macOS 15+ on Apple Silicon with Xcode Command Line Tools.
 - Linux with glibc 2.27+ and Clang 16+. Default x86-64 builds require
@@ -64,14 +64,12 @@ the local connection does not establish that a provider stopped generating.
 ## Follow one synthetic case over MCP
 
 After `mise run verify`, repeat the wire checks with `lab/native/lab resources`
-and the [SDK client](../lab/subscriber/client/main.blood) with
+and the [subscriber](../lab/subscriber/main.blood) with
 `lab/native/lab subscriber lab/native/subscriber`. The fixture installs Broski
-in a temporary directory and pairs two synthetic clients. The SDK runs offline
-with caching disabled. Only the lab client depends on the SDK.
-Setup caches a checksum-pinned MCP SDK 0.5.0 archive. The [subscriber build](../lab/subscriber/build.sh)
-verifies it again offline and applies a [temporary HTTP API patch](../lab/subscriber/http.patch)
-in a fresh workspace. Remove the patch and return to a Git dependency when
-the SDK supports Blood 0.0.26.
+in a temporary directory and pairs two synthetic clients. The subscriber uses
+Blood's own `mcp.client` and `mcp.process` packages without caching. Only the
+lab client depends on them. Setup fetches the [locked sources](../lab/subscriber/package.lock).
+Later builds work offline.
 
 `--mcp-test REFERENCE` exposes one `broski://progress/REFERENCE` over stdio.
 It uses the terminal's local authority and explicit progress share. It is a
@@ -83,12 +81,14 @@ the connection. A slow reader can lose the connection and must refresh.
 The fixture uses MCP 2026-07-28. It acknowledges the allowed URI, samples
 current progress about every 100 ms while listening and sends URI-only
 notifications. Intermediate changes can coalesce. The [wire fixture](../lab/native/integrations/subscriber.blood)
-counts the SDK's requests. It holds a read while the case changes, repeats a
-notification and sends one for a different stream. The subscriber refreshes
-after acknowledgement and counts distinct revisions separately from callbacks.
-The driver edits the case between processes. A separate client reads before
-and after an edit without subscribing. These are client reads; internal
-daemon checks are separate. Neither path starts inference.
+counts the subscriber's requests. It holds a read while the case changes,
+repeats a notification and sends one for a different stream. The subscriber
+refreshes after acknowledgement and counts distinct revisions separately from
+callbacks. The driver edits the case between processes, then revokes the share
+while the subscriber listens. That stream ends and the subscriber exits with an
+error. A separate client reads before and after an edit without subscribing.
+These are client reads; internal daemon checks are separate. Neither path
+starts inference.
 
 ## Review a bundled extension
 

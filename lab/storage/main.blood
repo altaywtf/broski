@@ -222,7 +222,7 @@ fn run() needs { SQLite, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, st
     let upstream = std.sys.Process.self_path()?
     for trial in 1..3 {
         for blood in [false, true] {
-            let label = if blood { "Blood 0.0.26" } else { "SQLite 3.55.0" }
+            let label = if blood { "Blood 0.0.27" } else { "SQLite 3.55.0" }
             std.sys.Stdio.write_out("$trial $label\n")?
             let root = std.os.temp_dir(std.sys.temp_dir(), "broski-storage") catch {
                 std.os.Errno { code } => fail std.sys.io_of(code, "temp directory")

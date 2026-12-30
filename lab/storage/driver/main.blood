@@ -46,7 +46,7 @@ fn handle(mut tx: u64, line: std.bytes.Bytes) -> str needs { sql.Db, sql.sqlite.
     }
 }
 
-pub fn main() needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, sql.Error } {
+pub fn main() needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { std.sys.IoError, sql.Error } {
     provide { sql.sqlite.Open("events.db", busy_ms: 50) } {
         let tx = 0u64
         let chunk = std.bytes.Bytes.new()
