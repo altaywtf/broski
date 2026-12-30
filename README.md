@@ -10,6 +10,8 @@ user messages and restores the task list in the same conversation.
 [Install Broski](docs/opencode.md) for one local OpenCode 2.7.0 service.
 The guide covers [release verification](docs/opencode.md#verify-a-download)
 and [local installation](docs/opencode.md#build-the-local-package) with mise or Homebrew.
+On macOS, Gatekeeper can reject direct downloads because the CLI lacks
+an Apple Developer ID signature and notarization.
 
 In OpenCode, use **Copy session ID** in each conversation. Replace
 `ses_home` with the private conversation ID and `ses_project` with the

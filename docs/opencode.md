@@ -7,12 +7,14 @@ account can still see ordinary conversation history.
 
 ## Install a release
 
-Check [Releases](https://github.com/altaywtf/broski/releases) for an archive
-matching your machine. If there is none, [build locally](#build-the-local-package).
-The targets are Linux x64 and arm64 with glibc 2.34+ and `libcurl.so.4` (tested
-on Ubuntu 24.04), and Apple Silicon on macOS 15. Windows is unsupported.
-GitHub signs provenance with Sigstore. The macOS CLI has no Apple Developer
-ID signature or notarization. Gatekeeper can reject quarantined downloads.
+**macOS:** The CLI has no Apple Developer ID signature or notarization.
+Gatekeeper can reject direct downloads. Use mise or Homebrew for the CLI.
+GitHub signs build provenance with Sigstore.
+
+Check [Releases](https://github.com/altaywtf/broski/releases) for your
+platform. If there is no archive, [build locally](#build-the-local-package).
+The targets are Linux x64 and arm64 with glibc 2.34+ and `libcurl.so.4`
+(tested on Ubuntu 24.04), and Apple Silicon on macOS 15. Windows is unsupported.
 
 Once `v0.1.0` appears in Releases for your platform, use a recent
 [mise](https://mise.jdx.dev/) in a shell with mise activated:
