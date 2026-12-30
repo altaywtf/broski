@@ -1,4 +1,4 @@
-namespace comparison
+namespace storage
 
 extern service SQLite {
     fn open() -> i32 = "up_open"
