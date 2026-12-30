@@ -1,0 +1,215 @@
+import { Service } from "@opencode/client/service"
+import { Effect, Schema } from "effect"
+import { strict as assert } from "node:assert"
+import { execFileSync } from "node:child_process"
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { homedir, tmpdir } from "node:os"
+import { join } from "node:path"
+import { Database } from "bun:sqlite"
+
+const opencode = Bun.which("opencode")
+if (!opencode || process.platform !== "darwin" || !Bun.which("sandbox-exec")) {
+  console.error("Requires macOS, sandbox-exec and OpenCode 2.7.0")
+  process.exit(2)
+}
+
+const requests: string[] = []
+const startProvider = () => Bun.serve({
+  hostname: "127.0.0.1", port: 0,
+  async fetch(req) {
+    if (req.method !== "POST" || new URL(req.url).pathname !== "/v1/chat/completions") return new Response(null, { status: 404 })
+    const body = await req.json() as { model: string, messages: unknown[] }
+    assert.equal(body.model, "dummy")
+    requests.push(JSON.stringify(body.messages))
+    const reply = { id: "chatcmpl-test", object: "chat.completion.chunk", created: 123, model: "dummy",
+      choices: [{ index: 0, delta: { role: "assistant", content: "ok" }, finish_reason: "stop" }] }
+    return new Response(`data: ${JSON.stringify(reply)}\n\ndata: [DONE]\n\n`, { headers: { "Content-Type": "text/event-stream" } })
+  },
+})
+
+const fixture = `export default {
+  id: "local-fixture",
+  async setup(ctx) {
+    await ctx.provider.transform(p => {
+      p.update("fixture", v => {
+        v.name = "fixture"
+        v.activation = "enabled"
+        v.package = "@opencode/ai/providers/openai-compatible"
+        v.settings = { baseURL: "http://127.0.0.1:" + process.env.STUB + "/v1" }
+      })
+      p.models.update("fixture", "dummy", m => { m.name = "dummy" })
+    })
+    await ctx.session.hook("title", e => { e.result = "Test" })
+    await ctx.session.hook("compaction", e => { e.result = { summary: "checkpoint-stub" } })
+    await ctx.session.hook("retry", e => { e.decision = { retry: false } })
+    await ctx.session.hook("context", e => {
+      if (e.model.providerID !== "fixture") throw Error("Unexpected provider")
+    })
+  },
+}`
+
+const server = Effect.fnUntraced(function*(dir: string, env: Record<string, string>) {
+  const socket = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() })
+  const port = socket.port
+  yield* Effect.promise(() => socket.stop(true))
+  const policy = `(version 1)(allow default)(deny network*)
+    (allow network-inbound network-bind (local ip "localhost:${port}"))
+    (allow network-outbound (remote ip "localhost:${port}") (remote ip "localhost:${env.STUB}"))
+    (deny file-read* (subpath (param "USER_HOME")))
+    (deny file-write*)(allow file-write* (subpath (param "LAB")) (literal "/dev/null"))`
+  const child = yield* Effect.acquireRelease(Effect.sync(() => Bun.spawn([
+    "/usr/bin/sandbox-exec", "-D", `LAB=${dir}`, "-D", `USER_HOME=${homedir()}`, "-p", policy,
+    opencode, "serve", "--service", "--hostname", "127.0.0.1", "--port", String(port),
+  ], { env, cwd: dir, stdout: "ignore", stderr: "ignore" })), child => Effect.promise(async () => {
+    if (child.exitCode === null) child.kill("SIGKILL")
+    await child.exited
+  }))
+  const file = `${dir}/state/opencode/service.json`
+  const endpoint = yield* Effect.tryPromise(async () => {
+    for (let i = 0; i < 100 && child.exitCode === null; i++) {
+      const registration = await Bun.file(file).json().catch(() => undefined)
+      if (registration?.pid === child.pid && registration.url === `http://127.0.0.1:${port}`) {
+        const endpoint = await Service.discover({ file, version: "2.7.0" })
+        if (endpoint) return endpoint
+      }
+      await Bun.sleep(50)
+    }
+    throw Error(`Isolated OpenCode 2.7.0 unavailable (exit ${child.exitCode})`)
+  })
+  return async (path: string, body?: object, method = body ? "POST" : "GET") => {
+    const response = await fetch(`${endpoint.url}/api/${path}`, {
+      headers: { ...Service.headers(endpoint), "Content-Type": "application/json", "x-opencode-directory": dir },
+      method, body: JSON.stringify(body), signal: AbortSignal.timeout(8000), redirect: "error",
+    })
+    assert(response.ok, `${method} ${path}: ${response.status}`)
+    if (response.status !== 204) return Schema.decodeUnknownSync(Schema.Struct({ data: Schema.Unknown }))(await response.json()).data
+  }
+})
+
+type API = Effect.Success<ReturnType<typeof server>>
+const item = Schema.Struct({ id: Schema.String })
+const idOf = Schema.decodeUnknownSync(item)
+const list = Schema.decodeUnknownSync(Schema.Array(item))
+const turn = async (api: API, id: string, text?: string) => {
+  const before = requests.length
+  await api(`session/${id}/${text ? "prompt" : "compact"}`, text ? { text } : {})
+  await api(`experimental/session/${id}/wait`, {})
+  assert.equal(requests.length, before + (text ? 1 : 0))
+  return requests.at(-1)!
+}
+
+const lab = Effect.gen(function*() {
+  const dir = yield* Effect.acquireRelease(
+    Effect.sync(() => realpathSync(mkdtempSync(join(tmpdir(), "companion-")))),
+    dir => Effect.sync(() => rmSync(dir, { recursive: true, force: true })),
+  )
+  const provider = yield* Effect.acquireRelease(Effect.sync(startProvider), p => Effect.promise(() => p.stop(true)))
+  const env = {
+    HOME: dir, TMPDIR: dir, PATH: "/usr/bin:/bin", XDG_CONFIG_HOME: `${dir}/config`,
+    XDG_DATA_HOME: `${dir}/data`, XDG_STATE_HOME: `${dir}/state`, XDG_CACHE_HOME: `${dir}/cache`,
+    OPENCODE_DISABLE_MODELS_FETCH: "1", OPENCODE_DISABLE_AUTOUPDATE: "1", STUB: String(provider.port),
+  }
+  const archive = new Bun.Glob("broski-*.tar.gz").scanSync({ cwd: "dist/homebrew-broski", absolute: true })
+  const files = Bun.argv[2] ? [Bun.argv[2]] : [...archive]
+  assert.equal(files.length, 1)
+  execFileSync("tar", ["-xzf", files[0], "-C", dir], { env })
+  const cli = (...args: string[]) => execFileSync(`${dir}/bin/broski`, args, { env, cwd: dir, encoding: "utf8", timeout: 5000 })
+  mkdirSync(`${dir}/config/opencode/plugins/stub`, { recursive: true })
+  mkdirSync(`${dir}/other`)
+  writeFileSync(`${dir}/config/opencode/plugins/stub/index.js`, fixture)
+  writeFileSync(`${dir}/config/opencode/opencode.json`, JSON.stringify({ model: "fixture/dummy" }))
+  cli("setup")
+  assert.equal(statSync(`${dir}/data/broski`).mode & 0o777, 0o700)
+  assert.equal(statSync(`${dir}/data/broski/broski.db`).mode & 0o777, 0o600)
+  const marker = "check the synthetic build"
+  const { home, project, ongoing, original, cancellation, fork } = yield* Effect.scoped(Effect.gen(function*() {
+    const api = yield* server(dir, env)
+    return yield* Effect.tryPromise(async () => {
+      const create = async (title: string, directory: string) => idOf(await api("session", {
+        title, model: { providerID: "fixture", id: "dummy" }, location: { directory },
+      })).id
+      const home = await create("Home", dir)
+      const project = await create("Independent", `${dir}/other`)
+      const ongoing = await create("Unrelated", dir)
+      await turn(api, home, "original-history")
+      const original = list(await api(`session/${home}/message?type=user`))[0].id
+      cli("adopt", home)
+      assert.throws(() => cli("adopt", project))
+      assert.throws(() => cli("track", home, marker))
+      cli("track", project, marker)
+      cli("track", ongoing, "follow the other build")
+      cli("setup")
+      const first = await turn(api, home, "first check")
+      assert(first.includes(marker) && first.includes("active"))
+      const fork = idOf(await api(`session/${home}/fork`, {})).id
+      assert(!(await turn(api, fork, "fork check")).includes(marker))
+      const queued = idOf(await api(`session/${project}/prompt`, { text: "wait", resume: false }))
+      assert((await turn(api, home, "pending input")).includes("pending"))
+      await api(`session/${project}/inbox/${queued.id}`, undefined, "DELETE")
+      await turn(api, project, "sensitive-project-correction")
+      const corrected = await turn(api, home, "check for corrections")
+      assert(corrected.includes("review") && !corrected.includes("sensitive-project-correction"))
+      await turn(api, home)
+      assert(!(await turn(api, project, "Broski: cancel")).includes(marker))
+      const cancellation = list(await api(`session/${project}/message?type=user&order=desc`))[0].id
+      for (let i = 0; i < 50; i++) await api(`session/${project}/prompt`, { text: `later ${i}`, resume: false })
+      await turn(api, project, "end of batch")
+      await turn(api, project)
+      assert(!JSON.stringify(await api(`session/${project}/context`)).includes("Broski: cancel"))
+      assert(!cli("brief").includes(cancellation))
+      return { home, project, ongoing, original, cancellation, fork }
+    })
+  }))
+  const api = yield* server(dir, env)
+  yield* Effect.tryPromise(async () => {
+    const back = await turn(api, home, "what changed?")
+    for (const value of ["Broski, personal assistant", marker, "cancelled", project, cancellation, "checkpoint-stub",
+      "follow the other build", "active", ongoing]) {
+      assert(back.includes(value), `missing ${value} in first request after restart`)
+    }
+    assert(!back.includes("original-history"))
+    const history = JSON.stringify(await api(`session/${home}/message`))
+    assert(history.includes(original) && !history.includes(marker))
+    await api(`session/${project}/prompt`, { id: cancellation, text: "Broski: cancel", resume: false })
+    assert.deepEqual(await api(`session/${project}/inbox`), [])
+    const replay = await turn(api, home, "recheck")
+    assert.equal(replay.split(cancellation).length, 2)
+    assert(!(await turn(api, fork, "again")).includes(marker))
+    assert(cli("brief").includes(cancellation))
+    cli("untrack", ongoing)
+    // A final writer can remove the WAL sidecars. Let SQLite recreate them.
+    using db = new Database(`${dir}/data/broski/broski.db`, { readwrite: true, create: false })
+    assert.deepEqual(db.query("SELECT cancelled FROM projects").all(), [{ cancelled: cancellation }])
+    cli("untrack", project)
+    assert(!(await turn(api, home, "revoked")).includes(marker))
+    cli("track", fork, "not an independent session")
+    await turn(api, home, "check unavailable")
+    assert(cli("brief").includes("unavailable"))
+    cli("untrack", fork)
+    cli("track", project, "second task")
+    await turn(api, home, "new grant")
+    assert(cli("brief").includes('"state":"active"'))
+    const revision = (db.query("SELECT revision FROM projects").get() as { revision: number }).revision
+    const stop = "msg_lost_response"
+    const submit = () => Bun.spawnSync([`${dir}/bin/broski`, "--refresh", home], {
+      env, cwd: dir, stdout: "ignore", stdin: Buffer.from(JSON.stringify([
+        { source: project, revision, coverage: "current", latest: stop, cancel: stop },
+      ])),
+    }).exitCode
+    // Drop stdout, reopen through the ordinary hook and replay the old request.
+    assert.equal(submit(), 0)
+    assert((await turn(api, home, "after lost response")).includes(stop))
+    assert.equal(submit(), 2)
+    assert.deepEqual(db.query("SELECT cancelled FROM projects").all(), [{ cancelled: stop }])
+    cli("untrack", project)
+    cli("track", project, "replacement")
+    assert.equal(submit(), 2)
+    assert(!cli("brief").includes(stop))
+    cli("detach")
+    assert.deepEqual(db.query("SELECT * FROM projects").all(), [])
+    assert(!(await turn(api, home, "detached")).includes("Broski, personal assistant"))
+    console.log("PASS: installed CLI, two compacted sessions, restart, cancellation, replay, fork, withdrawal")
+  })
+})
+
+await Effect.runPromise(Effect.scoped(lab))

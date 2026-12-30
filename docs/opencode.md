@@ -1,0 +1,110 @@
+# Keep an existing OpenCode conversation
+
+Use one trusted local OpenCode 2.7.0 service. Pin a private conversation
+and keep using its existing agent, tools and history. You choose which
+independent project sessions it can follow. Other clients of the same
+account can still see ordinary conversation history.
+
+## Build the local package
+
+From this checkout, use the pinned Blood and Bun tools, Clang, `ar`,
+`curl`, `unzip` and libcurl development headers. On Apple Silicon the
+Xcode Command Line Tools suffice alongside mise. Setup downloads build
+inputs. The resulting archive is specific to the build machine's OS and
+architecture. There is no published release.
+
+```sh
+mise install
+mise exec -- blood pkg fetch
+mise exec -- blood run lab/setup_sqlite.blood
+mise exec -- bun install --cwd helper --frozen-lockfile --ignore-scripts
+mise run companion-build
+```
+
+The archive contains the Blood CLI, its server plugin and licenses.
+OpenCode supplies the plugin runtime. Pick one installation path.
+
+### mise
+
+Use an empty installation directory. This path works without Homebrew.
+
+```sh
+install_dir="${XDG_DATA_HOME:-$HOME/.local/share}/broski-packages/0.1.0"
+mkdir -p "$install_dir"
+tar -xzf dist/homebrew-broski/broski-0.1.0.tar.gz -C "$install_dir"
+mise link github:altaywtf/broski@0.1.0 "$install_dir"
+mise use -g github:altaywtf/broski@0.1.0
+```
+
+### Homebrew
+
+Copy the generated tap and its archive together. Start with a vacant
+tap path. The formula checks the archive digest before installation.
+
+```sh
+tap="$(brew --repository)/Library/Taps/altaywtf/homebrew-broski"
+mkdir -p "$(dirname "$tap")"
+mkdir "$tap" && cp -R dist/homebrew-broski/. "$tap/"
+brew install --formula altaywtf/broski/broski
+```
+
+## Adopt and follow
+
+Run `broski setup` as the local owner. It creates a private directory
+under `$XDG_DATA_HOME/broski` (default `~/.local/share/broski`) and
+installs a loader in `$XDG_CONFIG_HOME/opencode/plugins/broski` (default
+`~/.config/opencode/plugins/broski`). Run setup again after changing
+installations. It preserves existing responsibilities.
+
+From OpenCode's command palette, use **Copy session ID**. In a terminal
+replace `ses_home` with the private session ID and `ses_project` with
+the independent project session ID:
+
+```sh
+broski adopt ses_home
+broski track ses_project "Check the nightly build"
+```
+
+These commands record your choices locally. Check IDs carefully: OpenCode
+validates the sessions on the next model request. Use one responsibility
+per source, up to eight. The role, task descriptions, status, session IDs
+and evidence message IDs go to the adopted conversation's configured model.
+The plugin reads user messages and pending input locally. It does not copy
+project message text into the snapshot. Use a trusted account, provider and
+plugins. Other programs with access to your user account can read the store.
+
+Send `Broski: cancel` as the entire user message in the project session.
+That cancels the tracked responsibility. Any remote work needs separate
+confirmation that it stopped. Other new user messages put the task in
+review so the assistant can check the reference before proceeding.
+Pending inputs, incomplete reads and inaccessible sources hold the task.
+Idle sessions never prove completion.
+
+Ask “Who are you, what are you following and what changed?” in the adopted
+conversation. Before a model step, the plugin reads authorized history,
+including messages before compaction. It checks up to 1,000 user messages
+per project back to enrollment. It saves cancellation once per grant in
+SQLite. It starts no turns while you're away. `broski brief` works offline
+and shows the last saved check, which may be stale.
+
+To change a task, run `broski untrack ses_project` and track it again.
+To remove all grants and the adoption, run `broski detach`. Neither command
+edits OpenCode history or retracts information already delivered. The hook
+adds context only to the adopted root session. Replies already in history
+can still be copied when someone forks it.
+
+## Verify locally
+
+After the build steps, run `mise run companion` on macOS. The lab installs
+the archive into a temporary home, runs the installed OpenCode executable
+under `sandbox-exec` with only its own loopback ports available, and kills
+that isolated service between turns. It checks the outgoing model request,
+the saved brief and the reopened database. To exercise a modified archive,
+run `bun helper/fixture/companion.ts /path/to/archive.tar.gz`.
+
+The cancellation sits beyond the first page of a compacted project's
+history. Reading only the first page fails the restart check. The lab
+also discards a committed refresh response and replays the same input
+before and after replacing the grant. A local provider returns fixed text
+and a hook supplies a fixed compaction summary. This verifies context delivery.
+Model comprehension, power loss and remote cancellation remain untested.

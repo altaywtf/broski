@@ -9,6 +9,8 @@ priv struct Snapshot {
 }
 
 priv extern service Storage {
+    fn enter(path: [u8], create: i32) -> i32 = "store_enter"
+    fn binary(mut bytes: [u8]) -> i32 = "broski_binary"
     fn gate(presenting: i32) -> i32 = "store_gate"
     fn ungate() = "store_ungate"
     fn exclusive(local: i32) -> i32 = "store_exclusive"

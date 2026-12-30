@@ -1,4 +1,5 @@
 #define _POSIX_C_SOURCE 200809L
+#define _XOPEN_SOURCE 700
 #define _DARWIN_C_SOURCE
 #include "sqlite/sqlite3.h"
 #include <errno.h>
@@ -8,6 +9,39 @@
 #include <sys/stat.h>
 #include <sys/file.h>
 #include <unistd.h>
+#include <limits.h>
+#include <stdlib.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
+
+int32_t broski_binary(unsigned char *out, size_t cap) {
+    char path[PATH_MAX], resolved[PATH_MAX];
+#ifdef __APPLE__
+    uint32_t size = sizeof(path);
+    if (_NSGetExecutablePath(path, &size)) return -1;
+#else
+    ssize_t len = readlink("/proc/self/exe", path, sizeof(path));
+    if (len <= 0 || (size_t)len == sizeof(path)) return -1;
+    path[len] = 0;
+#endif
+    if (!realpath(path, resolved) || strlen(resolved) > cap) return -1;
+    memcpy(out, resolved, strlen(resolved));
+    return (int32_t)strlen(resolved);
+}
+
+int32_t store_enter(const char *path, size_t len, int32_t create) {
+    char dir[PATH_MAX];
+    if (!len || len >= sizeof(dir) || path[0] != '/' || memchr(path, 0, len)) return 0;
+    memcpy(dir, path, len);
+    dir[len] = 0;
+    if (create && mkdir(dir, 0700) && errno != EEXIST) return 0;
+    int fd = open(dir, O_DIRECTORY | O_NOFOLLOW | O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    int ok = fchdir(fd) == 0;
+    close(fd);
+    return ok;
+}
 
 typedef struct {
     uint64_t id;

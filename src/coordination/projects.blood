@@ -1,0 +1,79 @@
+namespace broski
+
+// The local owner grants one responsibility per independent project session.
+// A new grant always gets a new revision, even for the same session and task.
+priv fn companion_schema() -> bool needs { Storage } {
+    execute("CREATE TABLE IF NOT EXISTS companion(slot INTEGER PRIMARY KEY CHECK(slot=1), session TEXT UNIQUE NOT NULL) STRICT") &&
+    execute(r#"CREATE TABLE IF NOT EXISTS projects(
+        revision INTEGER PRIMARY KEY AUTOINCREMENT, slot INTEGER NOT NULL REFERENCES companion ON DELETE CASCADE,
+        source TEXT UNIQUE NOT NULL, task TEXT NOT NULL, since INTEGER NOT NULL,
+        checked INTEGER, coverage TEXT NOT NULL DEFAULT 'unchecked', latest TEXT, cancelled TEXT
+    ) STRICT"#)
+}
+
+priv fn has_companion() -> bool needs { Storage } {
+    Storage.step("SELECT count(*) FROM companion","","") == 1
+}
+
+priv fn adopted(session: str) -> bool needs { Storage } {
+    Storage.step("SELECT count(*) FROM companion WHERE session=?1",session,"") == 1
+}
+
+priv fn track_project(source: str, task: str) -> bool needs { Storage } {
+    terminal_text(task) && task.len() <= 512 && Storage.step(r#"INSERT INTO projects(slot,source,task,since)
+        SELECT slot,?1,?2,CAST(unixepoch('subsec')*1000 AS INTEGER) FROM companion
+        WHERE session<>?1 AND (SELECT count(*) FROM projects)<8
+        ON CONFLICT DO NOTHING RETURNING 1"#,source,task) == 1
+}
+
+priv fn project_sources() -> Option<str> needs { Storage } {
+    read_record(r#"SELECT json_group_array(json_object('source',source,'revision',revision,'since',since))
+        FROM projects WHERE ?1=?2 AND cancelled IS NULL"#,0,0)
+}
+
+priv fn companion_brief() -> Option<str> needs { Storage } {
+    read_record(r#"SELECT json_object('identity','Broski, personal assistant','responsibilities',
+        json_group_array(json_object('source',source,'task',task,'checked_ms',checked,
+        'state',CASE WHEN cancelled IS NOT NULL THEN 'cancelled'
+                     WHEN coverage<>'current' THEN coverage
+                     WHEN latest IS NOT NULL THEN 'review' ELSE 'active' END,
+        'evidence',CASE WHEN coverage='current' THEN coalesce(cancelled,latest) END) ORDER BY revision))
+        FROM projects WHERE ?1=?2"#,0,0)
+}
+
+@derive(std.Json)
+priv struct ProjectUpdate {
+    source: str
+    revision: i64
+    coverage: str
+    latest: str = ""
+    cancel: str = ""
+}
+
+priv fn valid_update(update: ProjectUpdate) -> bool {
+    if !sdk_id(update.source,"ses_") || update.revision < 1 { return false }
+    match update.coverage {
+        "current" => (update.latest.is_empty() || sdk_id(update.latest,"msg_")) &&
+            (update.cancel.is_empty() || (sdk_id(update.cancel,"msg_") && !update.latest.is_empty()))
+        "pending" | "unavailable" => update.cancel.is_empty() && update.latest.is_empty()
+        _ => false
+    }
+}
+
+priv fn reconcile_projects(updates: Vec<ProjectUpdate>) -> bool needs { Storage } {
+    if updates.len() > 8 || !execute("BEGIN IMMEDIATE") { return false }
+    // Closing the exclusive writer rolls back any partial refresh.
+    let count = Storage.step("SELECT count(*) FROM projects WHERE cancelled IS NULL","","")
+    if count < 0 || updates.len() != count.to_u64() { return false }
+    let seen: Vec<i64> = []
+    for update in updates {
+        if !valid_update(update) || seen.contains(update.revision) { return false }
+        seen.push(update.revision)
+        if Storage.step(r#"UPDATE projects SET checked=CAST(unixepoch('subsec')*1000 AS INTEGER),
+            coverage=?1->>'coverage', latest=coalesce(nullif(?1->>'latest',''),latest),
+            cancelled=nullif(?1->>'cancel','')
+            WHERE source=(?1->>'source') AND revision=(?1->>'revision') AND cancelled IS NULL
+            RETURNING 1"#,std.json.encode(update),"") != 1 { return false }
+    }
+    Storage.step("COMMIT","","") == 0
+}

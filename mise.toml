@@ -22,6 +22,34 @@ bun install --frozen-lockfile --ignore-scripts
 bun build talk.ts --compile --outfile ../broski-talk
 """
 
+[tasks.companion-build]
+description = "Package the CLI and local OpenCode server plugin"
+shell = "bash -euo pipefail -c"
+run = '''
+version=$(sed -n 's/^    version: "\(.*\)"/\1/p' package.blood)
+test -n "$version"
+mkdir -p dist/homebrew-broski/Formula
+stage=$(mktemp -d dist/package.XXXXXXXX)
+trap 'rm -rf "$stage"' EXIT
+mkdir -p "$stage/bin" "$stage/share/broski"
+blood build -o "$stage/bin/broski"
+test "$("$stage/bin/broski" --version)" = "broski $version"
+bun build helper/server.ts --target=node --minify --outfile "$stage/share/broski/server.js"
+cp LICENSE "$stage/share/broski/"
+cp helper/node_modules/effect/LICENSE "$stage/share/broski/LICENSE.effect"
+cp packaging/LICENSE.opencode "$stage/share/broski/"
+archive="dist/homebrew-broski/broski-$version.tar.gz"
+COPYFILE_DISABLE=1 tar -C "$stage" -czf "$archive" bin share
+digest=$(shasum -a 256 "$archive" | cut -d' ' -f1)
+sed -e "s/@VERSION@/$version/" -e "s/@SHA256@/$digest/" packaging/broski.rb.in > dist/homebrew-broski/Formula/broski.rb
+echo "$archive"
+'''
+
+[tasks.companion]
+description = "Exercise an isolated installed conversation on macOS with OpenCode 2.7.0"
+depends = ["companion-build"]
+run = 'bun helper/fixture/companion.ts'
+
 [tasks.live-cases]
 description = "Exercise installed Linux live cases against a disposable loopback service"
 depends = ["lab-build"]

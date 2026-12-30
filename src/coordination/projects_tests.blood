@@ -1,0 +1,21 @@
+namespace broski
+
+test "only a covered project with message evidence can report cancellation" {
+    let update = ProjectUpdate { source: "ses_example", revision: 1, coverage: "current",
+        latest: "msg_latest", cancel: "msg_stop" }
+    assert valid_update(update)
+    update.coverage = "pending"
+    assert !valid_update(update)
+    update.coverage = "unavailable"
+    assert !valid_update(update)
+    update.coverage = "current"
+    update.cancel = "ses_other"
+    assert !valid_update(update)
+    update.cancel = "msg_stop"
+    update.latest = ""
+    assert !valid_update(update)
+    update.cancel = ""
+    assert valid_update(update)
+    update.revision = 0
+    assert !valid_update(update)
+}

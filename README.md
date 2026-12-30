@@ -4,6 +4,23 @@ Broski keeps track of work on your machine. If a model stalls on one task,
 you can still check another. If a message might have gone out before a
 crash, Broski holds it for review instead of sending it twice.
 
+## Keep an OpenCode conversation
+
+[Install the local package with mise or Homebrew](docs/opencode.md).
+In OpenCode, use **Copy session ID** for the private conversation you want
+to keep and for a project you want to follow. In a terminal:
+
+```sh
+broski setup
+broski adopt ses_home
+broski track ses_project "Follow up on the failed build"
+```
+
+Replace the example IDs with the ones you copied. Send `Broski: cancel`
+in the project conversation. On the next turn in the adopted conversation,
+ask “What am I responsible for and what changed?” Broski checks the project
+history even after a restart. `broski brief` shows the last saved result.
+
 ## Talk to Broski
 
 On Linux, with the build tools below and a running OpenCode 2.6.7 service
