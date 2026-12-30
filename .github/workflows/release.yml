@@ -171,12 +171,14 @@ jobs:
           artifact-ids: ${{ needs.collect.outputs.artifact }},${{ needs.collect.outputs.binaries }}
           merge-multiple: true
           path: files
-      - name: Check main and compare each signing subject with its archive
+      - name: Require a signed main head and compare each CLI with its archive
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+          gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA" |
+            jq -e '.commit.verification | .verified and .reason == "valid"'
           cd files
           sha256sum -c SHA256SUMS
           for archive in broski-*.tar.gz; do
