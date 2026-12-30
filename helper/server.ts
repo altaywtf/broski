@@ -4,7 +4,7 @@ import { Effect, Schema } from "effect"
 import { execFile } from "node:child_process"
 
 const sessionID = Schema.String.check(Schema.isPattern(/^ses_[a-zA-Z0-9_-]+$/))
-const source = Schema.Struct({ source: sessionID, revision: Schema.Int, since: Schema.Int })
+const source = Schema.Struct({ source: sessionID, revision: Schema.Int, since: Schema.Int, generation: Schema.Int })
 const sources = Schema.fromJsonString(Schema.NullOr(Schema.Array(source)))
 const info = Schema.Struct({ pid: Schema.Int })
 const session = Schema.Struct({
@@ -47,8 +47,8 @@ const root = Effect.fnUntraced(function*(endpoint: Endpoint, id: string) {
 // The plugin's session.context stops at compaction. Only the history API can
 // recover a missed input on the far side of that boundary.
 const collect = Effect.fnUntraced(function*(endpoint: Endpoint, project: typeof source.Type) {
-  const { source, revision, since } = project
-  const grant = { source, revision }
+  const { since, ...grant } = project
+  const { source } = grant
   if (!(yield* root(endpoint, source))) return { ...grant, coverage: "unavailable" }
   const queued = yield* Schema.decodeUnknownEffect(inbox)(yield* read(endpoint, `session/${source}/inbox`))
   let next: string | undefined
@@ -73,21 +73,21 @@ const collect = Effect.fnUntraced(function*(endpoint: Endpoint, project: typeof 
   return { ...grant, coverage: "current", latest, cancel }
 })
 
-const refresh = Effect.fnUntraced(function*(exe: string, id: string) {
-  const grants = yield* Schema.decodeUnknownEffect(sources)(yield* run(exe, "--sources", id))
-  if (!grants) return
+const hold = "Responsibility refresh failed. Hold earlier instructions about tracked work until the owner can verify the current state."
+
+const refresh = Effect.fnUntraced(function*(exe: string, id: string, grants: readonly (typeof source.Type)[]) {
   const endpoint = yield* Effect.tryPromise(() => Service.discover())
-  if (!endpoint || !/^http:\/\/(127\.0\.0\.1|localhost|\[::1\]):\d+\/?$/.test(endpoint.url)) return
+  if (!endpoint || !/^http:\/\/(127\.0\.0\.1|localhost|\[::1\]):\d+\/?$/.test(endpoint.url)) return hold
   const server = yield* Schema.decodeUnknownEffect(info)(yield* read(endpoint, "info"))
   if (server.pid !== process.pid || !(yield* root(endpoint, id))) return
   const updates = yield* Effect.forEach(grants, grant => collect(endpoint, grant).pipe(
     Effect.timeout("2 seconds"),
-    Effect.catch(() => Effect.succeed({ source: grant.source, revision: grant.revision, coverage: "unavailable" })),
+    Effect.catch(() => Effect.succeed({
+      source: grant.source, revision: grant.revision, generation: grant.generation, coverage: "unavailable",
+    })),
   ), { concurrency: 4 })
-  const brief = yield* run(exe, "--refresh", id, JSON.stringify(updates)).pipe(
-    Effect.catch(() => Effect.succeed(undefined)),
-  )
-  if (!brief) return "Responsibility refresh failed. Hold earlier instructions about tracked work until the owner can verify the current state."
+  const brief = yield* run(exe, "--refresh", id, JSON.stringify(updates))
+  if (!brief) return hold
   return `You are Broski, a personal assistant. This private snapshot supersedes earlier lists of tracked work.
 Report responsibilities and changes with source session and evidence message IDs when relevant.
 Only active items are current. Hold review, pending or unavailable items for the owner.
@@ -99,9 +99,21 @@ ${brief}`
 export default (exe: string): Plugin.Plugin => ({
   id: "broski",
   async setup(ctx) {
+    // A previous match may route a generic warning, never authorize a read.
+    let lastMatch: string | undefined
+    const snapshot = Effect.fnUntraced(function*(id: string) {
+      const grants = yield* Schema.decodeUnknownEffect(sources)(yield* run(exe, "--sources", id))
+      if (!grants) {
+        if (lastMatch === id) lastMatch = undefined
+        return
+      }
+      lastMatch = id
+      return yield* refresh(exe, id, grants)
+    })
     await ctx.session.hook("context", async event => {
-      const text = await Effect.runPromise(refresh(exe, event.sessionID).pipe(
-        Effect.timeout("6 seconds"), Effect.catch(() => Effect.succeed(undefined)),
+      const text = await Effect.runPromise(snapshot(event.sessionID).pipe(
+        Effect.timeout("6 seconds"),
+        Effect.catch(() => Effect.succeed(lastMatch === event.sessionID ? hold : undefined)),
       ))
       if (text) event.system.push({ type: "text", text })
     })

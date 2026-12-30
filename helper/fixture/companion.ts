@@ -2,7 +2,7 @@ import { Service } from "@opencode/client/service"
 import { Effect, Schema } from "effect"
 import { strict as assert } from "node:assert"
 import { execFileSync } from "node:child_process"
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 import { Database } from "bun:sqlite"
@@ -118,11 +118,9 @@ const lab = Effect.gen(function*() {
   mkdirSync(`${dir}/other`)
   writeFileSync(`${dir}/config/opencode/plugins/stub/index.js`, fixture)
   writeFileSync(`${dir}/config/opencode/opencode.json`, JSON.stringify({ model: "fixture/dummy" }))
-  cli("setup")
-  assert.equal(statSync(`${dir}/data/broski`).mode & 0o777, 0o700)
-  assert.equal(statSync(`${dir}/data/broski/broski.db`).mode & 0o777, 0o600)
   const marker = "check the synthetic build"
-  const { home, project, ongoing, original, cancellation, fork } = yield* Effect.scoped(Effect.gen(function*() {
+  const state = (value: string) => `\\"state\\":\\"${value}\\"`
+  const { home, project, ongoing, original, unrelated } = yield* Effect.scoped(Effect.gen(function*() {
     const api = yield* server(dir, env)
     return yield* Effect.tryPromise(async () => {
       const create = async (title: string, directory: string) => idOf(await api("session", {
@@ -130,25 +128,36 @@ const lab = Effect.gen(function*() {
       })).id
       const home = await create("Home", dir)
       const project = await create("Independent", `${dir}/other`)
-      const ongoing = await create("Unrelated", dir)
+      const ongoing = await create("Ongoing", dir)
+      const unrelated = await create("Unrelated", dir)
       await turn(api, home, "original-history")
       const original = list(await api(`session/${home}/message?type=user`))[0].id
+      cli("setup")
+      assert.equal(statSync(`${dir}/data/broski`).mode & 0o777, 0o700)
+      assert.equal(statSync(`${dir}/data/broski/broski.db`).mode & 0o777, 0o600)
       cli("adopt", home)
       assert.throws(() => cli("adopt", project))
       assert.throws(() => cli("track", home, marker))
       cli("track", project, marker)
       cli("track", ongoing, "follow the other build")
       cli("setup")
+      return { home, project, ongoing, original, unrelated }
+    })
+  }))
+  const { cancellation, fork } = yield* Effect.scoped(Effect.gen(function*() {
+    const api = yield* server(dir, env)
+    return yield* Effect.tryPromise(async () => {
       const first = await turn(api, home, "first check")
-      assert(first.includes(marker) && first.includes("active"))
+      assert(first.includes(marker) && first.includes(state("active")) && first.includes("original-history"))
+      assert(!(await turn(api, unrelated, "another session")).includes(marker))
       const fork = idOf(await api(`session/${home}/fork`, {})).id
       assert(!(await turn(api, fork, "fork check")).includes(marker))
       const queued = idOf(await api(`session/${project}/prompt`, { text: "wait", resume: false }))
-      assert((await turn(api, home, "pending input")).includes("pending"))
+      assert((await turn(api, home, "pending input")).includes(state("pending")))
       await api(`session/${project}/inbox/${queued.id}`, undefined, "DELETE")
       await turn(api, project, "sensitive-project-correction")
       const corrected = await turn(api, home, "check for corrections")
-      assert(corrected.includes("review") && !corrected.includes("sensitive-project-correction"))
+      assert(corrected.includes(state("review")) && !corrected.includes("sensitive-project-correction"))
       await turn(api, home)
       assert(!(await turn(api, project, "Broski: cancel")).includes(marker))
       const cancellation = list(await api(`session/${project}/message?type=user&order=desc`))[0].id
@@ -157,14 +166,14 @@ const lab = Effect.gen(function*() {
       await turn(api, project)
       assert(!JSON.stringify(await api(`session/${project}/context`)).includes("Broski: cancel"))
       assert(!cli("brief").includes(cancellation))
-      return { home, project, ongoing, original, cancellation, fork }
+      return { cancellation, fork }
     })
   }))
   const api = yield* server(dir, env)
   yield* Effect.tryPromise(async () => {
     const back = await turn(api, home, "what changed?")
-    for (const value of ["Broski, personal assistant", marker, "cancelled", project, cancellation, "checkpoint-stub",
-      "follow the other build", "active", ongoing]) {
+    for (const value of ["Broski, personal assistant", marker, state("cancelled"), project, cancellation, "checkpoint-stub",
+      "follow the other build", state("active"), ongoing]) {
       assert(back.includes(value), `missing ${value} in first request after restart`)
     }
     assert(!back.includes("original-history"))
@@ -175,6 +184,11 @@ const lab = Effect.gen(function*() {
     const replay = await turn(api, home, "recheck")
     assert.equal(replay.split(cancellation).length, 2)
     assert(!(await turn(api, fork, "again")).includes(marker))
+    chmodSync(`${dir}/data/broski`, 0o755)
+    const warning = await turn(api, home, "private store unavailable")
+    assert(warning.includes("Responsibility refresh failed") && !warning.includes(marker), "missing private hold warning")
+    assert(!(await turn(api, fork, "same failure")).includes("Responsibility refresh failed"))
+    chmodSync(`${dir}/data/broski`, 0o700)
     assert(cli("brief").includes(cancellation))
     cli("untrack", ongoing)
     // A final writer can remove the WAL sidecars. Let SQLite recreate them.
@@ -189,22 +203,42 @@ const lab = Effect.gen(function*() {
     cli("track", project, "second task")
     await turn(api, home, "new grant")
     assert(cli("brief").includes('"state":"active"'))
-    const revision = (db.query("SELECT revision FROM projects").get() as { revision: number }).revision
-    const stop = "msg_lost_response"
-    const submit = () => Bun.spawnSync([`${dir}/bin/broski`, "--refresh", home], {
-      env, cwd: dir, stdout: "ignore", stdin: Buffer.from(JSON.stringify([
-        { source: project, revision, coverage: "current", latest: stop, cancel: stop },
-      ])),
+    const grants = () => Schema.decodeUnknownSync(Schema.fromJsonString(
+      Schema.Array(Schema.Struct({ source: Schema.String, revision: Schema.Int, generation: Schema.Int })),
+    ))(cli("--sources", home))
+    const submit = (updates: unknown[]) => Bun.spawnSync([`${dir}/bin/broski`, "--refresh", home], {
+      env, cwd: dir, stdout: "ignore", stdin: Buffer.from(JSON.stringify(updates)),
     }).exitCode
+    const pending = [{ ...grants()[0], coverage: "pending" }]
+    assert.equal(submit(pending), 0)
+    assert(cli("brief").includes('"state":"pending"'))
+    await turn(api, home, "cleared")
+    const current = cli("brief")
+    assert(current.includes('"state":"active"'))
+    assert.equal(submit(pending), 2)
+    assert.equal(cli("brief"), current)
+    const stop = "msg_lost_response"
+    const cancelled = [{ ...grants()[0], coverage: "current", latest: stop, cancel: stop }]
     // Drop stdout, reopen through the ordinary hook and replay the old request.
-    assert.equal(submit(), 0)
+    assert.equal(submit(cancelled), 0)
     assert((await turn(api, home, "after lost response")).includes(stop))
-    assert.equal(submit(), 2)
+    assert.equal(submit(cancelled), 2)
     assert.deepEqual(db.query("SELECT cancelled FROM projects").all(), [{ cancelled: stop }])
     cli("untrack", project)
     cli("track", project, "replacement")
-    assert.equal(submit(), 2)
+    assert.equal(submit(cancelled), 2)
     assert(!cli("brief").includes(stop))
+    for (let i = 1; i < 8; i++) cli("track", `ses_test_${i}`, "active")
+    assert.throws(() => cli("track", "ses_extra", "over limit"))
+    for (let batch = 0; batch < 3; batch++) {
+      assert.equal(submit(grants().map((g, i) => ({
+        ...g, coverage: "current", latest: `msg_${batch}_${i}`, cancel: `msg_${batch}_${i}`,
+      }))), 0)
+      for (let i = 0; i < 8; i++) cli("track", `ses_next_${batch}_${i}`, "active")
+    }
+    assert.equal(cli("brief").match(/"state":"cancelled"/g)?.length, 16)
+    assert(!cli("brief").includes("msg_0_0") && cli("brief").includes("msg_2_7"))
+    assert.equal(grants().length, 8)
     cli("detach")
     assert.deepEqual(db.query("SELECT * FROM projects").all(), [])
     assert(!(await turn(api, home, "detached")).includes("Broski, personal assistant"))

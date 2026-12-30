@@ -69,7 +69,9 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
     if op == "--sources" || op == "brief" {
         if Storage.reader() != 1 || !execute("BEGIN") { return report("Cannot read store.",2)? }
         if op == "--sources" {
-            if !adopted(session) { return report("null",0)? }
+            let matches = Storage.step("SELECT count(*) FROM companion WHERE session=?1",session,"")
+            if matches == 0 { return report("null",0)? }
+            if matches != 1 { return report("Cannot read adoption.",2)? }
             return show_record(project_sources())?
         }
         if !has_companion() { return report("No conversation adopted.",2)? }
