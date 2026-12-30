@@ -1,0 +1,166 @@
+// The offline client starts only the local stdio fixture.
+namespace subscriber
+
+priv const MAX_UPDATES: u64 = 3
+
+priv struct Stream {
+    call: mcp.client.CallId
+    agreed: Option<Vec<str>>
+    // Updates can arrive while a read is pending. Handle them afterwards, in order.
+    waiting: std.VecDeque<str>
+    updates: u64
+    complete: bool
+}
+
+@derive(Copy)
+priv struct Seen {
+    mixed: bool
+    changes: u64
+    last: u64
+}
+
+@derive(Copy)
+priv enum Refresh {
+    Revision(u64)
+    Mixed
+}
+
+priv fn rejected(message: str) -> mcp.client.Error {
+    mcp.client.Error { kind: .InvalidMessage, execution: .MayHaveRun, message: message.clone() }
+}
+
+priv fn observe(mut s: Stream, method: str, params: Option<mcp.JsonValue>) fails { mcp.client.Error } {
+    if mcp.client.decode_subscription_ack(method, params)? is .Some(ack) {
+        if s.agreed is .None && mcp.client.subscription_id_matches_call(ack.subscription_id, s.call) {
+            s.agreed = .Some(ack.notifications.resource_subscriptions.clone())
+        }
+        return
+    }
+    let .Some(update) = mcp.client.decode_resource_updated(method, params)? else { return }
+    let .Some(id) = update.subscription_id else { return }
+    if s.agreed is .None || !mcp.client.subscription_id_matches_call(id, s.call) { return }
+    s.updates += 1
+    if s.updates > MAX_UPDATES { fail rejected("too many updates") }
+    s.waiting.push_back(update.uri.clone())
+}
+
+// Return the pending read's result. Record everything else on the stream.
+priv fn receive(mut child: mcp.process.Child, mut client: mcp.client.Client, mut s: Stream, reading: Option<mcp.client.CallId>) -> Option<mcp.client.ResourceRead>
+    needs { std.sys.Process, std.sys.Clock } fails { mcp.client.Error } {
+    match child.next(mut client)? {
+        .Timeout => {
+            if reading is .Some(_) || s.agreed is .None { fail rejected("no reply before the read timeout") }
+            .None
+        }
+        .Closed => fail rejected("the server closed before completing the subscription")
+        .Event { event } => match event {
+            .Response { call, response } => {
+                if reading == .Some(call) {
+                    let .ReadResource { result } = response else { fail rejected("unexpected read result") }
+                    return .Some(result)
+                }
+                let .Raw { value } = response else { fail rejected("unexpected response") }
+                let end = mcp.client.decode_subscription_result(value)?
+                if s.agreed is .None || call != s.call || !mcp.client.subscription_id_matches_call(end.subscription_id, call) {
+                    fail rejected("unexpected completion")
+                }
+                s.complete = true
+                .None
+            }
+            .Notification { method, params } => { observe(mut s, method, params)?; .None }
+            .Failed { error, .. } | .InvalidMessage { error } => fail error
+            .Ready | .ProbeFallback | .Progress | .ListChanged => .None
+        }
+    }
+}
+
+priv fn read_progress(mut child: mcp.process.Child, mut client: mcp.client.Client, mut s: Stream, uri: str) -> Refresh
+    needs { std.sys.Process, std.sys.Clock } fails { mcp.client.Error } {
+    let call = client.read_resource(uri)?
+    loop {
+        let .Some(result) = receive(mut child, mut client, mut s, .Some(call))? else { continue }
+        if result.contents.len() > 1 { return .Mixed }
+        if result.contents.is_empty() { fail rejected("empty read result") }
+        let .Text { uri: found, text, .. } = result.contents[0] else { fail rejected("expected text progress") }
+        let v = std.json.Value.parse(text) ?? .Null
+        let .Some(revision) = v.get_view("revision") else { fail rejected("missing revision") }
+        let .Some(reference) = v.get_view("reference") else { fail rejected("missing reference") }
+        let .Some(value) = revision.as_u64() else { fail rejected("invalid revision") }
+        if found != uri || v.len() != 5 || "broski://progress/${reference.encode()}" != uri { fail rejected("foreign progress") }
+        return .Revision(value)
+    }
+}
+
+priv fn follow(mut child: mcp.process.Child, mut client: mcp.client.Client, mut s: Stream, uri: str, expected: u64) -> Seen
+    needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { mcp.client.Error } {
+    while s.agreed is .None { let _ = receive(mut child, mut client, mut s, .None)? }
+    if s.agreed != .Some([uri.clone()]) { fail rejected("unexpected grant") }
+    let seen = Seen { mixed: false, changes: 0, last: 0 }
+    match read_progress(mut child, mut client, mut s, uri)? {
+        .Revision(revision) => seen.last = revision
+        .Mixed => { seen.mixed = true; return seen }
+    }
+    if seen.last != expected { fail rejected("missed the current revision") }
+    std.sys.Stdio.write_out("caught up $expected\n") ?? ()
+    loop {
+        let .Some(changed) = s.waiting.pop_front() else {
+            if s.complete { return seen }
+            let _ = receive(mut child, mut client, mut s, .None)?
+            continue
+        }
+        if changed != uri { fail rejected("unexpected resource") }
+        let .Revision(current) = read_progress(mut child, mut client, mut s, uri)? else { fail rejected("mixed update") }
+        if current < seen.last { fail rejected("progress went backwards") }
+        if current > seen.last { seen.changes += 1 }
+        seen.last = current
+    }
+}
+
+// The fixture exits by itself. Wait for that so its own failures count.
+priv fn settled(mut child: mcp.process.Child, mut client: mcp.client.Client) -> bool needs { std.sys.Process, std.sys.Clock } {
+    loop {
+        match try child.next(mut client, .Some(std.time.seconds(5))) {
+            .Ok(.Event) => continue
+            .Ok(.Closed { exit }) => return exit == .Some(.Code { code: 0 }) && child.stderr_tail() is .None
+            .Ok(.Timeout) | .Err(_) => return false
+        }
+    }
+}
+
+priv fn run(reference: str, expected: u64) -> bool
+    needs { std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Stdio } fails { mcp.client.Error } {
+    let uri = "broski://progress/$reference"
+    let cmd = std.sys.command("./tap")
+    cmd.args = ["tap", reference.clone()]
+    cmd.env = .Some(["HOME=${std.sys.Env.var("HOME") ?? ""}"])
+    let config = mcp.client.Client.Config {
+        client: mcp.Implementation { name: "offline", version: "1" },
+        mode: .Modern,
+        max_message_bytes: 16777216,
+    }
+    let limits = mcp.process.Config { read_timeout: std.time.seconds(60), close_grace: std.time.seconds(2) }
+    let (child, client) = mcp.process.connect(cmd, move config, limits)?
+    let filter = mcp.SubscriptionFilter { resource_subscriptions: [uri.clone(), "test://denied"] }
+    let call = client.listen_subscriptions(filter) catch {
+        e => { child.abort(); fail e }
+    }
+    let s = Stream { call, agreed: .None, waiting: std.VecDeque.new<str>(), updates: 0, complete: false }
+    let result = try follow(mut child, mut client, mut s, uri, expected)
+    let clean = result is .Ok(_) && settled(mut child, mut client)
+    if child.stderr_tail() is .Some(tail) { std.sys.Stdio.eprintln(tail) }
+    let _ = child.close(mut client)
+    let seen = result?
+    if !clean { return false }
+    std.sys.Stdio.write_out(if seen.mixed { "rejected mixed response\n" }
+        else { "updates ${s.updates} changes ${seen.changes} latest ${seen.last}\n" }) ?? ()
+    true
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 2 { return 2 }
+        let expected = std.num.parse_u64(args[1]) ?? 0
+        match try run(args[0], expected) { .Ok(true) => 0, _ => 1 }
+    }
+}

@@ -2,7 +2,7 @@
 
 Choose upstream SQLite with FTS5 for the next lab. Its `rebuild` command
 recovered an empty external-content index from the restored events.
-[Blood 0.0.26](https://github.com/anomalyco/blood/tree/v0.0.26/pkg/sql/sqlite)
+[Blood 0.0.27](https://github.com/anomalyco/blood/tree/v0.0.27/pkg/sql/sqlite)
 returned `Error.Usage` and still matched zero rows. The lab pins that
 difference. Both engines handled a transactional drop, recreate and
 `INSERT ... SELECT`, with 23 hits after reopening. The [integrated lab](../integrated.md)
@@ -17,7 +17,7 @@ From the repository root, after reviewing and trusting `mise.toml`:
 mise install
 mise exec -- blood run lab/setup_sqlite.blood
 work=$(mktemp -d)
-curl -fLsS https://codeload.github.com/anomalyco/blood/tar.gz/5e39bf1df33b6f948a10ad29dc8060682bf0233d -o "$work/source.tgz"
+curl -fLsS https://codeload.github.com/anomalyco/blood/tar.gz/635fdfc3b31d20361847ba01d5da6d3fd8193937 -o "$work/source.tgz"
 mkdir "$work/src"
 tar xzf "$work/source.tgz" -C "$work/src" --strip-components=1
 mise exec -- sh lab/storage/build.sh "$work/src"
@@ -25,7 +25,7 @@ mise exec -- sh lab/storage/build.sh "$work/src"
 ```
 
 Set `BLOOD_CC` to the Clang executable if needed. The build adds the driver
-to a fresh v0.0.26 workspace for its `sql`, `sql.sqlite` and `bsqlite`
+to a fresh v0.0.27 workspace for its `sql`, `sql.sqlite` and `bsqlite`
 packages. It copies the pinned SQLite header and archive from `native/sqlite`
 into the comparison package. Keep the executable for offline runs. Delete the
 temporary workspace when finished. Each trial uses a fresh temporary directory

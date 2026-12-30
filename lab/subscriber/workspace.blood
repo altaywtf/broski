@@ -1,7 +1,0 @@
-Workspace {
-    members: ["client", "mcp"]
-    grants: [
-        Grant { via: ["http", "schedule"], caps: [.Clock] }
-        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
-    ]
-}

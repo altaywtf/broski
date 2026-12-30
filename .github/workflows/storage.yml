@@ -21,14 +21,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Verify Blood 0.0.26 compiler and package sources
+      - name: Verify Blood 0.0.27 compiler and package sources
         working-directory: ${{ runner.temp }}
         run: |
-          curl -fsSL https://github.com/anomalyco/blood/releases/download/v0.0.26/blood-0.0.26-linux-x86_64.tar.gz -o cli.tgz
-          curl -fsSL https://codeload.github.com/anomalyco/blood/tar.gz/5e39bf1df33b6f948a10ad29dc8060682bf0233d -o source.tgz
+          curl -fsSL https://github.com/anomalyco/blood/releases/download/v0.0.27/blood-0.0.27-linux-x86_64.tar.gz -o cli.tgz
+          curl -fsSL https://codeload.github.com/anomalyco/blood/tar.gz/635fdfc3b31d20361847ba01d5da6d3fd8193937 -o source.tgz
           sha256sum -c <<'EOF'
-          48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6  cli.tgz
-          36fb208d58bd6f8c749ca3d540fd16a3fa39a9d50f78456350c7fe72bf13f6ac  source.tgz
+          cf8ed8424b7a6bf28425c3464ba9f4d4c005bd0a3c424a14df612ece0e28878a  cli.tgz
+          3ee75624f7cc9f10e8790c4fe3839314e252ad5e0d8a8aa97f00e43e10f960ba  source.tgz
           EOF
           mkdir cli src
           tar xzf cli.tgz -C cli

@@ -111,7 +111,7 @@ fn resource_cases(subscriber: str = "") needs { Harness } {
     let reference = number(case_reply(root, ["follow", "latest"], "", "progress"), "reference")
     let uri = "broski://progress/$reference"
     if !subscriber.is_empty() {
-        sdk_cases(mut f, subscriber, reference)
+        subscriber_cases(mut f, subscriber, reference)
         check(query(f.db, "SELECT count(*) FROM attempts") == "[[0]]", "subscriber triggered inference")
         kill(daemon)
         return
