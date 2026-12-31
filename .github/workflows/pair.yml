@@ -9,7 +9,40 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
+  scope:
+    if: github.event_name == 'pull_request' || github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    outputs:
+      run: ${{ steps.diff.outputs.run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Classify changed files
+        id: diff
+        env:
+          EVENT_BEFORE: ${{ github.event.before }}
+        run: |
+          # Run the base revision's selector so a change cannot rewrite its own skip decision.
+          if [[ $GITHUB_EVENT_NAME == pull_request ]]; then
+            base=$(git rev-parse --verify --quiet HEAD^1 || true)
+          else
+            base=$EVENT_BEFORE
+          fi
+          if [[ -n $base ]] && git cat-file -e "$base:.github/ci-scope.sh" 2>/dev/null; then
+            script=$(mktemp)
+            git show "$base:.github/ci-scope.sh" > "$script"
+            bash "$script"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
   pair:
+    needs: scope
+    if: >-
+      !cancelled() && ((github.event_name != 'pull_request' && github.event_name != 'push') ||
+      needs.scope.result != 'success' || needs.scope.outputs.run != 'false')
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
