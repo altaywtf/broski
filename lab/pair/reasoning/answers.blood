@@ -184,7 +184,20 @@ fn Lab.before_acceptance(mut l: Lab, id: u64, control: str) needs { Linux, Sql, 
     sdk.close()
     let db = l.db
     if control == "" {
-        let _ = l.until(db, "SELECT interrupted FROM turns WHERE attempt=$a", "", "", 4)
+        let end = deadline(4)
+        loop {
+            if db.num("SELECT EXISTS(SELECT 1 FROM turns WHERE attempt=$a AND interrupted<>0)") == 1 { break }
+            l.p.pump()
+            if now() >= end {
+                let state = db.one("SELECT json_object('stage',stage,'rechecks',rechecks,'interrupted',interrupted,'cancelled',cancelled IS NOT NULL,'idle',idle) FROM turns WHERE attempt=$a")
+                let snapshot = l.sdk("turns")
+                let phase = snapshot.bind("SELECT phase FROM turns WHERE session=?", session, "")
+                snapshot.close()
+                let traffic = std.json.encode(l.p.traffic.slice(posts, l.p.traffic.len()))
+                timeout("deadline exceeded waiting for interrupt before admission: attempt=$a daemon=$state sdk=$phase traffic=$traffic")
+            }
+            std.sys.Clock.sleep(std.time.millis(10))
+        }
     }
     l.p.set("admit")
     l.p.set("release")
