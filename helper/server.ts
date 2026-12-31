@@ -1,6 +1,6 @@
 import { Service, type Endpoint } from "@opencode/client/service"
 import type { Plugin } from "@opencode/plugin"
-import { Effect, Schema, Semaphore } from "effect"
+import { Effect, Option, Schema, Semaphore } from "effect"
 import { execFile } from "node:child_process"
 import { lstat, readFile } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
@@ -70,6 +70,26 @@ const run = (exe: string, op: string, id: string, input = "") => {
 
 type RemoteBinding = { origin: string; profile: string }
 type Target = Endpoint & { remote?: RemoteBinding }
+type ReadTrace = { operation: string; started: number }
+class RemoteReadError extends Error {
+  constructor(readonly category: string, readonly operation: string, readonly elapsedMs: number) {
+    super("OpenCode remote request failed")
+  }
+}
+const readLabel = (path: string) => {
+  if (path === "info") return "service info"
+  if (path === "session/active") return "active sessions"
+  if (/^session\/[^/]+$/.test(path)) return "session identity"
+  if (/^session\/[^/]+\/inbox$/.test(path)) return "session inbox"
+  if (/^session\/[^/]+\/message\?type=user/.test(path)) return "session messages"
+  if (/^session\/[^/]+\/message\?/.test(path)) return "session evidence"
+  if (path.startsWith("experimental/job")) return "session jobs"
+  if (path.startsWith("session?parentID=")) return "child sessions"
+  if (path.startsWith("session?")) return "sessions"
+  if (path.startsWith("location?")) return "location"
+  if (path.startsWith("worktree?")) return "worktrees"
+  return "remote read"
+}
 const profileName = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 const remoteOrigin = (value: string) => {
   if (!value || value.length > 512 || !value.startsWith("https://")) return
@@ -85,12 +105,15 @@ const remoteOrigin = (value: string) => {
     return url.origin
   } catch {}
 }
-const remoteApi = (binding: RemoteBinding, path: string, signal: AbortSignal) => new Promise<string>((resolve, reject) => {
+const remoteApi = (binding: RemoteBinding, path: string, signal: AbortSignal, trace?: ReadTrace) => new Promise<string>((resolve, reject) => {
+  const operation = readLabel(path)
+  const started = Date.now()
+  if (trace) { trace.operation = operation; trace.started = started }
   if (!/^[a-zA-Z0-9][^\s\0]*$/.test(path) || path.length > 4000 || path.includes("..")) {
-    reject(Error("Invalid remote API path")); return
+    reject(new RemoteReadError("resolution", operation, 0)); return
   }
   const home = process.env.HOME
-  if (!home || !home.startsWith("/")) { reject(Error("Remote profile unavailable")); return }
+  if (!home || !home.startsWith("/")) { reject(new RemoteReadError("resolution", operation, 0)); return }
   const env = { ...process.env }
   // Only the selected native fnox profile injects OPENCODE_PASSWORD.
   delete env.OPENCODE_PASSWORD
@@ -99,31 +122,47 @@ const remoteApi = (binding: RemoteBinding, path: string, signal: AbortSignal) =>
   const child = execFile("fnox", [
     "-c", join(home, ".config/fnox/config.toml"), "-P", binding.profile,
     "--no-defaults", "exec", "--", "opencode", "api", "--server", binding.origin, "GET", `/api/${path}`,
-  ], { env, cwd: "/", signal, timeout: 4000, maxBuffer: 1_048_576 }, (error, out) => {
-    if (error) reject(Error("OpenCode remote request failed"))
-    else resolve(out.trim())
+  ], { env, cwd: "/", signal, timeout: 4000, maxBuffer: 1_048_576 }, (error, out, errOut) => {
+    if (!error) { resolve(out.trim()); return }
+    const elapsed = Date.now() - started
+    const code = (error as { code?: unknown }).code
+    const signalName = (error as { signal?: unknown }).signal
+    const killed = (error as { killed?: unknown }).killed
+    const name = (error as { name?: unknown }).name
+    const stderr = typeof errOut === "string" ? errOut : ""
+    let category = "exit"
+    if (name === "AbortError" || killed === true || signalName || code === "ETIMEDOUT") category = "timeout"
+    else if (code === "ENOENT" || code === "EACCES" || code === "ENOTDIR") category = "spawn"
+    else if (/fnox|profile|secret|credential|config|provider/i.test(stderr)) category = "resolution"
+    reject(new RemoteReadError(category, operation, elapsed))
   })
-  child.stdin?.on("error", reject).end()
+  child.stdin?.on("error", error => reject(new RemoteReadError("resolution", operation, Date.now() - started))).end()
 })
-const read = (endpoint: Target, path: string) => Effect.tryPromise(async signal => {
-  if (endpoint.remote) {
-    const output = await remoteApi(endpoint.remote, path, signal)
-    try { return JSON.parse(output) as unknown } catch { throw Error("Invalid remote response") }
-  }
-  const response = await fetch(new URL(`/api/${path}`, endpoint.url), {
-    headers: Service.headers(endpoint), signal, redirect: "error",
-  })
-  if (!response.ok) throw Error(`OpenCode read failed (${response.status})`)
-  return await response.json() as unknown
+const read = (endpoint: Target, path: string, trace?: ReadTrace) => Effect.tryPromise({
+  try: async signal => {
+    if (trace) { trace.operation = readLabel(path); trace.started = Date.now() }
+    if (endpoint.remote) {
+      const output = await remoteApi(endpoint.remote, path, signal, trace)
+      try { return JSON.parse(output) as unknown } catch {
+        throw new RemoteReadError("decoding", trace?.operation ?? readLabel(path), Date.now() - (trace?.started ?? Date.now()))
+      }
+    }
+    const response = await fetch(new URL(`/api/${path}`, endpoint.url), {
+      headers: Service.headers(endpoint), signal, redirect: "error",
+    })
+    if (!response.ok) throw Error(`OpenCode read failed (${response.status})`)
+    return await response.json() as unknown
+  },
+  catch: error => error instanceof RemoteReadError ? error : error instanceof Error ? error : Error("OpenCode read failed"),
 })
 
-const independent = Effect.fnUntraced(function*(endpoint: Target, id: string) {
-  const { data } = yield* Schema.decodeUnknownEffect(session)(yield* read(endpoint, `session/${id}`))
+const independent = Effect.fnUntraced(function*(endpoint: Target, id: string, trace?: ReadTrace) {
+  const { data } = yield* Schema.decodeUnknownEffect(session)(yield* read(endpoint, `session/${id}`, trace))
   if (data.id === id && data.fork === undefined && data.parentID === undefined && data.revert === undefined &&
       data.time.archived === undefined && data.time.created > 0 && data.projectID && data.location.directory.startsWith("/")) return data
 })
-const root = Effect.fnUntraced(function*(endpoint: Target, id: string) {
-  return !!(yield* independent(endpoint, id))
+const root = Effect.fnUntraced(function*(endpoint: Target, id: string, trace?: ReadTrace) {
+  return !!(yield* independent(endpoint, id, trace))
 })
 
 const ownerSpec = Schema.fromJsonString(Schema.Struct({
@@ -166,10 +205,10 @@ const parseIdentity = (value: string) => {
 // A moved session keeps its ID and project. Only an exact registered worktree
 // of the same repository can explain a directory change; it still needs the
 // owner to confirm the new directory before tracking resumes.
-const worktreeMoved = Effect.fnUntraced(function*(endpoint: Target, old: string, data: typeof session.Type["data"]) {
+const worktreeMoved = Effect.fnUntraced(function*(endpoint: Target, old: string, data: typeof session.Type["data"], trace?: ReadTrace) {
   if (!old.startsWith("/") || old === data.location.directory) return false
   const directory = data.location.directory
-  const at = (path: string) => read(endpoint, `location?location[directory]=${encodeURIComponent(path)}`).pipe(
+  const at = (path: string) => read(endpoint, `location?location[directory]=${encodeURIComponent(path)}`, trace).pipe(
     Effect.flatMap(Schema.decodeUnknownEffect(locationInfo)),
   )
   const current = yield* at(directory)
@@ -178,11 +217,11 @@ const worktreeMoved = Effect.fnUntraced(function*(endpoint: Target, old: string,
   if (original.directory !== old || original.project.id !== data.projectID ||
       original.project.canonical !== current.project.canonical) return false
   const inventory = yield* Schema.decodeUnknownEffect(worktreeInventory)(
-    yield* read(endpoint, `worktree?projectID=${encodeURIComponent(data.projectID)}`),
+    yield* read(endpoint, `worktree?projectID=${encodeURIComponent(data.projectID)}`, trace),
   )
   return inventory.some(item => item.directory === directory && typeof item.strategy === "string" && item.strategy.length > 0)
 })
-const resolveOwnerState = Effect.fnUntraced(function*(here: Endpoint, grant: Pick<typeof source.Type,"source"|"identity"|"owner">) {
+const resolveOwnerState = Effect.fnUntraced(function*(here: Endpoint, grant: Pick<typeof source.Type,"source"|"identity"|"owner">, trace?: ReadTrace) {
   const spec = grant.owner ? yield* Schema.decodeUnknownEffect(ownerSpec)(grant.owner) : undefined
   const remote = spec?.endpoint && spec.profile && !spec.file ? remoteOrigin(spec.endpoint) : undefined
   let endpoint: Target
@@ -206,11 +245,11 @@ const resolveOwnerState = Effect.fnUntraced(function*(here: Endpoint, grant: Pic
     endpoint = here
     service = "local"
   }
-  const server = yield* Schema.decodeUnknownEffect(info)(yield* read(endpoint, "info"))
+  const server = yield* Schema.decodeUnknownEffect(info)(yield* read(endpoint, "info", trace))
   if (!server.hostname ||
       (record ? server.pid !== record.pid : !spec ? server.pid !== process.pid : false) ||
       (spec && (server.hostname !== spec.host || (record ? server.version !== record.version : false)))) return
-  const data = yield* independent(endpoint, grant.source)
+  const data = yield* independent(endpoint, grant.source, trace)
   if (!data || (spec && spec.created !== String(data.time.created))) return
   const identity = JSON.stringify([service, server.hostname, data.time.created, data.projectID, data.location.directory])
   if (identity.length > 2048) return
@@ -225,7 +264,7 @@ const resolveOwnerState = Effect.fnUntraced(function*(here: Endpoint, grant: Pic
     return { endpoint, identity, instance: record?.id }
   }
   if (pinnedDirectory === data.location.directory) return
-  const proof = yield* worktreeMoved(endpoint, pinnedDirectory, data).pipe(Effect.catch(() => Effect.succeed(false)))
+  const proof = yield* worktreeMoved(endpoint, pinnedDirectory, data, trace).pipe(Effect.catch(() => Effect.succeed(false)))
   return proof ? { reason: worktreeHold } : undefined
 })
 const resolveOwner = Effect.fnUntraced(function*(here: Endpoint, grant: Pick<typeof source.Type,"source"|"identity"|"owner">) {
@@ -266,18 +305,18 @@ const remoteProblem = Effect.fnUntraced(function*(here: Endpoint, grant: Pick<ty
 
 // The plugin's session.context stops at compaction. Only the history API can
 // recover a missed input on the far side of that boundary.
-const collect = Effect.fnUntraced(function*(endpoint: Target, project: typeof source.Type) {
+const collect = Effect.fnUntraced(function*(endpoint: Target, project: typeof source.Type, trace?: ReadTrace) {
   const { since, revision, generation } = project
   const grant = { source: project.source, revision, generation }
   const { source } = grant
-  const queued = yield* Schema.decodeUnknownEffect(inbox)(yield* read(endpoint, `session/${source}/inbox`))
+  const queued = yield* Schema.decodeUnknownEffect(inbox)(yield* read(endpoint, `session/${source}/inbox`, trace))
   let next: string | undefined
   let latest = ""
   let cancel = ""
   for (let i = 0; i < 20; i++) {
     const query: string = next ? `cursor=${encodeURIComponent(next)}` : "order=desc"
     const result = yield* Schema.decodeUnknownEffect(page)(
-      yield* read(endpoint, `session/${source}/message?type=user&limit=50&${query}`),
+      yield* read(endpoint, `session/${source}/message?type=user&limit=50&${query}`, trace),
     )
     for (const m of result.data) {
       if (m.time.created < since) continue
@@ -288,9 +327,9 @@ const collect = Effect.fnUntraced(function*(endpoint: Target, project: typeof so
     if (!next || cancel || result.data.some(m => m.time.created < since)) break
     if (i === 19) return { ...grant, coverage: "unavailable" }
   }
-  const pending = yield* Schema.decodeUnknownEffect(inbox)(yield* read(endpoint, `session/${source}/inbox`))
+  const pending = yield* Schema.decodeUnknownEffect(inbox)(yield* read(endpoint, `session/${source}/inbox`, trace))
   const active = yield* Schema.decodeUnknownEffect(jobs)(
-    yield* read(endpoint, `experimental/job?sessionID=${encodeURIComponent(source)}`),
+    yield* read(endpoint, `experimental/job?sessionID=${encodeURIComponent(source)}`, trace),
   )
   // Running or unconsumed background jobs are outstanding work even while idle.
   const background = active.data.some(job => job.sessionID === source)
@@ -301,7 +340,7 @@ const collect = Effect.fnUntraced(function*(endpoint: Target, project: typeof so
 })
 
 const activity = Schema.Struct({ data: Schema.Record(Schema.String, Schema.Struct({ type: Schema.Literal("running") })) })
-const activeAt = (endpoint: Target) => read(endpoint, "session/active").pipe(
+const activeAt = (endpoint: Target, trace?: ReadTrace) => read(endpoint, "session/active", trace).pipe(
   Effect.flatMap(Schema.decodeUnknownEffect(activity)),
   Effect.flatMap(({ data }) => Object.keys(data).every(Schema.is(sessionID))
     ? Effect.succeed(data)
@@ -311,14 +350,14 @@ const executionAt = (endpoint: Target, id: string) => activeAt(endpoint).pipe(
   Effect.map(data => Object.hasOwn(data, id) ? "running" : "idle"),
   Effect.catch(() => Effect.succeed("unknown")),
 )
-const childrenAt = Effect.fnUntraced(function*(endpoint: Target, id: string, active: Record<string, unknown>) {
+const childrenAt = Effect.fnUntraced(function*(endpoint: Target, id: string, active: Record<string, unknown>, trace?: ReadTrace) {
   const seen = new Set<string>()
   let next: string | undefined
   let activeCount = 0
   let total = 0
   for (let pageIndex = 0; pageIndex < 4; pageIndex++) {
     const query = `session?parentID=${encodeURIComponent(id)}&limit=50${next ? `&cursor=${encodeURIComponent(next)}` : ""}`
-    const { data, cursor } = yield* Schema.decodeUnknownEffect(childPage)(yield* read(endpoint, query))
+    const { data, cursor } = yield* Schema.decodeUnknownEffect(childPage)(yield* read(endpoint, query, trace))
     for (const child of data) {
       if (child.parentID !== id || child.id === id || seen.has(child.id)) return "unknown"
       seen.add(child.id)
@@ -342,9 +381,9 @@ const evidence = Schema.Struct({ data: Schema.Array(Schema.Struct({
 const queuedSignals = Schema.Struct({ data: Schema.Array(Schema.Struct({
   id: messageID, type: Schema.String, sessionID,
 })) })
-const observeMessages = Effect.fnUntraced(function*(endpoint: Endpoint, id: string, since: number, receipts: readonly (typeof receipt.Type)[]) {
-  const queue = yield* Schema.decodeUnknownEffect(queuedSignals)(yield* read(endpoint, `session/${id}/inbox`))
-  const { data } = yield* Schema.decodeUnknownEffect(evidence)(yield* read(endpoint, `session/${id}/message?order=desc&limit=50`))
+const observeMessages = Effect.fnUntraced(function*(endpoint: Endpoint, id: string, since: number, receipts: readonly (typeof receipt.Type)[], trace?: ReadTrace) {
+  const queue = yield* Schema.decodeUnknownEffect(queuedSignals)(yield* read(endpoint, `session/${id}/inbox`, trace))
+  const { data } = yield* Schema.decodeUnknownEffect(evidence)(yield* read(endpoint, `session/${id}/message?order=desc&limit=50`, trace))
   const index = data.findIndex(m => m.type === "assistant" && m.time.created >= since &&
     m.content?.some(p => p.type === "tool" && p.name !== "broski_report" && p.state?.status === "completed"))
   const action = data[index]?.id
@@ -362,28 +401,28 @@ const observeMessages = Effect.fnUntraced(function*(endpoint: Endpoint, id: stri
   return { action, deliveries }
 })
 
-const inspect = Effect.fnUntraced(function*(here: Endpoint, home: string, grant: typeof source.Type) {
+const inspect = Effect.fnUntraced(function*(here: Endpoint, home: string, grant: typeof source.Type, trace?: ReadTrace) {
   const unavailable = { source: grant.source, revision: grant.revision, generation: grant.generation, coverage: "unavailable", reason: "" }
-  const state = yield* resolveOwnerState(here, grant)
+  const state = yield* resolveOwnerState(here, grant, trace)
   if (!state) return unavailable
   if ("reason" in state) return { ...unavailable, reason: state.reason }
   const owner = state
   const { endpoint, identity } = owner
-  const result = yield* collect(endpoint, grant)
+  const result = yield* collect(endpoint, grant, trace)
   const signals = (project: boolean) => (grant.receipts ?? []).filter(r => (r.kind === "handoff") === project)
-  const observed = yield* observeMessages(endpoint, grant.source, grant.since, signals(true)).pipe(
+  const observed = yield* observeMessages(endpoint, grant.source, grant.since, signals(true), trace).pipe(
     Effect.catch(() => Effect.succeed(undefined)),
   )
   const responses = signals(false)
   const incoming = responses.length ? yield* observeMessages(here, home, grant.since, responses).pipe(
     Effect.catch(() => Effect.succeed(undefined)),
   ) : undefined
-  const active = yield* activeAt(endpoint).pipe(Effect.catch(() => Effect.succeed(undefined)))
+  const active = yield* activeAt(endpoint, trace).pipe(Effect.catch(() => Effect.succeed(undefined)))
   const execution = active ? (Object.hasOwn(active, grant.source) ? "running" : "idle") : "unknown"
   const children = active
-    ? yield* childrenAt(endpoint, grant.source, active).pipe(Effect.catch(() => Effect.succeed("unknown" as const)))
+    ? yield* childrenAt(endpoint, grant.source, active, trace).pipe(Effect.catch(() => Effect.succeed("unknown" as const)))
     : "unknown" as const
-  const after = yield* resolveOwnerState(here, grant)
+  const after = yield* resolveOwnerState(here, grant, trace)
   if (!after || "reason" in after || after.identity !== identity || owner.instance !== after.instance || endpoint.url !== after.endpoint.url) return unavailable
   return { ...result, identity, execution,
     active_children: children === "unknown" ? -1 : children.active,
@@ -406,14 +445,25 @@ const refreshSnapshot = Effect.fnUntraced(function*(exe: string, id: string, gra
   if (!endpoint) return { reason: "Local OpenCode service unavailable.", hold: true }
   const independent = yield* root(endpoint, id).pipe(Effect.catch(() => Effect.succeed(false)))
   if (!independent) return { reason: "Adopted session is not an independent OpenCode session.", hold: false }
-  const updates = yield* Effect.forEach(grants, grant => inspect(endpoint, id, grant).pipe(
+  const updates = yield* Effect.forEach(grants, grant => Effect.gen(function*() {
+    const spec = grant.owner
+      ? yield* Schema.decodeUnknownEffect(ownerSpec)(grant.owner).pipe(Effect.catch(() => Effect.succeed(undefined)))
+      : undefined
     // External HTTPS reads invoke the native CLI for each fixed request.
-    Effect.timeout("5 seconds"),
-    Effect.catch(() => Effect.succeed({
+    const timeout = spec?.endpoint && spec.profile && !spec.file ? "15 seconds" : "5 seconds"
+    const started = Date.now()
+    const trace: ReadTrace = { operation: "service info", started }
+    const unavailable = (category: string) => ({
       source: grant.source, revision: grant.revision, generation: grant.generation, coverage: "unavailable",
-      reason: "OpenCode service unavailable or timed out.", background: false,
-    })),
-  ), { concurrency: 4 })
+      reason: `OpenCode service unavailable or timed out (${trace.operation}, ${category}, ${Date.now() - started}ms).`,
+      background: false,
+    })
+    return yield* inspect(endpoint, id, grant, trace).pipe(
+      Effect.timeoutOption(timeout),
+      Effect.map(option => Option.isSome(option) ? option.value : unavailable("timeout")),
+      Effect.catch(error => Effect.succeed(unavailable(error instanceof RemoteReadError ? error.category : "identity/decoding"))),
+    )
+  }), { concurrency: 8 })
   const brief = yield* run(exe, "--refresh", id, JSON.stringify(updates)).pipe(Effect.catch(() => Effect.succeed("")))
   if (!brief) return { reason: "Private Broski store unavailable or busy.", hold: true }
   return { brief }
@@ -901,7 +951,7 @@ export default (exe: string): Plugin.Plugin => ({
               return { unavailable: "Malformed project status snapshot." }
             }
           }).pipe(
-            Effect.timeout("15 seconds"),
+            Effect.timeout("20 seconds"),
             Effect.catch(() => Effect.succeed({ unavailable: "Project status timed out." })),
           ))
           return { content: JSON.stringify(result) }
@@ -943,7 +993,7 @@ export default (exe: string): Plugin.Plugin => ({
         }
         if (grants.some(g => g.pending)) return yield* run(exe, "--take", event.sessionID)
       })
-      if (await Effect.runPromise(take.pipe(Effect.timeout("15 seconds"), Effect.catch(() => Effect.succeed(undefined))))) {
+      if (await Effect.runPromise(take.pipe(Effect.timeout("20 seconds"), Effect.catch(() => Effect.succeed(undefined))))) {
         event.messages.push({ text: "Automated Broski update. Consult the active snapshot privately. No reply requested." })
       }
     })
@@ -960,7 +1010,7 @@ export default (exe: string): Plugin.Plugin => ({
       const caller = await ctx.session.get({ sessionID: event.sessionID }).catch(() => undefined)
       const worker = !!caller?.parentID
       const text = worker ? undefined : await Effect.runPromise(snapshot(event.sessionID).pipe(
-        Effect.timeout("15 seconds"),
+        Effect.timeout("20 seconds"),
         Effect.catch(() => Effect.succeed(lastMatch === event.sessionID ? hold : undefined)),
       ))
       if (worker || !text) delete event.tools.broski_projects
