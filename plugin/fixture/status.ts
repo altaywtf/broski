@@ -62,9 +62,10 @@ exec "$0.real" "$@"
       row({ project: 9, state: "active", execution: "idle", active_children: "unknown", total_children: 2 }),
       row({ project: 10, state: "active", execution: "idle", active_children: 0, total_children: 2 }),
       row({ project: 11, state: "active", execution: "idle", active_children: 0, total_children: 0 }),
+      row({ project: 12, background: 0, execution: "idle", state: "pending" }),
     ])
     assert.deepEqual(result.projects.map(project => project.status), [
-      "idle", "waiting", "stopped", "running", "verified", "offline", "unknown", "running", "idle", "idle", "idle",
+      "idle", "waiting", "stopped", "running", "verified", "offline", "unknown", "running", "idle", "idle", "idle", "waiting",
     ])
     const [first, background, stopped, , verified, offline, , busy, unknown, idle, empty] = result.projects
     const elapsed = result.checked_ms - T
@@ -81,6 +82,8 @@ exec "$0.real" "$@"
       lead_activity: "idle", active_children: 0, total_children: 0, worker_state: "never",
     })
     check(background, { background: true, execution: "idle", state: "pending" })
+    assert.match(String(background.reason), /background job/)
+    assert.match(String(result.projects[11].reason), /inbox/)
     check(busy, { lead_activity: "idle", active_children: 2, total_children: 3, worker_state: "active" })
     check(unknown, { lead_activity: "idle", active_children: "unknown", total_children: 2, worker_state: "unknown" })
     check(idle, { active_children: 0, total_children: 2, worker_state: "inactive" })

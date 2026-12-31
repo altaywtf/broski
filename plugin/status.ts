@@ -47,8 +47,10 @@ export function projectStatuses(brief: string, sources: readonly StatusSource[],
     const service = typeof raw.service === "string" ? raw.service : "local"
     const owner = typeof raw.owner === "string" ? raw.owner : service === "local" ? "local" : "external"
     const identity = sources.find(source => source.revision === revision)?.identity ?? ""
-    const reason = typeof raw.reason === "string" ? raw.reason : ""
     const background = raw.background === true || raw.background === 1
+    const reason = text(raw.reason) ?? (raw.state === "pending"
+      ? background ? "A background job is running or awaiting collection." : "The project inbox has pending input."
+      : "")
     const activeChildren = integer(raw.active_children) !== null && integer(raw.active_children)! >= 0
       ? integer(raw.active_children)! : "unknown"
     const totalChildren = integer(raw.total_children) !== null && integer(raw.total_children)! >= 0

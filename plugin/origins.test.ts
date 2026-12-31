@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, setSystemTime, test } from "bun:test"
 import { Effect } from "effect"
-import { inspect } from "./projects"
+import { currentBrief, inspect } from "./projects"
 import { clientFor, reconcileServices } from "./service"
 
 const T = 1_900_000_000_000
@@ -175,6 +175,23 @@ afterEach(() => {
   globalThis.fetch = originalFetch
 })
 
+test("a long handoff turn follows the history cursor and stops at the newest input", async () => {
+  const first = Array.from({ length: 50 }, (_, i) => ({ id: `msg_${i}`, type: "assistant", time: { created: NOW - i } }))
+  const user = userMessage("msg_request", "send the task", T)
+  const older: Message[] = [user]
+  globalThis.fetch = (async (input: Parameters<typeof fetch>[0]) => {
+    const url = new URL(String(input))
+    expect(url.pathname).toBe(`/api/session/${HOME}/message`)
+    if (url.searchParams.get("order") === "desc") return Response.json({ data: first, cursor: { next: "older+page" } })
+    expect(url.searchParams.get("cursor")).toBe("older+page")
+    return Response.json({ data: older, cursor: {} })
+  }) as typeof fetch
+  const allowed = () => Effect.runPromise(currentBrief(LOCAL, HOME, "msg_0"))
+  expect(await allowed()).toBe(true)
+  older.unshift({ ...user, type: "synthetic", id: "msg_unrelated" })
+  expect(await allowed()).toBe(false)
+})
+
 describe("production inspect over HTTPS origins", () => {
   test("untrusted, missing or invalid time cannot establish current evidence", async () => {
     const source = "ses_unordered"
@@ -340,9 +357,11 @@ describe("production inspect over HTTPS origins", () => {
 
     a.jobs = [runningJob("job_wrong", "ses_fixture_other"), runningJob("job_source", source)]
     const background = await observe(input)
-    expect(background).toMatchObject({ coverage: "pending", background: true })
+    expect(background).toMatchObject({ coverage: "pending", background: true, inbox: false })
     expect("latest" in background).toBe(false)
     expect("cancel" in background).toBe(false)
+    a.inbox = [pendingInbox("msg_queued", source)]
+    expect(await observe(input)).toMatchObject({ coverage: "pending", background: true, inbox: true })
   })
 
   test("orders an observed receipt beyond the window only when the action is after it", async () => {

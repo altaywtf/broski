@@ -502,6 +502,79 @@ const workerRoles = async (api: API, home: string, cli: (...args: string[]) => s
   assert.equal(JSON.stringify(await api(`session/${trackedProject}/message?limit=100`)), beforeTarget)
   console.log("PASS: local coordinator handoff creates one receipt, lead action and returned report with zero workers or new roots")
 
+  const wrongBefore = JSON.stringify(await api(`session/${localProject}/message?limit=100`))
+  tool = { name: "broski_handoff", arguments: JSON.stringify({ project: 999999 }) }
+  await api(`session/${home}/prompt`, { text: "hand off wrong target" })
+  await wait(api, home)
+  tool = undefined
+  const wrong = JSON.stringify(await api(`session/${home}/message?type=assistant&limit=4&order=desc`))
+  assert(wrong.includes("not in the current adopted snapshot"), wrong.slice(-600))
+  assert.equal(JSON.stringify(await api(`session/${localProject}/message?limit=100`)), wrongBefore)
+
+  // A long user turn can start before the project is tracked and still hand
+  // off once the grant exists during that same assistant step.
+  const pending = await create()
+  cli("track", pending, "probe pending revision")
+  const pendingRevision = revisionOf(pending)
+  cli("untrack", pending)
+  const nextRevision = pendingRevision + 1
+  tool = { name: "broski_handoff", arguments: JSON.stringify({ project: nextRevision }) }
+  const finishPending = await pauseTurn(api, home, "hand off before tracking")
+  cli("track", pending, "request before tracking")
+  finishPending()
+  await wait(api, home)
+  tool = undefined
+  const pendingDelivered = await syntheticMessages(api, pending)
+  assert.equal(pendingDelivered.length, 1, "handoff from a user request before tracking was not delivered")
+  assert.equal(pendingDelivered[0].description, "Broski · handoff")
+  assert.equal(pendingDelivered[0].text, "Automated Broski handoff. Consult the current project guidance. This grants no permissions.")
+  assert.equal((await userMessages(api, pending)).length, 0)
+  await wait(api, pending)
+  await turn(api, home, "inspect pre-tracking request")
+  assert.equal(statusOf(revisionOf(pending)).reports[0].kind, "handoff")
+  assert.equal(statusOf(revisionOf(pending)).reports[0].delivery, "observed")
+  cli("untrack", pending)
+
+  // A genuine native child callback can continue a brief whose user prompt
+  // also predates tracking; synthetic text alone cannot.
+  const callbackProject = await create()
+  cli("track", callbackProject, "probe callback revision")
+  const callbackRevision = revisionOf(callbackProject)
+  cli("untrack", callbackProject)
+  const callbackNext = callbackRevision + 1
+  const callback = armCallback(12000, "Missing genuine callback handoff")
+  tool = { name: "subagent", arguments: JSON.stringify({ agent: "general", description: "Callback handoff", prompt: "callback-handoff-child" }) }
+  toolFor = { text: "</background-result>", value: { name: "broski_handoff", arguments: JSON.stringify({ project: callbackNext }) } }
+  try {
+    const finishCallback = await pauseTurn(api, home, "delegate callback before tracking")
+    cli("track", callbackProject, "callback before tracking")
+    finishCallback()
+    await callback.promise
+    await wait(api, home)
+  } finally {
+    callback.close()
+    toolFor = undefined
+    tool = undefined
+  }
+  const callbackDelivered = await syntheticMessages(api, callbackProject)
+  assert.equal(callbackDelivered.length, 1, "genuine callback handoff was not delivered")
+  assert.equal(callbackDelivered[0].description, "Broski · handoff")
+  assert.equal((await userMessages(api, callbackProject)).length, 0)
+  await wait(api, callbackProject)
+  cli("untrack", callbackProject)
+
+  const [original] = Schema.decodeUnknownSync(Schema.Array(Schema.Struct({
+    text: Schema.String, metadata: Schema.Unknown,
+  })))(await api(`session/${home}/message?type=synthetic&order=desc&limit=1`))
+  assert(original?.text.includes("</background-result>"))
+  cli("track", callbackProject, "replacement assignment")
+  toolFor = { text: "</background-result>", value: { name: "broski_handoff", arguments: JSON.stringify({ project: revisionOf(callbackProject) }) } }
+  await api(`session/${home}/synthetic`, original)
+  await wait(api, home)
+  assert.equal(toolFor, undefined)
+  assert.equal((await syntheticMessages(api, callbackProject)).length, 1, "copied child callback sent a new assignment")
+  cli("untrack", callbackProject)
+
   const targetRevision = revisionOf(trackedProject)
   const targetBefore = JSON.stringify(await api(`session/${home}/message?limit=200`))
   const targetUser = await userMessages(api, trackedProject)
@@ -1083,6 +1156,14 @@ const routes = async (api: API, cli: (...args:string[]) => string, dir: string) 
   console.log("PASS: completed native models, independent selection, guidance, override, unavailable and unrelated")
 }
 
+// Cancelled grants leave --sources, but their original pin must survive.
+const savedPin = (dir: string, source: string) => {
+  using db = new Database(`${dir}/data/broski/broski.db`, { readonly: true })
+  const row = db.query("SELECT identity FROM projects JOIN project_status USING(revision) WHERE source=?").get(source)
+  const { identity } = Schema.decodeUnknownSync(Schema.Struct({ identity: Schema.String }))(row)
+  assert(identity)
+  return identity
+}
 const worktrees = Effect.fnUntraced(function*(dir: string, env: Record<string,string>, cli: (...args:string[]) => string) {
   const repo = `${dir}/worktree-repo`
   const clone = `${dir}/worktree-clone`
@@ -1096,7 +1177,7 @@ const worktrees = Effect.fnUntraced(function*(dir: string, env: Record<string,st
     const home = await create("Worktree Home", dir)
     const project = await create("Worktree Project", repo)
     const status = () => readBrief(cli).responsibilities[0]
-    const identity = () => JSON.parse(cli("--sources", home)).find((row: { source: string }) => row.source === project).identity
+    const identity = () => savedPin(dir, project)
     const move = (directory: string) => api(`session/${project}/move`, { directory })
     cli("setup")
     cli("adopt", home)
@@ -1109,27 +1190,30 @@ const worktrees = Effect.fnUntraced(function*(dir: string, env: Record<string,st
     )
     const first = await makeWorktree(api, projectID, "first")
     await move(first.directory)
-    await turn(api, home, "worktree hold")
-    const held = status()
-    assert.equal(held.state, "unavailable")
-    assert(held.reason.includes("worktree") && held.reason.includes("untrack") && held.reason.includes("track"), held.reason)
-    assert.equal(held.evidence, null)
+    await turn(api, home, "worktree continuity")
+    assert.equal(status().state, "active")
+    assert.equal(status().reason, "")
+    assert.equal(status().evidence, null)
     assert.equal(identity(), pinned)
-    const evidence = idOf(await api(`session/${project}/prompt`, { text: "worktree evidence" })).id
+    tool = shell(`touch ${dir}/worktree-action`)
+    await api(`session/${project}/synthetic`, { text: "worktree action" })
     await wait(api, project)
-    assert.equal(offered.at(-1), false)
-    assert(!menus.at(-1)?.includes("broski_report"))
+    assert(existsSync(`${dir}/worktree-action`))
+    assert(offered.at(-1) && menus.at(-1)?.includes("broski_report"))
+    await turn(api, home, "worktree action observed")
+    assert.equal(status().state, "active")
+    assert(status().action !== null, JSON.stringify(status()))
+    assert.equal(identity(), pinned)
     const second = await makeWorktree(api, projectID, "second")
     await move(second.directory)
     await turn(api, home, "switch worktree")
-    assert.equal(status().state, "unavailable")
-    assert(status().reason.includes("worktree"))
+    assert.equal(status().state, "active")
+    assert.equal(status().reason, "")
     assert.equal(identity(), pinned)
     await move(repo)
     await turn(api, home, "switch back")
-    assert.equal(status().state, "review")
-    assert.equal(status().evidence, evidence)
-    assert.equal(status().reason, "")
+    assert.equal(status().state, "active")
+    assert.equal(identity(), pinned)
     await move(clone)
     await turn(api, home, "wrong repository")
     assert.equal(status().state, "unavailable")
@@ -1137,16 +1221,38 @@ const worktrees = Effect.fnUntraced(function*(dir: string, env: Record<string,st
     assert.equal(identity(), pinned)
     await move(repo)
     await turn(api, home, "restore repository")
+    assert.equal(status().state, "active")
+    assert.equal(identity(), pinned)
+    await move(first.directory)
+    const evidence = idOf(await api(`session/${project}/prompt`, { text: "worktree evidence" })).id
+    await wait(api, project)
+    await turn(api, home, "worktree review")
+    assert.equal(status().state, "review")
+    assert.equal(status().evidence, evidence)
+    assert.equal(status().reason, "")
+    assert.equal(identity(), pinned)
+    await move(second.directory)
+    await turn(api, home, "switch worktree with review")
+    assert.equal(status().state, "review")
+    assert.equal(status().evidence, evidence)
+    assert.equal(identity(), pinned)
+    await move(repo)
+    await turn(api, home, "switch back with review")
     assert.equal(status().state, "review")
     assert.equal(status().evidence, evidence)
     await move(first.directory)
     await turn(api, home, "worktree before archive")
-    assert(status().reason.includes("worktree"))
+    assert.equal(status().state, "review")
     await api(`session/${project}`, { archived: true }, "PATCH")
     await turn(api, home, "archived worktree")
     assert.equal(status().state, "unavailable")
     assert.equal(status().reason, "")
     await api(`session/${project}`, { archived: false }, "PATCH")
+    await turn(api, home, "unarchived worktree")
+    assert.equal(status().state, "review")
+    assert.equal(status().evidence, evidence)
+    assert.equal(status().reason, "")
+    assert.equal(identity(), pinned)
     await move(repo)
     mkdirSync(`${dir}/not-a-worktree`)
     await move(`${dir}/not-a-worktree`)
@@ -1154,14 +1260,18 @@ const worktrees = Effect.fnUntraced(function*(dir: string, env: Record<string,st
     assert.equal(status().state, "unavailable")
     assert.equal(status().reason, "")
     await move(repo)
+    await turn(api, home, "valid directory")
+    assert.equal(status().state, "review")
     await move(second.directory)
     await turn(api, home, "worktree before cancellation")
-    assert(status().reason.includes("worktree"))
+    assert.equal(status().state, "review")
     const cancel = idOf(await api(`session/${project}/prompt`, { text: "Broski: cancel" })).id
     await wait(api, project)
-    await turn(api, home, "held cancellation")
-    assert.equal(status().state, "unavailable")
-    assert(status().reason.includes("worktree"))
+    await turn(api, home, "cancellation in worktree")
+    assert.equal(status().state, "cancelled")
+    assert.equal(status().evidence, cancel)
+    assert.equal(status().reason, "")
+    assert.equal(identity(), pinned)
     await move(repo)
     await turn(api, home, "cancellation after switch back")
     assert.equal(status().state, "cancelled")
@@ -1169,7 +1279,7 @@ const worktrees = Effect.fnUntraced(function*(dir: string, env: Record<string,st
     assert.equal(status().reason, "")
     cli("untrack", project)
     cli("detach")
-    console.log("PASS: worktree hold, wrong repository, archive, invalid directory, cancellation and switch back")
+    console.log("PASS: registered worktree continuity, wrong repository, archive, invalid directory, cancellation and switch back")
   })
 })
 
@@ -1494,17 +1604,33 @@ const across = Effect.fnUntraced(function*(dir: string, env: Record<string,strin
     await turn(api, home, "external worktree pin")
     await eventually(() => status().state === "active", "external pin")
     assert.equal(status().state, "active")
-    const wtIdentity = () => JSON.parse(cli("--sources", home)).find((row: { source: string }) => row.source === wtProject).identity
+    const wtIdentity = () => savedPin(dir, wtProject)
     const wtPinned = wtIdentity()
     const wtProjectID = Schema.decodeUnknownSync(Schema.Struct({ projectID: Schema.String }))(
       await owner(`session/${wtProject}`),
     ).projectID
     const first = await makeWorktree(owner, wtProjectID, "external-first")
+    // The live session has already moved when the first inspection runs.
+    const early = createdSession(await create(owner, wtRepo))
+    await owner(`session/${early.id}/move`, { directory: first.directory })
+    cli("track", early.id, "early move", file, hostname(), String(early.time.created), wtRepo, "early-owner")
+    await eventually(() => readBrief(cli).responsibilities.some((row: { owner: string, state: string }) =>
+      row.owner === "early-owner" && row.state === "active"), "first inspection in a registered worktree")
+    assert.equal(JSON.parse(savedPin(dir, early.id))[4], wtRepo)
+    cli("untrack", early.id)
     await owner(`session/${wtProject}/move`, { directory: first.directory })
-    await turn(api, home, "external worktree hold")
-    await eventually(() => status().reason.includes("worktree"), "worktree hold")
-    assert.equal(status().state, "unavailable")
-    assert(status().reason.includes("worktree"), status().reason)
+    await turn(api, home, "external worktree continuity")
+    await eventually(() => status().state === "active", "worktree continuity")
+    assert.equal(status().state, "active")
+    assert.equal(status().reason, "")
+    assert.equal(wtIdentity(), wtPinned)
+    toolFor = { text: "external worktree action", value: shell(`touch ${peer}/external-worktree-action`) }
+    await owner(`session/${wtProject}/synthetic`, { text: "external worktree action" })
+    await wait(owner, wtProject)
+    assert(existsSync(`${peer}/external-worktree-action`))
+    await turn(api, home, "external worktree action observed")
+    await eventually(() => status().action !== null, "external worktree action")
+    assert(status().action && status().execution === "idle", JSON.stringify(status()))
     assert.equal(wtIdentity(), wtPinned)
     const wtClone = `${peer}/worktree-clone`
     git(peer, "clone", "-q", wtRepo, wtClone)
@@ -1513,14 +1639,16 @@ const across = Effect.fnUntraced(function*(dir: string, env: Record<string,strin
     await eventually(() => status().state === "unavailable" && !status().reason, "wrong repository hold")
     assert.equal(status().state, "unavailable")
     assert.equal(status().reason, "")
+    assert.equal(wtIdentity(), wtPinned)
     await owner(`session/${wtProject}/move`, { directory: wtRepo })
     await turn(api, home, "external restore repository")
     await eventually(() => status().state === "active", "restored owner")
     assert.equal(status().state, "active")
     await owner(`session/${wtProject}/move`, { directory: first.directory })
     await turn(api, home, "external worktree again")
-    await eventually(() => status().reason.includes("worktree"), "second worktree hold")
-    assert(status().reason.includes("worktree"))
+    await eventually(() => status().state === "active", "second worktree continuity")
+    assert.equal(status().state, "active")
+    assert.equal(wtIdentity(), wtPinned)
     const stateDir = `${peer}/state/opencode`
     const savedDir = `${peer}/state/opencode-saved`
     const savedFile = readFileSync(`${stateDir}/service.json`)
@@ -1537,13 +1665,24 @@ const across = Effect.fnUntraced(function*(dir: string, env: Record<string,strin
       renameSync(savedDir, stateDir)
     }
     await turn(api, home, "external worktree service restored")
-    await eventually(() => status().reason.includes("worktree"), "restored worktree hold")
-    assert.equal(status().state, "unavailable")
-    assert(status().reason.includes("worktree"))
+    await eventually(() => status().state === "active", "restored worktree service")
+    assert.equal(status().state, "active")
+    assert.equal(wtIdentity(), wtPinned)
     await owner(`session/${wtProject}/move`, { directory: wtRepo })
     await turn(api, home, "external worktree switch back")
     await eventually(() => status().state === "active", "switched back")
     assert.equal(status().state, "active")
+    assert.equal(wtIdentity(), wtPinned)
+    await owner(`session/${wtProject}/move`, { directory: first.directory })
+    await turn(api, home, "external worktree cancel")
+    await eventually(() => status().state === "active", "worktree before external cancel")
+    const wtCancel = idOf(await owner(`session/${wtProject}/prompt`, { text: "Broski: cancel" })).id
+    await wait(owner, wtProject)
+    await turn(api, home, "external cancellation in worktree")
+    await eventually(() => status().state === "cancelled" && status().evidence === wtCancel, "external worktree cancellation")
+    assert.equal(status().state, "cancelled")
+    assert.equal(status().evidence, wtCancel)
+    assert.equal(status().reason, "")
     assert.equal(wtIdentity(), wtPinned)
     cli("detach")
     console.log("PASS: two owners, archived duplicate, wrong identity, activity, partial idle, outage, recovery and owner verification")
@@ -1801,27 +1940,37 @@ printf '%s\n' "$pw"
       await turn(api,home,"ordinary turn")
       assert.equal(traffic.length,before)
       assert.equal(streams,1)
-      const authorize = { name: "broski_handoff", arguments: JSON.stringify({ project: number, requestApproval: true }) }
-      tool = authorize
-      await api(`session/${home}/prompt`,{text:"reject assignment"})
-      const reject = await permission(api,home)
-      const [request] = Schema.decodeUnknownSync(Schema.Array(Schema.Struct({
-        action: Schema.String, resources: Schema.Array(Schema.String), save: Schema.optional(Schema.Array(Schema.String)),
-      })))(await api(`session/${home}/permission`))
-      assert.equal(request.action, "broski_handoff")
-      assert.deepEqual(request.resources, [external.id, `project #${number}`, externalOrigin, hostname(), peer, JSON.stringify("external status")])
-      assert.deepEqual(request.save ?? [], [])
-      await api(reject,{decision:"reject"})
-      await wait(api,home)
-      assert(!traffic.some(r => r.startsWith("POST")))
+      const remoteState = (id: string) => Schema.decodeUnknownSync(Schema.Array(Schema.Struct({
+        source: Schema.String, remote_handoff: Schema.String,
+      })))(JSON.parse(cli("--sources", home))).find(row => row.source === id)!.remote_handoff
+      const allow = [{ action: "broski_handoff", resource: "*", effect: "allow" }]
+      const ask = [{ action: "broski_handoff", resource: "*", effect: "ask" }]
+      const deny = [{ action: "broski_handoff", resource: "*", effect: "deny" }]
+      const setPermissions = (permissions: unknown[]) => api(`session/${home}`, { permissions }, "PATCH")
+      const permissionDetails = async () => {
+        const rows = Schema.decodeUnknownSync(Schema.Array(Schema.Struct({
+          id: Schema.String, action: Schema.String, resources: Schema.Array(Schema.String), save: Schema.optional(Schema.Array(Schema.String)),
+        })))(await api(`session/${home}/permission`))
+        return rows[0]!
+      }
+      const requestPermission = async (project: number, text: string) => {
+        tool = { name: "broski_handoff", arguments: JSON.stringify({ project }) }
+        await api(`session/${home}/prompt`, { text })
+        return permission(api, home)
+      }
+      // Tracking a current external assignment already authorizes one handoff;
+      // a native allow rule must pass silently with no Broski approval prompt.
+      assert.equal(remoteState(external.id), "")
       handoffAction = shell("touch delivered")
-      tool = authorize
+      tool = { name: "broski_handoff", arguments: JSON.stringify({ project: number }) }
       await api(`session/${home}/prompt`,{text:"send assignment"})
-      await api(await permission(api,home),{decision:"once"})
-      await wait(api,home)
+      // No client replies to permission requests. A prompt blocks completion.
+      await wait(api, home)
+      assert.deepEqual(await api(`session/${home}/permission`), [])
       await until(() => stored()?.reports?.[0]?.delivery === "observed" && stored()?.action)
       assert(existsSync(`${peer}/delivered`))
       assert.equal(stored().verified_outcome,null)
+      assert.equal(remoteState(external.id), "attempted")
       tool = { name: "broski_handoff", arguments: JSON.stringify({ project: number }) }
       await api(`session/${home}/prompt`,{text:"repeat assignment"})
       await wait(api,home)
@@ -1857,7 +2006,13 @@ printf '%s\n' "$pw"
       await until(() => other()?.state === "active")
       assert.equal(other().evidence, null, "pre-grant steering or cancellation affected a new assignment")
       assert.equal(streams,1)
-      cli("handoff-remote", second.id, "on")
+      assert.equal(remoteState(second.id), "")
+      let secondQuiet = 0
+      for (let i = 0; i < 40 && secondQuiet < 4; i++) {
+        const count = traffic.length
+        await Bun.sleep(75)
+        secondQuiet = traffic.length === count ? secondQuiet + 1 : 0
+      }
       pauseRead = `/api/session/${second.id}/message`
       tool = { name: "broski_handoff", arguments: JSON.stringify({ project: other().project }) }
       await api(`session/${home}/prompt`, { text: "send the second assignment" })
@@ -1872,7 +2027,7 @@ printf '%s\n' "$pw"
         releaseRead.resolve()
       }
       await wait(api,home)
-      assert.equal(JSON.parse(cli("--sources",home)).find((s: {source:string}) => s.source === second.id).remote_handoff, "authorized")
+      assert.equal(remoteState(second.id), "")
       assert.equal(traffic.filter(r => r.startsWith("POST")).length,1)
       captured = Promise.withResolvers<void>()
       releaseRead = Promise.withResolvers<void>()
@@ -1901,6 +2056,7 @@ printf '%s\n' "$pw"
         releaseRead.resolve()
       }
       await until(() => stored()?.state === "pending" && other()?.state === "cancelled")
+      assert.match(stored().reason, /inbox/)
       assert(traffic.slice(beforeRelease).some(request => request.startsWith(`GET ${history}?`) && request.includes("type=user")),
         "in-flight cancellation did not trigger a fresh history read")
       assert.equal(other().evidence, cancellation)
@@ -1929,12 +2085,20 @@ printf '%s\n' "$pw"
       cli("untrack", third.id)
       track("original task")
       await until(() => current()?.state === "active")
-      const ask = async () => {
-        tool = { name: "broski_handoff", arguments: JSON.stringify({ project: current().project, requestApproval: true }) }
-        await api(`session/${home}/prompt`, { text: "send the current assignment" })
-        return permission(api, home)
-      }
-      const stale = await ask()
+      await setPermissions(ask)
+      const rejected = await requestPermission(current().project, "reject current assignment")
+      const rejectedInfo = await permissionDetails()
+      assert.equal(rejectedInfo.action, "broski_handoff")
+      assert.deepEqual(rejectedInfo.resources, [third.id])
+      assert.deepEqual(rejectedInfo.save ?? [], [])
+      await api(rejected, { decision: "reject" })
+      await wait(api, home)
+      assert.equal(traffic.filter(r => r.startsWith("POST")).length, 1)
+      assert.deepEqual(current().reports, [])
+      assert.equal(remoteState(third.id), "")
+      const stale = await requestPermission(current().project, "stale approval request")
+      const staleInfo = await permissionDetails()
+      assert.deepEqual(staleInfo.resources, [third.id])
       cli("untrack", third.id)
       track("replacement task")
       await until(() => current()?.state === "active")
@@ -1942,8 +2106,36 @@ printf '%s\n' "$pw"
       await wait(api, home)
       assert.equal(traffic.filter(r => r.startsWith("POST")).length, 1)
       assert.deepEqual(current().reports, [])
+      assert.equal(remoteState(third.id), "")
+      assert(JSON.stringify(await api(`session/${home}/message?type=assistant&order=desc&limit=3`)).includes("was not sent"))
+      const separate = await create(owner, "Separate resource", peer)
+      cli("track", separate.id, "separate resource", externalOrigin, hostname(), String(separate.time.created), peer, "separate-owner", fixtureProfile)
+      const separateRow = () => readBrief(cli).responsibilities.find((r: {owner:string}) => r.owner === "separate-owner")
+      await until(() => separateRow()?.state === "active")
+      const separateAsk = await requestPermission(separateRow().project, "ask separate resource")
+      const separateInfo = await permissionDetails()
+      assert.notEqual(separateInfo.id, staleInfo.id)
+      assert.deepEqual(separateInfo.resources, [separate.id])
+      await api(separateAsk, { decision: "reject" })
+      await wait(api, home)
+      assert.equal(traffic.filter(r => r.startsWith("POST")).length, 1)
+      assert.deepEqual(separateRow().reports, [])
+      assert.equal(remoteState(separate.id), "")
+      await setPermissions(deny)
+      tool = { name: "broski_handoff", arguments: JSON.stringify({ project: separateRow().project }) }
+      await api(`session/${home}/prompt`, { text: "deny separate resource" })
+      await wait(api, home)
+      assert.deepEqual(await api(`session/${home}/permission`), [])
+      assert.equal(traffic.filter(r => r.startsWith("POST")).length, 1)
+      assert.deepEqual(separateRow().reports, [])
+      assert.equal(remoteState(separate.id), "")
+      await setPermissions(ask)
       redirect = true
-      await api(await ask(), { decision: "once" })
+      const redirectReply = await requestPermission(current().project, "send replacement after stale approval")
+      const redirectInfo = await permissionDetails()
+      assert.notEqual(redirectInfo.id, staleInfo.id)
+      assert.deepEqual(redirectInfo.resources, [third.id])
+      await api(redirectReply, { decision: "once" })
       await wait(api, home)
       assert.equal(current().reports[0].delivery, "reserved")
       tool = { name: "broski_handoff", arguments: JSON.stringify({ project: current().project }) }
@@ -1953,9 +2145,73 @@ printf '%s\n' "$pw"
       assert.equal(traffic.filter(r => r.startsWith("POST")).length, 2)
       assert.equal(captures, 0)
       assert.equal(list(await owner(`session/${third.id}/message?type=synthetic`)).length, 0)
-      console.log("PASS: standing allow still asks once, stale approval refused, HTTPS 307 neither followed nor retried")
+      await setPermissions(allow)
+      redirect = false
+      console.log("PASS: native allow silent, explicit ask/reject/deny, stale approval on a separate resource refused, HTTPS 307 neither followed nor retried")
       cli("untrack", third.id)
+      cli("untrack", separate.id)
       cli("untrack", external.id)
+      // Pausing during preflight must win over the caller's older snapshot
+      // and leave no attempt; resuming allows exactly one handoff.
+      const race = await trackHistory("Pause race", "pause race task", "pause-owner")
+      const raceRow = () => readBrief(cli).responsibilities.find((r: {owner:string}) => r.owner === "pause-owner")
+      await until(() => raceRow()?.state === "active")
+      assert.equal(remoteState(race.id), "")
+      let quiet = 0
+      for (let i = 0; i < 40 && quiet < 4; i++) {
+        const count = traffic.length
+        await Bun.sleep(75)
+        quiet = traffic.length === count ? quiet + 1 : 0
+      }
+      captured = Promise.withResolvers<void>()
+      releaseRead = Promise.withResolvers<void>()
+      pauseBefore = `/api/session/${race.id}/message`
+      tool = { name: "broski_handoff", arguments: JSON.stringify({ project: race.grant.revision }) }
+      await api(`session/${home}/prompt`, { text: "pause race assignment" })
+      const pauseTimeout = setTimeout(() => captured.reject(Error("No pause race preflight read")), 8000)
+      try {
+        await captured.promise
+        assert.match(cli("handoff-remote", race.id, "off"), /paused/)
+        assert.equal(remoteState(race.id), "paused")
+      } finally {
+        clearTimeout(pauseTimeout)
+        releaseRead.resolve()
+      }
+      await wait(api, home)
+      const pauseBlocked = JSON.stringify(await api(`session/${home}/message?type=assistant&order=desc&limit=3`))
+      assert(pauseBlocked.includes("was not sent"), pauseBlocked.slice(-600))
+      assert.equal(traffic.filter(r => r.startsWith("POST")).length, 2)
+      assert.deepEqual(raceRow().reports, [])
+      assert.equal(remoteState(race.id), "paused")
+      assert.equal((await syntheticMessages(owner, race.id)).length, 0)
+      assert.match(cli("handoff-remote", race.id, "on"), /authorized/)
+      assert.equal(remoteState(race.id), "authorized")
+      tool = { name: "broski_handoff", arguments: JSON.stringify({ project: race.grant.revision }) }
+      await api(`session/${home}/prompt`, { text: "resume paused assignment" })
+      await wait(api, home)
+      await until(() => raceRow()?.reports?.[0]?.delivery === "observed")
+      assert.equal(traffic.filter(r => r.startsWith("POST")).length, 3)
+      assert.equal(remoteState(race.id), "attempted")
+      assert.equal((await syntheticMessages(owner, race.id)).length, 1)
+      console.log("PASS: pause during preflight refuses reservation; resume authorizes one handoff")
+      cli("untrack", race.id)
+      const fresh = await create(owner, "Same-turn enrollment", peer)
+      const next = race.grant.revision + 1
+      tool = { name: "broski_handoff", arguments: JSON.stringify({ project: next }) }
+      const finish = await pauseTurn(api, home, "track and send the new external assignment")
+      try {
+        cli("track", fresh.id, "same-turn task", externalOrigin, hostname(), String(fresh.time.created), peer, "fresh-owner", fixtureProfile)
+        assert.equal(sources().find(row => row.source === fresh.id)?.revision, next)
+      } finally {
+        finish()
+      }
+      await wait(api, home)
+      await wait(owner, fresh.id)
+      const reply = JSON.stringify(await api(`session/${home}/message?type=assistant&order=desc&limit=3`))
+      assert.equal(remoteState(fresh.id), "attempted", reply.match(/Broski: [^"]+/)?.[0] ?? "missing same-turn attempt")
+      assert.equal(traffic.filter(r => r.startsWith("POST")).length, 4)
+      assert.match((await syntheticMessages(owner, fresh.id))[0].text, /same-turn task/)
+      cli("untrack", fresh.id)
       // Without correction +5s admits the old cancel and -5s hides new work.
       // A cached Date one second behind the service must also order both sides.
       for (const [offset, lag] of [[5000, 0], [-5000, 0], [5000, 1000]] as const) {
@@ -2002,7 +2258,7 @@ printf '%s\n' "$pw"
       const guardedRow = () => readBrief(cli).responsibilities.find(
         (r: { project: number }) => r.project === guarded.grant.revision)
       await eventually(() => guardedRow()?.state === "active", "active preflight assignment")
-      cli("handoff-remote", guarded.id, "on")
+      assert.equal(remoteState(guarded.id), "")
       const beforePosts = traffic.filter(r => r.startsWith("POST")).length
       captured = Promise.withResolvers<void>()
       releaseRead = Promise.withResolvers<void>()
@@ -2025,8 +2281,7 @@ printf '%s\n' "$pw"
       assert(blockedHandoff.includes("too close to enrollment") && blockedHandoff.includes("remote handoff was not sent"),
         blockedHandoff.slice(-800))
       assert.equal(traffic.filter(r => r.startsWith("POST")).length, beforePosts)
-      assert.equal(JSON.parse(cli("--sources", home)).find((s: { source: string }) => s.source === guarded.id).remote_handoff,
-        "authorized")
+      assert.equal(remoteState(guarded.id), "")
       cli("untrack", guarded.id)
       console.log("PASS: ambiguous remote input during HTTPS preflight blocks handoff without consuming authorization")
       cli("detach")
@@ -2430,10 +2685,10 @@ const handoffAcross = Effect.fnUntraced(function*(dir: string, env: Record<strin
             roots: rootsOf(rows),
           }
         }
-        const attempt = async (id: string, text: string) => {
+        const attempt = async (id: string, text: string, project = revisionOf(id)) => {
           const localBefore = await snapshot(api)
           const ownerBefore = await snapshot(owner)
-          tool = { name: "broski_handoff", arguments: JSON.stringify({ project: revisionOf(id) }) }
+          tool = { name: "broski_handoff", arguments: JSON.stringify({ project }) }
           await api(`session/${home}/prompt`, { text })
           await wait(api, home)
           tool = undefined
@@ -2443,25 +2698,25 @@ const handoffAcross = Effect.fnUntraced(function*(dir: string, env: Record<strin
         }
         await eventually(() => status(project).state === "active", "registered service")
         assert.equal(status(project).state, "active")
+        assert.equal(source(project).remote_handoff, "")
         assert.throws(() => cli("handoff-remote", "ses_missing", "on"))
-        let result = await attempt(project, "relay without authority")
-        assert(result.includes("not authorized by the local owner"), result.slice(-600))
+        let result = await attempt(project, "relay wrong target", revisionOf(project) + 1000)
+        assert(result.includes("not in the current adopted snapshot"), result.slice(-600))
         assert.equal((await syntheticMessages(owner, project)).length, 0)
         assert.equal((await syntheticMessages(api, project)).length, 0)
         assert(!JSON.stringify(status(project).reports).includes('"handoff"'))
-        assert.match(cli("handoff-remote", project, "on"), /One remote handoff authorized/)
-        assert.equal(source(project).remote_handoff, "authorized")
+        assert.equal(source(project).remote_handoff, "")
 
         registration(localRegistration)
         try {
           result = await attempt(project, "relay wrong owner")
-          assert(result.includes("not authorized") || result.includes("independent service"), result.slice(-600))
+          assert(result.includes("not sent") && (result.includes("independent service") || result.includes("same service")), result.slice(-600))
           assert.equal((await syntheticMessages(owner, project)).length, 0)
           assert.equal((await syntheticMessages(api, project)).length, 0)
         } finally {
           registration(actualRegistration)
         }
-        assert.equal(source(project).remote_handoff, "authorized")
+        assert.equal(source(project).remote_handoff, "")
 
         state.mode = "offline"
         registration(proxyRegistration)
@@ -2473,7 +2728,7 @@ const handoffAcross = Effect.fnUntraced(function*(dir: string, env: Record<strin
           state.mode = "pass"
           registration(actualRegistration)
         }
-        assert.equal(source(project).remote_handoff, "authorized")
+        assert.equal(source(project).remote_handoff, "")
 
         const pause = idOf(await owner(`session/${project}/prompt`, { text: "pause relay", resume: false }))
         try {
@@ -2483,14 +2738,16 @@ const handoffAcross = Effect.fnUntraced(function*(dir: string, env: Record<strin
         } finally {
           await owner(`session/${project}/inbox/${pause.id}`, undefined, "DELETE")
         }
-        assert.equal(source(project).remote_handoff, "authorized")
-
-        assert.match(cli("handoff-remote", project, "off"), /revoked/)
         assert.equal(source(project).remote_handoff, "")
-        result = await attempt(project, "relay revoked")
-        assert(result.includes("not authorized by the local owner"), result.slice(-600))
+
+        assert.match(cli("handoff-remote", project, "off"), /paused/)
+        assert.equal(source(project).remote_handoff, "paused")
+        result = await attempt(project, "relay paused")
+        assert(result.includes("handoffs are paused"), result.slice(-600))
         assert.equal((await syntheticMessages(owner, project)).length, 0)
+        assert.equal(source(project).remote_handoff, "paused")
         assert.match(cli("handoff-remote", project, "on"), /authorized/)
+        assert.equal(source(project).remote_handoff, "authorized")
 
         tool = { name: "broski_handoff", arguments: JSON.stringify({ project: revisionOf(project) }) }
         await api(`session/${home}/synthetic`, {
@@ -2550,7 +2807,7 @@ const handoffAcross = Effect.fnUntraced(function*(dir: string, env: Record<strin
         const verified = status(project)
         assert.equal(verified.verified_outcome, observed.action)
         assert(!verified.outstanding)
-        console.log("PASS: remote handoff refused without authority, wrong owner, offline, held, revoked and duplicate")
+        console.log("PASS: remote handoff refuses wrong target/owner, offline, held, paused, synthetic relay and duplicate")
 
         const { id: next, time: later } = createdSession(await create(owner, relay))
         uncertain = next
@@ -2559,7 +2816,7 @@ const handoffAcross = Effect.fnUntraced(function*(dir: string, env: Record<strin
         await eventually(() => status(uncertain).state === "active", "second external root")
         await turn(api, home, "check uncertain")
         assert.equal(status(uncertain).state, "active")
-        assert.match(cli("handoff-remote", uncertain, "on"), /authorized/)
+        assert.equal(source(uncertain).remote_handoff, "")
         state.mode = "drop"
         state.dropPath = `/api/session/${uncertain}/synthetic`
         const checked = status(uncertain).checked_ms
