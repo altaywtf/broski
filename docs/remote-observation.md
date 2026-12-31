@@ -45,11 +45,15 @@ or unreachable service fails closed with a bounded reason and no secret.
 
 Keep the service and any HTTPS proxy clocks synchronized. Broski uses the
 HTTP `Date` on authenticated reads to compare remote messages with local
-enrollment and receipt times. A timestamp near the boundary can fall on
-either side because `Date` has one-second precision. If the order of user
+enrollment and receipt times. Preserve the origin's `Date` through proxies.
+Each check allows for second precision, one second of server caching and
+request latency. Missing, aged or conflicting dates, or a measured offset
+range entirely outside ±5 seconds, block the check. If the order of user
 input is unclear, Broski holds the assignment and blocks handoff. Check
 the original conversation and clock settings before changing the assignment.
-An incorrect proxy clock can still misdate messages.
+This assumes a stable clock offset. Clock adjustments since enrollment or
+a proxy rewriting dates can still misdate messages. HTTPS tracking pins
+the origin, host and session identity across service process restarts.
 
 ## Enrollment and limits
 

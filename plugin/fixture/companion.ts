@@ -1642,9 +1642,14 @@ printf '%s\n' "$pw"
   let redirect = false
   let captures = 0
   let pauseRead = ""
+  let pauseBefore = ""
   let captured = Promise.withResolvers<void>()
   let releaseRead = Promise.withResolvers<void>()
   let offsetMs = 0
+  let dateBehind = 0
+  // Stay well past the widened HTTP Date interval plus request latency.
+  const syntheticAt = 3000
+  const userAt = 4000
   const histories = new Map<string, {
     since: number; prior: Map<string, number>; seen: Set<string>
   }>()
@@ -1652,7 +1657,7 @@ printf '%s\n' "$pw"
   const withDate = (forward: (req: Request) => Promise<Response>) => async (req: Request) => {
     const response = await forward(req)
     // A cached Bun Date can contradict another read in the same inspection.
-    response.headers.set("date", new Date(Date.now() + offsetMs).toUTCString())
+    response.headers.set("date", new Date(Date.now() + offsetMs - dateBehind).toUTCString())
     return response
   }
   const proxy = Bun.serve({
@@ -1683,6 +1688,11 @@ printf '%s\n' "$pw"
         }
         if (existsSync(`${dir}/.config/fnox/.slow-all-reads`)) await Bun.sleep(500)
         if (url.pathname === "/api/info" && existsSync(`${dir}/.config/fnox/.slow-info-timeout`)) await Bun.sleep(4200)
+        if (url.pathname === pauseBefore && url.searchParams.get("type") === "user") {
+          pauseBefore = ""
+          captured.resolve()
+          await releaseRead.promise
+        }
         const response = await owner.backend(url.pathname + url.search, req.method === "POST" ? await req.text() : undefined)
         if (url.pathname === pauseRead && url.searchParams.get("type") === "user") {
           pauseRead = ""
@@ -1707,7 +1717,7 @@ printf '%s\n' "$pw"
             for (const message of messages.data.toReversed()) {
               const prompt = service.prior.get(message.id)
               created = message.type === "assistant" ? created + 1
-                : (prompt ?? service.since + (message.type === "synthetic" ? 2000 : 3000)) + offsetMs
+                : (prompt ?? service.since + (message.type === "synthetic" ? syntheticAt : userAt)) + offsetMs
               message.time.created = created
               if (url.searchParams.get("type") === "user") service.seen.add(message.id)
             }
@@ -1871,8 +1881,8 @@ printf '%s\n' "$pw"
         const created = target.time.created + offsetMs - 4000
         cli("track", target.id, task, externalOrigin, hostname(), String(created), peer, name, fixtureProfile)
         const grant = sources().find(row => row.source === target.id)!
-        // Stay clear of HTTP Date's one-second uncertainty even on a fast run.
-        const prior = new Map([[old, grant.since - 3000], [previous, grant.since - 2000]])
+        // Stay clear of HTTP Date uncertainty, including a cached Date one second behind.
+        const prior = new Map([[old, grant.since - 4000], [previous, grant.since - 3000]])
         const seen = new Set<string>()
         histories.set(`/api/session/${target.id}`, { since: grant.since, prior, seen })
         return { id: target.id, grant, old, previous, seen }
@@ -1982,18 +1992,21 @@ printf '%s\n' "$pw"
       cli("untrack", third.id)
       cli("untrack", external.id)
       // Without correction +5s admits the old cancel and -5s hides new work.
-      for (const offset of [5000, -5000]) {
+      // A cached Date one second behind the service must also order both sides.
+      for (const [offset, lag] of [[5000, 0], [-5000, 0], [5000, 1000]] as const) {
         offsetMs = offset
-        const target = await trackHistory(`Service clock ${offset}`, "clock check", "clock-owner")
+        dateBehind = lag
+        const label = lag ? `${offset}ms with cached Date ${lag}ms behind` : `${offset}ms`
+        const target = await trackHistory(`Service clock ${label}`, "clock check", "clock-owner")
         const { grant, old, previous, seen } = target
         const row = () => JSON.parse(cli("brief").split("\n")[1]).responsibilities.find(
           (r: { project: number }) => r.project === grant.revision)
         await eventually(() => seen.has(old) && seen.has(previous) && row()?.state === "active",
-          `active assignment ignoring pre-grant history at ${offset}ms`)
+          `active assignment ignoring pre-grant history at ${label}`)
         assert.equal(row().evidence, null)
         assert.equal(row().action, null)
-        const text = `clock action ${offset}`
-        toolFor = { text, value: shell(`touch clock-action-${offset}`) }
+        const text = `clock action ${label}`
+        toolFor = { text, value: shell(`touch clock-action-${offset}-${lag}`) }
         await owner(`session/${target.id}/synthetic`, { text })
         await wait(owner, target.id)
         const replies = await owner(`session/${target.id}/message?type=assistant&order=desc&limit=5`) as Array<{
@@ -2002,20 +2015,55 @@ printf '%s\n' "$pw"
         const action = replies.find(m => m.content?.some(p =>
           p.type === "tool" && p.name === "shell" && p.state?.status === "completed"))?.id
         assert(action)
-        await eventually(() => row()?.action === action, `post-grant action at ${offset}ms`)
+        await eventually(() => row()?.action === action, `post-grant action at ${label}`)
         disconnected = true
         events.abort()
-        await eventually(() => row()?.state === "unavailable", `outage at ${offset}ms`)
+        await eventually(() => row()?.state === "unavailable", `outage at ${label}`)
         const stop = await ownerPrompt(target.id, "Broski: cancel")
         const beforeReconnect = streams
         events = new AbortController()
         disconnected = false
         await eventually(() => streams > beforeReconnect && seen.has(stop) && row()?.state === "cancelled",
-          `post-grant cancellation on reconnect at ${offset}ms`)
+          `post-grant cancellation on reconnect at ${label}`)
         assert.equal(row().evidence, stop)
         cli("untrack", target.id)
-        console.log(`PASS: HTTPS service clock ${offset}ms, pre-grant input ignored, new action observed, offline cancellation recovered`)
+        console.log(`PASS: HTTPS service clock ${label}, pre-grant input ignored, new action observed, offline cancellation recovered`)
       }
+      offsetMs = 0
+      dateBehind = 0
+      // Ambiguous input during the HTTPS preflight read holds the assignment
+      // before consuming the owner's one-time handoff authorization.
+      const guarded = await trackHistory("Ambiguous preflight", "preflight check", "preflight-owner")
+      const guardedRow = () => JSON.parse(cli("brief").split("\n")[1]).responsibilities.find(
+        (r: { project: number }) => r.project === guarded.grant.revision)
+      await eventually(() => guardedRow()?.state === "active", "active preflight assignment")
+      cli("handoff-remote", guarded.id, "on")
+      const beforePosts = traffic.filter(r => r.startsWith("POST")).length
+      captured = Promise.withResolvers<void>()
+      releaseRead = Promise.withResolvers<void>()
+      pauseBefore = `/api/session/${guarded.id}/message`
+      toolFor = { text: "send ambiguous assignment", value: {
+        name: "broski_handoff", arguments: JSON.stringify({ project: guarded.grant.revision }),
+      } }
+      await api(`session/${home}/prompt`, { text: "send ambiguous assignment" })
+      const preflightTimeout = setTimeout(() => captured.reject(Error("No preflight history read")), 8000)
+      try {
+        await captured.promise
+        const ambiguous = await ownerPrompt(guarded.id, "ambiguous during preflight")
+        histories.get(`/api/session/${guarded.id}`)!.prior.set(ambiguous, guarded.grant.since + 500)
+      } finally {
+        clearTimeout(preflightTimeout)
+        releaseRead.resolve()
+      }
+      await wait(api, home)
+      const blockedHandoff = JSON.stringify(await api(`session/${home}/message?type=assistant&limit=3&order=desc`))
+      assert(blockedHandoff.includes("too close to enrollment") && blockedHandoff.includes("remote handoff was not sent"),
+        blockedHandoff.slice(-800))
+      assert.equal(traffic.filter(r => r.startsWith("POST")).length, beforePosts)
+      assert.equal(JSON.parse(cli("--sources", home)).find((s: { source: string }) => s.source === guarded.id).remote_handoff,
+        "authorized")
+      cli("untrack", guarded.id)
+      console.log("PASS: ambiguous remote input during HTTPS preflight blocks handoff without consuming authorization")
       cli("detach")
       return
     }

@@ -14,8 +14,8 @@ case "$version" in
 esac
 digest=$(shasum -a 256 "$candidate")
 echo "Verifying $version with $digest"
-bun helper/fixture/companion.ts "$candidate"
-BROSKI_LAB_SLICE=1 bun helper/fixture/companion.ts "$candidate"
+bun plugin/fixture/companion.ts "$candidate"
+BROSKI_LAB_SLICE=1 bun plugin/fixture/companion.ts "$candidate"
 (
   work=$(mktemp -d)
   trap 'rm -rf "$work"' EXIT

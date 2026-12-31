@@ -298,6 +298,7 @@ const collect = Effect.fnUntraced(function*(endpoint: Target, project: typeof so
     const result = yield* Schema.decodeUnknownEffect(page)(
       yield* read(endpoint, `session/${source}/message?type=user&limit=50&${query}`, trace),
     )
+    if (clock?.reason) return { ...grant, coverage: "unavailable", reason: clock.reason }
     let before = false
     for (const m of result.data) {
       const order = clock ? clock.compare(m.time.created, since) : m.time.created < since ? "before" : "after"
@@ -311,7 +312,7 @@ const collect = Effect.fnUntraced(function*(endpoint: Target, project: typeof so
     if (i === 19) return { ...grant, coverage: "unavailable" }
   }
   if (ambiguous && !cancel) return { ...grant, coverage: "unavailable",
-    reason: "Remote input cannot be ordered against the grant. Verify the service clock and input before re-tracking." }
+    reason: "Remote input is too close to enrollment to determine its order. Check the original conversation." }
   const pending = yield* Schema.decodeUnknownEffect(inbox)(yield* read(endpoint, `session/${source}/inbox`, trace))
   const active = yield* Schema.decodeUnknownEffect(jobs)(
     yield* read(endpoint, `experimental/job?sessionID=${encodeURIComponent(source)}`, trace),
@@ -428,7 +429,7 @@ export const inspect = Effect.fnUntraced(function*(here: Endpoint, home: string,
     : "unknown" as const
   const after = yield* resolveOwnerState(here, grant, trace, endpoint.remote?.clock)
   if (!after || "reason" in after || after.identity !== identity || owner.instance !== after.instance || endpoint.url !== after.endpoint.url) return unavailable
-  if (endpoint.remote?.clock?.valid === false) return unavailable
+  if (endpoint.remote?.clock?.reason) return { ...unavailable, reason: endpoint.remote.clock.reason }
   const deliveries = [...(observed?.deliveries ?? []), ...(incoming?.deliveries ?? [])]
   if (exe && reserved && grant.task && recovered?.type === "synthetic" && recovered.id === reserved &&
       recovered.text === handoffText(grant.task) && "latest" in result && !result.latest && !result.cancel) {
@@ -783,13 +784,14 @@ export const send = async (exe: string, ctx: Plugin.Context, call: Call, action:
       if (!endpoint.remote) return problem("Broski: missing remote service binding.")
       const client = clientFor(endpoint.remote)
       const check = yield* collect(endpoint, remoteGrant)
+      if ("reason" in check && check.reason) return problem(`Broski: remote handoff was not sent. ${check.reason}`)
       if (!("latest" in check) || check.coverage !== "current" || check.latest || check.cancel)
         return problem(`Broski: project #${remoteGrant.revision} is on hold for review, pending input or incomplete remote history. Resolve it in the adopted conversation; no handoff was sent.`)
       const after = yield* resolveOwnerState(here, remoteGrant, undefined, endpoint.remote.clock)
       if (after && "reason" in after) return problem(`Broski: remote handoff was not sent. ${after.reason}`)
+      if (endpoint.remote.clock?.reason) return problem(`Broski: remote handoff was not sent. ${endpoint.remote.clock.reason}`)
       if (!after || !("endpoint" in after) || !after.endpoint || after.identity !== before.identity ||
-          after.instance !== before.instance || after.endpoint.url !== endpoint.url ||
-          endpoint.remote.clock?.valid === false)
+          after.instance !== before.instance || after.endpoint.url !== endpoint.url)
         return problem(`Broski: project #${remoteGrant.revision} changed while checking the target. No handoff was sent; refresh and check broski brief.`)
       return { endpoint: after.endpoint, client }
     })

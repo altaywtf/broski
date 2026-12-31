@@ -27,7 +27,7 @@ Supply a trusted previous archive to check upgrade and rollback:
 mise run verify-companion -- /path/to/previous.tar.gz
 ```
 
-For an existing candidate, use the [fixture instructions](../helper/fixture/README.md).
+For an existing candidate, use the [fixture instructions](../plugin/fixture/README.md).
 The lab uses disposable homes, loopback services and scripted model responses.
 It cannot establish live provider behavior, production deployment, power-loss
 recovery or remote cessation.

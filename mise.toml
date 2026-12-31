@@ -7,7 +7,7 @@ description = "Fetch Blood dependencies, build pinned SQLite and install locked 
 run = """
 blood pkg fetch
 blood run lab/setup_sqlite.blood
-bun install --cwd helper --frozen-lockfile --ignore-scripts
+bun install --cwd plugin --frozen-lockfile --ignore-scripts
 """
 
 [tasks.verify]
@@ -18,8 +18,8 @@ if test -e .git; then blood run lab/check_tools.blood; fi
 blood check
 blood lint
 blood test
-bun run --cwd helper check
-bun run --cwd helper test
+bun run --cwd plugin check
+bun run --cwd plugin test
 blood build -o broski
 version=$(sed -n 's/^    version: "\(.*\)"/\1/p' package.blood)
 test -n "$version"
@@ -38,12 +38,12 @@ trap 'rm -rf "$stage"' EXIT
 mkdir -p "$stage/bin" "$stage/share/broski/blood"
 BLOOD_CPU=generic blood build --release -o "$stage/bin/broski"
 test "$("$stage/bin/broski" --version)" = "broski $version"
-bun build helper/server.ts --target=node --minify --outfile "$stage/share/broski/server.js" --metafile="$stage/meta.json"
+bun build plugin/server.ts --target=node --minify --outfile "$stage/share/broski/server.js" --metafile="$stage/meta.json"
 bun -e '
   const meta = await Bun.file(process.argv[1]).json()
   for (const output of Object.values(meta.outputs)) {
     for (const name of Object.keys(output.inputs)) {
-      if (!/^helper\/(projects|server|service|status)\.ts$/.test(name) && !/^helper\/node_modules\/(@opencode\/client|effect)\/dist\//.test(name))
+      if (!/^plugin\/(projects|server|service|status)\.ts$/.test(name) && !/^plugin\/node_modules\/(@opencode\/client|effect)\/dist\//.test(name))
         throw Error("Review bundled dependency and notices: " + name)
     }
   }
@@ -51,7 +51,7 @@ bun -e '
 compiler=$(dirname "$(command -v blood)")
 cp "$compiler"/{LICENSE,THIRD-PARTY-NOTICES.md,UNICODE-LICENSE.txt} "$stage/share/broski/blood/"
 cp LICENSE packaging/{LICENSE.opencode,NOTICES} "$stage/share/broski/"
-cp helper/node_modules/effect/LICENSE "$stage/share/broski/LICENSE.effect"
+cp plugin/node_modules/effect/LICENSE "$stage/share/broski/LICENSE.effect"
 (cd "$stage/share/broski" && shasum -a 256 -c -) < packaging/notices.sha256
 archive="dist/homebrew-broski/broski-$version.tar.gz"
 COPYFILE_DISABLE=1 tar -C "$stage" -czf "$archive" bin share
@@ -74,6 +74,6 @@ description = "Set up, check and exercise the installed OpenCode companion"
 depends = ["setup"]
 shell = "bash -euo pipefail -c"
 run = '''
-bun run --cwd helper check
+bun run --cwd plugin check
 mise run companion -- "$@"
 '''

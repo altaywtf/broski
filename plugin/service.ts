@@ -8,36 +8,41 @@ import { setTimeout as delay } from "node:timers/promises"
 
 export type Binding = { origin: string; profile: string; clock?: ServiceClock }
 
-// One inspection, one connection. HTTP Date truncates to seconds and may
-// have been generated anywhere between sending and receiving the request.
+// HTTP Date truncates to seconds. Bun.serve can cache that value for
+// another second. Allow both delays, plus the full request round trip.
 export class ServiceClock {
   private low = -Infinity
   private high = Infinity
   private lifetime?: AbortSignal
-  private invalid = false
+  private problem = ""
 
   sample(headers: Headers, sent: number, received: number, lifetime: AbortSignal) {
-    if (this.lifetime && this.lifetime !== lifetime) this.invalid = true
+    if (this.lifetime && this.lifetime !== lifetime) {
+      this.problem = "Remote connection changed during inspection. Refresh the project."
+      return
+    }
     this.lifetime = lifetime
     const date = headers.get("date")
-    if (!date) return
-    const time = Date.parse(date)
+    const time = Date.parse(date ?? "")
     if (!Number.isFinite(time) || new Date(time).toUTCString() !== date ||
         received < sent || (headers.get("age") ?? "0") !== "0") {
-      this.invalid = true
+      this.problem = "Missing or invalid remote clock sample. Check the service and proxy Date headers."
       return
     }
     this.low = Math.max(this.low, time - received)
-    this.high = Math.min(this.high, time + 999 - sent)
-    if (this.low > this.high || this.low > 5000 || this.high < -5000) this.invalid = true
+    this.high = Math.min(this.high, time + 1999 - sent)
+    if (this.low > this.high || this.low > 5000 || this.high < -5000)
+      this.problem = "Inconsistent remote clock. Check service and proxy time synchronization."
   }
 
-  get valid() {
-    return !this.invalid && !this.lifetime?.aborted
+  get reason() {
+    if (!this.lifetime) return "No remote clock samples. Check the service and restart OpenCode after upgrades."
+    if (this.lifetime.aborted) return "Remote connection closed during inspection. Refresh the project."
+    return this.problem
   }
 
   compare(created: number, local: number) {
-    if (!this.valid) return "unknown"
+    if (this.reason) return "unknown"
     if (created < local + this.low) return "before"
     if (created > local + this.high) return "after"
     return "unknown"
@@ -97,6 +102,8 @@ type Connection = Target & {
 const registryKey = Symbol.for("broski.services.v1")
 const registry = globalThis as typeof globalThis & { [registryKey]?: ReturnType<typeof pool> }
 const shared = registry[registryKey] ??= pool()
+// An older loader can still own the pool until restart. Without samples
+// the new loader holds HTTPS projects instead of opening a second stream.
 const { clocks } = shared
 export const { clientFor, rememberChildren, reconcileServices } = shared
 
@@ -207,7 +214,7 @@ function pool() {
 
 export async function readService(binding: Binding, path: string, signal: AbortSignal) {
   const client = clientFor(binding)
-  if (binding.clock) clocks.set(signal, binding.clock)
+  if (binding.clock) clocks?.set(signal, binding.clock)
   const [route, query] = path.split("?")
   const params = new URLSearchParams(query)
   const cursor = params.get("cursor") ?? undefined
