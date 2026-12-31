@@ -9,8 +9,8 @@ For an interactive session, follow the [terminal guide](cli.md).
 Install [mise](https://mise.jdx.dev/), `curl`, `unzip`, `ar`, OpenSSL 3+ and
 libcurl 7.80+ with HTTPS and development headers. On Apple Silicon use
 Homebrew's default prefix and put OpenSSL 3+ on `PATH` for test certificates.
-`broski doctor` checks libcurl version, TLS backend, HTTPS support and
-callback registration. The lab targets these
+`broski doctor` checks libcurl version, TLS backend and HTTPS support. The lab
+targets these
 [Blood 0.0.27 platforms](https://github.com/anomalyco/blood/blob/v0.0.27/README.md):
 
 - macOS 15+ on Apple Silicon with Xcode Command Line Tools.
@@ -127,12 +127,11 @@ excludes credentials, test clients, certificate authorities and instance
 data. Build on the oldest target you intend to test. On minimal Ubuntu 24.04
 install `libcurl4t64` before running even `doctor`.
 
-`mise run bundle` generates the lab `NOTICES` and checks pinned sources and
-archive contents with the [inventory builder](../helper/build.ts), [notice
-inputs](../lab/package/inputs.blood) and [archive checks](../lab/package/archive.blood).
-The companion package's [notices](../packaging/NOTICES) and [digests](../packaging/notices.sha256)
-are separate. The checks detect mismatched or incomplete files; they do not
-authenticate the archive or executable.
+`mise run bundle` generates the archive and its `NOTICES`. The [notice
+inputs](../lab/package/inputs.blood) and [archive checks](../lab/package/archive.blood)
+verify packaged files; companion package [notices](../packaging/NOTICES) and
+[digests](../packaging/notices.sha256) are separate. These checks detect
+mismatched or incomplete files, not authenticity.
 
 Do not redistribute this lab archive. Redistribution of the embedded Bun
 TinyCC source remains unresolved. JavaScriptCore generated tables and WebKit

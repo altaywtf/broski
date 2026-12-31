@@ -5,11 +5,9 @@ and keep using its existing agent, tools and history. You choose which
 independent project sessions it can follow. Other clients of the same
 account can still see ordinary conversation history.
 
-Run `broski` in a terminal with no arguments for both command usage lines.
-In published v0.1.0, `broski --help` prints only standalone usage and exits
-2; in the source build, `broski --help` and `broski help` print both usage
-lines. Use `broski brief` for plugin saved state; `broski doctor` and
-`broski status` diagnose the standalone terminal and daemon.
+Run `broski` in a terminal with no arguments for command usage. Use
+`broski brief` for plugin saved state; `broski doctor` and `broski status`
+diagnose the standalone terminal and daemon.
 
 ## Install a release
 
@@ -110,48 +108,37 @@ mise run companion-build
 ```
 
 The archive contains the Blood CLI, its server plugin and licenses. OpenCode
-supplies the plugin runtime. Pick one installation path.
-
-### mise
-
-Use a vacant installation directory and a shell with mise activated; this
-works without Homebrew. The version comes from `package.blood`.
+supplies the plugin runtime. Extract it into a new directory and run setup
+from there:
 
 ```sh
-version=$(sed -n 's/^    version: "\(.*\)"/\1/p' package.blood)
-packages="${XDG_DATA_HOME:-$HOME/.local/share}/broski-packages"
-mkdir -p "$packages"
-install_dir="$packages/$version"
-mkdir "$install_dir"
-tar -xzf "dist/homebrew-broski/broski-$version.tar.gz" -C "$install_dir"
-mise link "github:altaywtf/broski@$version" "$install_dir"
-mise use -g "github:altaywtf/broski@$version"
+(
+  set -eu
+  version=$(sed -n 's/^    version: "\(.*\)"/\1/p' package.blood)
+  printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || {
+    echo "Invalid package version" >&2
+    exit 1
+  }
+  root="${XDG_DATA_HOME:-$HOME/.local/share}/broski-packages"
+  mkdir -p "$root"
+  dir=$(mktemp -d "$root/$version.XXXXXX")
+  tar -xzf "dist/homebrew-broski/broski-$version.tar.gz" -C "$dir"
+  "$dir/bin/broski" setup
+  printf 'Installed to %s\n' "$dir"
+)
 ```
 
-### Homebrew
-
-Copy the generated formula and archive together into a vacant disposable
-local tap path; the formula checks the archive digest before installing.
-This local tap is `altaywtf/broski-local/broski`, separate from the retired
-`altaywtf/broski` tap and the published `altaywtf/tap/broski` formula.
-
-```sh
-tap="$(brew --repository)/Library/Taps/altaywtf/homebrew-broski-local"
-mkdir -p "$(dirname "$tap")"
-mkdir "$tap" && cp -R dist/homebrew-broski/. "$tap/"
-brew trust --formula altaywtf/broski-local/broski
-brew install --formula altaywtf/broski-local/broski
-```
+Use the printed `bin/broski` path in place of `broski` below. Rerun setup
+after changing installations; existing responsibilities stay.
 
 ## Adopt and follow
 
-Run `broski setup` as the local owner. It creates `$XDG_DATA_HOME/broski`
-(default `~/.local/share/broski`) and installs a loader in
-`$XDG_CONFIG_HOME/opencode/plugins/broski` (default
-`~/.config/opencode/plugins/broski`). Rerun setup after changing
-installations; existing responsibilities stay. From OpenCode's command
-palette use **Copy session ID**, then replace `ses_home` with the private
-session ID and `ses_project` with an independent project session ID:
+Run `broski setup` as the local owner if you have not run it yet. It creates
+`$XDG_DATA_HOME/broski` (default `~/.local/share/broski`) and installs a
+loader in `$XDG_CONFIG_HOME/opencode/plugins/broski` (default
+`~/.config/opencode/plugins/broski`). From OpenCode's command palette use
+**Copy session ID**, then replace `ses_home` with the private session ID and
+`ses_project` with an independent project session ID:
 
 ```sh
 broski adopt ses_home
@@ -234,8 +221,12 @@ Change the task by untracking and tracking again. The lead keeps details;
 verification, and the assistant gets labels, project reference and evidence
 message ID.
 
-- **Milestone or addressable blocker:** the next normal step picks up a
-  quiet synthetic update without starting a turn.
+Milestone and blocker reports are observations: they wait for the next
+normal step and start no turn. Decision and critical reports can steer a new
+turn:
+
+- **Milestone or addressable blocker:** picked up quietly without starting
+  a turn.
 - **Owner decision or serious failure:** a synthetic steer such as
   **Project #2 · decision** or **Project #2 · failure** can start a paid
   turn at the next eligible step, including pending approval. The assistant
@@ -265,12 +256,12 @@ replace `ses_home` with the adopted session ID and enable it:
 broski coordinator ses_home on
 ```
 
-Coordinator mode keeps running work running, survives `setup` and clears on
-`detach`. To return to ordinary tool use, run
-`broski coordinator ses_home off`. The assistant handles conversation,
-questions, native subagents and tracked handoffs; ask it to delegate a build,
-then send a follow-up while the worker runs. The worker has its own session
-and permissions and the assistant can answer before it finishes.
+Coordinator mode survives `setup` and clears on `detach`. To return to
+ordinary tool use, run `broski coordinator ses_home off`. The assistant
+handles conversation, questions, native subagents and tracked handoffs; ask
+it to delegate a build, then send a follow-up while the worker runs. The
+worker has its own session and permissions and the assistant can answer
+before it finishes.
 
 For optional read-only memory, pass the absolute path of the adopted
 workspace as the final argument to `on`. This enables one fixed native shell
@@ -292,22 +283,15 @@ broski model ses_home worker provider/worker-model
 broski model ses_home coordinator provider/coordinator-model
 ```
 
-Adopted and independent sessions keep OpenCode's saved selection: Broski
-does not intercept primary requests or rewrite session selections, so manual
-choices persist and offline sessions stay usable. No supported path applies
-the coordinator preference automatically; choose it in OpenCode's picker or
-pass one natively. External services control their own models.
-
-For native `subagent` calls from the adopted assistant and descendants, the
-plugin supplies the worker preference before validation for new and resumed
-workers. An explicit model argument wins; missing worker settings,
-unavailable models and busy-worker switches fail instead of inheriting the
-parent. These checks require a loaded plugin and readable configuration and
-cannot affect other clients or in-flight generations. Local project leads
-keep their own selection and get the worker preference as optional guidance.
-Broski does not force it on local leads or children, change remote settings
-or install on other machines. `broski model ses_home off` removes both
-settings; coordinator off or detach also clears them.
+Broski does not change a session's selected model. Choose models in
+OpenCode's picker or pass one when creating a session; the saved coordinator
+preference is not applied automatically. Native `subagent` calls from the
+adopted assistant use the worker preference unless an explicit model argument
+overrides it. Missing or unavailable worker models and busy-worker switches
+fail instead of falling back. Local project leads receive the worker
+preference as optional guidance, and external services keep their own models.
+`broski model ses_home off` clears both preferences; coordinator off or
+detach also clears them.
 
 ### Do one thing here
 

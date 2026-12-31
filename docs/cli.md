@@ -2,9 +2,7 @@
 
 For the OpenCode plugin, follow [Keep an existing OpenCode conversation](opencode.md).
 
-Run `broski` in a terminal with no arguments for command usage. In published
-v0.1.0, `broski --help` prints only standalone usage and exits 2; in the source
-build, `broski --help` and `broski help` print both usage lines. Use
+Run `broski` in a terminal with no arguments for command usage. Use
 `broski doctor` and `broski status` for current diagnostics; `broski recent`
 lists saved cases and `broski inspect CASE` shows one.
 
@@ -45,18 +43,22 @@ unavailable, start your signed-in OpenCode service and try again.
 
 Use the [live chat build and login](#live-text-chat-linux). OpenCode
 discovery needs an absolute `XDG_STATE_HOME`, or `$HOME/.local/state` when
-unset. From the checkout, start a private instance and daemon:
+unset. From the checkout, create a new instance and start the daemon:
 
 ```sh
-mkdir -m 700 pilot
-cd pilot
-../broski init
-../broski daemon --live
+(
+  set -eu
+  mkdir -m 700 pilot
+  cd pilot
+  ../broski init
+  ../broski daemon --live
+)
 ```
 
-In another terminal from `pilot`:
+In another terminal from the checkout:
 
 ```sh
+cd pilot
 printf '[run-17 / test] Expected 8 rows, got 7.\nWhich step failed? Quote the evidence.\n' | ../broski chat 7 101 --think
 ../broski recent
 ../broski inspect 7
@@ -129,24 +131,28 @@ offline chat saves locally and never sends a message or runs a model. Run
 `broski` in a terminal for usage.
 
 The offline daemon runs on Linux and macOS. The [first build](lab.md#run-the-lab)
-downloads dependencies; you can disconnect after setup. From the checkout:
+downloads dependencies; you can disconnect after setup. From the checkout
+with no existing `offline` directory:
 
 ```sh
-mise trust
-mise install
-mise run setup
-mise exec -- blood build -o broski
-binary="$PWD/broski"
-mkdir -m 700 offline
-cd offline
-"$binary" init
-"$binary" doctor
+(
+  set -eu
+  mkdir -m 700 offline
+  mise trust
+  mise install
+  mise run setup
+  mise exec -- blood build -o broski
+  cd offline
+  ../broski init
+  ../broski daemon
+)
 ```
 
-`doctor` reports `Offline` and exits 1 before startup. In one terminal from
-`offline`, run `"$binary" daemon`. From a second terminal in `offline`:
+`doctor` reports `Offline` and exits 1 before the daemon starts. In a second
+terminal from the checkout:
 
 ```sh
+cd offline
 ../broski status
 ../broski doctor
 ```
@@ -222,32 +228,41 @@ described in [Recover a terminal case](#recover-a-terminal-case).
 
 ## Synthetic private registration
 
-In the isolated Linux lab, from the checkout, create a private instance
-directory and run:
+In the isolated Linux lab, from the checkout, create and initialize a new
+private instance directory:
 
 ```sh
-mkdir -m 700 pair
-cd pair
-../broski init
-../broski pair --loopback PORT
+(
+  set -eu
+  mkdir -m 700 pair
+  cd pair
+  ../broski init
+)
 ```
 
-Send the displayed phrase in the intended private conversation, then type
-`share progress` or `share progress and preferences` in the terminal. The
-phrase must appear once in the first 100 pending updates, and pairing does
-not acknowledge them; a phrase behind an already full batch cannot be
-verified. If an attempt failed, send the new phrase and confirm again. Then
-poll from the same directory:
+From the checkout, pair and poll from that directory, replacing `PORT` with
+the loopback port:
 
 ```sh
-../broski daemon --synthetic-private
+(
+  set -eu
+  cd pair
+  ../broski pair --loopback PORT
+  ../broski daemon --synthetic-private
+)
 ```
 
-Three consecutive polling failures pause the worker; restart with current
-consent. `../broski status` reports when polling exits or reasoning stops.
-Missing messages cannot be recovered by polling; check the original chat.
-After consent withdrawal use `../broski daemon --synthetic`; pairing by
-phrase requires a new instance.
+While `pair` waits, send the displayed phrase in the intended private
+conversation, then type `share progress` or `share progress and preferences`
+in the terminal. The phrase must appear once in the first 100 pending updates,
+and pairing does not acknowledge them; a phrase behind an already full batch
+cannot be verified. If an attempt failed, send the new phrase and rerun the
+pair-and-poll block. From `pair`, restart with current consent by running
+`../broski daemon --synthetic-private`; `../broski status` reports when
+polling exits or reasoning stops. Missing messages cannot be recovered by
+polling; check the original chat. After consent withdrawal use
+`../broski daemon --synthetic` from `pair`; pairing by phrase requires a new
+instance.
 
 ## Reply length
 
