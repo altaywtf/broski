@@ -764,12 +764,12 @@ export default (exe: string): Plugin.Plugin => ({
             return { content: `Broski: remote handoff for project #${requested} has no verified external target. No message was sent; do not dispatch a worker.` }
           if (target.remote_handoff === "attempted")
             return { content: `Broski: remote handoff for project #${target.revision} was already attempted and will not be sent again. Check broski brief and both sessions; do not retry or dispatch a worker.` }
-          if (target.remote_handoff !== "authorized")
-            return { content: `Broski: remote handoff for project #${target.revision} is not authorized by the local owner for the current service, root and assignment. Ask the owner to fix or re-track the target and run broski handoff-remote SESSION on; no message was sent.` }
           let ownerSpecValue: typeof ownerSpec.Type | undefined
           try { ownerSpecValue = Schema.decodeUnknownSync(ownerSpec)(target.owner) } catch {}
           if (ownerSpecValue && !ownerSpecValue.file && ownerSpecValue.endpoint && ownerSpecValue.profile)
             return { content: `Broski: remote handoff for project #${target.revision} over HTTPS is not supported by this build because the native authenticated client follows redirects and cannot safely send the fixed write. Use an authenticated native loopback registration on the same host for handoff; no message was sent.` }
+          if (target.remote_handoff !== "authorized")
+            return { content: `Broski: remote handoff for project #${target.revision} is not authorized by the local owner for the current service, root and assignment. Ask the owner to fix or re-track the target and run broski handoff-remote SESSION on; no message was sent.` }
           await ctx.permission.assert({
             sessionID: call.sessionID, agent: call.agent, action: "broski_handoff",
             resources: [target.source],

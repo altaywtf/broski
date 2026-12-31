@@ -1760,6 +1760,19 @@ exec opencode "$@"
       .find(row => row.source === completedProject)!.revision
     // HTTPS observation stays read-only: no local-owner opt-in or managed write.
     assert.throws(() => cli("handoff-remote", external.id, "on"))
+    const httpsCallsBefore = readFileSync(`${dir}/fnox-calls.log`, "utf8").length
+    const httpsSyntheticBefore = (await owner(`session/${external.id}/message?type=synthetic&limit=100&order=desc`) as unknown[]).length
+    const attemptHttps = async (text: string) => {
+      tool = { name: "broski_handoff", arguments: JSON.stringify({ project: externalRow.project }) }
+      await api(`session/${home}/prompt`, { text })
+      await wait(api, home)
+      tool = undefined
+      const refusal = JSON.stringify(await api(`session/${home}/message?type=assistant&limit=4&order=desc`))
+      assert(refusal.includes("native authenticated client follows redirects"), refusal.slice(-800))
+      assert(!refusal.includes("handoff-remote SESSION on"), refusal.slice(-800))
+      return refusal
+    }
+    await attemptHttps("attempt https handoff without opt-in")
     {
       const db = new Database(`${dir}/data/broski/broski.db`, { readwrite: true, create: false })
       db.run(`INSERT INTO remote_handoffs(revision,source,identity,owner,assignment)
@@ -1767,14 +1780,7 @@ exec opencode "$@"
         WHERE p.source=?`, [external.id])
       db.close()
     }
-    const httpsCallsBefore = readFileSync(`${dir}/fnox-calls.log`, "utf8").length
-    const httpsSyntheticBefore = (await owner(`session/${external.id}/message?type=synthetic&limit=100&order=desc`) as unknown[]).length
-    tool = { name: "broski_handoff", arguments: JSON.stringify({ project: externalRow.project }) }
-    await api(`session/${home}/prompt`, { text: "attempt https handoff" })
-    await wait(api, home)
-    tool = undefined
-    const httpsRefusal = JSON.stringify(await api(`session/${home}/message?type=assistant&limit=4&order=desc`))
-    assert(httpsRefusal.includes("native authenticated client follows redirects"), httpsRefusal.slice(-800))
+    await attemptHttps("attempt https handoff with test authorization")
     const httpsCalls = readFileSync(`${dir}/fnox-calls.log`, "utf8").slice(httpsCallsBefore).trim().split("\n").filter(Boolean)
     assert(httpsCalls.every(line => line.includes(" GET /api/")), JSON.stringify(httpsCalls))
     assert.equal((await owner(`session/${external.id}/message?type=synthetic&limit=100&order=desc`) as unknown[]).length, httpsSyntheticBefore)
