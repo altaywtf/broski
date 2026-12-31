@@ -2,7 +2,7 @@ import { Service } from "@opencode/client/service"
 import { Effect, Schema } from "effect"
 import { strict as assert } from "node:assert"
 import { execFileSync } from "node:child_process"
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { homedir, hostname, networkInterfaces, tmpdir } from "node:os"
 import { join } from "node:path"
 import { Database } from "bun:sqlite"
@@ -492,7 +492,7 @@ const boundaries = async (api: API, home: string, cli: (...args: string[]) => st
   console.log("PASS: rejected and revoked reports, native child callback")
 }
 
-const routes = async (api: API, cli: (...args:string[]) => string) => {
+const routes = async (api: API, cli: (...args:string[]) => string, dir: string) => {
   const create = async () => idOf(await api("session", {
     model: { providerID:"fixture", id:"dummy", variant:"captain" },
   })).id
@@ -597,6 +597,35 @@ const routes = async (api: API, cli: (...args:string[]) => string) => {
   cli("model",home,"coordinator","fixture/dummy#absent")
   assert.deepEqual((await ask(lead,"unavailable same-provider lookup")).model,
     { providerID:"fixture", id:"dummy", variant:"captain" })
+  // Renaming the session does not affect its saved native selection.
+  await api(`session/${lead}`, { title: "Renamed project" }, "PATCH")
+  assert(JSON.stringify(await api(`session/${lead}`)).includes("Renamed project"))
+  const renamed = await ask(lead,"after title change")
+  assert(!renamed.body.includes("broski-unavailable"))
+  assert.deepEqual(renamed.model,{ providerID:"fixture", id:"dummy", variant:"captain" })
+  // A failed policy lookup leaves the saved native selection and turn intact.
+  chmodSync(`${dir}/data/broski`, 0o755)
+  try {
+    const lookup = await ask(lead,"after failed policy lookup")
+    assert(!lookup.body.includes("broski-unavailable"))
+    assert.deepEqual(lookup.model,{ providerID:"fixture", id:"dummy", variant:"captain" })
+  } finally {
+    chmodSync(`${dir}/data/broski`, 0o700)
+  }
+  // Moving a tracked session to a worktree with mismatched ownership makes
+  // tracking unavailable without granting managed preferences or breaking
+  // ordinary native turns and independent lead delegations.
+  cli("model",home,"worker","fixture/dummy#lead")
+  cli("model",home,"coordinator","fixture/dummy#lead")
+  await api(`session/${lead}/move`, { directory: `${dir}/other` })
+  await turn(api,home,"moved project check")
+  assert(cli("brief").includes('"state":"unavailable"'))
+  const movedTurn = await ask(lead,"moved native turn")
+  assert(!movedTurn.body.includes("broski-unavailable"))
+  assert(!movedTurn.body.includes("Worker model preference for native subagents"))
+  assert(!menus.at(-1)?.includes("broski_report") && !menus.at(-1)?.includes("broski_handoff"))
+  assert.deepEqual(movedTurn.model,{ providerID:"fixture", id:"dummy", variant:"captain" })
+  assert.equal((await delegate(lead,"general")).variant,"captain")
   cli("model",home,"worker","fixture/dummy#absent")
   const children = async () => list(await api(`session?parentID=${home}`))
   const count = (await children()).length
@@ -624,7 +653,7 @@ const across = Effect.fnUntraced(function*(dir: string, env: Record<string,strin
     const owner = yield* server(peer, remote)
     const api = yield* server(dir, env, owner.port)
     return yield* Effect.tryPromise(async () => {
-      await routes(api,cli)
+      await routes(api,cli,dir)
       const home = idOf(await create(api,dir)).id
       cli("adopt", home)
       const recipient = idOf(await create(api,dir)).id
@@ -799,6 +828,9 @@ const lab = Effect.gen(function*() {
   const files = Bun.argv[2] ? [Bun.argv[2]] : [...archive]
   assert.equal(files.length, 1)
   execFileSync("tar", ["-xzf", files[0], "-C", dir], { env })
+  const bundle = readFileSync(`${dir}/share/broski/server.js`, "utf8")
+  assert(!bundle.includes("experimental.model.resolve") && !bundle.includes("broski-unavailable"),
+    "delivered package retained the coordinator model hook")
   const cli = (...args: string[]) => execFileSync(`${dir}/bin/broski`, args, { env, cwd: dir, encoding: "utf8", timeout: 5000 })
   mkdirSync(`${dir}/config/opencode/plugins/stub`, { recursive: true })
   mkdirSync(`${dir}/other`)

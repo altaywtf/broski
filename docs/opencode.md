@@ -209,7 +209,9 @@ The first successful check pins the host, creation time, project and
 directory, plus the external registration directory's filesystem identity.
 The service can restart in place. A changed identity, moved or archived
 session, inaccessible service or incomplete history puts work on hold.
-Check the owner before replacing a binding. OpenCode supplies no stable
+Tracking on hold removes Broski's snapshot and managed guidance or tools
+for that project; ordinary OpenCode turns and independent delegations
+remain native. Check the owner before replacing a binding. OpenCode supplies no stable
 server certificate here; the trusted registration directory is part of
 the identity. Do not point it at a different installation or clone.
 
