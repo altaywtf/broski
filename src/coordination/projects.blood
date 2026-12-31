@@ -344,16 +344,42 @@ priv fn valid_update(update: ProjectUpdate) -> bool {
     }
 }
 
-priv fn reconcile_projects(updates: Vec<ProjectUpdate>, partial: bool) -> bool needs { Storage } {
-    if updates.len() > 8 || !execute("BEGIN IMMEDIATE") { return false }
+@derive(Copy)
+priv enum Reconcile {
+    Committed
+    Busy
+    ListChanged
+    ProjectChanged
+    Unreadable
+    Invalid
+}
+
+priv fn reconcile_projects(updates: Vec<ProjectUpdate>, partial: bool) -> Reconcile needs { Storage } {
+    if updates.len() > 8 { return .Invalid }
+    let begin = Storage.step("BEGIN IMMEDIATE", "", "")
+    if begin == -2 { return .Busy }
+    if begin != 0 { return .Unreadable }
     // Closing the exclusive writer rolls back any partial refresh.
     let count = Storage.step("SELECT count(*) FROM projects WHERE cancelled IS NULL","","")
-    if count < 0 || (!partial && updates.len() != count.to_u64()) { return false }
+    if count < 0 { return .Unreadable }
+    if !partial && updates.len() != count.to_u64() { return .ListChanged }
     let seen: Vec<i64> = []
     for update in updates {
-        if !valid_update(update) || seen.contains(update.revision) { return false }
+        if !valid_update(update) || seen.contains(update.revision) { return .Invalid }
         seen.push(update.revision)
-        if Storage.step(r#"INSERT INTO project_status(revision,identity,execution,observed,action,action_seen,reason,background,active_children,total_children)
+        let encoded = std.json.encode(update)
+        let current = Storage.step(r#"SELECT CASE
+            WHEN count(*)=0 THEN 0
+            WHEN max(generation)<>CAST(?2->>'generation' AS INTEGER) THEN 2
+            WHEN max(cancelled IS NULL)<>1 THEN 3
+            WHEN max(coalesce(s.identity,''))<>'' AND ?2->>'identity'<>'' AND max(coalesce(s.identity,''))<>(?2->>'identity') THEN 4
+            ELSE 1 END
+            FROM projects p LEFT JOIN project_status s USING(revision)
+            WHERE p.source=?1 AND p.revision=CAST(?2->>'revision' AS INTEGER)"#,update.source,encoded)
+        if current < 0 { return .Unreadable }
+        if current == 0 || current == 3 { return .ListChanged }
+        if current == 2 || current == 4 { return .ProjectChanged }
+        let status = Storage.step(r#"INSERT INTO project_status(revision,identity,execution,observed,action,action_seen,reason,background,active_children,total_children)
             VALUES(?1->>'revision',?1->>'identity',?1->>'execution',
                 CASE WHEN ?1->>'execution'<>'unknown' THEN CAST(unixepoch('subsec')*1000 AS INTEGER) END,
                 nullif(?1->>'action',''),CASE WHEN ?1->>'action'<>'' THEN CAST(unixepoch('subsec')*1000 AS INTEGER) END,
@@ -371,25 +397,31 @@ priv fn reconcile_projects(updates: Vec<ProjectUpdate>, partial: bool) -> bool n
                 action=coalesce(excluded.action,action),action_seen=coalesce(excluded.action_seen,action_seen),
                 reason=excluded.reason,background=excluded.background,
                 active_children=excluded.active_children,total_children=excluded.total_children
-            WHERE identity='' OR excluded.identity='' OR identity=excluded.identity RETURNING 1"#,std.json.encode(update),"") != 1 { return false }
+            WHERE identity='' OR excluded.identity='' OR identity=excluded.identity RETURNING 1"#,encoded,"")
+        if status == -2 { return .Busy }
+        if status != 1 { return .Unreadable }
         for delivery in update.deliveries {
             if !sdk_id(delivery.id,"msg_") || (delivery.state!="queued" && delivery.state!="observed") ||
-                (!delivery.action.is_empty() && (delivery.state!="observed" || !sdk_id(delivery.action,"msg_"))) { return false }
-            if Storage.step(r#"UPDATE admissions SET
+                (!delivery.action.is_empty() && (delivery.state!="observed" || !sdk_id(delivery.action,"msg_"))) { return .Invalid }
+            let saved = Storage.step(r#"UPDATE admissions SET
                 queued=coalesce(queued,CASE WHEN ?1->>'state'='queued' THEN CAST(unixepoch('subsec')*1000 AS INTEGER) END),
                 observed=coalesce(observed,CASE WHEN ?1->>'state'='observed' THEN CAST(unixepoch('subsec')*1000 AS INTEGER) END),
                 action=coalesce(nullif(?1->>'action',''),action),
                 action_seen=CASE WHEN ?1->>'action'<>'' THEN CAST(unixepoch('subsec')*1000 AS INTEGER) ELSE action_seen END
                 WHERE receipt=?1->>'id' AND revision=CAST(?2 AS INTEGER)
-                AND (observed IS NULL OR ?1->>'state'='observed')"#,std.json.encode(delivery),"${update.revision}") != 0 { return false }
+                AND (observed IS NULL OR ?1->>'state'='observed')"#,std.json.encode(delivery),"${update.revision}")
+            if saved == -2 { return .Busy }
+            if saved != 0 { return .Unreadable }
         }
         // A reservation changes the evidence boundary. Pre-delivery activity
         // cannot become proof of action on this handoff, even across refreshes.
-        if Storage.step(r#"UPDATE project_status AS s SET (action,action_seen)=(
+        let reset = Storage.step(r#"UPDATE project_status AS s SET (action,action_seen)=(
             SELECT action,action_seen FROM admissions a WHERE a.revision=s.revision AND kind='handoff')
             WHERE revision=CAST(?1 AS INTEGER) AND EXISTS(
-                SELECT 1 FROM project_notices n WHERE n.revision=s.revision AND kind='handoff')"#,"${update.revision}","")!=0 { return false }
-        if Storage.step(r#"UPDATE projects SET checked=CAST(unixepoch('subsec')*1000 AS INTEGER),
+                SELECT 1 FROM project_notices n WHERE n.revision=s.revision AND kind='handoff')"#,"${update.revision}","")
+        if reset == -2 { return .Busy }
+        if reset != 0 { return .Unreadable }
+        let project = Storage.step(r#"UPDATE projects SET checked=CAST(unixepoch('subsec')*1000 AS INTEGER),
             coverage=?1->>'coverage',
             latest=CASE WHEN ?1->>'latest'=acknowledged AND ?1->>'cancel'='' THEN NULL
                 ELSE coalesce(nullif(?1->>'latest',''),latest) END,
@@ -398,9 +430,16 @@ priv fn reconcile_projects(updates: Vec<ProjectUpdate>, partial: bool) -> bool n
             cancelled=nullif(?1->>'cancel',''), generation=generation+1
             WHERE source=(?1->>'source') AND revision=(?1->>'revision') AND cancelled IS NULL
             AND generation=(?1->>'generation')
-            RETURNING 1"#,std.json.encode(update),"") != 1 { return false }
+            RETURNING 1"#,encoded,"")
+        if project == -2 { return .Busy }
+        if project != 1 { return .ProjectChanged }
     }
-    execute(r#"UPDATE project_notices SET pending=0 WHERE pending=1
-        AND revision IN (SELECT revision FROM projects WHERE latest IS NOT NULL OR cancelled IS NOT NULL)"#) &&
-        Storage.step("COMMIT","","") == 0
+    let notices = Storage.step(r#"UPDATE project_notices SET pending=0 WHERE pending=1
+        AND revision IN (SELECT revision FROM projects WHERE latest IS NOT NULL OR cancelled IS NOT NULL)"#,"","")
+    if notices == -2 { return .Busy }
+    if notices != 0 { return .Unreadable }
+    let commit = Storage.step("COMMIT","","")
+    if commit == -2 { return .Busy }
+    if commit != 0 { return .Unreadable }
+    .Committed
 }

@@ -4,7 +4,7 @@ import { projectStatuses } from "./status"
 import { withObserved } from "./links"
 import {
   type Policy, run, policy, sources, resolveOwner, local, executionAt, handoff, report, lookup,
-  refreshSnapshot, root, inspect, refresh, lead, hold, subscribe, send,
+  refreshSnapshot, root, inspect, refresh, lead, hold, subscribe, send, storeFailureMessage, notAdopted,
 } from "./projects"
 
 const routing = (p?: Policy | null) => p && p.active !== false && (p.worker || p.coordinator) ? p : undefined
@@ -64,7 +64,7 @@ export default (exe: string): Plugin.Plugin => ({
           return { grants }
         }).pipe(
           Effect.timeout("2 seconds"),
-          Effect.catch(() => Effect.succeed({ unavailable: "Private Broski store unavailable or timed out." })),
+          Effect.catch(error => Effect.succeed({ unavailable: storeFailureMessage(error) })),
         ))
         if ("unavailable" in access) throw Error(`Broski: conversation status unavailable: ${access.unavailable}`)
         if (!access.grants) throw Error("Broski: conversation status is only available in the adopted assistant conversation.")
@@ -137,29 +137,19 @@ export default (exe: string): Plugin.Plugin => ({
           const result = await Effect.runPromise(Effect.gen(function*() {
             const raw = yield* run(exe, "--sources", call.sessionID).pipe(
               Effect.map(value => ({ value })),
-              Effect.catch(() => Effect.succeed({ unavailable: "Private Broski store unavailable or busy." })),
+              Effect.catch(error => Effect.succeed({ unavailable: storeFailureMessage(error) })),
             )
             if ("unavailable" in raw) return raw
-            let grants = yield* Schema.decodeUnknownEffect(sources)(raw.value).pipe(
-              Effect.catch(() => Effect.succeed(undefined)),
+            const decoded = yield* Schema.decodeUnknownEffect(sources)(raw.value).pipe(
+              Effect.map(grants => ({ grants })),
+              Effect.catch(error => Effect.succeed({ invalid: storeFailureMessage(error) })),
             )
-            if (!grants) return { unavailable: "Conversation status is only available in the adopted assistant conversation." }
-            let snapshot = yield* refreshSnapshot(exe, call.sessionID, grants)
-            // A background observation can win the generation check while
-            // this tool reads the service. Re-read once for the same grants.
-            if ("reason" in snapshot && snapshot.hold) {
-              const latest = yield* Schema.decodeUnknownEffect(sources)(yield* run(exe, "--sources", call.sessionID))
-              const prior = grants
-              if (latest && latest.length === prior.length &&
-                  latest.every((g,i) => g.revision === prior[i].revision && g.source === prior[i].source) &&
-                  latest.some((g,i) => g.generation !== prior[i].generation)) {
-                grants = latest
-                snapshot = yield* refreshSnapshot(exe, call.sessionID, latest)
-              }
-            }
+            if ("invalid" in decoded) return { unavailable: decoded.invalid }
+            if (!decoded.grants) return { unavailable: notAdopted }
+            const snapshot = yield* refreshSnapshot(exe, call.sessionID, decoded.grants)
             if ("reason" in snapshot) return { unavailable: snapshot.reason }
             try {
-              return projectStatuses(snapshot.brief, withObserved(grants, snapshot.observations), Date.now())
+              return projectStatuses(snapshot.brief, withObserved(snapshot.latestGrants ?? decoded.grants, snapshot.observations), Date.now())
             } catch {
               return { unavailable: "Malformed conversation status snapshot." }
             }

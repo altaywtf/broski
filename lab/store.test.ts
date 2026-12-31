@@ -1,14 +1,14 @@
 import { Database } from "bun:sqlite"
 import { afterEach, beforeEach, expect, test } from "bun:test"
 import { spawnSync } from "node:child_process"
-import { mkdtempSync, realpathSync, rmSync } from "node:fs"
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 const home = "ses_home"
 let root: string
 
-function cli(args: string[], input?: unknown, status = 0) {
+function runCli(args: string[], input?: unknown, status = 0) {
   const result = spawnSync("./broski", args, {
     env: { HOME: root, TMPDIR: root, XDG_DATA_HOME: `${root}/data`, XDG_CONFIG_HOME: `${root}/config` },
     encoding: "utf8",
@@ -16,7 +16,52 @@ function cli(args: string[], input?: unknown, status = 0) {
   })
   if (result.error) throw result.error
   expect(result.status, `${args[0]}: ${result.stderr}${result.stdout}`).toBe(status)
-  return result.stdout.trim()
+  return result
+}
+
+function cli(args: string[], input?: unknown, status = 0) {
+  return runCli(args, input, status).stdout.trim()
+}
+
+const reasonOf = (result: ReturnType<typeof runCli>) =>
+  /^broski-reason: ([a-z-]+)$/m.exec(result.stderr)?.[1]
+
+// Bun has no flock API. A tiny child process opens the lock path and calls
+// libc flock through bun:ffi, which works on macOS (libSystem) and Linux (libc).
+const lockScript = `
+import { openSync } from "node:fs"
+import { dlopen, FFIType } from "bun:ffi"
+const [path, hold] = process.argv.slice(1)
+const names = process.platform === "darwin"
+  ? ["libSystem.B.dylib", "libc.dylib", "libSystem"]
+  : ["libc.so.6", "libc.so"]
+let lib
+for (const name of names) {
+  try {
+    lib = dlopen(name, { flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 } })
+    break
+  } catch {}
+}
+if (!lib) { process.stderr.write("No libc for flock\\n"); process.exit(1) }
+const fd = openSync(path, "r")
+if (lib.symbols.flock(fd, 2 | 4) !== 0) { process.stderr.write("flock failed\\n"); process.exit(1) }
+process.stdout.write("locked\\n")
+await Bun.sleep(Number(hold))
+`
+async function holdLock(path: string, ms: number) {
+  const child = Bun.spawn([process.execPath, "-e", lockScript, path, String(ms)], {
+    stdout: "pipe", stderr: "pipe",
+  })
+  const reader = child.stdout.getReader()
+  const decoder = new TextDecoder()
+  let text = ""
+  while (!text.includes("\n")) {
+    const { value, done } = await reader.read()
+    if (done) throw Error(`Lock helper exited early: ${await new Response(child.stderr).text()}`)
+    text += decoder.decode(value)
+  }
+  reader.releaseLock()
+  return child
 }
 
 beforeEach(() => {
@@ -99,12 +144,143 @@ test("a stale second update rolls back the first project's cancellation and iden
   const snapshot = rows()
   const [first, second] = before
   const update = { coverage: "current", identity: "fixture" }
-  cli(["--refresh", home], [
+  const result = runCli(["--refresh", home], [
     { ...update, source: first.source, revision: first.revision, generation: first.generation, latest: "msg_stop", cancel: "msg_stop" },
     { ...update, source: second.source, revision: second.revision, generation: second.generation + 1 },
   ], 2)
+  expect(reasonOf(result)).toBe("project-changed")
+  expect(result.stdout.trim()).toBe("A tracked conversation changed during the check. Try again.")
   expect(sources()).toEqual(before)
   expect(rows()).toEqual(snapshot)
+})
+
+test("a project list change returns its reason without writing", () => {
+  cli(["track", "ses_first", "First"])
+  cli(["track", "ses_second", "Second"])
+  const updates = sources().map(grant => ({
+    source: grant.source, revision: grant.revision, generation: grant.generation, coverage: "current", title: "Should not save",
+  }))
+  cli(["untrack", "ses_second"])
+  const before = sources()
+  const snapshot = rows()
+  const result = runCli(["--refresh", home], updates, 2)
+  expect(reasonOf(result)).toBe("project-list-changed")
+  expect(result.stdout.trim()).toBe("The list of tracked conversations changed during the check. Try again.")
+  expect(sources()).toEqual(before)
+  expect(rows()).toEqual(snapshot)
+})
+
+test("invalid project updates return their reason without writing", () => {
+  cli(["track", "ses_invalid", "Invalid"])
+  const before = sources()
+  const snapshot = rows()
+  const result = runCli(["--refresh", home], [
+    { source: "ses_invalid", revision: 0, generation: 0, coverage: "current" },
+  ], 2)
+  expect(reasonOf(result)).toBe("invalid-data")
+  expect(result.stdout.trim()).toBe("The request or private Broski store contains invalid data.")
+  expect(sources()).toEqual(before)
+  expect(rows()).toEqual(snapshot)
+})
+
+test("a brief writer lock wait lets a write succeed", async () => {
+  cli(["track", "ses_wait", "Wait for lock"])
+  const [{ revision, generation }] = sources()
+  const helper = await holdLock(`${root}/data/broski/broski.writer`, 300)
+  try {
+    const started = Date.now()
+    cli(["--refresh", home], [{
+      source: "ses_wait", revision, generation, coverage: "current", title: "After wait",
+    }])
+    expect(Date.now() - started).toBeGreaterThanOrEqual(150)
+  } finally {
+    helper.kill()
+    await helper.exited
+  }
+  expect(sources()[0].title).toBe("After wait")
+})
+
+test("a held writer lock returns busy without writing", async () => {
+  cli(["track", "ses_busy", "Busy"])
+  const before = sources()
+  const snapshot = rows()
+  const [{ revision, generation }] = before
+  const helper = await holdLock(`${root}/data/broski/broski.writer`, 1500)
+  try {
+    const result = runCli(["--refresh", home], [{
+      source: "ses_busy", revision, generation, coverage: "current", title: "Should not save",
+    }], 2)
+    expect(reasonOf(result)).toBe("busy")
+    expect(result.stdout.trim()).toBe("Another Broski process is using the store. Try again.")
+  } finally {
+    helper.kill()
+    await helper.exited
+  }
+  expect(sources()).toEqual(before)
+  expect(rows()).toEqual(snapshot)
+})
+
+test("a directory lock waits briefly and reports busy when held", async () => {
+  cli(["track", "ses_directory", "Directory lock"])
+  const directory = `${root}/data/broski`
+  const [{ revision, generation }] = sources()
+  let helper = await holdLock(directory, 300)
+  try {
+    const started = Date.now()
+    cli(["--refresh", home], [{
+      source: "ses_directory", revision, generation, coverage: "current", title: "After directory wait",
+    }])
+    expect(Date.now() - started).toBeGreaterThanOrEqual(150)
+  } finally {
+    helper.kill()
+    await helper.exited
+  }
+  expect(sources()[0].title).toBe("After directory wait")
+  const before = sources()
+  const snapshot = rows()
+  const [grant] = before
+  helper = await holdLock(directory, 1500)
+  try {
+    const result = runCli(["--refresh", home], [{
+      source: grant.source, revision: grant.revision, generation: grant.generation,
+      coverage: "current", title: "Should not save",
+    }], 2)
+    expect(reasonOf(result)).toBe("busy")
+    expect(result.stdout.trim()).toBe("Another Broski process is using the store. Try again.")
+  } finally {
+    helper.kill()
+    await helper.exited
+  }
+  expect(sources()).toEqual(before)
+  expect(rows()).toEqual(snapshot)
+})
+
+test("a missing or corrupt store returns its reason without waiting for locks", async () => {
+  // Waiting for either held lock would report busy instead.
+  const db = `${root}/data/broski/broski.db`
+  const writer = `${root}/data/broski/broski.writer`
+  let helper = await holdLock(writer, 1500)
+  try {
+    rmSync(db, { force: true })
+    rmSync(`${db}-wal`, { force: true })
+    rmSync(`${db}-shm`, { force: true })
+    const missing = runCli(["track", "ses_missing", "Missing"], undefined, 2)
+    expect(reasonOf(missing)).toBe("store-unreadable")
+    expect(missing.stdout.trim()).toBe("The private Broski store cannot be opened or read. Run broski setup.")
+  } finally {
+    helper.kill()
+    await helper.exited
+  }
+  writeFileSync(db, "not a sqlite database", { mode: 0o600 })
+  helper = await holdLock(`${root}/data/broski`, 1500)
+  try {
+    const corrupt = runCli(["track", "ses_corrupt", "Corrupt"], undefined, 2)
+    expect(reasonOf(corrupt)).toBe("store-unreadable")
+    expect(corrupt.stdout.trim()).toBe("The private Broski store cannot be opened or read. Run broski setup.")
+  } finally {
+    helper.kill()
+    await helper.exited
+  }
 })
 
 test("acknowledgement requires fresh matching steering and never rearms a spent handoff", () => {
