@@ -214,14 +214,15 @@ async function harness(options: {
       } catch { return [] }
     }
     const grants = Schema.decodeUnknownSync(sources)(JSON.stringify(initial)) ?? []
-    if (options.connectRemote) {
+    const reconnect = async (changed = () => {}) => {
       const endpoint = await Service.discover({ file: ownerFile })
       if (!endpoint) throw Error("Fixture remote service unavailable")
+      reconcileServices(new Map([[endpoint.url, { profile: "", roots: new Set(initial.map(item => String(item.source))), endpoint }]]), changed)
+    }
+    if (options.connectRemote) {
       const connected = Promise.withResolvers<void>()
       let changed = 0
-      reconcileServices(new Map([[endpoint.url, {
-        profile: "", roots: new Set(initial.map(item => String(item.source))), endpoint,
-      }]]), () => { if (++changed >= 2) connected.resolve() })
+      await reconnect(() => { if (++changed >= 2) connected.resolve() })
       await Promise.race([
         connected.promise,
         Bun.sleep(2000).then(() => { throw Error("Fixture remote did not connect") }),
@@ -230,6 +231,7 @@ async function harness(options: {
     cleanup = close
     return {
       exe, home, grants, calls,
+      reconnect,
       reads: () => remoteReads,
       sourceReads: (id: string) => counts.get(id) ?? 0,
       resetReads: () => { remoteReads = 0; counts.clear() },
@@ -414,4 +416,22 @@ test("a failed external receipt write still saves the current check and retries 
     connectRemote: true,
   })
   await failedReceiptCheck(h, A)
+})
+
+test("a status check waits for a reconnection, but the monitor does not", async () => {
+  const h = await harness({ sources: owner => [remoteGrant(owner, A)], scenario: {}, connectRemote: true })
+  const drop = () => {
+    reconcileServices(new Map(), () => {})
+    setTimeout(() => void h.reconnect(), 200)
+  }
+  const coverage = async (superseded?: () => boolean) => {
+    const result = await Effect.runPromise(refreshSnapshot(h.exe, HOME, h.grants, false, superseded))
+    if (!("brief" in result)) throw Error(`Expected brief, got ${JSON.stringify(result)}`)
+    return result.observations?.[0]?.coverage
+  }
+  drop()
+  expect(await coverage()).toBe("current")
+  drop()
+  expect(await coverage(() => false)).toBe("unavailable")
+  await Bun.sleep(400)
 })

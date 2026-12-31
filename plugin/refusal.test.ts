@@ -232,14 +232,15 @@ async function harness(options: { local?: boolean; remote?: boolean; connectRemo
         directory: "/synthetic/remote", label: "owner" }),
       task: "Remote task", title: "Remote", acknowledged: null, pending: 0, follow: 0, remote_handoff: "", ...extra,
     }]
-    if (options.remote && options.connectRemote !== false) {
+    const reconnect = async (changed = () => {}) => {
       const endpoint = await Service.discover({ file: ownerFile })
       if (!endpoint) throw Error("Fixture remote service unavailable")
+      reconcileServices(new Map([[endpoint.url, { profile: "", roots: new Set([REMOTE]), endpoint }]]), changed)
+    }
+    if (options.remote && options.connectRemote !== false) {
       const connected = Promise.withResolvers<void>()
       let changed = 0
-      reconcileServices(new Map([[endpoint.url, {
-        profile: "", roots: new Set([REMOTE]), endpoint,
-      }]]), () => { if (++changed >= 2) connected.resolve() })
+      await reconnect(() => { if (++changed >= 2) connected.resolve() })
       await Promise.race([
         connected.promise,
         Bun.sleep(2000).then(() => { throw Error("Fixture remote did not connect") }),
@@ -250,6 +251,7 @@ async function harness(options: { local?: boolean; remote?: boolean; connectRemo
       exe, state, calls, setSources, setRoute, setScenario, remoteSources, remoteIdentity,
       ownerFile, localPort: localServer?.port ?? 0,
       defaultConversation: options.remote ? REMOTE : TARGET,
+      reconnect,
       reads: () => remoteReads,
       resetReads: () => { remoteReads = 0; counts.clear() },
       stopRemote: () => { remoteServer?.stop(true); remoteServer = undefined },
@@ -755,6 +757,20 @@ describe("remote refusal reasons", () => {
     expect(synthetics).toHaveLength(0)
     expect(h.calls().filter(call => call.op === "--handoff-remote")).toHaveLength(0)
     expect(h.state.remoteSynthetics).toHaveLength(0)
+  })
+
+  test("a handoff during a reconnection waits for it and is sent once", async () => {
+    const h = await harness({ remote: true })
+    h.setSources(h.remoteSources())
+    const { result } = await run(h, {
+      onPermission: () => {
+        reconcileServices(new Map(), () => {})
+        setTimeout(() => void h.reconnect(), 200)
+      },
+    })
+    expect(result.content).toContain("Signal admitted")
+    expect(h.calls().filter(call => call.op === "--handoff-remote")).toHaveLength(1)
+    expect(h.state.remoteSynthetics).toHaveLength(1)
   })
 
   test("remote state changing while the prompt is open gives the new reason and reserves nothing", async () => {

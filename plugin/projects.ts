@@ -6,7 +6,7 @@ import { lstat, readFile } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
 import { watch } from "node:fs"
 import {
-  build, clientFor, installPool, poolBuild, readService, reconcileServices, rememberChildren, ServiceClock, type Binding,
+  build, clientFor, installPool, poolBuild, readService, reconcileServices, rememberChildren, ServiceClock, settled, type Binding,
 } from "./service"
 import {
   capTitle, conversationMarkdown, conversationName, grantLink, matchConversation, parseIdentity, withObserved,
@@ -358,6 +358,14 @@ const worktreeMoved = Effect.fnUntraced(function*(endpoint: Target, old: string,
   )
   return inventory.some(item => item.directory === directory && typeof item.strategy === "string" && item.strategy.length > 0)
 })
+// Only explicit handoffs and status checks wait. The monitor opens these
+// connections, so waiting there would block the reconnection itself.
+const settleOwner = Effect.fnUntraced(function*(grant: Pick<typeof source.Type, "owner">) {
+  if (!grant.owner) return
+  const spec = yield* Schema.decodeUnknownEffect(ownerSpec)(grant.owner)
+  const origin = spec.file ? (yield* registered(spec.file))?.url : spec.endpoint && remoteOrigin(spec.endpoint)
+  if (origin) yield* Effect.tryPromise(signal => settled({ origin, profile: spec.file ? "" : spec.profile ?? "" }, signal))
+}, Effect.catch(() => Effect.void))
 const ownerFailure = (refusal: RefusalReason, reason = "") => ({ reason, refusal })
 const resolveOwnerState = Effect.fnUntraced(function*(here: Endpoint, grant: Pick<typeof source.Type,"source"|"identity"|"owner">,
   trace?: ReadTrace, clock?: ServiceClock) {
@@ -737,6 +745,7 @@ export const refreshSnapshot = Effect.fnUntraced(function*(exe: string, id: stri
       const key = observationKey(grant)
       const cached = cache.get(key)
       if (cached) return cached
+      if (!superseded) yield* settleOwner(grant)
       const observation = yield* observe(endpoint, id, grant, exe)
       cache.set(key, observation)
       return observation
@@ -1234,6 +1243,7 @@ export const send = async (exe: string, ctx: Plugin.Context, call: Call, action:
         generation: target.generation, identity, owner: target.owner, acknowledged: target.acknowledged }
       if (!(yield* currentBrief(here,call.sessionID,call.messageID).pipe(Effect.catch(() => Effect.succeed(false)))))
         return problem("stale-step")
+      yield* settleOwner(remoteGrant)
       const before = yield* resolveOwnerState(here, remoteGrant).pipe(
         Effect.catch(error => Effect.succeed(ownerFailure(errorReason(error)))),
       )
