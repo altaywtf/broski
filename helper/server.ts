@@ -5,6 +5,8 @@ import { execFile } from "node:child_process"
 import { lstat, readFile } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
 import { projectStatuses } from "./status"
+import { watch } from "node:fs"
+import { clientFor, readService, reconcileServices } from "./service"
 
 const sessionID = Schema.String.check(Schema.isPattern(/^ses_[a-zA-Z0-9_-]+$/))
 const messageID = Schema.String.check(Schema.isPattern(/^msg_[a-zA-Z0-9_-]+$/))
@@ -105,46 +107,14 @@ const remoteOrigin = (value: string) => {
     return url.origin
   } catch {}
 }
-const remoteApi = (binding: RemoteBinding, path: string, signal: AbortSignal, trace?: ReadTrace) => new Promise<string>((resolve, reject) => {
-  const operation = readLabel(path)
-  const started = Date.now()
-  if (trace) { trace.operation = operation; trace.started = started }
-  if (!/^[a-zA-Z0-9][^\s\0]*$/.test(path) || path.length > 4000 || path.includes("..")) {
-    reject(new RemoteReadError("resolution", operation, 0)); return
-  }
-  const home = process.env.HOME
-  if (!home || !home.startsWith("/")) { reject(new RemoteReadError("resolution", operation, 0)); return }
-  const env = { ...process.env }
-  // Only the selected native fnox profile injects OPENCODE_PASSWORD.
-  delete env.OPENCODE_PASSWORD
-  delete env.OPENCODE_SERVER_PASSWORD
-  env.FNOX_NON_INTERACTIVE = "1"
-  const child = execFile("fnox", [
-    "-c", join(home, ".config/fnox/config.toml"), "-P", binding.profile,
-    "--no-defaults", "exec", "--", "opencode", "api", "--server", binding.origin, "GET", `/api/${path}`,
-  ], { env, cwd: "/", signal, timeout: 4000, maxBuffer: 1_048_576 }, (error, out, errOut) => {
-    if (!error) { resolve(out.trim()); return }
-    const elapsed = Date.now() - started
-    const code = (error as { code?: unknown }).code
-    const signalName = (error as { signal?: unknown }).signal
-    const killed = (error as { killed?: unknown }).killed
-    const name = (error as { name?: unknown }).name
-    const stderr = typeof errOut === "string" ? errOut : ""
-    let category = "exit"
-    if (name === "AbortError" || killed === true || signalName || code === "ETIMEDOUT") category = "timeout"
-    else if (code === "ENOENT" || code === "EACCES" || code === "ENOTDIR") category = "spawn"
-    else if (/fnox|profile|secret|credential|config|provider/i.test(stderr)) category = "resolution"
-    reject(new RemoteReadError(category, operation, elapsed))
-  })
-  child.stdin?.on("error", error => reject(new RemoteReadError("resolution", operation, Date.now() - started))).end()
-})
 const read = (endpoint: Target, path: string, trace?: ReadTrace) => Effect.tryPromise({
   try: async signal => {
     if (trace) { trace.operation = readLabel(path); trace.started = Date.now() }
     if (endpoint.remote) {
-      const output = await remoteApi(endpoint.remote, path, signal, trace)
-      try { return JSON.parse(output) as unknown } catch {
-        throw new RemoteReadError("decoding", trace?.operation ?? readLabel(path), Date.now() - (trace?.started ?? Date.now()))
+      const started = Date.now()
+      try { return await readService(endpoint.remote, path, signal) } catch {
+        const elapsed = Date.now() - started
+        throw new RemoteReadError(elapsed >= 4000 ? "timeout" : "offline", readLabel(path), elapsed)
       }
     }
     const response = await fetch(new URL(`/api/${path}`, endpoint.url), {
@@ -440,7 +410,7 @@ const local = Effect.fnUntraced(function*() {
   if (server.pid === process.pid) return endpoint
 })
 
-const refreshSnapshot = Effect.fnUntraced(function*(exe: string, id: string, grants: readonly (typeof source.Type)[]) {
+const refreshSnapshot = Effect.fnUntraced(function*(exe: string, id: string, grants: readonly (typeof source.Type)[], partial = false) {
   const endpoint = yield* local().pipe(Effect.catch(() => Effect.succeed(undefined)))
   if (!endpoint) return { reason: "Local OpenCode service unavailable.", hold: true }
   const independent = yield* root(endpoint, id).pipe(Effect.catch(() => Effect.succeed(false)))
@@ -449,7 +419,6 @@ const refreshSnapshot = Effect.fnUntraced(function*(exe: string, id: string, gra
     const spec = grant.owner
       ? yield* Schema.decodeUnknownEffect(ownerSpec)(grant.owner).pipe(Effect.catch(() => Effect.succeed(undefined)))
       : undefined
-    // External HTTPS reads invoke the native CLI for each fixed request.
     const timeout = spec?.endpoint && spec.profile && !spec.file ? "15 seconds" : "5 seconds"
     const started = Date.now()
     const trace: ReadTrace = { operation: "service info", started }
@@ -464,13 +433,13 @@ const refreshSnapshot = Effect.fnUntraced(function*(exe: string, id: string, gra
       Effect.catch(error => Effect.succeed(unavailable(error instanceof RemoteReadError ? error.category : "identity/decoding"))),
     )
   }), { concurrency: 8 })
-  const brief = yield* run(exe, "--refresh", id, JSON.stringify(updates)).pipe(Effect.catch(() => Effect.succeed("")))
+  const brief = yield* run(exe, partial ? "--sync" : "--refresh", id, JSON.stringify(updates)).pipe(Effect.catch(() => Effect.succeed("")))
   if (!brief) return { reason: "Private Broski store unavailable or busy.", hold: true }
   return { brief }
 })
 
 const refresh = Effect.fnUntraced(function*(exe: string, id: string, grants: readonly (typeof source.Type)[]) {
-  const snapshot = yield* refreshSnapshot(exe, id, grants)
+  const snapshot = yield* refreshSnapshot(exe, id, grants.filter(g => !g.owner), true)
   if ("reason" in snapshot) return snapshot.hold ? hold : undefined
   const brief = snapshot.brief
   return `Broski personal assistant responsibilities. Preserve your configured identity. This private snapshot supersedes earlier lists of tracked work.
@@ -640,6 +609,76 @@ const modelRef = (value: string) => {
   if (match) return { providerID: match[1], id: match[2], variant: match[3] }
 }
 
+const bindingOf = (grant: typeof source.Type) => {
+  if (!grant.owner) return
+  const spec = Schema.decodeUnknownSync(ownerSpec)(grant.owner)
+  const origin = spec.endpoint && remoteOrigin(spec.endpoint)
+  if (origin && !spec.file && spec.profile && profileName.test(spec.profile)) return { origin, profile: spec.profile }
+}
+
+function monitor(exe: string) {
+  const lifetime = new AbortController()
+  const { signal } = lifetime
+  const dirty = new Map<string, boolean>()
+  let busy = false
+  let pending = false
+  let timer: ReturnType<typeof setTimeout>
+  let previous = ""
+  const drain = async () => {
+    if (busy || signal.aborted) return
+    busy = true
+    try {
+      while (pending && !signal.aborted) {
+        pending = false
+        const config = Schema.decodeUnknownSync(policy)(await Effect.runPromise(run(exe,"--coordinator",""), { signal }))
+        const home = config?.id
+        const grants = home ? Schema.decodeUnknownSync(sources)(await Effect.runPromise(run(exe,"--sources",home), { signal })) : []
+        const targets = new Map<string, { profile: string, roots: Set<string> }>()
+        const external = (grants ?? []).filter(g => g.owner)
+        for (const grant of external) {
+          const binding = bindingOf(grant)
+          if (!binding) continue
+          const group = targets.get(binding.origin) ?? { profile: binding.profile, roots: new Set<string>() }
+          if (group.profile === binding.profile) group.roots.add(grant.source)
+          targets.set(binding.origin, group)
+        }
+        if (signal.aborted) return
+        reconcileServices(targets, (origin, connected) => {
+          dirty.set(origin, connected)
+          schedule()
+        })
+        const key = JSON.stringify([home,external.map(g => [g.revision,g.owner,g.receipts?.map(r => r.id)])])
+        const changed = previous !== key
+        previous = key
+        const selected = external.filter(g => changed || dirty.has(bindingOf(g)?.origin ?? ""))
+        dirty.clear()
+        if (!home || !selected.length) continue
+        const result = await Effect.runPromise(refreshSnapshot(exe,home,selected,true), { signal })
+        if ("reason" in result) previous = ""
+      }
+    } catch {
+      if (!signal.aborted) reconcileServices(new Map(), () => {})
+    } finally { busy = false }
+  }
+  function schedule() {
+    if (signal.aborted) return
+    pending = true
+    clearTimeout(timer)
+    timer = setTimeout(() => void drain(), 25)
+  }
+  const directory = join(process.env.XDG_DATA_HOME || `${process.env.HOME}/.local/share`, "broski")
+  const files = watch(directory, { signal }, (_, name) => { if (name?.startsWith("broski.db")) schedule() })
+  files.on("error", () => reconcileServices(new Map(), () => {}))
+  schedule()
+  return () => {
+    lifetime.abort()
+    clearTimeout(timer)
+    reconcileServices(new Map(), () => {})
+  }
+}
+
+let users = 0
+let stop: (() => void) | undefined
 export default (exe: string): Plugin.Plugin => ({
   id: "broski",
   async setup(ctx) {
@@ -766,10 +805,6 @@ export default (exe: string): Plugin.Plugin => ({
             return { content: `Broski: remote handoff for project #${target.revision} was already attempted and will not be sent again. Check broski brief and both sessions; do not retry or dispatch a worker.` }
           if (target.remote_handoff !== "authorized")
             return { content: `Broski: remote handoff for project #${target.revision} is not authorized by the local owner for the current service, root and assignment. Ask the owner to fix or re-track the target and run broski handoff-remote SESSION on; no message was sent.` }
-          let ownerSpecValue: typeof ownerSpec.Type | undefined
-          try { ownerSpecValue = Schema.decodeUnknownSync(ownerSpec)(target.owner) } catch {}
-          if (ownerSpecValue && !ownerSpecValue.file && ownerSpecValue.endpoint && ownerSpecValue.profile)
-            return { content: `Broski: remote handoff for project #${target.revision} over HTTPS is not supported by this build because the shared native transport is read-only. Use an authenticated native loopback registration on the same host for handoff; no message was sent.` }
           await ctx.permission.assert({
             sessionID: call.sessionID, agent: call.agent, action: "broski_handoff",
             resources: [target.source],
@@ -787,12 +822,6 @@ export default (exe: string): Plugin.Plugin => ({
             )
             if (data[0]?.id !== call.messageID || data[0].time.created < target.since)
               return problem("Broski: handoff needs the current assistant step. No handoff was sent; do not retry from a notification or worker.")
-            const recent = yield* Schema.decodeUnknownEffect(history)(
-              yield* read(here, `session/${call.sessionID}/message?limit=50&order=desc`),
-            )
-            if (recent.data[0]?.id !== call.messageID ||
-                recent.data.find(m => m.type !== "assistant")?.type !== "user")
-              return problem("Broski: handoff needs an ordinary prompt as the latest input, not a synthetic wake or callback. No handoff was sent.")
             const before = yield* resolveOwnerState(here, remoteGrant)
             if (before && "reason" in before) return problem(`Broski: remote handoff was not sent. ${before.reason}`)
             if (!before || !("endpoint" in before) || !before.endpoint) {
@@ -802,8 +831,6 @@ export default (exe: string): Plugin.Plugin => ({
               return problem(`Broski: remote handoff was not sent: ${why}. Check the owner registration or re-track before retrying; do not dispatch a worker.`)
             }
             const endpoint = before.endpoint
-            if (endpoint.remote)
-              return problem(`Broski: remote handoff for project #${remoteGrant.revision} over HTTPS is not supported by this build because the shared native transport is read-only; no message was sent.`)
             const check = yield* collect(endpoint, remoteGrant)
             if (!("latest" in check) || check.coverage !== "current" || check.latest || check.cancel)
               return problem(`Broski: project #${remoteGrant.revision} is on hold for review, pending input or incomplete remote history. Resolve it in the adopted conversation; no handoff was sent.`)
@@ -834,11 +861,14 @@ export default (exe: string): Plugin.Plugin => ({
           try {
             const receipt = await Effect.runPromise(Effect.gen(function*() {
               const raw = yield* Effect.tryPromise(signal => {
+                if (endpoint.remote) return clientFor(endpoint.remote).session.synthetic({
+                  sessionID: target.source, id: call.messageID, text, description: "Broski · handoff", delivery: "steer",
+                }, { signal }).then(data => ({ data }))
                 const headers = new Headers(Service.headers(endpoint))
                 headers.set("Content-Type", "application/json")
                 return fetch(new URL(`/api/session/${encodeURIComponent(target.source)}/synthetic`, endpoint.url), {
                   method: "POST", headers,
-                  body: JSON.stringify({ text, description: "Broski · handoff", delivery: "steer" }),
+                  body: JSON.stringify({ id: call.messageID, text, description: "Broski · handoff", delivery: "steer" }),
                   signal, redirect: "error",
                 }).then(async response => {
                   if (!response.ok) throw Error(`Remote synthetic failed (${response.status})`)
@@ -846,7 +876,7 @@ export default (exe: string): Plugin.Plugin => ({
                 })
               })
               const { data } = yield* Schema.decodeUnknownEffect(syntheticReceipt)(raw)
-              if (data.sessionID !== target.source) throw Error("Unexpected remote session")
+              if (data.sessionID !== target.source || data.id !== call.messageID) throw Error("Unexpected remote session")
               return data
             }).pipe(Effect.timeout("6 seconds")), { signal: call.signal })
             await Effect.runPromise(run(exe, "--admitted", target.source, JSON.stringify({
@@ -951,7 +981,6 @@ export default (exe: string): Plugin.Plugin => ({
       })
     })
     // A local lead going idle can leave evidence without waking its owner.
-    // A different service has no event subscription here.
     await ctx.session.hook("experimental.idle", async event => {
       const observe = Effect.gen(function*() {
         const route = yield* lookup(exe,event.sessionID)
@@ -1037,5 +1066,13 @@ export default (exe: string): Plugin.Plugin => ({
         }
       }
     })
+    stop ??= monitor(exe)
+    users++
+    return () => {
+      if (--users === 0) {
+        stop?.()
+        stop = undefined
+      }
+    }
   },
 })

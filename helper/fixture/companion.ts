@@ -174,8 +174,9 @@ const server = Effect.fnUntraced(function*(dir: string, env: Record<string, stri
     if (child.exitCode === null) child.kill("SIGKILL")
     await child.exited
   }
-  const backend = (path: string) => fetch(`${endpoint.url}${path}`, {
-    headers: Service.headers(endpoint), redirect: "error", signal: AbortSignal.timeout(8000),
+  const backend = (path: string, body?: string, signal?: AbortSignal) => fetch(`${endpoint.url}${path}`, {
+    method: body ? "POST" : "GET", body,
+    headers: { ...Service.headers(endpoint), "Content-Type": "application/json" }, redirect: "error", signal: signal ?? AbortSignal.timeout(8000),
   })
   return Object.assign(async (path: string, body?: object, method = body ? "POST" : "GET") => {
     const value = await request(path, body, method)
@@ -1484,39 +1485,19 @@ const statusPath = Effect.fnUntraced(function*(dir: string, env: Record<string,s
   const fnoxConfig = JSON.stringify({ profiles: { [fixtureProfile]: fixturePassword } })
   const shim = String.raw`#!/bin/sh
 set -e
-[ "$#" -eq 13 ] || exit 90
+[ "$#" -eq 7 ] || exit 90
 [ "$1" = "-c" ] || exit 91
 config="$2"
 [ "$3" = "-P" ] || exit 92
 profile="$4"
 [ "$5" = "--no-defaults" ] || exit 93
-[ "$6" = "exec" ] || exit 94
-[ "$7" = "--" ] || exit 95
+[ "$6" = "get" ] || exit 94
+[ "$7" = "OPENCODE_PASSWORD" ] || exit 95
 printf '%s\n' "$*" >> "$HOME/fnox-calls.log"
-shift 7
-[ "$#" -eq 6 ] || exit 96
-[ "$1" = "opencode" ] || exit 97
-[ "$2" = "api" ] || exit 98
-[ "$3" = "--server" ] || exit 99
-origin="$4"
-[ "$5" = "GET" ] || exit 100
-path="$6"
 [ -z "$OPENCODE_PASSWORD" ] || exit 89
 pw=$(sed -n "s/.*\"$profile\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" "$config")
 [ -n "$pw" ] || exit 1
-case "$origin" in https://*) ;; *) exit 2 ;; esac
-case "$path" in /api/*) ;; *) exit 3 ;; esac
-marker="$(dirname "$config")/.slow-session-read"
-case "$path" in
-  /api/session\?parentID=*) if [ ! -e "$marker" ]; then : > "$marker"; sleep 2.2; fi ;;
-esac
-[ ! -e "$(dirname "$config")/.slow-all-reads" ] || sleep 0.5
-if [ -e "$(dirname "$config")/.slow-info-timeout" ]; then
-  case "$path" in /api/info) sleep 4.2 ;; esac
-fi
-export OPENCODE_PASSWORD="$pw"
-shift 1
-exec opencode "$@"
+printf '%s\n' "$pw"
 `
   const installFixture = (home: string) => {
     mkdirSync(`${home}/bin`, { recursive: true })
@@ -1533,18 +1514,32 @@ exec opencode "$@"
   const owner = yield* server(peer, ownerEnv)
   const expectedAuth = "Basic " + Buffer.from(`opencode:${fixturePassword}`).toString("base64")
   let failChildren = false
+  let events = new AbortController()
+  let streams = 0
+  let disconnected = false
+  const traffic: string[] = []
   const proxy = Bun.serve({
     hostname: "127.0.0.1", port: 0,
     tls: { key: readFileSync(key), cert: readFileSync(cert) },
     async fetch(req) {
       const url = new URL(req.url)
-      if (req.method !== "GET") return Response.json({ _tag: "MethodNotAllowed" }, { status: 405 })
+      if (req.method !== "GET" && !(req.method === "POST" && url.pathname.endsWith("/synthetic")))
+        return new Response(null, { status: 405 })
+      traffic.push(`${req.method} ${url.pathname}`)
+      if (disconnected) return new Response(null, { status: 503 })
       if (req.headers.get("authorization") !== expectedAuth)
         return Response.json({ _tag: "UnauthorizedError" }, { status: 401 })
       if (failChildren && url.pathname === "/api/session" && url.searchParams.has("parentID"))
         return Response.json({ _tag: "FixtureError" }, { status: 503 })
       try {
-        const response = await owner.backend(url.pathname + url.search)
+        if (url.pathname === "/api/event") {
+          streams++
+          const response = await owner.backend(url.pathname, undefined, AbortSignal.any([events.signal,req.signal]))
+          return new Response(response.body, { headers: { "content-type": "text/event-stream" } })
+        }
+        if (existsSync(`${dir}/.config/fnox/.slow-all-reads`)) await Bun.sleep(500)
+        if (url.pathname === "/api/info" && existsSync(`${dir}/.config/fnox/.slow-info-timeout`)) await Bun.sleep(4200)
+        const response = await owner.backend(url.pathname + url.search, req.method === "POST" ? await req.text() : undefined)
         const headers = new Headers(response.headers)
         headers.delete("content-encoding"); headers.delete("content-length"); headers.delete("transfer-encoding")
         return new Response(await response.arrayBuffer(), { status: response.status, headers })
@@ -1635,6 +1630,47 @@ exec opencode "$@"
     await api(`session/${archived}`, { archived: true }, "PATCH")
     const grants = JSON.parse(cli("--sources", home)) as Array<{ source: string; revision: number }>
     const revision = (source: string) => grants.find(row => row.source === source)!.revision
+    const number = revision(external.id)
+    const stored = () => JSON.parse(cli("brief").split("\n")[1]).responsibilities.find((r: {project:number}) => r.project === number)
+    const until = async (test: () => boolean) => {
+      for (let i=0;i<120;i++) {
+        if (test()) return
+        await Bun.sleep(75)
+      }
+      assert.fail(JSON.stringify({ row: stored(), streams, traffic: traffic.slice(-20) }))
+    }
+    await turn(api,home,"load the coordinator")
+    await until(() => stored()?.state === "active")
+    if (process.env.BROSKI_LAB_SLICE === "1") {
+      const before = traffic.length
+      await turn(api,home,"ordinary turn")
+      assert.equal(traffic.length,before)
+      assert.equal(streams,1)
+      cli("handoff-remote",external.id,"on")
+      handoffAction = shell("touch delivered")
+      tool = { name: "broski_handoff", arguments: JSON.stringify({ project: number }) }
+      await api(`session/${home}/prompt`,{text:"send assignment"})
+      await wait(api,home)
+      await until(() => stored()?.reports?.[0]?.delivery === "observed" && stored()?.action)
+      assert(existsSync(`${peer}/delivered`))
+      assert.equal(stored().verified_outcome,null)
+      tool = { name: "broski_handoff", arguments: JSON.stringify({ project: number }) }
+      await api(`session/${home}/prompt`,{text:"repeat assignment"})
+      await wait(api,home)
+      assert.equal(traffic.filter(r => r.startsWith("POST")).length,1)
+      assert.equal(list(await owner(`session/${external.id}/message?type=synthetic`)).length,1)
+      disconnected = true
+      events.abort()
+      await until(() => stored()?.state === "unavailable")
+      await turn(owner,external.id,"hold this during outage")
+      events = new AbortController()
+      disconnected = false
+      await until(() => stored()?.state === "review")
+      assert.equal(streams,2)
+      console.log("PASS: HTTPS one stream, zero ordinary reads, one POST, observed receipt and action, offline unknown, reconnect hold")
+      cli("detach")
+      return
+    }
     toolFor = { text: "inbound status change", value: shell("touch status-inbound-action") }
     await api(`session/${project}/synthetic`, { text: "inbound status change" })
     await wait(api, project)
@@ -1707,8 +1743,8 @@ exec opencode "$@"
     assert(!JSON.stringify(first.value).includes("Broski: cancel"))
     const fnoxCalls = readFileSync(`${dir}/fnox-calls.log`, "utf8").trim().split("\n")
     assert(fnoxCalls.length > 0)
-    assert(fnoxCalls.every(line => line.includes(`-c ${dir}/.config/fnox/config.toml -P ${fixtureProfile} --no-defaults exec -- opencode api --server ${externalOrigin} GET /api/`)), JSON.stringify(fnoxCalls))
-    assert(fnoxCalls.some(line => line.endsWith("GET /api/info")))
+    assert.deepEqual(fnoxCalls,[`-c ${dir}/.config/fnox/config.toml -P ${fixtureProfile} --no-defaults get OPENCODE_PASSWORD`])
+    assert(traffic.includes("GET /api/info"))
     assert(!fnoxCalls.join("\n").includes(fixturePassword) && !fnoxCalls.join("\n").includes("ambient-fixture-secret"))
     assert(!JSON.stringify(first.value).includes(fixturePassword) && !JSON.stringify(first.value).includes("ambient-fixture-secret"))
     console.log("PASS: coordinator status path uses isolated HTTPS profile CLI and keeps identity/evidence/child counts without creating subagents")
@@ -2099,7 +2135,21 @@ const handoffAcross = Effect.fnUntraced(function*(dir: string, env: Record<strin
 
         const remoteStart = requests.length
         handoffAction = shell("touch remote-handoff-action")
-        result = await attempt(project, "relay the instruction")
+        const callback = Promise.withResolvers<void>()
+        callbackArrived = callback.resolve
+        const timeout = setTimeout(() => callback.reject(Error("Missing worker callback before handoff")), 12000)
+        try {
+          toolFor = { text: "</background-result>", value: { name: "broski_handoff", arguments: JSON.stringify({ project: revisionOf(project) }) } }
+          tool = { name: "subagent", arguments: JSON.stringify({ agent: "general", description: "Check brief", prompt: "fixture reply" }) }
+          await api(`session/${home}/prompt`, { text: "Check the brief then send the authorized handoff" })
+          await callback.promise
+          await wait(api, home)
+        } finally {
+          clearTimeout(timeout)
+          callbackArrived = undefined
+        }
+        result = JSON.stringify(await api(`session/${home}/message?type=assistant&limit=4&order=desc`))
+        assert(result.includes("Signal admitted"), result.match(/Broski: handoff needs[^"]+/)?.[0] ?? result.slice(0,800))
         await wait(owner, project)
         assert(result.includes("Signal admitted"), result.slice(-600))
         assert(existsSync(`${relay}/remote-handoff-action`))
@@ -2252,6 +2302,11 @@ const lab = Effect.gen(function*() {
   if (process.env.BROSKI_LAB_DIRECT === "1") {
     yield* directProof(dir, env, cli)
     yield* handoffAcross(dir, env, cli)
+    return
+  }
+  if (process.env.BROSKI_LAB_SLICE === "1") {
+    cli("setup")
+    yield* statusPath(dir,env,cli)
     return
   }
   const marker = "check the synthetic build"
