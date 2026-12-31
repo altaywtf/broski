@@ -24,6 +24,11 @@ sudo unshare -mn /tmp/helper-test journal
 sudo unshare -mn /tmp/helper-test auxiliary
 ```
 
+From `helper/`, `bash ../.github/run-suites.sh helper` runs the same cases
+in parallel after building the controls. The `auxiliary-quota` suite checks
+successful calls and quota errors; `auxiliary-drift` checks model drift.
+Both exercise compaction and generation in separate namespaces.
+
 The [Blood fixture](fixture/README.md) copies `broski-helper` and its system
 libraries into a fresh root, mounts procfs and runs as an unprivileged user.
 Startup includes creating or reopening a session. The memory sample sums RSS

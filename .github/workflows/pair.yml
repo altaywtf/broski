@@ -12,11 +12,20 @@ jobs:
   scope:
     if: github.event_name == 'pull_request' || github.event_name == 'push'
     uses: ./.github/workflows/scope.yml
-  pair:
+  installed:
     needs: scope
     if: >-
       !cancelled() && ((github.event_name != 'pull_request' && github.event_name != 'push') ||
       needs.scope.result != 'success' || needs.scope.outputs.run != 'false')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: scenarios
+            build: pair-controls
+          - suite: terminal-workload
+            build: pair-driver
+    name: ${{ matrix.suite }}
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
@@ -24,14 +33,14 @@ jobs:
         with:
           persist-credentials: false
       - run: cc -std=c11 -O2 -Wall -Wextra -Werror -static lab/pair/storage.c native/peer.c -o /tmp/storage-probe
+        if: matrix.suite == 'scenarios'
       - run: sudo unshare -mnpf --mount-proc /tmp/storage-probe
+        if: matrix.suite == 'scenarios'
       - uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
       - run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev libssl-dev openssl
-      # The fixture links system SQLite, so it can build while setup compiles
-      # the pinned SQLite archive for the daemon and native lab.
-      - run: 'mise run -j 2 setup ::: pair-controls'
+      - run: 'mise run -j 2 setup-sqlite ::: ${{ matrix.build }}'
       - run: sudo unshare -n -- sudo -u "$(id -un)" env PATH="$PATH" HOME="$HOME" mise run bundle
       - run: |
           umask 027
@@ -39,14 +48,16 @@ jobs:
       - run: blood build -o lab
         id: ready
         working-directory: lab/native
-      - name: Run installed pair suites in sequence
-        shell: bash
-        run: |
-          # The terminal workload must reach stop before the provider's header timeout.
-          failed=0
-          for suite in storage run due answers terminal; do
-            sudo /tmp/installed-pair "$suite" || failed=1
-          done
-          exit "$failed"
+      - run: bash .github/run-suites.sh pair
+        if: matrix.suite == 'scenarios'
+      # Keep all 10,000 CLI launches alone on a runner until the stalled request stops.
+      - run: sudo /tmp/installed-pair terminal-workload
+        if: matrix.suite == 'terminal-workload'
       - run: sudo /tmp/installed-pair complete
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.suite == 'scenarios' && steps.ready.outcome == 'success' }}
+  pair:
+    needs: [scope, installed]
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.run != 'false') }}
+    runs-on: ubuntu-24.04
+    steps:
+      - run: test "${{ needs.installed.result }}" = success

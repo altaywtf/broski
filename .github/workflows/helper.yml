@@ -2,9 +2,12 @@ name: Helper
 on:
   push:
     branches: [main]
-    paths: ["helper/**", "src/integrations/catalog.blood", ".github/workflows/helper.yml", "mise.toml"]
+    paths: &inputs ["helper/**", "src/integrations/catalog.blood", ".github/workflows/helper.yml", ".github/run-suites.sh", "mise.toml"]
   pull_request:
-    paths: ["helper/**", "src/integrations/catalog.blood", ".github/workflows/helper.yml", "mise.toml"]
+    paths: *inputs
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions:
   contents: read
 jobs:
@@ -37,11 +40,4 @@ jobs:
       - run: bun run build
       - run: /tmp/helper-test controls
       - name: Exercise each helper scenario in a fresh namespace
-        run: |
-          failed=0
-          for suite in startup turns providers markers missing drift misroute journal auxiliary; do
-            echo "::group::$suite"
-            sudo unshare -mn /tmp/helper-test "$suite" || failed=1
-            echo "::endgroup::"
-          done
-          exit "$failed"
+        run: bash ../.github/run-suites.sh helper

@@ -29,6 +29,6 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev libssl-dev openssl
       - run: mise run setup
-      - run: mise run verify
-      - run: mise run --skip-deps live-cases
+      - run: mise run verify-native
+      - run: 'mise run --skip-deps -j 2 verify-replay ::: live-cases'
       - run: sudo unshare -mnpf --mount-proc lab/native/lab peer

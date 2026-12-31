@@ -7,7 +7,7 @@ fn Lab.scenario(mut l: Lab, mode: str) needs { Linux, std.os.Libc, std.sys.Clock
         "providers" => l.providers()
         "drift" => l.drift()
         "misroute" => l.misroute()
-        "auxiliary" => l.auxiliary()
+        "auxiliary" | "auxiliary-quota" | "auxiliary-drift" => l.auxiliary(mode)
         "missing" => l.race(true)
         "journal" => l.before_delivery()
         "turns" => {
@@ -34,13 +34,14 @@ pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } 
         let root = "$tmp/root"
         let _ = run("mkdir", ["-m", "755", root.clone()])
         let binary = if mode == "startup" || mode == "turns" || mode == "providers" { "broski-helper" }
+            else if mode.starts_with("auxiliary") { "controls/auxiliary" }
             else { "controls/$mode" }
         install(root, binary)
         let _ = run("mount", ["-t", "proc", "proc", "$root/proc"])
         let p = match mode {
             "startup" | "markers" => Provider {}
             "turns" | "missing" | "journal" => provider()
-            "providers" | "drift" | "misroute" | "auxiliary" => sinks()
+            "providers" | "drift" | "misroute" | "auxiliary" | "auxiliary-quota" | "auxiliary-drift" => sinks()
             _ => { check(false, "unknown scenario $mode"); return }
         }
         let lab = Lab { root: root.clone(), p }
