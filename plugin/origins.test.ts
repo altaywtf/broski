@@ -246,6 +246,19 @@ describe("native child callbacks", () => {
     expect(await allowed([callback(10), first], { ...reply, content: [{ type: "text", text: "other" }] })).toBe(false)
   })
 
+  test("running and failed siblings do not invalidate a completed child", async () => {
+    const [call] = first.content
+    for (const status of ["running", "error"]) {
+      const sibling = { ...call, id: "call_sibling", state: { status, input: {}, metadata: { sessionID: "ses_other" } } }
+      for (const content of [[call, sibling], [sibling, call]]) {
+        expect(await allowed([callback(30), { ...first, content }], result(6, 10))).toBe(true)
+      }
+      const pending = (input: object) => ({ ...sibling, state: { status, input } })
+      expect(await allowed([callback(30), { ...first, content: [pending({}), call] }], result(6, 10))).toBe(true)
+      expect(await allowed([callback(30), { ...first, content: [pending({ sessionID: childID }), call] }], result(6, 10))).toBe(false)
+    }
+  })
+
   test("a reused child must produce a fresh reply for the newest delegation", async () => {
     const history = [callback(80), followUp, callback(30), first]
     expect(await allowed(history, result(51, 70))).toBe(true)

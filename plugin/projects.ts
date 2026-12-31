@@ -42,8 +42,11 @@ const childResult = Schema.Struct({ data: Schema.Tuple([Schema.Struct({
 })]) })
 const textPart = Schema.Struct({ type: Schema.Literal("text"), text: Schema.String })
 const subagent = Schema.Struct({ type: Schema.Literal("tool"), name: Schema.Literal("subagent") })
+const childReference = Schema.Struct({ sessionID: Schema.optional(sessionID) })
 const delegation = Schema.Struct({ ...subagent.fields,
-  state: Schema.Struct({ status: Schema.Literal("completed"), metadata: Schema.Struct({ sessionID }) }),
+  state: Schema.Struct({
+    status: Schema.String, metadata: Schema.optional(childReference), input: Schema.optional(childReference),
+  }),
   time: Schema.optional(Schema.Unknown),
 })
 const delegationTime = Schema.Struct({ created: Schema.Int, ran: Schema.Int, completed: Schema.Int })
@@ -641,7 +644,12 @@ export const currentBrief = Effect.fnUntraced(function*(endpoint: Endpoint, send
         for (const part of item.content ?? []) {
           if (!Schema.is(subagent)(part)) continue
           if (!Schema.is(delegation)(part)) return false
-          if (part.state.metadata.sessionID !== childID) continue
+          const { status, metadata, input } = part.state
+          // Unfinished siblings may have only their input. A pending resume
+          // of this child still blocks reuse of an older completion.
+          if (metadata?.sessionID !== childID && input?.sessionID !== childID) continue
+          if (status !== "completed" || metadata?.sessionID !== childID ||
+              (input?.sessionID && input.sessionID !== childID)) return false
           const { time } = part
           if (delegatedAt !== undefined || !Schema.is(delegationTime)(time) || time.created < item.time.created ||
               time.ran < time.created || time.completed < time.ran || time.ran >= created) return false
