@@ -1,0 +1,335 @@
+import { afterEach, expect, test } from "bun:test"
+import { Effect, Option, Schema } from "effect"
+import { Service } from "@opencode/client/service"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { refresh, refreshSnapshot, sources } from "./projects"
+import { reconcileServices } from "./service"
+
+const T = 1_900_000_000_000
+const HOME = "ses_fixture_home"
+const A = "ses_fixture_a"
+const B = "ses_fixture_b"
+const L = "ses_fixture_local"
+const L2 = "ses_fixture_local_b"
+const BRIEF = JSON.stringify({ identity: "Broski, personal assistant", responsibilities: [] })
+const BUSY = "Another Broski process is using the store. Try again."
+const LIST_CHANGED = "The list of tracked conversations changed during the check. Try again."
+const PROJECT_CHANGED = "A tracked conversation changed during the check. Try again."
+const UNREADABLE = "The private Broski store cannot be opened or read. Run broski setup."
+const GENERIC = "Broski could not complete the private store request."
+const ENV = ["HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CONFIG_HOME"] as const
+type Json = Record<string, unknown>
+type Call = { op: string; id: string; input?: unknown }
+
+const fakeCli = `#!${process.execPath}
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+const home = process.env.HOME
+const state = name => join(home, name)
+const log = entry => appendFileSync(state("calls.log"), JSON.stringify(entry) + "\\n")
+const [op, id] = process.argv.slice(2)
+const scenario = JSON.parse(readFileSync(state("scenario.json"), "utf8"))
+const reason = tag => { process.stderr.write("broski-reason: " + tag + "\\n"); process.exit(2) }
+if (op === "--sources") {
+  log({ op, id })
+  process.stdout.write(readFileSync(state("sources.json")))
+} else if (op === "--sync" || op === "--refresh") {
+  const input = await Bun.stdin.text()
+  log({ op, id, input: JSON.parse(input) })
+  const mode = scenario.mode
+  if (mode === "list-once") {
+    if (!existsSync(state("list-changed"))) {
+      writeFileSync(state("list-changed"), "1")
+      writeFileSync(state("sources.json"), readFileSync(state("next-sources.json")))
+      reason("project-list-changed")
+    }
+    process.stdout.write(scenario.brief)
+  } else if (mode === "generation-loop" || mode === "slow-second") {
+    const current = JSON.parse(readFileSync(state("sources.json"), "utf8"))
+    for (const grant of current) grant.generation = (grant.generation ?? 0) + 1
+    writeFileSync(state("sources.json"), JSON.stringify(current))
+    if (mode === "slow-second") {
+      const calls = readFileSync(state("calls.log"), "utf8").split("\\n").filter(Boolean)
+        .map(line => JSON.parse(line)).filter(entry => entry.op === "--refresh" || entry.op === "--sync").length
+      if (calls >= 2) await Bun.sleep(1000)
+    }
+    reason("project-changed")
+  } else if (mode === "busy") {
+    reason("busy")
+  } else if (mode === "unreadable") {
+    reason("store-unreadable")
+  } else if (mode === "missing-reason") {
+    process.stdout.write("Legacy CLI failure.\\n")
+    process.exit(2)
+  } else {
+    process.stdout.write(scenario.brief)
+  }
+}
+`
+
+let cleanup: (() => void) | undefined
+afterEach(() => { cleanup?.(); cleanup = undefined })
+
+const localGrant = (source: string, generation = 0): Json => ({
+  source, revision: 1, since: T - 1000, generation, identity: "", pending: 0, follow: 0,
+})
+const remoteGrant = (ownerFile: string, source: string, generation = 0): Json => ({
+  ...localGrant(source, generation),
+  owner: JSON.stringify({
+    file: ownerFile, host: "fixture-owner", created: String(T),
+    directory: "/synthetic/project", label: "owner",
+  }),
+})
+
+async function harness(options: {
+  sources: (ownerFile: string) => Json[]
+  nextSources?: (ownerFile: string) => Json[] | null
+  scenario: Json
+  connectRemote?: boolean
+}) {
+  const root = mkdtempSync(join(tmpdir(), "broski-refresh-"))
+  const previous = Object.fromEntries(ENV.map(key => [key, process.env[key]])) as Record<typeof ENV[number], string | undefined>
+  const originalFetch = globalThis.fetch
+  let localServer: ReturnType<typeof Bun.serve> | undefined
+  let remoteServer: ReturnType<typeof Bun.serve> | undefined
+  const streams = new Set<ReadableStreamDefaultController<Uint8Array>>()
+  const close = () => {
+    reconcileServices(new Map(), () => {})
+    for (const stream of streams) try { stream.close() } catch {}
+    streams.clear()
+    localServer?.stop(true)
+    remoteServer?.stop(true)
+    globalThis.fetch = originalFetch
+    for (const key of ENV) {
+      const value = previous[key]
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+    rmSync(root, { recursive: true, force: true })
+  }
+  try {
+    const home = join(root, "home"), data = join(root, "data"), stateDir = join(root, "state")
+    const config = join(root, "config"), owner = join(root, "owner")
+    for (const dir of [home, join(data, "broski"), join(stateDir, "opencode"), config, owner]) {
+      mkdirSync(dir, { recursive: true, mode: 0o700 })
+    }
+    Object.assign(process.env, { HOME: home, XDG_DATA_HOME: data, XDG_STATE_HOME: stateDir, XDG_CONFIG_HOME: config })
+    const localAuth = `Basic ${Buffer.from("opencode:fixture-local-secret").toString("base64")}`
+    const remoteAuth = `Basic ${Buffer.from("opencode:fixture-remote-secret").toString("base64")}`
+    const json = (value: unknown, status = 200) => Response.json(value, { status })
+    const session = (id: string, projectID: string, directory: string) => ({
+      data: { id, projectID, location: { directory }, time: { created: T } },
+    })
+    let localPort = 0, remotePort = 0
+    const remotePid = process.pid + 1000
+    const counts = new Map<string, number>()
+    let remoteReads = 0
+    const handler = (local: boolean) => async (req: Request) => {
+      const url = new URL(req.url)
+      if (req.headers.get("authorization") !== (local ? localAuth : remoteAuth)) return json({ _tag: "Unauthorized" }, 401)
+      if (!local && url.pathname !== "/api/event") {
+        remoteReads++
+        const match = /^\/api\/session\/(ses_[^/]+)/.exec(url.pathname)
+        if (match) counts.set(match[1]!, (counts.get(match[1]!) ?? 0) + 1)
+      }
+      if (url.pathname === "/api/info") return json({
+        version: "2.7.0", pid: local ? process.pid : remotePid,
+        hostname: local ? "fixture-local" : "fixture-owner",
+        urls: [`http://127.0.0.1:${local ? localPort : remotePort}`], paths: { tmp: "/tmp" },
+      })
+      if (!local && url.pathname === "/api/event") {
+        let controller!: ReadableStreamDefaultController<Uint8Array>
+        const stream = new ReadableStream<Uint8Array>({
+          start(value) {
+            controller = value
+            streams.add(value)
+            value.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ type: "server.connected", data: {} })}\n\n`))
+          },
+          cancel() { streams.delete(controller) },
+        })
+        req.signal.addEventListener("abort", () => streams.delete(controller), { once: true })
+        return new Response(stream, { headers: { "content-type": "text/event-stream" } })
+      }
+      if (url.pathname === "/api/session/active") return json({ data: {} })
+      if (url.pathname === `/api/session/${HOME}`) return json(session(HOME, "prj_home", "/synthetic/home"))
+      const match = /^\/api\/session\/(ses_[^/]+)$/.exec(url.pathname)
+      if (match) return json(session(match[1]!, `prj_${match[1]}`, "/synthetic/project"))
+      if (url.pathname === "/api/session" || url.pathname.endsWith("/message")) return json({ data: [], cursor: {} })
+      if (url.pathname.startsWith("/api/session/") || url.pathname === "/api/experimental/job") return json({ data: [] })
+      return json({ _tag: "NotFound" }, 404)
+    }
+    localServer = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: handler(true) })
+    remoteServer = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: handler(false) })
+    localPort = localServer.port!
+    remotePort = remoteServer.port!
+    const serviceFile = (id: string, pid: number, port: number, password: string) =>
+      JSON.stringify({ id, pid, url: `http://127.0.0.1:${port}`, version: "2.7.0", password })
+    writeFileSync(join(stateDir, "opencode", "service.json"),
+      serviceFile("fixture-local", process.pid, localPort, "fixture-local-secret"), { mode: 0o600 })
+    const ownerFile = join(owner, "service.json")
+    writeFileSync(ownerFile, serviceFile("fixture-owner", remotePid, remotePort, "fixture-remote-secret"), { mode: 0o600 })
+    const initial = options.sources(ownerFile)
+    writeFileSync(join(home, "sources.json"), JSON.stringify(initial))
+    if (options.nextSources) writeFileSync(join(home, "next-sources.json"), JSON.stringify(options.nextSources(ownerFile)))
+    writeFileSync(join(home, "scenario.json"), JSON.stringify({ brief: BRIEF, ...options.scenario }))
+    const exe = join(root, "broski-fixture")
+    writeFileSync(exe, fakeCli, { mode: 0o755 })
+    const calls = (): Call[] => {
+      try {
+        return readFileSync(join(home, "calls.log"), "utf8").split("\n").filter(Boolean)
+          .map(line => JSON.parse(line) as Call)
+      } catch { return [] }
+    }
+    const grants = Schema.decodeUnknownSync(sources)(JSON.stringify(initial)) ?? []
+    if (options.connectRemote) {
+      const endpoint = await Service.discover({ file: ownerFile })
+      if (!endpoint) throw Error("Fixture remote service unavailable")
+      const connected = Promise.withResolvers<void>()
+      let changed = 0
+      reconcileServices(new Map([[endpoint.url, {
+        profile: "", roots: new Set(initial.map(item => String(item.source))), endpoint,
+      }]]), () => { if (++changed >= 2) connected.resolve() })
+      await Promise.race([
+        connected.promise,
+        Bun.sleep(2000).then(() => { throw Error("Fixture remote did not connect") }),
+      ])
+    }
+    cleanup = close
+    return {
+      exe, home, grants, calls,
+      reads: () => remoteReads,
+      sourceReads: (id: string) => counts.get(id) ?? 0,
+      resetReads: () => { remoteReads = 0; counts.clear() },
+    }
+  } catch (error) {
+    close()
+    throw error
+  }
+}
+
+test("a project list change retries once and reuses unchanged observations", async () => {
+  const h = await harness({
+    sources: owner => [remoteGrant(owner, A)],
+    nextSources: owner => [remoteGrant(owner, A), remoteGrant(owner, B)],
+    scenario: { mode: "list-once" },
+    connectRemote: true,
+  })
+  h.resetReads()
+  const result = await Effect.runPromise(refreshSnapshot(h.exe, HOME, h.grants))
+  if (!("brief" in result)) throw Error(`Expected brief, got ${JSON.stringify(result)}`)
+  expect(result.brief).toBe(BRIEF)
+  expect(result.latestGrants?.map(grant => grant.source)).toEqual([A, B])
+  expect(result.observations?.map(update => update.source)).toEqual([A, B])
+  expect(h.calls().filter(call => call.op === "--refresh")).toHaveLength(2)
+  expect(h.calls().filter(call => call.op === "--sources")).toHaveLength(1)
+  expect(h.sourceReads(A)).toBeGreaterThan(0)
+  expect(h.sourceReads(A)).toBe(h.sourceReads(B))
+})
+
+test("detaching before a retry says the conversation is no longer adopted", async () => {
+  const h = await harness({
+    sources: () => [localGrant(L)],
+    nextSources: () => null,
+    scenario: { mode: "list-once" },
+  })
+  expect(await Effect.runPromise(refreshSnapshot(h.exe, HOME, h.grants)))
+    .toEqual({ reason: "Conversation status is only available in the adopted assistant conversation.", hold: true })
+  expect(h.calls().filter(call => call.op === "--refresh")).toHaveLength(1)
+})
+
+test("a changing generation stops at the retry limit", async () => {
+  const h = await harness({
+    sources: owner => [remoteGrant(owner, A)],
+    scenario: { mode: "generation-loop" },
+    connectRemote: true,
+  })
+  const result = await Effect.runPromise(refreshSnapshot(h.exe, HOME, h.grants))
+  expect(result).toEqual({ reason: PROJECT_CHANGED, hold: true })
+  expect(h.calls().filter(call => call.op === "--refresh")).toHaveLength(3)
+  expect(h.calls().filter(call => call.op === "--sources")).toHaveLength(2)
+})
+
+test("a busy store returns its reason without retrying", async () => {
+  const h = await harness({
+    sources: owner => [remoteGrant(owner, A)],
+    scenario: { mode: "busy" },
+    connectRemote: true,
+  })
+  const result = await Effect.runPromise(refreshSnapshot(h.exe, HOME, h.grants))
+  expect(result).toEqual({ reason: BUSY, hold: true })
+  expect(h.calls().filter(call => call.op === "--refresh")).toHaveLength(1)
+  expect(h.calls().filter(call => call.op === "--sources")).toHaveLength(0)
+})
+
+test("store failures are not retried and a missing reason falls back to generic text", async () => {
+  const unreadable = await harness({
+    sources: () => [localGrant(L)],
+    scenario: { mode: "unreadable" },
+  })
+  expect(await Effect.runPromise(refreshSnapshot(unreadable.exe, HOME, unreadable.grants)))
+    .toEqual({ reason: UNREADABLE, hold: true })
+  expect(unreadable.calls().filter(call => call.op === "--refresh")).toHaveLength(1)
+  expect(unreadable.calls().filter(call => call.op === "--sources")).toHaveLength(0)
+  cleanup?.()
+  cleanup = undefined
+  const missing = await harness({
+    sources: () => [localGrant(L)],
+    scenario: { mode: "missing-reason" },
+  })
+  expect(await Effect.runPromise(refreshSnapshot(missing.exe, HOME, missing.grants)))
+    .toEqual({ reason: GENERIC, hold: true })
+  expect(missing.calls().filter(call => call.op === "--refresh")).toHaveLength(1)
+  expect(missing.calls().filter(call => call.op === "--sources")).toHaveLength(0)
+})
+
+test("retries stop at the deadline", async () => {
+  const h = await harness({
+    sources: () => [localGrant(L)],
+    scenario: { mode: "slow-second" },
+  })
+  const result = await Effect.runPromise(refreshSnapshot(h.exe, HOME, h.grants).pipe(
+    Effect.timeoutOption(300),
+  ))
+  expect(Option.isNone(result)).toBe(true)
+  await Bun.sleep(100)
+  expect(h.calls().filter(call => call.op === "--refresh")).toHaveLength(2)
+})
+
+test("cancellation stops the retry loop", async () => {
+  const h = await harness({
+    sources: () => [localGrant(L)],
+    scenario: { mode: "slow-second" },
+  })
+  const controller = new AbortController()
+  const running = Effect.runPromise(refreshSnapshot(h.exe, HOME, h.grants), { signal: controller.signal })
+  const deadline = Date.now() + 2000
+  while (h.calls().filter(call => call.op === "--refresh").length < 2 && Date.now() < deadline) {
+    await Bun.sleep(5)
+  }
+  expect(h.calls().filter(call => call.op === "--refresh")).toHaveLength(2)
+  controller.abort()
+  await running.catch(() => undefined)
+  await Bun.sleep(100)
+  expect(h.calls().filter(call => call.op === "--refresh")).toHaveLength(2)
+})
+
+test("ordinary turns keep reading no remote services across a retry", async () => {
+  const external = (owner: string) => ({ ...remoteGrant(owner, A), revision: 9,
+    identity: JSON.stringify(["prj_a", "fixture-owner", T, "", "/synthetic/project"]) })
+  const h = await harness({
+    sources: owner => [localGrant(L), external(owner)],
+    nextSources: owner => [localGrant(L), localGrant(L2), external(owner)],
+    scenario: { mode: "list-once", brief: JSON.stringify({ identity: "Broski, personal assistant",
+      responsibilities: [{ project: 9, task: "External work", service: "external" }] }) },
+    connectRemote: true,
+  })
+  h.resetReads()
+  const result = await Effect.runPromise(refresh(h.exe, HOME, h.grants))
+  // The external conversation keeps its link after the retry.
+  expect(result).toContain(`broski://conversation/${A}?`)
+  expect(h.reads()).toBe(0)
+  expect(h.calls().filter(call => call.op === "--sync")).toHaveLength(2)
+  expect(h.calls().filter(call => call.op === "--sources")).toHaveLength(1)
+})

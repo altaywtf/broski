@@ -917,6 +917,7 @@ const boundaries = async (api: API, home: string, cli: (...args: string[]) => st
   const noticeCount = (source: string) => {
     const db = new Database(`${dir}/data/broski/broski.db`, { readwrite: true, create: false })
     try {
+      db.run("PRAGMA busy_timeout=2000")
       return (db.query("SELECT count(*) AS n FROM project_notices n JOIN projects p USING(revision) WHERE p.source=?").get(source) as { n: number }).n
     } finally {
       db.close()
@@ -1249,6 +1250,8 @@ const routes = async (api: API, cli: (...args:string[]) => string, dir: string) 
 // Cancelled grants leave --sources, but their original pin must survive.
 const savedPin = (dir: string, source: string) => {
   using db = new Database(`${dir}/data/broski/broski.db`, { readonly: true })
+  // Closing the last writer can hold the database briefly.
+  db.run("PRAGMA busy_timeout=2000")
   const row = db.query("SELECT identity FROM projects JOIN project_status USING(revision) WHERE source=?").get(source)
   const { identity } = Schema.decodeUnknownSync(Schema.Struct({ identity: Schema.String }))(row)
   assert(identity)
@@ -2624,7 +2627,7 @@ printf '%s\n' "$pw"
     chmodSync(`${dir}/data/broski`, 0o755)
     const failure = await call(home)
     chmodSync(`${dir}/data/broski`, 0o700)
-    assert(failure.raw.includes("Private Broski store unavailable"), failure.raw)
+    assert(failure.raw.includes("The private Broski store cannot be opened or read."), failure.raw)
     assert.equal(requests.length, failureStart + 2, "status failure retried or delegated")
     assert.equal((await children(home)).length, fallbackBefore)
     console.log("PASS: status failure returns actual reason without retry or worker fallback")
