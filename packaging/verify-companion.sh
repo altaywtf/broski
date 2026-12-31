@@ -16,6 +16,34 @@ digest=$(shasum -a 256 "$candidate")
 echo "Verifying $version with $digest"
 bun helper/fixture/companion.ts "$candidate"
 BROSKI_LAB_SLICE=1 bun helper/fixture/companion.ts "$candidate"
+(
+  work=$(mktemp -d)
+  trap 'rm -rf "$work"' EXIT
+  tar -xzf "$candidate" -C "$work" bin/broski
+  mkdir "$work/home"
+  cli() { env -i HOME="$work/home" "$work/bin/broski" "$@" </dev/null; }
+  usage=$(cli --help)
+  [[ $usage == 'Broski for OpenCode'* && $usage != *daemon* ]]
+  for command in setup adopt track brief verify-outcome handoff-remote untrack coordinator model detach; do
+    grep -Eq "^  $command( |$)" <<< "$usage"
+  done
+  test "$(cli -h)" = "$usage"
+  test "$(cli help)" = "$usage"
+  test "$(cli)" = "$usage"
+  reject() {
+    local status=0
+    cli "$@" >/dev/null 2>&1 || status=$?
+    test "$status" = 2
+  }
+  reject help extra
+  reject --help extra
+  reject ci example/test
+  for op in typo daemon talk init doctor pair chat correct stop status; do
+    reject "$op"
+  done
+  test -z "$(ls -A "$work/home")"
+  echo 'PASS: companion usage and rejected commands leave the home unchanged'
+)
 for previous in "$@"; do
   echo "Rollback target: $(shasum -a 256 "$previous")"
   bash packaging/test-upgrade.sh "$previous" "$candidate"

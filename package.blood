@@ -3,14 +3,13 @@ Package {
     src: "src"
     version: "0.1.0"
     entry: "broski.main"
-    caps: [.Stdio, .Db, .Env, .Clock, .Fs, .Process, .Random]
-    deps: [Dep { name: "time", source: .Blood, caps: [.Fs] }]
+    caps: [.Stdio, .Env, .Fs]
     ffi: Ffi {
-        symbols: ["lab_open", "lab_save", "lab_find", "lab_close", "store_step", "store_read", "store_exclusive", "store_identity", "terminal_proof", "store_reader", "store_observer", "poll_owner", "poll_request", "poll_transport_info", "poll_pid", "poll_parent", "poll_elapsed", "store_gate", "store_ungate", "store_enter", "broski_binary"]
+        symbols: ["store_open", "store_close", "store_step", "store_read", "store_exclusive", "store_reader", "store_enter", "broski_binary"]
         common: Link {
-            c_sources: ["native/store.c", "native/peer.c", "native/poll.c"]
+            c_sources: ["native/store.c"]
             lib_dirs: ["native/sqlite"]
-            libs: ["broski_sqlite", "curl"]
+            libs: ["broski_sqlite"]
         }
         linux: Link { libs: ["m"], ld_flags: ["-pthread"] }
     }

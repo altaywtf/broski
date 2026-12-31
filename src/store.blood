@@ -1,0 +1,41 @@
+namespace broski
+
+// Validate the legacy snapshot on every writer open, including schema upgrades.
+priv fn open_store() -> bool needs { Storage } {
+    let snapshot = Snapshot {}
+    let bytes = std.bytes.Bytes.zeroed(65536)
+    let n = Storage.open(mut snapshot, mut bytes.slice_mut(0, 65536), 250)
+    if n < 0 { return false }
+    let body = bytes.to_str_range(0, n.to_u64()) catch { std.Malformed { .. } => return false }
+    let revoked = snapshot.revoked == 1
+    (snapshot.id != 0 || snapshot.phase == 0) &&
+        !(revoked && snapshot.phase == 1) && body.is_empty() == (snapshot.id == 0 || revoked)
+}
+
+priv fn execute(sql: str) -> bool needs { Storage } {
+    Storage.step(sql, "", "") == 0
+}
+
+priv fn owned(path: str, kind: u16, optional: bool) -> bool needs { std.os.Libc } {
+    let .Some(uid) = std.os.current_euid() else { return false }
+    let st = std.os.lstat(path) catch { std.os.Errno { code } => return optional && code == std.os.ENOENT }
+    let mode = std.sys.stat_mode(st)
+    if std.sys.stat_uid(st) != uid || (mode & 0o170000) != kind { return false }
+    if kind == 0o040000 { return (mode & 0o777) == 0o700 }
+    std.sys.stat_nlink(st) == 1 && (mode & 0o077) == 0
+}
+
+priv fn local_files() -> bool needs { std.os.Libc } {
+    owned(".", 0o040000, false) && owned("broski.writer", 0o100000, true) &&
+        owned("broski.db", 0o100000, true) && owned("broski.db-wal", 0o100000, true) &&
+        owned("broski.db-shm", 0o100000, true) && owned("broski.db-journal", 0o100000, true) &&
+        owned("broski.local", 0o100000, true) && owned("broski.sock", 0o140000, true)
+}
+
+priv fn read_record(sql: str, run: i64, after: i64) -> Option<str> needs { Storage } {
+    let bytes = std.bytes.Bytes.zeroed(65536)
+    let n = Storage.read(sql, run, after, mut bytes.slice_mut(0, 65536))
+    if n < 0 { return .None }
+    let record = bytes.to_str_range(0, n.to_u64()) catch { std.Malformed { .. } => return .None }
+    .Some(record)
+}

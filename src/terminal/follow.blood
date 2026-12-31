@@ -1,8 +1,0 @@
-namespace broski
-
-priv fn follow_cli(pin: LocalIdentity, arg: str, before: bool) -> u8 needs { Storage, std.os.Libc, std.sys.Stdio, std.sys.Clock, TerminalPeer } fails { std.sys.IoError } {
-    let id = number(arg)
-    if (id == 0 && (before || arg != "latest")) || id > 4503599627370496 { return report("Expected latest or a progress reference.", 2)? }
-    let request = FollowRequest { pin, reference: if before { -id.to_i64() } else { id.to_i64() } }
-    display_current(pin, .Progress(request))
-}

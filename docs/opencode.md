@@ -6,8 +6,7 @@ independent project sessions it can follow. Other clients of the same
 account can still see ordinary conversation history.
 
 Run `broski` in a terminal with no arguments for command usage. Use
-`broski brief` for plugin saved state; `broski doctor` and `broski status`
-diagnose the standalone terminal and daemon.
+`broski brief` to see the last saved project check.
 
 ## Install a release
 
@@ -93,17 +92,15 @@ loads the plugin relative to its installation directory.
 ## Build the local package
 
 From this checkout, use [mise](https://mise.jdx.dev/) for pinned Blood and
-Bun tools plus Clang, `ar`, `curl`, `unzip`, `shasum` and libcurl 7.80+ with
-HTTPS and development headers; Xcode Command Line Tools suffice on Apple
+Bun tools plus Clang, `ar`, `curl`, `unzip` and `shasum`.
+Install Xcode Command Line Tools on Apple
 Silicon. Setup downloads build inputs and the archive is specific to the
 build machine's OS and architecture. Review `mise.toml` before trusting it.
 
 ```sh
 mise trust
 mise install
-mise exec -- blood pkg fetch
-mise exec -- blood run lab/setup_sqlite.blood
-mise exec -- bun install --cwd helper --frozen-lockfile --ignore-scripts
+mise run setup
 mise run companion-build
 ```
 
@@ -128,8 +125,26 @@ from there:
 )
 ```
 
-Use the printed executable path in place of `broski` below. Rerun setup
-after changing installations; existing responsibilities stay.
+Use the printed executable path in place of `broski` below.
+
+## Upgrade or roll back
+
+Keep the previous package and [test the two archives](#verify-locally)
+before switching. Stop the OpenCode service and back up the private
+`$XDG_DATA_HOME/broski` directory (default `~/.local/share/broski`),
+including `broski.db` and any SQLite sidecars. Keep the directory mode
+`0700` and database mode `0600`.
+
+Run `broski setup` from the new installation as the same owner with the
+same data and config paths. Setup upgrades the existing store and points
+the loader at that package's CLI and plugin. Restart OpenCode and compare
+`broski brief` with your saved assignments, holds and cancellations.
+Do not detach or re-enroll to upgrade.
+
+To switch back to a tested previous package, stop OpenCode, run that
+package's `bin/broski setup`, restart and check the same state. This
+switches the loader without restoring a database snapshot. If state
+differs, stop and preserve both copies for investigation.
 
 ## Adopt and follow
 
@@ -171,7 +186,8 @@ root session; forked history can still copy messages already delivered.
 
 ## Follow work on another service
 
-In the source build, short `track` still means this service; existing
+This section and the remaining operator workflows require the source build.
+Short `track` still means this service; existing
 projects keep their grant, history, holds and cancellation state. For a
 read-only project on another service, replace `REGISTRATION`, `HOST`,
 `CREATED_MS`, `DIRECTORY` and `LABEL` with the owner's values. For HTTPS,
@@ -224,6 +240,9 @@ reporting for this task and leaves the grant in place. Explicit withdrawal
 still removes the project and its evidence.
 
 ## Check status directly
+
+See [remote observation](remote-observation.md) for service identity,
+credential setup and how to interpret worker counts.
 
 The adopted assistant can call the read-only `broski_projects` tool to refresh its permitted tracked projects without delegating or waking them. It returns each project's service and owner identity, lead activity, active and total direct child worker counts scoped to that exact native parent, worker state (`active`, `inactive`, `never` or `unknown`), meaningful background work, expected result, and latest allowed evidence with age. It distinguishes stopped, idle, waiting (including background work), running (including active children), offline, unknown and verified statuses. The tool takes no arguments and cannot enroll roots, wake them or change assignments. Workers and nested descendants are not offered the tool and are denied if they call it. A failed refresh returns the actual bounded reason without retry or worker fallback. The tool adds no grants, permissions, credentials, endpoints or wake authority.
 

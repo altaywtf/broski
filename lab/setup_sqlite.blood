@@ -34,11 +34,8 @@ pub fn main() fails { std.sys.IoError, std.sys.Nonzero } {
         if !std.os.linux() { flags.push("-mmacosx-version-min=15.0") }
         let _ = run(std.sys.Env.var("BLOOD_CC") ?? "clang", flags, work)?
         let _ = run("ar", ["rcs", "libbroski_sqlite.a", "sqlite3.o"], work)?
-        let lab = "lab/native/sqlite"
-        std.sys.Fs.make_dir_all(lab)?
         for file in ["sqlite3.h", "libbroski_sqlite.a"] {
             std.sys.Fs.rename("$work/$file", "$dest/$file")?
-            std.sys.Fs.write("$lab/$file", std.sys.Fs.read("$dest/$file")?)?
         }
     }
 }
