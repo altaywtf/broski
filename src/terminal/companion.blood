@@ -4,7 +4,7 @@ priv const COMPANION_USAGE: str = "Usage: broski setup | adopt SESSION | track P
 
 priv fn companion_command(name: str) -> bool {
     match name {
-        "setup" | "adopt" | "track" | "untrack" | "brief" | "detach" | "--sources" | "--refresh" | "--version" => true
+        "setup" | "adopt" | "track" | "untrack" | "brief" | "detach" | "--sources" | "--refresh" | "--route" | "--notice" | "--take" | "--version" => true
         _ => false
     }
 }
@@ -64,16 +64,26 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
     if !setup && op != "brief" && op != "detach" && !sdk_id(session,"ses_") {
         return report(COMPANION_USAGE,2)?
     }
-    let batch = if op == "--refresh" { std.sys.Stdio.read_all_bytes(65536)? } else { std.bytes.Bytes.new() }
+    let batch = if op == "--refresh" || op == "--notice" { std.sys.Stdio.read_all_bytes(65536)? } else { std.bytes.Bytes.new() }
     defer Storage.close()
-    if op == "--sources" || op == "brief" {
+    if op == "--sources" || op == "--route" || op == "brief" {
         if Storage.reader() != 1 || !execute("BEGIN") { return report("Cannot read store.",2)? }
         if op == "--sources" {
             let matches = Storage.step("SELECT count(*) FROM companion WHERE session=?1",session,"")
             if matches == 0 { return report("null",0)? }
             if matches != 1 { return report("Cannot read adoption.",2)? }
-            return show_record(project_sources())?
         }
+        // An in-place binary upgrade can precede the next loader installation.
+        if op != "--route" && Storage.step("SELECT count(*) FROM sqlite_schema WHERE name='project_notices'","","") == 0 {
+            Storage.close()
+            if !owned("broski.db",0o100000,false) || Storage.exclusive(1) != 1 ||
+                reopen(250).state is .Unavailable || !companion_schema() || !execute("BEGIN") {
+                return report("Cannot upgrade store. Run broski setup.",2)?
+            }
+            if op == "--sources" && !adopted(session) { return report("null",0)? }
+        }
+        if op == "--route" { return show_record(notice_route(session))? }
+        if op == "--sources" { return show_record(project_sources())? }
         if !has_companion() { return report("No conversation adopted.",2)? }
         std.sys.Stdio.write_out("Last saved state. Refresh in the adopted conversation.\n")?
         return show_record(companion_brief())?
@@ -104,6 +114,18 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
     if op == "track" && args.len() == 3 {
         if !track_project(session,args[2]) { return report("Check adoption, independent source and task (1–512 bytes, up to eight projects). Untrack before changing a task.",2)? }
         return report("Tracking. Send “Broski: cancel” in that project to cancel this responsibility.",0)?
+    }
+    if op == "--notice" && args.len() == 2 {
+        let notice = std.json.decode_bytes<ProjectNotice>(batch.view_of()) catch {
+            std.json.Bad { .. } => return report("Invalid notice.",2)?
+        }
+        if record_notice(session,notice) { return report("saved",0)? }
+        return report("Duplicate, stale or unavailable.",2)?
+    }
+    if op == "--take" && args.len() == 2 && adopted(session) {
+        if Storage.step("UPDATE project_notices SET pending=0 WHERE pending=1 AND revision IN (SELECT revision FROM projects WHERE cancelled IS NULL AND latest IS NULL)","","") == 0 &&
+            Storage.step("SELECT changes()","","") > 0 { return report("changed",0)? }
+        return report("No pending changes.",2)?
     }
     if op == "--refresh" && args.len() == 2 && adopted(session) {
         let updates = std.json.decode_bytes<Vec<ProjectUpdate>>(batch.view_of()) catch {

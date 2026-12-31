@@ -10,6 +10,14 @@ priv fn companion_schema() -> bool needs { Storage } {
         checked INTEGER, coverage TEXT NOT NULL DEFAULT 'unchecked', latest TEXT, cancelled TEXT,
         generation INTEGER NOT NULL DEFAULT 0
     ) STRICT"#) &&
+    execute(r#"CREATE TABLE IF NOT EXISTS project_notices(
+        revision INTEGER NOT NULL REFERENCES projects ON DELETE CASCADE,
+        kind TEXT NOT NULL CHECK(kind IN ('handoff','milestone','blocker','critical','decision')),
+        topic TEXT NOT NULL CHECK(topic IN ('general','scope','access','approval','implementation','verification','delivery','safety')),
+        message TEXT NOT NULL, pending INTEGER NOT NULL,
+        CHECK(kind<>'handoff' OR topic='general'),
+        PRIMARY KEY(revision,kind,topic), UNIQUE(revision,message)
+    ) STRICT"#) &&
     (Storage.step("SELECT count(*) FROM pragma_table_info('projects') WHERE name='generation'","","") == 1 ||
         execute("ALTER TABLE projects ADD COLUMN generation INTEGER NOT NULL DEFAULT 0"))
 }
@@ -30,17 +38,46 @@ priv fn track_project(source: str, task: str) -> bool needs { Storage } {
 }
 
 priv fn project_sources() -> Option<str> needs { Storage } {
-    read_record(r#"SELECT json_group_array(json_object('source',source,'revision',revision,'since',since,'generation',generation))
+    read_record(r#"SELECT json_group_array(json_object('source',source,'revision',revision,'since',since,'generation',generation,
+        'pending',EXISTS(SELECT 1 FROM project_notices n WHERE n.revision=projects.revision AND pending=1)))
         FROM projects WHERE ?1=?2 AND cancelled IS NULL"#,0,0)
+}
+
+priv fn notice_route(source: str) -> Option<str> needs { Storage } {
+    let revision = Storage.step("SELECT revision FROM projects WHERE source=?1 AND cancelled IS NULL AND latest IS NULL",source,"")
+    if revision < 1 { return .Some("null") }
+    read_record(r#"SELECT json_object('home',session,'source',source,'revision',revision,'since',since,'generation',generation,
+        'handoff',CASE WHEN EXISTS(SELECT 1 FROM project_notices n WHERE n.revision=projects.revision AND kind='handoff') THEN task END)
+        FROM companion JOIN projects USING(slot) WHERE revision=?1 AND ?2=0"#,revision,0)
+}
+
+@derive(std.Json)
+priv struct ProjectNotice {
+    revision: i64
+    message: str
+    kind: str
+    topic: str
+}
+
+priv fn record_notice(source: str, notice: ProjectNotice) -> bool needs { Storage } {
+    sdk_id(notice.message,"msg_") && Storage.step(r#"INSERT INTO project_notices
+        SELECT revision,?2->>'kind',?2->>'topic',?2->>'message',(?2->>'kind') IN ('milestone','blocker')
+        FROM projects WHERE source=?1 AND revision=(?2->>'revision') AND cancelled IS NULL AND latest IS NULL
+        AND ((?2->>'kind') NOT IN ('decision','critical') OR
+            (SELECT count(*) FROM project_notices n WHERE n.revision=projects.revision AND kind IN ('decision','critical'))<4)
+        ON CONFLICT DO NOTHING RETURNING 1"#,source,std.json.encode(notice)) == 1
 }
 
 priv fn companion_brief() -> Option<str> needs { Storage } {
     read_record(r#"SELECT json_object('identity','Broski, personal assistant','responsibilities',
-        json_group_array(json_object('source',source,'task',task,'checked_ms',checked,
+        json_group_array(json_object('source',source,'project',revision,'task',task,'checked_ms',checked,
         'state',CASE WHEN cancelled IS NOT NULL THEN 'cancelled'
                      WHEN coverage<>'current' THEN coverage
                      WHEN latest IS NOT NULL THEN 'review' ELSE 'active' END,
-        'evidence',CASE WHEN coverage='current' THEN coalesce(cancelled,latest) END) ORDER BY revision))
+        'evidence',CASE WHEN coverage='current' THEN coalesce(cancelled,latest) END,
+        'reports',json(CASE WHEN coverage='current' AND cancelled IS NULL AND latest IS NULL THEN
+            (SELECT json_group_array(json_object('kind',kind,'topic',topic,'message',message))
+                FROM project_notices n WHERE n.revision=projects.revision) END)) ORDER BY revision))
         FROM projects WHERE ?1=?2 AND (cancelled IS NULL OR revision IN (
             SELECT revision FROM projects WHERE cancelled IS NOT NULL ORDER BY checked DESC,revision DESC LIMIT 16
         ))"#,0,0)
