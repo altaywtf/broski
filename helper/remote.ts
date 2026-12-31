@@ -75,6 +75,7 @@ export type RemoteObservation = {
 
 export type ReadOnlyClient = {
   readonly origin: string
+  serverOffset(): number
   info(signal?: AbortSignal): Promise<unknown>
   session(id: string, signal?: AbortSignal): Promise<unknown>
   active(signal?: AbortSignal): Promise<unknown>
@@ -164,9 +165,21 @@ export function createReadOnlyClient(input: {
   if (!input.sessions.length || input.sessions.some(id => !SESSION.test(id))) throw Error("Invalid remote session allowlist")
   const allowed = new Set(input.sessions)
   if (allowed.size !== input.sessions.length) throw Error("Duplicate remote session allowlist")
+  let offset = 0
+  const captureDate: RemoteTransport = async (resource, init) => {
+    const response = await input.transport(resource, init)
+    const date = response.headers.get("date")
+    if (date) {
+      const parsed = Date.parse(date)
+      // HTTP Date has one-second resolution. Its floor is the earliest remote
+      // clock reading, so a cancellation after the grant is not skipped.
+      if (Number.isFinite(parsed)) offset = parsed - Date.now()
+    }
+    return response
+  }
   const sdk = OpenCode.make({
     baseUrl: origin,
-    fetch: guard({ origin, sessions: allowed, transport: input.transport }) as unknown as typeof globalThis.fetch,
+    fetch: guard({ origin, sessions: allowed, transport: captureDate }) as unknown as typeof globalThis.fetch,
   })
   const sessionID = (id: string) => {
     if (!allowed.has(id)) throw Error("Remote session is not allowed")
@@ -174,6 +187,7 @@ export function createReadOnlyClient(input: {
   }
   return {
     origin,
+    serverOffset: () => offset,
     info: signal => sdk.server.info({ signal }),
     session: (id, signal) => sdk.session.get({ sessionID: sessionID(id) }, { signal }),
     active: signal => sdk.session.active({ signal }),
@@ -307,13 +321,20 @@ async function collect(client: ReadOnlyClient, source: string, since: number, si
   let next: string | undefined
   let latest = ""
   let cancel = ""
+  // The grant uses the caller's clock while message times use the service clock.
+  const remoteSince = since + client.serverOffset()
   for (let page = 0; page < MAX_PAGES; page++) {
     const result = parseMessagePage(await client.messages(source,
       next ? { limit: PAGE_LIMIT, type: "user", cursor: next } : { limit: PAGE_LIMIT, type: "user", order: "desc" }, signal), true)
     for (const message of result.data) {
-      if (message.created < since) continue
-      latest ||= message.id
-      if (message.text?.trim().toLowerCase() === "broski: cancel") cancel ||= message.id
+      const prompt = message.created >= since
+      const stop = message.text?.trim().toLowerCase() === "broski: cancel" && message.created >= remoteSince
+      if (!prompt && !stop) continue
+      if (prompt) latest ||= message.id
+      if (stop) {
+        cancel ||= message.id
+        latest ||= message.id
+      }
     }
     next = result.cursor
     if (!next || cancel || result.data.some(message => message.created < since)) break
@@ -322,7 +343,7 @@ async function collect(client: ReadOnlyClient, source: string, since: number, si
   const pending = parseInbox(await client.inbox(source, signal))
   // Running or unconsumed background jobs are outstanding work even while the agent is idle.
   const jobs = parseJobs(await client.jobs(source, signal), source)
-  if (!cancel && (queued.length || pending.length || jobs.length)) return { coverage: "pending" as const, latest, cancel }
+  if (!cancel && (queued.length || pending.length || jobs.length)) return { coverage: "pending" as const, latest: "", cancel: "" }
   return { coverage: "current" as const, latest, cancel }
 }
 
@@ -330,7 +351,8 @@ async function evidence(client: ReadOnlyClient, grant: RemoteGrant, source: stri
   const queue = parseInbox(await client.inbox(source, signal))
   const { data } = parseMessagePage(await client.messages(source,
     { limit: PAGE_LIMIT, order: "desc" }, signal), false)
-  const index = data.findIndex(message => message.type === "assistant" && message.created >= grant.since &&
+  const remoteSince = grant.since + client.serverOffset()
+  const index = data.findIndex(message => message.type === "assistant" && message.created >= remoteSince &&
     message.content?.some(part => part.type === "tool" && part.name !== "broski_report" && part.state?.status === "completed"))
   const action = index >= 0 ? data[index]!.id : ""
   const deliveries: RemoteObservation["deliveries"] = []
@@ -448,13 +470,15 @@ export class RemoteReconciler {
       return this.#running
     }
     const run = (async () => {
-      do {
-        this.#pending = false
-        await this.reconcile()
-      } while (this.#pending && !this.#closed)
-    })().finally(() => {
-      this.#running = undefined
-    })
+      try {
+        do {
+          this.#pending = false
+          await this.reconcile()
+        } while (this.#pending && !this.#closed)
+      } finally {
+        this.#running = undefined
+      }
+    })()
     this.#running = run
     return run
   }

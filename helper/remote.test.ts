@@ -354,4 +354,69 @@ describe("remote native observation", () => {
       a.stop()
     }
   })
+
+  test("pending work stays pending when a recent prompt exists", async () => {
+    const source = "ses_fixture_pending_prompt"
+    const a = makeService({ hostname: "fixture-a", pid: 57001, auth: "Basic fixture-a" })
+    try {
+      a.sessions.set(source, sessionInfo(source, "prj_fixture", "/synthetic/a"))
+      a.messages.set(source, [userMessage("msg_recent_prompt", "new prompt", T + 50)])
+      a.inbox.set(source, [pendingInbox("msg_pending_prompt", source)])
+      a.jobs.set(source, [])
+      const client = createReadOnlyClient({ origin: a.url, sessions: [source], transport: auth("Basic fixture-a") })
+      const observed = await observeRemote({
+        binding: binding(a.url, "fixture-a", 57001, source), grant: grant(source), client,
+      })
+      expect(observed).toMatchObject({ coverage: "pending", execution: "idle", latest: "", cancel: "" })
+    } finally {
+      a.stop()
+    }
+  })
+
+  test("uses the service Date header to find a cancellation across clock skew", async () => {
+    const source = "ses_fixture_clock"
+    const a = makeService({ hostname: "fixture-a", pid: 58001, auth: "Basic fixture-a" })
+    try {
+      const localNow = Date.now()
+      const remoteNow = localNow - 5000
+      a.sessions.set(source, sessionInfo(source, "prj_fixture", "/synthetic/a", localNow - 10_000))
+      a.messages.set(source, [userMessage("msg_skew_cancel", "Broski: cancel", localNow - 4000)])
+      a.inbox.set(source, [])
+      a.jobs.set(source, [])
+      const base = auth("Basic fixture-a")
+      const skewed: RemoteTransport = async (input, init) => {
+        const response = await base(input, init)
+        const headers = new Headers(response.headers)
+        headers.set("date", new Date(remoteNow).toUTCString())
+        return new Response(await response.arrayBuffer(), { status: response.status, headers })
+      }
+      const client = createReadOnlyClient({ origin: a.url, sessions: [source], transport: skewed })
+      const observed = await observeRemote({
+        binding: binding(a.url, "fixture-a", 58001, source, localNow - 10_000),
+        grant: grant(source, 1, localNow), client,
+      })
+      expect(observed).toMatchObject({ coverage: "current", latest: "msg_skew_cancel", cancel: "msg_skew_cancel" })
+    } finally {
+      a.stop()
+    }
+  })
+
+  test("a hint arriving as the loop exits still starts a reconciliation", async () => {
+    const source = "ses_fixture_late_hint"
+    let calls = 0
+    const gate = Promise.withResolvers<void>()
+    const reconciler = new RemoteReconciler(() => {
+      calls++
+      return calls === 1 ? gate.promise : Promise.resolve()
+    }, [source])
+    const first = reconciler.signal({ id: "evt_late_first", type: "session.status", sessionID: source })
+    await waitFor(() => calls === 1, "first reconciliation")
+    const late = gate.promise.then(() => {
+      void reconciler.signal({ id: "evt_late_second", type: "session.status", sessionID: source })
+    })
+    gate.resolve()
+    await late
+    await waitFor(() => calls === 2, "late hint reconciliation")
+    await first
+  })
 })
