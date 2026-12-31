@@ -101,6 +101,7 @@ priv fn track_project(source: str, task: str, owner: str) -> bool needs { Storag
 priv fn project_sources() -> Option<str> needs { Storage } {
     read_record(r#"SELECT json_group_array(json_object('source',source,'revision',revision,'since',since,'generation',generation,
         'owner',owner,'identity',coalesce(identity,''),'task',task,'title',title,'acknowledged',acknowledged,
+        'hold',CASE WHEN verified IS NOT NULL THEN 'completed' WHEN latest IS NOT NULL THEN 'review' ELSE '' END,
         'attempt',(SELECT n.message FROM project_notices n LEFT JOIN admissions a USING(revision,kind,topic)
             WHERE n.revision=projects.revision AND n.kind='handoff' AND a.receipt IS NULL),
         'remote_handoff',coalesce((SELECT 'paused' FROM paused_handoffs WHERE revision=projects.revision),

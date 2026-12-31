@@ -19,7 +19,7 @@ const source = Schema.Struct({
   attempt: Schema.optional(Schema.NullOr(messageID)),
   acknowledged: Schema.optional(Schema.NullOr(messageID)),
   identity: Schema.String, owner: Schema.optional(Schema.String),
-  remote_handoff: Schema.optional(Schema.String),
+  remote_handoff: Schema.optional(Schema.String), hold: Schema.optional(Schema.String),
   receipts: Schema.optional(Schema.Array(receipt)),
 })
 export const sources = Schema.fromJsonString(Schema.NullOr(Schema.Array(Schema.Struct({ ...source.fields, pending: Schema.Int, follow: Schema.Int }))))
@@ -911,6 +911,18 @@ export const currentBrief = Effect.fnUntraced(function*(endpoint: Endpoint, send
   return false
 })
 
+const holdReason = (grant: Pick<typeof source.Type, "hold">): RefusalReason | undefined =>
+  grant.hold === "review" || grant.hold === "completed" ? grant.hold : undefined
+// `--route` hides conversations that are on hold. `--sources` still lists
+// them, so it tells a hold apart from an untracked conversation.
+const routeProblem = Effect.fnUntraced(function*(exe: string, home: string, grant: Pick<typeof source.Type, "source" | "revision">) {
+  const grants = yield* Schema.decodeUnknownEffect(sources)(yield* run(exe, "--sources", home))
+  const current = grants?.find(item => item.source === grant.source && !item.owner)
+  if (!current) return "untracked" as const
+  if (current.revision !== grant.revision) return "retracked" as const
+  return holdReason(current) ?? "changed" as const
+})
+
 type SaveOutcome = { saved: true } | { saved: false, reason: RefusalReason }
 const save = Effect.fnUntraced(function*(exe: string, grant: Grant, message: string, kind: string, topic: string,
   onReserve?: () => void): Effect.fn.Return<SaveOutcome, unknown> {
@@ -922,7 +934,13 @@ const save = Effect.fnUntraced(function*(exe: string, grant: Grant, message: str
       Effect.catch(error => Effect.succeed({ failure: error })),
     )
     if ("failure" in fresh) return { saved: false, reason: errorReason(fresh.failure) }
-    if (!fresh.current || fresh.current.home !== grant.home) return { saved: false, reason: "untracked" }
+    if (!fresh.current) {
+      const reason = yield* routeProblem(exe, grant.home, grant).pipe(
+        Effect.catch(error => Effect.succeed(storeErrorReason(error))),
+      )
+      return { saved: false, reason }
+    }
+    if (fresh.current.home !== grant.home) return { saved: false, reason: "untracked" }
     if (fresh.current.revision !== grant.revision) return { saved: false, reason: "retracked" }
     if (fresh.current.handoff) return { saved: false, reason: fresh.current.receipt ? "already-admitted" : "already-reserved" }
   }
@@ -1145,7 +1163,8 @@ export const send = async (exe: string, ctx: Plugin.Context, call: Call, action:
     const name = matched.match.name
     if (target.owner) return { remote: target, name }
     const grant = yield* lookup(exe, target.source)
-    if (!grant || grant.home !== call.sessionID) return { denied: refusalMessage("untracked", name) }
+    if (!grant) return { denied: refusalMessage(yield* routeProblem(exe, call.sessionID, target), name) }
+    if (grant.home !== call.sessionID) return { denied: refusalMessage("untracked", name) }
     if (grant.revision !== target.revision) return { denied: refusalMessage("retracked", name) }
     return { local: grant, name }
   })
@@ -1166,6 +1185,8 @@ export const send = async (exe: string, ctx: Plugin.Context, call: Call, action:
       return { content: refusalMessage("already-reserved", name) }
     if (target.remote_handoff === "paused")
       return { content: refusalMessage("paused", name) }
+    const held = holdReason(target)
+    if (held) return { content: refusalMessage(held, name) }
     await ctx.permission.assert({
       sessionID: call.sessionID, agent: call.agent, action: "broski_handoff",
       resources: [target.source], save: [],

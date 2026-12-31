@@ -160,6 +160,8 @@ test("notice refusals report their machine reason without writing", () => {
     source: review, revision: find(review).revision, generation: find(review).generation,
     coverage: "current", latest: "msg_review",
   }])
+  expect(find(review).hold).toBe("review")
+  expect(cli(["--route", review])).toBe("null")
   const reviewNotice = { revision: find(review).revision, kind: "handoff", topic: "general", message: "msg_handoff" }
   before = { sources: sources(), rows: rows() }
   result = runCli(["--notice", review], reviewNotice, 2)
@@ -191,6 +193,8 @@ test("notice refusals report their machine reason without writing", () => {
     coverage: "current", action: "msg_action",
   }])
   cli(["verify-outcome", completed, "msg_action"])
+  expect(find(completed).hold).toBe("completed")
+  expect(cli(["--route", completed])).toBe("null")
   before = { sources: sources(), rows: rows() }
   result = runCli(["--notice", completed], { revision: doneRevision, kind: "handoff", topic: "general", message: "msg_handoff" }, 2)
   expect(reasonOf(result)).toBe("completed")

@@ -41,7 +41,7 @@ const localRoute = (extra: Json = {}) => ({
 })
 
 const fakeCli = `#!${process.execPath}
-import { appendFileSync, readFileSync } from "node:fs"
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 const home = process.env.HOME
 const read = name => JSON.parse(readFileSync(join(home, name), "utf8"))
@@ -56,6 +56,7 @@ if (op === "--sources") {
 } else if (op === "--route") {
   log({ op, id })
   if (scenario.routeFailure) fail(scenario.routeFailure)
+  if (scenario.sourcesAfterRoute) writeFileSync(join(home, "sources.json"), JSON.stringify(scenario.sourcesAfterRoute))
   process.stdout.write(readFileSync(join(home, "route.json")))
 } else if (op === "--notice") {
   const input = JSON.parse(await Bun.stdin.text())
@@ -393,8 +394,10 @@ describe("local refusal reasons", () => {
   })
 
   test("untracked and re-tracked targets are refused before permission", async () => {
+    // The conversation is untracked between listing and looking it up.
     const untracked = await harness()
     untracked.setRoute(null)
+    untracked.setScenario({ sourcesAfterRoute: [] })
     const first = await run(untracked)
     expectRefusal(first.result.content, "Target", "no longer an active tracked")
     expect(first.permissions).toHaveLength(0)
@@ -435,6 +438,32 @@ describe("local refusal reasons", () => {
     expect(second.permissions).toHaveLength(0)
   })
 
+  for (const [hold, fragment] of [["review", "has newer input"], ["completed", "already has a verified outcome"], [undefined, "changed or was replaced"]] as const) {
+    test(`a tracked conversation on ${hold ?? "an unnamed"} hold is never called untracked`, async () => {
+      const held = () => localSources().map(item => ({ ...item, ...(hold ? { hold } : {}) }))
+      const early = await harness()
+      early.setRoute(null)
+      early.setSources(held())
+      const first = await run(early)
+      expectRefusal(first.result.content, "Target", fragment)
+      expect(first.permissions).toHaveLength(0)
+      reset()
+      const late = await harness()
+      const second = await run(late, { onPermission: () => { late.setRoute(null); late.setSources(held()) } })
+      expectRefusal(second.result.content, "Target", fragment)
+      expect(second.permissions).toHaveLength(1)
+      expect(late.calls().filter(call => call.op === "--notice")).toHaveLength(0)
+      if (!hold) return
+      reset()
+      const remote = await harness({ remote: true })
+      remote.setSources(remote.remoteSources({ hold }))
+      remote.resetReads()
+      const third = await run(remote)
+      expectRefusal(third.result.content, "Remote", fragment)
+      expect(third.permissions).toHaveLength(0)
+      expect(remote.reads()).toBe(0)
+    })
+  }
   test("state changing while the prompt is open gives the new reason and reserves nothing", async () => {
     const h = await harness()
     const { result, permissions, synthetics } = await run(h, {
