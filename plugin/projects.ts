@@ -5,8 +5,9 @@ import { execFile } from "node:child_process"
 import { lstat, readFile } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
 import { watch } from "node:fs"
+import { setTimeout as delay } from "node:timers/promises"
 import {
-  build, clientFor, installPool, poolBuild, readService, reconcileServices, rememberChildren, ServiceClock, type Binding,
+  build, clientFor, installPool, poolBuild, readService, reconcileServices, rememberChildren, ServiceClock, settled, type Binding,
 } from "./service"
 import {
   capTitle, conversationMarkdown, conversationName, grantLink, matchConversation, parseIdentity, withObserved,
@@ -358,6 +359,20 @@ const worktreeMoved = Effect.fnUntraced(function*(endpoint: Target, old: string,
   )
   return inventory.some(item => item.directory === directory && typeof item.strategy === "string" && item.strategy.length > 0)
 })
+// Only explicit handoffs and status checks wait. The monitor opens these
+// connections, so waiting there would block the reconnection itself.
+const settleOwner = Effect.fnUntraced(function*(grant: Pick<typeof source.Type, "owner">) {
+  if (!grant.owner) return
+  const spec = yield* Schema.decodeUnknownEffect(ownerSpec)(grant.owner)
+  const record = spec.file ? yield* registered(spec.file) : undefined
+  // Any response means the local service is running, even if it isn't ready.
+  // Nothing opens a connection to a stopped one, so don't wait for it.
+  if (record) yield* Effect.tryPromise(signal => fetch(new URL("/api/info", record.url), {
+    redirect: "manual", signal: AbortSignal.any([signal, AbortSignal.timeout(1000)]),
+  }).then(response => response.body?.cancel()))
+  const origin = spec.file ? record?.url : spec.endpoint && remoteOrigin(spec.endpoint)
+  if (origin) yield* Effect.tryPromise(signal => settled({ origin, profile: spec.file ? "" : spec.profile ?? "" }, signal))
+}, Effect.catch(() => Effect.void))
 const ownerFailure = (refusal: RefusalReason, reason = "") => ({ reason, refusal })
 const resolveOwnerState = Effect.fnUntraced(function*(here: Endpoint, grant: Pick<typeof source.Type,"source"|"identity"|"owner">,
   trace?: ReadTrace, clock?: ServiceClock) {
@@ -737,6 +752,7 @@ export const refreshSnapshot = Effect.fnUntraced(function*(exe: string, id: stri
       const key = observationKey(grant)
       const cached = cache.get(key)
       if (cached) return cached
+      if (!superseded) yield* settleOwner(grant)
       const observation = yield* observe(endpoint, id, grant, exe)
       cache.set(key, observation)
       return observation
@@ -1047,6 +1063,21 @@ function monitor(exe: string) {
           const targets = new Map<string, { profile: string, roots: Set<string>, endpoint?: Endpoint }>()
           bindings.clear()
           const watched = new Set<string>()
+          // OpenCode registers before it is ready and doesn't write the file
+          // again, so the watch alone would miss a service that is starting.
+          const awaited = new Set<string>()
+          const awaitReady = async (file: string) => {
+            if (awaited.has(file)) return
+            awaited.add(file)
+            while (!observing.aborted) {
+              await delay(1000, undefined, { signal: observing }).catch(() => {})
+              if (observing.aborted || !await Service.discover({ file }).catch(() => undefined)) continue
+              if (observing.aborted) return
+              invalidated = true
+              schedule()
+              return
+            }
+          }
           const observeFile = (file: string) => {
             if (watched.has(file)) return
             watched.add(file)
@@ -1070,6 +1101,7 @@ function monitor(exe: string) {
               const record = await Effect.runPromise(registered(file), { signal }).catch(() => undefined)
               if (!record || record.pid === process.pid) continue
               endpoint = await Service.discover({ file }).catch(() => undefined)
+              if (!endpoint) void awaitReady(file)
               if (!endpoint?.auth || endpoint.url !== record.url) continue
               binding = { origin: endpoint.url, profile: "" }
             }
@@ -1234,6 +1266,7 @@ export const send = async (exe: string, ctx: Plugin.Context, call: Call, action:
         generation: target.generation, identity, owner: target.owner, acknowledged: target.acknowledged }
       if (!(yield* currentBrief(here,call.sessionID,call.messageID).pipe(Effect.catch(() => Effect.succeed(false)))))
         return problem("stale-step")
+      yield* settleOwner(remoteGrant)
       const before = yield* resolveOwnerState(here, remoteGrant).pipe(
         Effect.catch(error => Effect.succeed(ownerFailure(errorReason(error)))),
       )

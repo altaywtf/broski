@@ -100,6 +100,9 @@ type Connection = Target & {
   client?: Client
   children: Map<string, Set<string>>
   connected: boolean
+  attempts: number
+  // Set only between attempts. Ends the pause and tries again now.
+  retry?: () => void
 }
 // OpenCode can load the plugin separately for each location. The current
 // build's pool is shared through globalThis; a different build replaces it
@@ -118,6 +121,7 @@ export function installPool() {
 export function clientFor(binding: Binding) {
   return current().clientFor(binding)
 }
+export const settled = async (binding: Binding, signal: AbortSignal) => current().settled?.(binding, signal)
 export function rememberChildren(binding: Binding, root: string, children: Set<string>) {
   return current().rememberChildren(binding, root, children)
 }
@@ -136,6 +140,25 @@ function pool(id: string) {
     if (!service?.client || service.profile !== binding.profile || !service.connected)
       throw Error("Service offline")
     return service.client
+  }
+
+  // A registration or profile change replaces the connection. Give an explicit
+  // request a short wait, and one new attempt if the connection is between
+  // attempts, so "offline" means that an attempt failed.
+  async function settled(binding: Binding, signal: AbortSignal) {
+    const deadline = performance.now() + 2000
+    let seen: { service: Connection, attempts: number } | undefined
+    while (!signal.aborted && performance.now() < deadline) {
+      const service = services.get(binding.origin)
+      if (service && (service.profile !== binding.profile || (service.client && service.connected))) return
+      if (service && seen?.service !== service) seen = { service, attempts: service.attempts }
+      if (service?.retry) {
+        // Concurrent requests share the attempt that one of them started.
+        if (seen && service.attempts > seen.attempts) return
+        service.retry()
+      }
+      await delay(25, undefined, { signal }).catch(() => {})
+    }
   }
 
   function rememberChildren(binding: Binding, root: string, children: Set<string>) {
@@ -159,13 +182,14 @@ function pool(id: string) {
     }
     for (const [origin, target] of targets) {
       if (services.has(origin)) continue
-      const service: Connection = { ...target, stop: new AbortController(), connected: false, children: new Map() }
+      const service: Connection = { ...target, stop: new AbortController(), connected: false, attempts: 0, children: new Map() }
       services.set(origin, service)
       changed(origin)
       const { signal } = service.stop
       const listen = async () => {
         let backoff = 250
         while (!signal.aborted) {
+          service.attempts++
           const attempt = new AbortController()
           const scope = AbortSignal.any([signal, attempt.signal])
           let connectedAt = 0
@@ -188,6 +212,8 @@ function pool(id: string) {
           try {
             if (!target.endpoint) watchFile(file, { interval: 250, persistent: false }, checkProfile)
             const endpoint = target.endpoint ?? await authenticate({ origin, profile: target.profile }, scope)
+            // The profile changed during the lookup, so this password may be the old one.
+            if (!target.endpoint && initial !== version()) throw Error("Profile changed")
             if (scope.aborted || !endpoint.auth || endpoint.url !== origin) throw Error("Service unavailable")
             service.client = connect(endpoint, scope, clocks)
             for await (const event of service.client.event.subscribe({ signal: scope, onActivity: activity,
@@ -220,14 +246,17 @@ function pool(id: string) {
             service.connected = false
             if (connectedAt && Date.now() - connectedAt > 30000) backoff = 250
           }
-          await delay(backoff, undefined, { signal }).catch(() => {})
+          const pause = new AbortController()
+          service.retry = () => { service.retry = undefined; pause.abort() }
+          await delay(backoff, undefined, { signal: AbortSignal.any([signal, pause.signal]) }).catch(() => {})
+          service.retry = undefined
           backoff = Math.min(30000, backoff * 2)
         }
       }
       void Effect.runPromise(Effect.promise(listen))
     }
   }
-  return { clientFor, rememberChildren, reconcileServices, clocks, build: id }
+  return { clientFor, settled, rememberChildren, reconcileServices, clocks, build: id }
 }
 
 export async function readService(binding: Binding, path: string, signal: AbortSignal) {
