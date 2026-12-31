@@ -1873,6 +1873,7 @@ const handoffAcross = Effect.fnUntraced(function*(dir: string, env: Record<strin
         cli("setup")
         home = idOf(await create(api, dir)).id
         cli("adopt", home)
+        cli("coordinator", home, "on")
         const { id: project, time } = Schema.decodeUnknownSync(Schema.Struct({
           id: Schema.String, time: Schema.Struct({ created: Schema.Int }),
         }))(await create(owner, relay))
