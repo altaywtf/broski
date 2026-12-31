@@ -1,10 +1,10 @@
 namespace broski
 
-priv const COMPANION_USAGE: str = "Usage: broski setup | adopt SESSION | track PROJECT_SESSION TASK | untrack PROJECT_SESSION | brief | detach"
+priv const COMPANION_USAGE: str = "Usage: broski setup | adopt SESSION | coordinator SESSION on [MEMORY_DIRECTORY] | coordinator SESSION off | track PROJECT_SESSION TASK | untrack PROJECT_SESSION | brief | detach"
 
 priv fn companion_command(name: str) -> bool {
     match name {
-        "setup" | "adopt" | "track" | "untrack" | "brief" | "detach" | "--sources" | "--refresh" | "--route" | "--notice" | "--take" | "--version" => true
+        "setup" | "adopt" | "coordinator" | "track" | "untrack" | "brief" | "detach" | "--coordinator" | "--claim-here" | "--sources" | "--refresh" | "--route" | "--notice" | "--take" | "--version" => true
         _ => false
     }
 }
@@ -61,11 +61,16 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
         return report("Missing or unsafe private store. Run broski setup and check ownership and mode 0700.",2)?
     }
     let session = if args.len() > 1 { args[1].clone() } else { "" }
-    if !setup && op != "brief" && op != "detach" && !sdk_id(session,"ses_") {
+    if !setup && op != "brief" && op != "detach" && op != "--coordinator" && !sdk_id(session,"ses_") {
         return report(COMPANION_USAGE,2)?
     }
-    let batch = if op == "--refresh" || op == "--notice" { std.sys.Stdio.read_all_bytes(65536)? } else { std.bytes.Bytes.new() }
+    let batch = if op == "--refresh" || op == "--notice" || op == "--claim-here" { std.sys.Stdio.read_all_bytes(65536)? } else { std.bytes.Bytes.new() }
     defer Storage.close()
+    if op == "--coordinator" {
+        if Storage.reader() != 1 { return report("Cannot read store.",2)? }
+        return show_record(read_record(r#"SELECT coalesce((SELECT json_object('id',session,'memory',memory)
+            FROM companion JOIN coordinator USING(slot) WHERE ?1=?2),'null')"#,0,0))?
+    }
     if op == "--sources" || op == "--route" || op == "brief" {
         if Storage.reader() != 1 || !execute("BEGIN") { return report("Cannot read store.",2)? }
         if op == "--sources" {
@@ -94,6 +99,41 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
         if !companion_schema() { return report("Cannot initialize store.",2)? }
         if !install_plugin(config) { return report("Store ready. Check the installed server bundle and plugin directory.",2)? }
         return report("Ready. Run broski adopt SESSION for your private OpenCode conversation.",0)?
+    }
+    if op == "coordinator" && args.len() >= 3 && adopted(session) {
+        if !companion_schema() { return report("Cannot read coordinator settings.",2)? }
+        if args[2] == "off" && args.len() == 3 && execute("DELETE FROM coordinator") {
+            return report("Coordinator off.",0)?
+        }
+        if args[2] != "on" || args.len() > 4 { return report(COMPANION_USAGE,2)? }
+        let memory = ""
+        if args.len() == 4 {
+            if !args[3].starts_with("/") { return report(COMPANION_USAGE,2)? }
+            for part in args[3].split("/") {
+                if part == ".." { return report(COMPANION_USAGE,2)? }
+                if !part.is_empty() && part != "." { memory = "$memory/$part" }
+            }
+            if memory.is_empty() || !owned(memory,0o040000,false) || !owned("$memory/memory.db",0o100000,false) {
+                return report("Expected an absolute private memory directory with an owned memory.db.",2)?
+            }
+            let st = std.os.lstat("$memory/memory.db") catch {
+                std.os.Errno { .. } => return report("Cannot check memory.db.",2)?
+            }
+            if std.sys.stat_size(st) > 1048576 { return report("memory.db exceeds 1 MiB.",2)? }
+        }
+        if Storage.step("INSERT INTO coordinator(slot,memory) VALUES(1,?1) ON CONFLICT(slot) DO UPDATE SET memory=excluded.memory",memory,"") != 0 {
+            return report("Cannot enable coordinator. Run broski setup.",2)?
+        }
+        return report("Coordinator on. Verify the loaded plugin.",0)?
+    }
+    if op == "--claim-here" && adopted(session) {
+        let message = std.json.decode_bytes<str>(batch.view_of()) catch {
+            std.json.Bad { .. } => return report("Invalid request.",2)?
+        }
+        if sdk_id(message,"msg_") && Storage.step("UPDATE coordinator SET claimed=?1 WHERE claimed IS NOT ?1 RETURNING 1",message,"") == 1 {
+            return report("claimed",0)?
+        }
+        return report("Request no longer available.",2)?
     }
     if op == "adopt" && args.len() == 2 {
         if Storage.step("INSERT INTO companion VALUES(1,?1) ON CONFLICT DO NOTHING",session,"") == 0 && adopted(session) {

@@ -4,6 +4,7 @@ namespace broski
 // A new grant always gets a new revision, even for the same session and task.
 priv fn companion_schema() -> bool needs { Storage } {
     execute("CREATE TABLE IF NOT EXISTS companion(slot INTEGER PRIMARY KEY CHECK(slot=1), session TEXT UNIQUE NOT NULL) STRICT") &&
+    execute("CREATE TABLE IF NOT EXISTS coordinator(slot INTEGER PRIMARY KEY REFERENCES companion ON DELETE CASCADE, memory TEXT NOT NULL, claimed TEXT) STRICT") &&
     execute(r#"CREATE TABLE IF NOT EXISTS projects(
         revision INTEGER PRIMARY KEY AUTOINCREMENT, slot INTEGER NOT NULL REFERENCES companion ON DELETE CASCADE,
         source TEXT UNIQUE NOT NULL, task TEXT NOT NULL, since INTEGER NOT NULL,

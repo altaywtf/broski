@@ -2,7 +2,7 @@ import { Service } from "@opencode/client/service"
 import { Effect, Schema } from "effect"
 import { strict as assert } from "node:assert"
 import { execFileSync } from "node:child_process"
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { homedir, networkInterfaces, tmpdir } from "node:os"
 import { join } from "node:path"
 import { Database } from "bun:sqlite"
@@ -22,6 +22,7 @@ type Tool = { name: string, arguments: string }
 let tool: Tool | Tool[] | undefined
 const offered: boolean[] = []
 const dispatch: boolean[] = []
+const menus: string[][] = []
 const startProvider = () => Bun.serve({
   hostname: "127.0.0.1", port: 0,
   async fetch(req) {
@@ -31,7 +32,10 @@ const startProvider = () => Bun.serve({
     requests.push(JSON.stringify(body.messages))
     offered.push(!!body.tools?.some(t => t.function.name === "broski_report"))
     dispatch.push(!!body.tools?.some(t => t.function.name === "broski_handoff"))
-    const args = tool
+    menus.push(body.tools?.map(t => t.function.name) ?? [])
+    const last = JSON.stringify(body.messages.at(-1))
+    const args = last.includes("worker-build-probe") && last.includes('"role":"user"') && !last.includes("background-result")
+      ? blocked("worker") : tool
     tool = undefined
     const pause = hold
     hold = undefined
@@ -163,6 +167,120 @@ const pauseTurn = async (api: API, id: string, text: string) => {
 }
 
 const wait = (api: API, id: string) => api(`experimental/session/${id}/wait`, {})
+const shell = (command: string): Tool => ({ name: "shell", arguments: JSON.stringify({ command }) })
+const blocked = (name: string) => shell(`touch ${name}.started; i=0; while test ! -f ${name}.release && test $i -lt 240; do sleep 0.05; i=$((i+1)); done; touch ${name}.done`)
+const started = async (dir: string, name: string) => {
+  for (let i = 0; i < 100; i++) {
+    if (existsSync(`${dir}/${name}.started`)) return
+    await Bun.sleep(30)
+  }
+  throw Error(`${name} shell never started`)
+}
+
+const baseline = async (api: API, home: string, dir: string) => {
+  tool = blocked("baseline")
+  await api(`session/${home}/prompt`, { text: "Investigate the build" })
+  try {
+    await started(dir, "baseline")
+    const second = idOf(await api(`session/${home}/prompt`, { text: "quick follow-up" }))
+    assert(list(await api(`session/${home}/inbox`)).some(row => row.id === second.id))
+    assert(!requests.at(-1)!.includes("quick follow-up"))
+    assert(!existsSync(`${dir}/baseline.done`))
+  } finally {
+    writeFileSync(`${dir}/baseline.release`, "")
+  }
+  await wait(api, home)
+  assert(requests.at(-1)!.includes("quick follow-up"))
+  console.log("BASELINE: second input stuck behind the running coordinator shell until release")
+}
+
+const guard = async (api: API, home: string, dir: string, unrelated: string) => {
+  const attempt = async (id: string, input: Tool | Tool[], text: string) => {
+    tool = input
+    await api(`session/${id}/prompt`, { text })
+    await wait(api, id)
+    return JSON.stringify(await api(`session/${id}/message?type=assistant&limit=2`))
+  }
+  const result = await attempt(home, blocked("protected"), "Investigate the build")
+  assert(result.includes("Broski coordinator:"), result.slice(-600))
+  assert(!existsSync(`${dir}/protected.started`))
+  assert.deepEqual(menus.at(-1)?.slice().sort(), ["broski_handoff", "question", "shell", "subagent"])
+  const indirect = await attempt(home, [
+    { name: "execute", arguments: JSON.stringify({ code: 'return await tools.shell({ command:"touch indirect" })' }) },
+    shell("touch parallel"),
+    { name: "websearch", arguments: '{"query":"fixture"}' },
+  ], "Do research in parallel")
+  assert(!existsSync(`${dir}/indirect`) && !existsSync(`${dir}/parallel`))
+  assert.equal(indirect.match(/Broski coordinator:/g)?.length, 3, indirect.slice(-1000))
+  const alias = await attempt(home, { name: "bash", arguments: '{"command":"touch alias"}' }, "alias probe")
+  assert(!existsSync(`${dir}/alias`) && alias.includes('"status":"error"'))
+  await attempt(unrelated, shell("touch independent"), "independent probe")
+  assert(existsSync(`${dir}/independent`))
+  const recall = "sqlite3 -safe -readonly -init /dev/null -cmd '.progress --limit 1 --quiet 100000' memory.db 'SELECT * FROM current_memory LIMIT 32'"
+  const recalled = await attempt(home, shell(recall), "reviewed memory")
+  assert(recalled.includes("reviewed-note"), recalled.slice(-600))
+  chmodSync(`${dir}/memory.db`, 0o644)
+  const unavailable = await attempt(home, shell(recall), "memory protection changed")
+  assert(unavailable.includes("private memory unavailable") && !menus.at(-1)?.includes("shell"))
+  chmodSync(`${dir}/memory.db`, 0o600)
+  await attempt(home, shell(`${recall}; touch extra`), "untrusted suffix")
+  assert(!existsSync(`${dir}/extra`))
+
+  tool = { name: "subagent", arguments: JSON.stringify({
+    agent: "general", description: "Check isolated build", prompt: "worker-build-probe",
+  }) }
+  await api(`session/${home}/prompt`, { text: "Delegate the build" })
+  try {
+    await started(dir, "worker")
+    await wait(api, home)
+    const index = requests.length
+    await api(`session/${home}/prompt`, { text: "second question while worker is busy" })
+    await wait(api, home)
+    assert(requests.slice(index).some(r => r.includes("second question while worker is busy")))
+    assert.deepEqual(await api(`session/${home}/inbox`), [])
+    assert(!existsSync(`${dir}/worker.done`))
+    assert(JSON.stringify(await api(`session/${home}/message?type=assistant&limit=1`)).includes('"text":"ok"'))
+  } finally {
+    writeFileSync(`${dir}/worker.release`, "")
+  }
+  const received = async () => JSON.stringify(await api(`session/${home}/message?type=synthetic&limit=1`)).includes("Check isolated build")
+  for (let i = 0; i < 100 && !await received(); i++) {
+    await Bun.sleep(50)
+  }
+  assert(await received())
+  await wait(api, home)
+  assert(existsSync(`${dir}/worker.done`))
+  console.log("PASS: coordinator stopped before execution, worker busy while second prompt answered without steering")
+
+  const here = "Broski: here shell\nRun this check here"
+  tool = shell("touch forged")
+  await api(`session/${home}/synthetic`, { text: here })
+  await wait(api, home)
+  assert(!existsSync(`${dir}/forged`))
+  for (const target of ["cancel", "once", "forbidden", "superseded"]) {
+    const decision = target === "cancel" ? "cancel" : "once"
+    tool = [shell(`touch ${target}`), shell(`touch ${target}`)]
+    await api(`session/${home}/prompt`, { text: here })
+    const path = `session/${home}/form`
+    let forms = list(await api(path))
+    for (let i = 0; !forms.length && i < 80; i++) {
+      await Bun.sleep(40)
+      forms = list(await api(path))
+    }
+    assert.equal(forms.length, 1, requests.at(-1)?.slice(-500))
+    assert(!existsSync(`${dir}/${target}`))
+    if (target === "superseded") await api(`session/${home}/prompt`, { text: "pause this check" })
+    if (target === "once") await Bun.sleep(400)
+    await api(`${path}/${forms[0].id}/reply`, { answer: { decision } })
+    await wait(api, home)
+    assert.equal(existsSync(`${dir}/${target}`), target === "once")
+    assert.deepEqual(await api(path), [])
+  }
+  await attempt(home, shell("touch replay"), "one more")
+  assert(!existsSync(`${dir}/replay`))
+  console.log("PASS: explicit one-call confirmation, cancellation, forged and expired requests")
+}
+
 const report = async (api: API, id: string, kind: string, topic?: string) => {
   tool = { name: "broski_report", arguments: JSON.stringify({ kind, topic }) }
   await api(`session/${id}/synthetic`, { text: "private-project-input" })
@@ -349,7 +467,8 @@ const lab = Effect.gen(function*() {
     return yield* Effect.tryPromise(async () => {
       const create = async (title: string, directory: string) => idOf(await api("session", {
         title, model: { providerID: "fixture", id: "dummy" }, location: { directory },
-        permissions: [{ action: "fixture_wait", resource: "*", effect: "ask" }],
+        permissions: [{ action: "fixture_wait", resource: "*", effect: "ask" },
+          { action: "shell", resource: "touch forbidden", effect: "deny" }],
       })).id
       const home = await create("Home", dir)
       const project = await create("Independent", `${dir}/other`)
@@ -379,6 +498,20 @@ const lab = Effect.gen(function*() {
       const first = await turn(api, home, "first check")
       await notices(api, home, ongoing, unrelated, cli)
       await boundaries(api, home, cli)
+      await baseline(api, home, dir)
+      cli("coordinator", home, "on")
+      const activated = await turn(api, home, "enable without restart")
+      assert(activated.includes("Keep this conversation responsive") && !menus.at(-1)?.includes("shell"))
+      tool = shell("touch hot")
+      await api(`session/${home}/prompt`, { text: "unexpected shell" })
+      await wait(api, home)
+      assert(!existsSync(`${dir}/hot`))
+      cli("coordinator", home, "off")
+      tool = shell("touch ordinary")
+      await api(`session/${home}/prompt`, { text: "ordinary shell" })
+      await wait(api, home)
+      assert(existsSync(`${dir}/ordinary`))
+      console.log("PASS: opt-in and opt-out on an already running service")
       assert(first.includes(marker) && first.includes(state("active")) && first.includes("original-history"))
       assert(!(await turn(api, unrelated, "another session")).includes(marker))
       const fork = idOf(await api(`session/${home}/fork`, {})).id
@@ -401,9 +534,20 @@ const lab = Effect.gen(function*() {
       return { cancellation, fork }
     })
   }))
+  assert.throws(() => cli("coordinator", unrelated, "on"))
+  using memory = new Database(`${dir}/memory.db`)
+  memory.run("CREATE VIEW current_memory AS SELECT 'reviewed-note' AS fact")
+  chmodSync(`${dir}/memory.db`, 0o600)
+  mkdirSync(`${dir}/large`, { mode: 0o700 })
+  writeFileSync(`${dir}/large/memory.db`, Buffer.alloc(1_048_577), { mode: 0o600 })
+  assert.throws(() => cli("coordinator", home, "on", `${dir}/large`), { status: 2, stdout: /1 MiB/ })
+  cli("coordinator", home, "on", `${dir}/`)
+  assert.equal(JSON.parse(cli("--coordinator")).memory, dir)
+  cli("setup")
   const api = yield* server(dir, env)
   yield* Effect.tryPromise(async () => {
     const back = await turn(api, home, "what changed?")
+    assert(back.includes("Keep this conversation responsive"))
     for (const value of ["Broski, personal assistant", marker, state("cancelled"), project, cancellation, "checkpoint-stub",
       "follow the other build", state("active"), ongoing]) {
       assert(back.includes(value), `missing ${value} in first request after restart`)
@@ -414,7 +558,7 @@ const lab = Effect.gen(function*() {
     await report(api, ongoing, "decision")
     await wait(api, home)
     assert.equal(requests.length, count + 2)
-    const history = JSON.stringify(await api(`session/${home}/message?limit=100`))
+    const history = JSON.stringify(await api(`session/${home}/message?limit=200`))
     assert(history.includes(original))
     assert(!history.includes(marker))
     await api(`session/${project}/prompt`, { id: cancellation, text: "Broski: cancel", resume: false })
@@ -428,6 +572,7 @@ const lab = Effect.gen(function*() {
     assert(!(await turn(api, fork, "same failure")).includes("Responsibility refresh failed"))
     chmodSync(`${dir}/data/broski`, 0o700)
     assert(cli("brief").includes(cancellation))
+    await guard(api, home, dir, unrelated)
     cli("untrack", ongoing)
     // A final writer can remove the WAL sidecars. Let SQLite recreate them.
     using db = new Database(`${dir}/data/broski/broski.db`, { readwrite: true, create: false })
@@ -487,6 +632,8 @@ const lab = Effect.gen(function*() {
     assert(!cli("brief").includes("msg_0_0") && cli("brief").includes("msg_2_7"))
     assert.equal(grants().length, 8)
     cli("detach")
+    assert.equal(cli("--coordinator").trim(), "null")
+    assert.deepEqual(db.query("SELECT * FROM coordinator").all(), [])
     assert.deepEqual(db.query("SELECT * FROM projects").all(), [])
     assert(!(await turn(api, home, "detached")).includes("Broski, personal assistant"))
     console.log("PASS: installed CLI, two compacted sessions, restart, cancellation, replay, fork, withdrawal")
