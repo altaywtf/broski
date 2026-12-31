@@ -136,11 +136,12 @@ with no existing `offline` directory:
 ```sh
 (
   set -eu
-  mkdir -m 700 offline
+  test ! -e offline
   mise trust
   mise install
   mise run setup
   mise exec -- blood build -o broski
+  mkdir -m 700 offline
   cd offline
   ../broski init
   ../broski daemon
