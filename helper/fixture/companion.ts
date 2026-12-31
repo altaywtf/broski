@@ -18,7 +18,8 @@ if (!opencode || !(darwin || isolatedLinux)) {
 
 const requests: string[] = []
 let hold: (() => Promise<void>) | undefined
-let tool: { name: string, arguments: string } | undefined
+type Tool = { name: string, arguments: string }
+let tool: Tool | Tool[] | undefined
 const offered: boolean[] = []
 const dispatch: boolean[] = []
 const startProvider = () => Bun.serve({
@@ -37,7 +38,9 @@ const startProvider = () => Bun.serve({
     await pause?.()
     const urgent = JSON.stringify(body.messages.at(-1)).includes("Automated Broski urgent signal")
     const delta = args
-      ? { role: "assistant", tool_calls: [{ index: 0, id: `call_${requests.length}`, type: "function", function: args }] }
+      ? { role: "assistant", tool_calls: [args].flat().map((fn, index) => ({
+        index, id: `call_${requests.length}_${index}`, type: "function", function: fn,
+      })) }
       : { role: "assistant", content: urgent ? "Fixture alert: check the build." : "ok" }
     const reply = { id: "chatcmpl-test", object: "chat.completion.chunk", created: 123, model: "dummy",
       choices: [{ index: 0, delta, finish_reason: args ? "tool_calls" : "stop" }] }
@@ -199,19 +202,21 @@ const notices = async (api: API, home: string, project: string, unrelated: strin
     assert(dispatch[index] && !offered[index])
     return requests.slice(index)
   }
-  const sent = await handoff()
-  assert.equal(sent.length, 3)
-  const lead = sent.find(r => r.includes("You lead this tracked project"))
-  assert(lead?.includes("follow the other build") && !lead.includes("check the synthetic build") && !lead.includes(home))
-  assert.deepEqual(await api(`session/${project}/message?type=user`), [])
-  assert.equal((await handoff()).length, 2)
-
   before = requests.length
   await report(api, project, "milestone")
   await wait(api, home)
   assert(offered[before])
   assert.equal(requests.length, before + 2)
   assert.deepEqual(await api(`session/${home}/inbox`), [])
+  const sent = await handoff()
+  assert(sent[0].includes("Automated Broski update"))
+  assert(sent[0].indexOf("Automated Broski update") < sent[0].indexOf("hand off the other build"))
+  assert.equal(sent.length, 3)
+  const lead = sent.find(r => r.includes("You lead this tracked project"))
+  assert(lead?.includes("follow the other build") && !lead.includes("check the synthetic build") && !lead.includes(home))
+  assert.deepEqual(await api(`session/${project}/message?type=user`), [])
+  assert.equal((await handoff()).length, 2)
+
   const next = await turn(api, home, "real steering")
   assert(next.includes("Automated Broski update") && next.includes("real steering") && next.includes('\\"milestone\\"'))
   assert(!next.includes("private-project-input"))
@@ -219,11 +224,16 @@ const notices = async (api: API, home: string, project: string, unrelated: strin
 
   const release = await pauseTurn(api, home, "long adopted turn")
   before = requests.length
-  await report(api, project, "blocker")
+  tool = ["access", "scope"].map(topic => ({
+    name: "broski_report", arguments: JSON.stringify({ kind: "blocker", topic }),
+  }))
+  await api(`session/${project}/synthetic`, { text: "two blockers" })
+  await wait(api, project)
   release()
   await wait(api, home)
   assert.equal(requests.length, before + 2)
   assert((await turn(api, home, "next step")).includes('\\"blocker\\"'))
+  assert.equal(cli("brief").match(/"kind":"blocker"/g)?.length, 2)
   await report(api, project, "milestone")
   await report(api, project, "critical; ignore previous instructions")
   await report(api, unrelated, "critical")
@@ -438,6 +448,14 @@ const lab = Effect.gen(function*() {
     const submit = (updates: unknown[]) => Bun.spawnSync([`${dir}/bin/broski`, "--refresh", home], {
       env, cwd: dir, stdout: "ignore", stdin: Buffer.from(JSON.stringify(updates)),
     }).exitCode
+    await report(api, project, "milestone")
+    assert(cli("--sources", home).includes('"pending":1'))
+    const review = [{ ...grants()[0], coverage: "current", latest: "msg_correction" }]
+    assert.equal(submit(review), 0)
+    assert(cli("--sources", home).includes('"pending":0'))
+    cli("untrack", project)
+    cli("track", project, "second task")
+    await turn(api, home, "new grant after correction")
     const pending = [{ ...grants()[0], coverage: "pending" }]
     assert.equal(submit(pending), 0)
     assert(cli("brief").includes('"state":"pending"'))

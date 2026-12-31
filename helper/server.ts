@@ -1,6 +1,6 @@
 import { Service, type Endpoint } from "@opencode/client/service"
 import type { Plugin } from "@opencode/plugin"
-import { Effect, Schema } from "effect"
+import { Effect, Schema, Semaphore } from "effect"
 import { execFile } from "node:child_process"
 
 const sessionID = Schema.String.check(Schema.isPattern(/^ses_[a-zA-Z0-9_-]+$/))
@@ -34,14 +34,19 @@ const page = Schema.Struct({
   cursor: Schema.Struct({ next: Schema.optional(Schema.NullOr(Schema.String)) }),
 })
 
-const run = (exe: string, op: string, id: string, input = "") =>
-  Effect.tryPromise(signal => new Promise<string>((resolve, reject) => {
+// The CLI takes a nonblocking exclusive writer lock. Concurrent tools can
+// share an assistant message and must not contend with each other or refresh.
+const writer = Semaphore.makeUnsafe(1)
+const run = (exe: string, op: string, id: string, input = "") => {
+  const command = Effect.tryPromise(signal => new Promise<string>((resolve, reject) => {
     const { HOME, XDG_DATA_HOME, XDG_CONFIG_HOME } = process.env
     const child = execFile(exe, [op, id], {
       env: { HOME, XDG_DATA_HOME, XDG_CONFIG_HOME }, cwd: "/", signal, timeout: 1500, maxBuffer: 65536,
     }, (error, out) => error ? reject(error) : resolve(out.trim()))
     child.stdin?.on("error", reject).end(input)
   }))
+  return op === "--sources" || op === "--route" ? command : writer.withPermits(1)(command)
+}
 
 const read = (endpoint: Endpoint, path: string) => Effect.tryPromise(async signal => {
   const response = await fetch(new URL(`/api/${path}`, endpoint.url), {
