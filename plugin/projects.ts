@@ -236,20 +236,18 @@ const resolveOwnerState = Effect.fnUntraced(function*(here: Endpoint, grant: Pic
       (spec && (server.hostname !== spec.host || (record ? server.version !== record.version : false)))) return
   const data = yield* independent(endpoint, grant.source, trace)
   if (!data || (spec && spec.created !== String(data.time.created))) return
-  const identity = JSON.stringify([service, server.hostname, data.time.created, data.projectID, data.location.directory])
-  if (identity.length > 2048) return
   const pins = grant.identity ? parseIdentity(grant.identity) : undefined
   if (grant.identity && (!pins || pins[0] !== service || pins[1] !== server.hostname ||
       pins[2] !== data.time.created || pins[3] !== data.projectID)) return
   if (pins && spec && spec.directory !== pins[4]) return
   const pinnedDirectory = pins?.[4] ?? spec?.directory ?? data.location.directory
+  // Enrollment already records the external root, even before the first refresh.
+  const identity = JSON.stringify([service, server.hostname, data.time.created, data.projectID, pinnedDirectory])
+  if (identity.length > 2048 || (grant.identity && grant.identity !== identity)) return
   const directory = data.location.directory
-  if (pinnedDirectory !== directory) {
-    if (!pins || !(yield* worktreeMoved(endpoint, pinnedDirectory, data, trace).pipe(Effect.catch(() => Effect.succeed(false))))) return
-  } else if (grant.identity && grant.identity !== identity) {
-    return
-  }
-  return { endpoint, identity: grant.identity || identity, directory, instance: record?.id }
+  if (pinnedDirectory !== directory &&
+      !(yield* worktreeMoved(endpoint, pinnedDirectory, data, trace).pipe(Effect.catch(() => Effect.succeed(false))))) return
+  return { endpoint, identity, directory, instance: record?.id }
 })
 export const resolveOwner = Effect.fnUntraced(function*(here: Endpoint, grant: Pick<typeof source.Type,"source"|"identity"|"owner">) {
   const result = yield* resolveOwnerState(here, grant)

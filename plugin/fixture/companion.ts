@@ -1610,6 +1610,14 @@ const across = Effect.fnUntraced(function*(dir: string, env: Record<string,strin
       await owner(`session/${wtProject}`),
     ).projectID
     const first = await makeWorktree(owner, wtProjectID, "external-first")
+    // The live session has already moved when the first inspection runs.
+    const early = createdSession(await create(owner, wtRepo))
+    await owner(`session/${early.id}/move`, { directory: first.directory })
+    cli("track", early.id, "early move", file, hostname(), String(early.time.created), wtRepo, "early-owner")
+    await eventually(() => readBrief(cli).responsibilities.some((row: { owner: string, state: string }) =>
+      row.owner === "early-owner" && row.state === "active"), "first inspection in a registered worktree")
+    assert.equal(JSON.parse(savedPin(dir, early.id))[4], wtRepo)
+    cli("untrack", early.id)
     await owner(`session/${wtProject}/move`, { directory: first.directory })
     await turn(api, home, "external worktree continuity")
     await eventually(() => status().state === "active", "worktree continuity")
