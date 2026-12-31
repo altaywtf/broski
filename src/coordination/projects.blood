@@ -151,6 +151,7 @@ priv fn enable_remote_handoff(source: str) -> i64 needs { Storage } {
         FROM projects p JOIN project_status s USING(revision)
         WHERE p.source=?1 AND p.owner<>'' AND p.cancelled IS NULL AND p.latest IS NULL
           AND p.coverage='current' AND s.verified IS NULL AND s.identity<>''
+          AND json_extract(p.owner,'$.file') IS NOT NULL AND json_extract(p.owner,'$.file')<>''
         ON CONFLICT(revision) DO NOTHING RETURNING 1"#,source,"")
     if inserted == 1 { return 1 }
     if inserted != 0 { return -1 }
@@ -158,7 +159,8 @@ priv fn enable_remote_handoff(source: str) -> i64 needs { Storage } {
         AND r.identity=s.identity AND r.owner=p.owner AND r.assignment=p.task THEN 1 ELSE 2 END
         FROM remote_handoffs r JOIN projects p USING(revision) JOIN project_status s USING(revision)
         WHERE p.source=?1 AND p.cancelled IS NULL AND p.latest IS NULL AND p.coverage='current'
-          AND p.owner<>'' AND s.verified IS NULL"#,source,"")
+          AND p.owner<>'' AND s.verified IS NULL
+          AND json_extract(p.owner,'$.file') IS NOT NULL AND json_extract(p.owner,'$.file')<>''"#,source,"")
     if existing == 1 { 0 } else { -1 }
 }
 
@@ -180,7 +182,8 @@ priv fn attempt_remote_handoff(source: str, attempt: RemoteAttempt) -> Option<st
             AND p.source=?1 AND p.owner=remote_handoffs.owner AND p.owner<>''
             AND p.task=remote_handoffs.assignment AND s.identity=remote_handoffs.identity
             AND p.cancelled IS NULL AND p.latest IS NULL AND p.coverage='current'
-            AND s.verified IS NULL)
+            AND s.verified IS NULL
+            AND json_extract(p.owner,'$.file') IS NOT NULL AND json_extract(p.owner,'$.file')<>'')
         RETURNING 1"#,source,payload)
     if consumed != 1 {
         let _ = execute("ROLLBACK")

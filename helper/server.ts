@@ -237,11 +237,15 @@ const remoteProblem = Effect.fnUntraced(function*(here: Endpoint, grant: Pick<ty
     ? yield* Schema.decodeUnknownEffect(ownerSpec)(grant.owner).pipe(Effect.catch(() => Effect.succeed(undefined)))
     : undefined
   if (!spec) return "the target has no service registration"
-  const record = yield* registered(spec.file).pipe(Effect.catch(() => Effect.succeed(undefined)))
+  const file = spec.file
+  if (!file) return spec.endpoint && spec.profile
+    ? "HTTPS remote handoff is not supported by this build because the shared native transport is read-only"
+    : "the target has no service registration"
+  const record = yield* registered(file).pipe(Effect.catch(() => Effect.succeed(undefined)))
   if (!record) return "the target service registration is missing, unsafe or invalid"
   if (record.url === here.url || record.pid === process.pid)
     return "the target registration points to the same service, not an independent service"
-  const endpoint = yield* Effect.tryPromise(() => Service.discover({ file: spec.file })).pipe(
+  const endpoint = yield* Effect.tryPromise(() => Service.discover({ file })).pipe(
     Effect.catch(() => Effect.succeed(undefined)),
   )
   if (!endpoint) return "the target service is offline or unreachable"
@@ -706,6 +710,10 @@ export default (exe: string): Plugin.Plugin => ({
             return { content: `Broski: remote handoff for project #${target.revision} was already attempted and will not be sent again. Check broski brief and both sessions; do not retry or dispatch a worker.` }
           if (target.remote_handoff !== "authorized")
             return { content: `Broski: remote handoff for project #${target.revision} is not authorized by the local owner for the current service, root and assignment. Ask the owner to fix or re-track the target and run broski handoff-remote SESSION on; no message was sent.` }
+          let ownerSpecValue: typeof ownerSpec.Type | undefined
+          try { ownerSpecValue = Schema.decodeUnknownSync(ownerSpec)(target.owner) } catch {}
+          if (ownerSpecValue && !ownerSpecValue.file && ownerSpecValue.endpoint && ownerSpecValue.profile)
+            return { content: `Broski: remote handoff for project #${target.revision} over HTTPS is not supported by this build because the shared native transport is read-only. Use an authenticated native loopback registration on the same host for handoff; no message was sent.` }
           await ctx.permission.assert({
             sessionID: call.sessionID, agent: call.agent, action: "broski_handoff",
             resources: [target.source],
@@ -738,6 +746,8 @@ export default (exe: string): Plugin.Plugin => ({
               return problem(`Broski: remote handoff was not sent: ${why}. Check the owner registration or re-track before retrying; do not dispatch a worker.`)
             }
             const endpoint = before.endpoint
+            if (endpoint.remote)
+              return problem(`Broski: remote handoff for project #${remoteGrant.revision} over HTTPS is not supported by this build because the shared native transport is read-only; no message was sent.`)
             const check = yield* collect(endpoint, remoteGrant)
             if (!("latest" in check) || check.coverage !== "current" || check.latest || check.cancel)
               return problem(`Broski: project #${remoteGrant.revision} is on hold for review, pending input or incomplete remote history. Resolve it in the adopted conversation; no handoff was sent.`)

@@ -196,14 +196,15 @@ restart; its environment needs `fnox` and `opencode` on `PATH` and the same
 `$HOME`. TLS verification and authentication stay with the native client,
 and model input never supplies an endpoint or route. Only local projects can
 send reports. External tracking stays read-only until the local owner grants
-one remote handoff below.
+one loopback remote handoff below.
 
 For loopback, the owner must be accessible through an authenticated native
 registration (`service.json`, owner only). Use a trusted registration
 directory. Keep one private store per assistant service. Broski stores no
 credentials, adds no proxy or credential store and never searches other
 services for a session. It refuses a second grant for the same ID. Only local
-projects can send reports or receive handoffs.
+projects can send reports; an external loopback project can receive one
+owner-authorized handoff below. HTTPS projects remain read-only.
 
 The service may restart in place. Tracking goes on hold if its registration,
 HTTPS origin or identity changes, or the service or session becomes moved,
@@ -246,10 +247,11 @@ From the adopted conversation, `broski_handoff` still requires an ordinary
 prompt, the `broski_handoff` permission and the current assignment. The
 remote side is standard OpenCode and needs no Broski plugin; the handoff
 uses its synthetic steer, labelled **Broski · handoff**, with the task data.
-A same-ID session on another service is never selected. This build reaches
-the target through its authenticated native loopback registration on the
-same host; an HTTPS service needs the shared native transport and owner
-credential mechanism, which this build does not provide.
+A same-ID session on another service is never selected. This handoff uses
+an authenticated native loopback registration on the same host. HTTPS
+tracking and status observation use the operator's fnox profile for fixed
+read-only native requests; this build refuses HTTPS handoff before sending
+because the shared native transport is read-only.
 
 Offline, wrong-owner, moved, archived, held or revoked projects are refused
 before sending. After reservation, a lost or ambiguous response leaves one
