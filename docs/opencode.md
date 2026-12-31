@@ -22,11 +22,19 @@ mise use -g github:altaywtf/broski@0.1.0
 broski --version
 ```
 
-Or use Homebrew:
+Or use Homebrew on Apple silicon with macOS 15 or later:
 
 ```sh
 brew install altaywtf/tap/broski
 broski --version
+```
+
+If you installed from `altaywtf/broski`, run `brew update` first.
+If the installed version is already current and its receipt still lists
+the old tap, reinstall to record the shared tap:
+
+```sh
+brew reinstall altaywtf/tap/broski
 ```
 
 Then [set up the plugin](#adopt-and-follow). To compile Broski yourself,
