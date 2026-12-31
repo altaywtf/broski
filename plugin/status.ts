@@ -1,5 +1,7 @@
+import { conversationMarkdown, conversationName, grantLink } from "./links"
+
 // Read-only view of the adopted assistant's existing structured snapshot.
-// It exposes only permitted tracked projects and bounded evidence fields.
+// It exposes only permitted tracked conversations and bounded evidence fields.
 export type StatusSource = {
   source: string
   revision: number
@@ -46,9 +48,8 @@ export function projectStatuses(brief: string, sources: readonly StatusSource[],
       throw Error("Malformed project status")
     }
     const revision = raw.project
-    const service = typeof raw.service === "string" ? raw.service : "local"
-    const owner = typeof raw.owner === "string" ? raw.owner : service === "local" ? "local" : "external"
-    const identity = sources.find(source => source.revision === revision)?.identity ?? ""
+    const source = sources.find(item => item.revision === revision)
+    const name = conversationName(text(raw.conversation), raw.task)
     const background = raw.background === true || raw.background === 1
     const reason = text(raw.reason) ?? (raw.state === "pending"
       ? background ? "A background job is running or awaiting collection." : "The project inbox has pending input."
@@ -78,12 +79,8 @@ export function projectStatuses(brief: string, sources: readonly StatusSource[],
           ? { kind: "evidence", id: evidence, age_ms: age(observed ?? checked, now) }
           : null
     return {
-      project: revision,
+      conversation: conversationMarkdown(name, source && grantLink(source)),
       task: raw.task,
-      service,
-      owner,
-      ...(typeof raw.source === "string" && raw.source ? { source: raw.source } : {}),
-      project_identity: identity,
       status,
       state: raw.state,
       execution: raw.execution,

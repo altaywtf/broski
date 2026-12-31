@@ -181,14 +181,24 @@ done
   install_pair new
   cli adopt ses_fresh
   cli track ses_first "Before rollback"
+  title_update=$(sqlite3 -readonly "$db" "SELECT json_object('source',source,'revision',revision,'generation',generation,'coverage','current','title','Saved across rollback') FROM projects WHERE source='ses_first'")
+  cli --refresh ses_fresh >/dev/null <<< "[$title_update]"
+  test "$(sqlite3 -readonly "$db" "SELECT title FROM projects WHERE source='ses_first'")" = "Saved across rollback"
   cli track ses_remote "Remote assignment" https://fixture.invalid fixture 1 /project remote fixture
   cli handoff-remote ses_remote off
   install_pair old
   cli track ses_second "During rollback"
+  test "$(sqlite3 -readonly "$db" "SELECT title FROM projects WHERE source='ses_first'")" = "Saved across rollback"
+  cli brief > "$work/rollback-brief"
+  grep -Fq '"state":"active"' "$work/rollback-brief"
+  cli --sources ses_fresh > "$work/rollback-sources"
+  grep -q ses_first "$work/rollback-sources"
   install_pair new
+  test "$(sqlite3 -readonly "$db" "SELECT title FROM projects WHERE source='ses_first'")" = "Saved across rollback"
   cli --sources ses_fresh > "$work/fresh-sources"
   grep -q ses_first "$work/fresh-sources"
   grep -q ses_second "$work/fresh-sources"
+  grep -Fq '"title":"Saved across rollback"' "$work/fresh-sources"
   grep -Fq '"remote_handoff":"paused"' "$work/fresh-sources"
   cli --sync ses_fresh >/dev/null <<'JSON'
 [{"source":"ses_remote","revision":2,"generation":0,"identity":"fixture","coverage":"current","latest":"","cancel":""}]
@@ -210,5 +220,6 @@ JSON
   test -z "$(sqlite3 -readonly "$db" 'PRAGMA foreign_key_check')"
 )
 echo "PASS: a fresh candidate store accepts writes from the previous package and reopens"
+echo "PASS: a saved conversation title survives new, old and new with the old CLI still working"
 echo "PASS: pause survives rollback and refresh; only the current assignment can be reserved once"
 echo "PASS: packaged upgrade and rollback, loader imports, holds, history and preferences (old coordinator: $full)"

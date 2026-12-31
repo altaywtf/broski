@@ -52,6 +52,8 @@ priv fn companion_schema() -> bool needs { Storage } {
         execute("ALTER TABLE projects ADD COLUMN generation INTEGER NOT NULL DEFAULT 0")) &&
     (Storage.step("SELECT count(*) FROM pragma_table_info('projects') WHERE name='acknowledged'","","") == 1 ||
         execute("ALTER TABLE projects ADD COLUMN acknowledged TEXT")) &&
+    (Storage.step("SELECT count(*) FROM pragma_table_info('projects') WHERE name='title'","","") == 1 ||
+        execute("ALTER TABLE projects ADD COLUMN title TEXT")) &&
     (Storage.step("SELECT count(*) FROM pragma_table_info('project_status') WHERE name='reason'","","") == 1 ||
         execute("ALTER TABLE project_status ADD COLUMN reason TEXT NOT NULL DEFAULT ''")) &&
     (Storage.step("SELECT count(*) FROM pragma_table_info('project_status') WHERE name='background'","","") == 1 ||
@@ -75,7 +77,7 @@ priv fn companion_schema() -> bool needs { Storage } {
 
 priv fn companion_schema_current() -> bool needs { Storage } {
     Storage.step("SELECT count(*) FROM sqlite_schema WHERE name IN ('companion','coordinator','model_routes','projects','project_notices','project_status','admissions','remote_handoffs','paused_handoffs','follow_up')","","") == 10 &&
-    Storage.step("SELECT count(*) FROM pragma_table_info('projects') WHERE name IN ('owner','generation','acknowledged')","","") == 3 &&
+    Storage.step("SELECT count(*) FROM pragma_table_info('projects') WHERE name IN ('owner','generation','acknowledged','title')","","") == 4 &&
     Storage.step("SELECT count(*) FROM pragma_table_info('project_status') WHERE name IN ('reason','background','active_children','total_children')","","") == 4
 }
 
@@ -98,7 +100,7 @@ priv fn track_project(source: str, task: str, owner: str) -> bool needs { Storag
 
 priv fn project_sources() -> Option<str> needs { Storage } {
     read_record(r#"SELECT json_group_array(json_object('source',source,'revision',revision,'since',since,'generation',generation,
-        'owner',owner,'identity',coalesce(identity,''),'task',task,'acknowledged',acknowledged,
+        'owner',owner,'identity',coalesce(identity,''),'task',task,'title',title,'acknowledged',acknowledged,
         'attempt',(SELECT n.message FROM project_notices n LEFT JOIN admissions a USING(revision,kind,topic)
             WHERE n.revision=projects.revision AND n.kind='handoff' AND a.receipt IS NULL),
         'remote_handoff',coalesce((SELECT 'paused' FROM paused_handoffs WHERE revision=projects.revision),
@@ -129,7 +131,7 @@ priv fn notice_route(source: str) -> Option<str> needs { Storage } {
     read_record(r#"SELECT json_object('home',session,'source',source,'revision',projects.revision,'since',since,'generation',generation,
         'identity',coalesce(identity,''),
         'handoff',CASE WHEN n.message IS NOT NULL THEN task END,
-        'attempt',n.message,'receipt',a.receipt,'acknowledged',acknowledged)
+        'attempt',n.message,'receipt',a.receipt,'acknowledged',acknowledged,'title',title)
         FROM companion JOIN projects USING(slot) LEFT JOIN project_status USING(revision)
         LEFT JOIN project_notices n ON n.revision=projects.revision AND n.kind='handoff'
         LEFT JOIN admissions a ON a.revision=n.revision AND a.kind=n.kind AND a.topic=n.topic
@@ -250,15 +252,22 @@ priv fn attempt_remote_handoff(source: str, attempt: RemoteAttempt) -> Option<st
         FROM remote_handoffs WHERE revision=?1 AND ?2=0 AND state='attempted'"#,attempt.revision,0)
 }
 
-priv fn companion_brief() -> Option<str> needs { Storage } {
-    // 24 rows at 3 KiB each (including 2x escaped tasks), plus 8 active rows
+priv fn companion_brief(include_private: bool) -> Option<str> needs { Storage } {
+    // Only the plugin gets the private numbers and labels it joins on. It strips
+    // them before the assistant sees a row; `broski brief` never prints them.
+    let scope = if include_private { 1 } else { 0 }
+    // 24 rows at 4 KiB each (2x escaped tasks, names up to 800 bytes), plus 8 active rows
     // with up to 3 KiB of escaped reason and 21 reports each (16 quiet, 4
     // urgent, 1 handoff; <768 bytes with three 128-byte IDs). Allow framing
     // inside 256 KiB, reserving the final byte for the CLI newline.
     read_record_bounded(r#"SELECT json_object('identity','Broski, personal assistant','responsibilities',
-        json_group_array(json_object('source',CASE WHEN owner='' THEN source END,'project',revision,'task',task,'checked_ms',checked,
+        json_group_array(json(CASE WHEN ?1=1 THEN record
+        ELSE json_remove(record,'$.source','$.project','$.owner','$.service') END) ORDER BY revision))
+        FROM (SELECT revision,json_object('source',CASE WHEN owner='' THEN source END,'project',revision,
         'owner',CASE WHEN owner='' THEN 'local' ELSE owner->>'label' END,
         'service',CASE WHEN owner='' THEN 'local' ELSE 'external' END,
+        'session',source,'task',task,'checked_ms',checked,
+        'conversation',CASE WHEN title IS NOT NULL AND trim(title)<>'' THEN substr(title,1,200) ELSE substr(task,1,80) END,
         'handoff_state',coalesce(
             (SELECT CASE WHEN a.observed IS NOT NULL THEN 'observed' WHEN a.queued IS NOT NULL THEN 'queued'
                 WHEN a.accepted IS NOT NULL THEN 'accepted' ELSE 'reserved' END
@@ -285,10 +294,10 @@ priv fn companion_brief() -> Option<str> needs { Storage } {
                 'receipt',receipt,'accepted_ms',accepted,'queued_ms',queued,'observed_ms',a.observed,
                 'action',a.action,'action_seen_ms',a.action_seen))
                 FROM project_notices n LEFT JOIN admissions a USING(revision,kind,topic)
-                WHERE n.revision=projects.revision AND (coverage='current' OR receipt IS NOT NULL)) END)) ORDER BY revision))
-        FROM projects LEFT JOIN project_status USING(revision) WHERE ?1=?2 AND (cancelled IS NULL OR revision IN (
+                WHERE n.revision=projects.revision AND (coverage='current' OR receipt IS NOT NULL)) END)) AS record
+        FROM projects LEFT JOIN project_status USING(revision) WHERE ?2=0 AND (cancelled IS NULL OR revision IN (
             SELECT revision FROM projects WHERE cancelled IS NOT NULL ORDER BY checked DESC,revision DESC LIMIT 16
-        ))"#,0,0,256 * 1024 - 1)
+        )))"#,scope,0,256 * 1024 - 1)
 }
 
 @derive(std.Json)
@@ -315,6 +324,7 @@ priv struct ProjectUpdate {
     inbox: bool = false
     active_children: i64 = -1
     total_children: i64 = -1
+    title: str = ""
 }
 
 priv fn valid_update(update: ProjectUpdate) -> bool {
@@ -384,6 +394,7 @@ priv fn reconcile_projects(updates: Vec<ProjectUpdate>, partial: bool) -> bool n
             latest=CASE WHEN ?1->>'latest'=acknowledged AND ?1->>'cancel'='' THEN NULL
                 ELSE coalesce(nullif(?1->>'latest',''),latest) END,
             acknowledged=CASE WHEN ?1->>'latest'='' OR ?1->>'latest'=acknowledged THEN acknowledged END,
+            title=coalesce(nullif(substr(?1->>'title',1,200),''),title),
             cancelled=nullif(?1->>'cancel',''), generation=generation+1
             WHERE source=(?1->>'source') AND revision=(?1->>'revision') AND cancelled IS NULL
             AND generation=(?1->>'generation')

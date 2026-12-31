@@ -22,6 +22,7 @@ bun run --cwd plugin check
 bun run --cwd plugin test
 blood build -o broski
 bun test lab/store.test.ts
+bun test desktop/open.test.ts
 version=$(sed -n 's/^    version: "\(.*\)"/\1/p' package.blood)
 test -n "$version"
 test "$(./broski --version)" = "broski $version"
@@ -36,7 +37,7 @@ test -n "$version"
 mkdir -p dist/homebrew-broski/Formula
 stage=$(mktemp -d dist/package.XXXXXXXX)
 trap 'rm -rf "$stage"' EXIT
-mkdir -p "$stage/bin" "$stage/share/broski/blood"
+mkdir -p "$stage/bin" "$stage/share/broski/blood" "$stage/share/broski/desktop"
 BLOOD_CPU=generic blood build --release -o "$stage/bin/broski"
 test "$("$stage/bin/broski" --version)" = "broski $version"
 bun build plugin/server.ts --target=node --minify --outfile "$stage/share/broski/server.js" --metafile="$stage/meta.json"
@@ -44,7 +45,7 @@ bun -e '
   const meta = await Bun.file(process.argv[1]).json()
   for (const output of Object.values(meta.outputs)) {
     for (const name of Object.keys(output.inputs)) {
-      if (!/^plugin\/(projects|server|service|status)\.ts$/.test(name) && !/^plugin\/node_modules\/(@opencode\/client|effect)\/dist\//.test(name))
+      if (!/^plugin\/(links|projects|server|service|status)\.ts$/.test(name) && !/^plugin\/node_modules\/(@opencode\/client|effect)\/dist\//.test(name))
         throw Error("Review bundled dependency and notices: " + name)
     }
   }
@@ -53,6 +54,7 @@ compiler=$(dirname "$(command -v blood)")
 cp "$compiler"/{LICENSE,THIRD-PARTY-NOTICES.md,UNICODE-LICENSE.txt} "$stage/share/broski/blood/"
 cp LICENSE packaging/{LICENSE.opencode,NOTICES} "$stage/share/broski/"
 cp plugin/node_modules/effect/LICENSE "$stage/share/broski/LICENSE.effect"
+cp desktop/{plugin.toml,init.js,open.js} "$stage/share/broski/desktop/"
 (cd "$stage/share/broski" && shasum -a 256 -c -) < packaging/notices.sha256
 archive="dist/homebrew-broski/broski-$version.tar.gz"
 COPYFILE_DISABLE=1 tar -C "$stage" -czf "$archive" bin share

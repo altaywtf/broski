@@ -44,6 +44,39 @@ BROSKI_LAB_SLICE=1 bun plugin/fixture/companion.ts "$candidate"
   test -z "$(ls -A "$work/home")"
   echo 'PASS: companion usage and rejected commands leave the home unchanged'
 )
+
+(
+  work=$(mktemp -d)
+  trap 'rm -rf "$work"' EXIT
+  tar -xzf "$candidate" -C "$work"
+  mkdir "$work/home"
+  cli() { env -i HOME="$work/home" "$work/bin/broski" "$@" </dev/null; }
+  mode() { if [[ $(uname -s) == Darwin ]]; then stat -f %Lp "$1"; else stat -c %a "$1"; fi; }
+  folder="$work/home/.config/opencode/plugins/broski-links"
+  cli setup >/dev/null
+  test "$(mode "$folder")" = 700
+  test "$(mode "$folder/plugin.toml")" = 600
+  test "$(mode "$folder/init.js")" = 600
+  test "$(mode "$folder/open.js")" = 600
+  test "$(head -n 1 "$folder/plugin.toml")" = '# Managed by broski setup'
+  test "$(head -n 1 "$folder/init.js")" = '// Managed by broski setup'
+  test "$(head -n 1 "$folder/open.js")" = '// Managed by broski setup'
+  snapshot=$(cat "$folder/plugin.toml" "$folder/init.js" "$folder/open.js" | shasum -a 256)
+  cli setup >/dev/null
+  test "$(mode "$folder")" = 700
+  test "$(mode "$folder/plugin.toml")" = 600
+  test "$(mode "$folder/init.js")" = 600
+  test "$(mode "$folder/open.js")" = 600
+  test "$(cat "$folder/plugin.toml" "$folder/init.js" "$folder/open.js" | shasum -a 256)" = "$snapshot"
+  printf '%s\n' 'unmanaged' > "$folder/init.js"
+  chmod 600 "$folder/init.js"
+  status=0
+  cli setup >/dev/null 2>&1 || status=$?
+  test "$status" = 2
+  test "$(cat "$folder/init.js")" = 'unmanaged'
+  test "$(head -n 1 "$folder/plugin.toml")" = '# Managed by broski setup'
+  echo 'PASS: setup installs managed desktop plugin files, is idempotent and refuses unmanaged files'
+)
 for previous in "$@"; do
   echo "Rollback target: $(shasum -a 256 "$previous")"
   bash packaging/test-upgrade.sh "$previous" "$candidate"

@@ -11,8 +11,12 @@ without waking sessions, delegating work or changing permissions. Workers
 and their descendants cannot call it. The plugin reads history for steering
 and cancellation but leaves message bodies out of the result.
 
-Each result identifies the project, owner and service. It shows lead activity,
+Each result identifies the conversation by its name and link instead of a
+project number, owner label or service label. It shows lead activity,
 background work, the expected result and the latest evidence with its age.
+Links contain only the session ID, creation time and a host tag. A link is
+shown only when the pinned identity has been verified; otherwise the escaped
+conversation name stands alone.
 If a background update changes the snapshot during a check, the tool can
 refresh once more within its deadline. A failed check returns a reason.
 
@@ -59,6 +63,9 @@ times using authenticated responses. It allows for second precision, one
 second of server caching and request latency. Missing, aged or conflicting
 dates, or an estimated offset range entirely outside ±5 seconds, block the
 check.
+
+Renaming a session changes the name shown after the next check. The link
+still opens the same conversation.
 
 If Broski cannot tell whether user input came before enrollment, it holds
 the assignment and blocks handoff. Check the original conversation and

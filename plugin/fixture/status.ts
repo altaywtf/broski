@@ -1,5 +1,6 @@
 import { strict as assert } from "node:assert"
 import { renameSync, rmSync, writeFileSync } from "node:fs"
+import { conversationLink, conversationMarkdown } from "../links"
 
 const T = 1_700_000_000_000
 const row = (overrides: Record<string, unknown> = {}) => ({
@@ -35,8 +36,14 @@ const brief = (responsibilities: unknown[]) => JSON.stringify({
 // Replay older CLI responses through OpenCode's installed broski_projects tool.
 // Only --refresh is substituted; the adopted conversation and grants stay real.
 export async function replayStatus(dir: string, local: number, external: number,
-  identity: (revision: number) => string, read: () => Promise<{ checked_ms: number; projects: Record<string, unknown>[] }>) {
+  identity: (revision: number) => string, read: () => Promise<{ checked_ms: number; projects: Record<string, unknown>[] }>,
+  sourceOf: (revision: number) => string) {
   const bin = `${dir}/bin/broski`
+  const expectedConversation = (revision: number, name: string) => {
+    const parts = JSON.parse(identity(revision)) as [string, string, number, string, string]
+    const link = conversationLink({ source: sourceOf(revision), created: parts[2], hostname: parts[1] })
+    return conversationMarkdown(name, link)
+  }
   const replay = async (rows: unknown[]) => {
     writeFileSync(`${dir}/snapshot.json`, brief(rows), { mode: 0o600 })
     return read()
@@ -74,7 +81,7 @@ exec "$0.real" "$@"
       for (const [key, value] of Object.entries(expected)) assert.deepEqual(actual[key], value, key)
     }
     check(first, {
-      project_identity: identity(local),
+      conversation: expectedConversation(local, "check work"),
       expected: "verified outcome",
       background: false,
       latest_evidence: { kind: "action", id: "msg_action", age_ms: elapsed + 40 },
@@ -100,9 +107,7 @@ exec "$0.real" "$@"
       row({ project: external, service: "external", owner: "build-owner", source: null, command: "fixture-hidden", credential: "fixture-hidden", handoff_state: "paused" }),
     ])
     check(remote.projects[0], {
-      project_identity: identity(external),
-      service: "external",
-      owner: "build-owner",
+      conversation: expectedConversation(external, "check work"),
       handoff_state: "paused",
       status: "idle",
       lead_activity: "idle",
@@ -110,8 +115,18 @@ exec "$0.real" "$@"
       total_children: 0,
       worker_state: "never",
     })
-    assert(!("source" in remote.projects[0]))
+    for (const field of ["project", "owner", "service", "source", "project_identity"]) {
+      assert(!(field in remote.projects[0]), `Unexpected ${field} field`)
+      assert(!(field in first), `Unexpected ${field} field`)
+    }
     assert(!/command|credential|fixture-hidden/.test(JSON.stringify(remote)), "Unexpected raw status field")
+
+    const renamed = await replay([
+      row({ project: local, conversation: "Renamed build", title: "Renamed build", task: "old task" }),
+    ])
+    check(renamed.projects[0], {
+      conversation: expectedConversation(local, "Renamed build"),
+    })
   } finally {
     renameSync(`${bin}.real`, bin)
     rmSync(`${dir}/snapshot.json`, { force: true })

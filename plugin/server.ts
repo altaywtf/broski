@@ -1,6 +1,7 @@
 import type { Plugin } from "@opencode/plugin"
 import { Effect, Schema } from "effect"
 import { projectStatuses } from "./status"
+import { withObserved } from "./links"
 import {
   type Policy, run, policy, sources, resolveOwner, local, executionAt, handoff, report, lookup,
   refreshSnapshot, root, inspect, refresh, lead, hold, subscribe, send,
@@ -65,8 +66,8 @@ export default (exe: string): Plugin.Plugin => ({
           Effect.timeout("2 seconds"),
           Effect.catch(() => Effect.succeed({ unavailable: "Private Broski store unavailable or timed out." })),
         ))
-        if ("unavailable" in access) throw Error(`Broski: project status unavailable: ${access.unavailable}`)
-        if (!access.grants) throw Error("Broski: project status is only available in the adopted assistant conversation.")
+        if ("unavailable" in access) throw Error(`Broski: conversation status unavailable: ${access.unavailable}`)
+        if (!access.grants) throw Error("Broski: conversation status is only available in the adopted assistant conversation.")
         return
       }
       if (tool === "broski_handoff" || tool === "broski_report") {
@@ -120,8 +121,8 @@ export default (exe: string): Plugin.Plugin => ({
       })
       editor.add({
         name: "broski_handoff",
-        input: { type: "object", properties: { project: { type: "integer", minimum: 1 } }, required: ["project"], additionalProperties: false },
-        description: "Send the tracked assignment directly to its lead once. Use the snapshot project number and check delivery evidence separately.",
+        input: { type: "object", properties: { conversation: { type: "string", minLength: 1, maxLength: 512 } }, required: ["conversation"], additionalProperties: false },
+        description: "Send the tracked assignment directly to its lead once. Use the conversation link from the snapshot, copied exactly, and check delivery evidence separately.",
         options: { codemode: false, permission: "broski_handoff" },
         execute: (input, call) => send(exe,ctx,call, Schema.decodeUnknownSync(handoff)(input, { onExcessProperty: "error" })),
       })
@@ -130,7 +131,7 @@ export default (exe: string): Plugin.Plugin => ({
       editor.add({
         name: "broski_projects",
         input: { type: "object", properties: {}, additionalProperties: false },
-        description: "Read fresh status for the adopted assistant's permitted tracked projects. Read-only; only available in the adopted assistant conversation.",
+        description: "Read fresh status for the adopted assistant's permitted tracked conversations. Read-only; only available in the adopted assistant conversation.",
         options: { codemode: false },
         execute: async (_input, call) => {
           const result = await Effect.runPromise(Effect.gen(function*() {
@@ -142,7 +143,7 @@ export default (exe: string): Plugin.Plugin => ({
             let grants = yield* Schema.decodeUnknownEffect(sources)(raw.value).pipe(
               Effect.catch(() => Effect.succeed(undefined)),
             )
-            if (!grants) return { unavailable: "Project status is only available in the adopted assistant conversation." }
+            if (!grants) return { unavailable: "Conversation status is only available in the adopted assistant conversation." }
             let snapshot = yield* refreshSnapshot(exe, call.sessionID, grants)
             // A background observation can win the generation check while
             // this tool reads the service. Re-read once for the same grants.
@@ -158,13 +159,13 @@ export default (exe: string): Plugin.Plugin => ({
             }
             if ("reason" in snapshot) return { unavailable: snapshot.reason }
             try {
-              return projectStatuses(snapshot.brief, grants, Date.now())
+              return projectStatuses(snapshot.brief, withObserved(grants, snapshot.observations), Date.now())
             } catch {
-              return { unavailable: "Malformed project status snapshot." }
+              return { unavailable: "Malformed conversation status snapshot." }
             }
           }).pipe(
             Effect.timeout("20 seconds"),
-            Effect.catch(() => Effect.succeed({ unavailable: "Project status timed out." })),
+            Effect.catch(() => Effect.succeed({ unavailable: "Conversation status timed out." })),
           ))
           return { content: JSON.stringify(result) }
         },

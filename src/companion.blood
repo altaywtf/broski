@@ -54,6 +54,34 @@ priv fn companion_command(name: str) -> bool {
     }
 }
 
+priv const MANAGED_JS: str = "// Managed by broski setup\n"
+priv const MANAGED_TOML: str = "# Managed by broski setup\n"
+
+// Only ever replaces a private file that an earlier setup wrote.
+priv fn replaceable(path: str, marker: str) -> bool needs { Storage, std.sys.Fs, std.os.Libc } {
+    if !owned(path,0o100000,true) { return false }
+    if !(std.sys.Fs.exists(path) ?? true) { return true }
+    let old = std.sys.Fs.read_text(path) ?? ""
+    old.starts_with(marker)
+}
+
+priv fn install_file(path: str, content: str) -> bool needs { std.sys.Fs } {
+    let file = std.sys.AtomicFile.create(path,0o600) catch { std.sys.IoError { .. } => return false }
+    file.write_all(content) catch { std.sys.IoError { .. } => {
+        file.abort()
+        return false
+    } }
+    file.commit_durable(.Stable) catch { std.sys.IoError { .. } => return false }
+    true
+}
+
+priv fn plugin_folder(path: str) -> bool needs { std.os.Libc } {
+    std.os.mkdir(path,0o700) catch { std.os.Errno { code } => {
+        if code != std.os.EEXIST { return false }
+    } }
+    owned(path,0o040000,false)
+}
+
 priv fn install_plugin(config: str) -> bool needs { Storage, std.sys.Fs, std.os.Libc } {
     let buf = std.bytes.Bytes.zeroed(4096)
     let n = Storage.binary(mut buf.slice_mut(0,4096))
@@ -63,27 +91,20 @@ priv fn install_plugin(config: str) -> bool needs { Storage, std.sys.Fs, std.os.
     let prefix = std.path.parent(bin) ?? ""
     let plugin = "$prefix/share/broski/server.js"
     if prefix.is_empty() || !(std.sys.Fs.exists(plugin) ?? false) { return false }
-    let folder = "$config/opencode/plugins/broski"
+    let init = std.sys.Fs.read_text("$prefix/share/broski/desktop/init.js") ?? ""
+    let open = std.sys.Fs.read_text("$prefix/share/broski/desktop/open.js") ?? ""
+    let manifest = std.sys.Fs.read_text("$prefix/share/broski/desktop/plugin.toml") ?? ""
+    if !init.starts_with(MANAGED_JS) || !open.starts_with(MANAGED_JS) || !manifest.starts_with(MANAGED_TOML) { return false }
     std.sys.Fs.make_dir_all("$config/opencode/plugins") catch { std.sys.IoError { .. } => return false }
-    std.os.mkdir(folder,0o700) catch { std.os.Errno { code } => {
-        if code != std.os.EEXIST { return false }
-    } }
-    if !owned(folder,0o040000,false) { return false }
-    let path = "$folder/index.js"
-    let marker = "// Managed by broski setup\n"
-    if !owned(path,0o100000,true) { return false }
-    if std.sys.Fs.exists(path) ?? true {
-        let old = std.sys.Fs.read_text(path) ?? ""
-        if !old.starts_with(marker) { return false }
-    }
-    let source = "${marker}import create from ${std.json.encode(plugin)}\nexport default create(${std.json.encode(exe)})\n"
-    let file = std.sys.AtomicFile.create(path,0o600) catch { std.sys.IoError { .. } => return false }
-    file.write_all(source) catch { std.sys.IoError { .. } => {
-        file.abort()
-        return false
-    } }
-    file.commit_durable(.Stable) catch { std.sys.IoError { .. } => return false }
-    true
+    let folder = "$config/opencode/plugins/broski"
+    let links = "$config/opencode/plugins/broski-links"
+    let loader = "${MANAGED_JS}import create from ${std.json.encode(plugin)}\nexport default create(${std.json.encode(exe)})\n"
+    // Check every target before writing any. The desktop manifest goes last.
+    plugin_folder(folder) && plugin_folder(links) &&
+        replaceable("$folder/index.js",MANAGED_JS) && replaceable("$links/init.js",MANAGED_JS) &&
+        replaceable("$links/open.js",MANAGED_JS) && replaceable("$links/plugin.toml",MANAGED_TOML) &&
+        install_file("$folder/index.js",loader) && install_file("$links/init.js",init) &&
+        install_file("$links/open.js",open) && install_file("$links/plugin.toml",manifest)
 }
 
 priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
@@ -151,7 +172,7 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
         }
         if !has_companion() { return report("No conversation adopted.",2)? }
         std.sys.Stdio.write_out("Last saved state. Refresh in the adopted conversation.\n")?
-        return show_record(companion_brief())?
+        return show_record(companion_brief(false))?
     }
     if (!setup && !owned("broski.db",0o100000,false)) || Storage.exclusive() != 1 ||
         !open_store() { return report("Private store busy or unavailable.",2)? }
@@ -322,7 +343,8 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
     }
     if op == "--follow" && args.len()==2 && adopted(session) && execute("BEGIN IMMEDIATE") {
         let .Some(notes) = read_record(r#"SELECT json_group_array(json_object(
-            'project',f.revision,'missing',f.missing,'receipt',f.receipt,'action',f.action))
+            'session',p.source,'conversation',CASE WHEN trim(coalesce(p.title,''))<>'' THEN p.title ELSE substr(p.task,1,80) END,
+            'missing',f.missing,'receipt',f.receipt,'action',f.action))
             FROM follow_up f JOIN projects p USING(revision)
             WHERE f.marker IS NOT f.shown AND (
                 f.action IS NOT NULL OR (p.owner='' AND EXISTS(
@@ -350,7 +372,7 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
         if op=="--observe" && (updates.len()!=1 || Storage.step("SELECT count(*) FROM projects WHERE source=?1 AND owner='' AND latest IS NULL AND cancelled IS NULL",updates[0].source,"")!=1) {
             return report("Project not eligible.",2)?
         }
-        if reconcile_projects(updates,op!="--refresh") { return show_record(companion_brief())? }
+        if reconcile_projects(updates,op!="--refresh") { return show_record(companion_brief(true))? }
         return report("Project list changed or unavailable. Refresh again.",2)?
     }
     report(COMPANION_USAGE,2)?
