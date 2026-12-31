@@ -96,6 +96,7 @@ const storeProblemText: Record<StoreProblem, string> = {
   "store-unreadable": "The private Broski store cannot be opened or read. Run broski setup.",
   "invalid-data": "The request or private Broski store contains invalid data.",
 }
+export const notAdopted = "Conversation status is only available in the adopted assistant conversation."
 const genericStoreProblem = "Broski could not complete the private store request."
 class CliFailure extends Error {
   constructor(readonly problem: StoreProblem | undefined) {
@@ -622,7 +623,7 @@ export const refreshSnapshot = Effect.fnUntraced(function*(exe: string, id: stri
         Effect.catch(error => Effect.succeed({ failure: error })),
       )
       if ("failure" in latest) return { reason: storeFailureMessage(latest.failure), hold: true }
-      if (!latest.list) return { reason: storeProblemText["project-list-changed"], hold: true }
+      if (!latest.list) return { reason: notAdopted, hold: true }
       latestGrants = latest.list
       currentGrants = latest.list.filter(wanted)
       if (superseded && !currentGrants.length) return { reason: "Newer evidence pending.", hold: false }

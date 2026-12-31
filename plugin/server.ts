@@ -4,7 +4,7 @@ import { projectStatuses } from "./status"
 import { withObserved } from "./links"
 import {
   type Policy, run, policy, sources, resolveOwner, local, executionAt, handoff, report, lookup,
-  refreshSnapshot, root, inspect, refresh, lead, hold, subscribe, send, storeFailureMessage,
+  refreshSnapshot, root, inspect, refresh, lead, hold, subscribe, send, storeFailureMessage, notAdopted,
 } from "./projects"
 
 const routing = (p?: Policy | null) => p && p.active !== false && (p.worker || p.coordinator) ? p : undefined
@@ -145,7 +145,7 @@ export default (exe: string): Plugin.Plugin => ({
               Effect.catch(error => Effect.succeed({ invalid: storeFailureMessage(error) })),
             )
             if ("invalid" in decoded) return { unavailable: decoded.invalid }
-            if (!decoded.grants) return { unavailable: "Conversation status is only available in the adopted assistant conversation." }
+            if (!decoded.grants) return { unavailable: notAdopted }
             const snapshot = yield* refreshSnapshot(exe, call.sessionID, decoded.grants)
             if ("reason" in snapshot) return { unavailable: snapshot.reason }
             try {

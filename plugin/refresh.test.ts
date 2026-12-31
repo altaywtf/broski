@@ -85,7 +85,7 @@ const remoteGrant = (ownerFile: string, source: string, generation = 0): Json =>
 
 async function harness(options: {
   sources: (ownerFile: string) => Json[]
-  nextSources?: (ownerFile: string) => Json[]
+  nextSources?: (ownerFile: string) => Json[] | null
   scenario: Json
   connectRemote?: boolean
 }) {
@@ -226,6 +226,17 @@ test("a project list change retries once and reuses unchanged observations", asy
   expect(h.calls().filter(call => call.op === "--sources")).toHaveLength(1)
   expect(h.sourceReads(A)).toBeGreaterThan(0)
   expect(h.sourceReads(A)).toBe(h.sourceReads(B))
+})
+
+test("detaching before a retry says the conversation is no longer adopted", async () => {
+  const h = await harness({
+    sources: () => [localGrant(L)],
+    nextSources: () => null,
+    scenario: { mode: "list-once" },
+  })
+  expect(await Effect.runPromise(refreshSnapshot(h.exe, HOME, h.grants)))
+    .toEqual({ reason: "Conversation status is only available in the adopted assistant conversation.", hold: true })
+  expect(h.calls().filter(call => call.op === "--refresh")).toHaveLength(1)
 })
 
 test("a changing generation stops at the retry limit", async () => {
