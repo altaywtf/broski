@@ -37,7 +37,8 @@ export function capTitle(title: string): string {
 export function conversationName(title?: string | null, task?: string | null): string {
   const named = collapse(typeof title === "string" ? title : "")
   if (named) return truncateCharacters(named, 200)
-  return truncateCharacters(collapse(typeof task === "string" ? task : ""), 80)
+  // Shorten before collapsing, as `broski brief` does, so every shown name matches.
+  return collapse(truncateCharacters(typeof task === "string" ? task : "", 80))
 }
 
 export function conversationMarkdown(name: string, link?: string | null): string {
