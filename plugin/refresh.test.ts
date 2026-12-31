@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test"
 import { Effect, Option, Schema } from "effect"
 import { Service } from "@opencode/client/service"
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { refresh, refreshSnapshot, sources } from "./projects"
@@ -142,9 +142,13 @@ async function harness(options: {
     const remotePid = process.pid + 1000
     const counts = new Map<string, number>()
     let remoteReads = 0
+    let starting = false
     const handler = (local: boolean) => async (req: Request) => {
       const url = new URL(req.url)
       if (req.headers.get("authorization") !== (local ? localAuth : remoteAuth)) return json({ _tag: "Unauthorized" }, 401)
+      if (!local && starting) return json({
+        version: "2.7.0", pid: remotePid, hostname: "fixture-owner", urls: [], paths: { tmp: "/tmp" },
+      }, 503)
       if (!local && url.pathname !== "/api/event") {
         remoteReads++
         const match = /^\/api\/session\/(ses_[^/]+)/.exec(url.pathname)
@@ -231,7 +235,8 @@ async function harness(options: {
     cleanup = close
     return {
       exe, home, grants, calls,
-      reconnect,
+      reconnect, ownerFile,
+      setStarting: (value: boolean) => { starting = value },
       stopRemote: () => { remoteServer?.stop(true); remoteServer = undefined },
       reads: () => remoteReads,
       sourceReads: (id: string) => counts.get(id) ?? 0,
@@ -437,12 +442,27 @@ test("a status check waits for a reconnection, but the monitor does not", async 
   await Bun.sleep(400)
 })
 
-test("a status check doesn't wait for a local service that has stopped", async () => {
+test("a status check doesn't wait for a stopped service or an unsafe registration", async () => {
   const h = await harness({ sources: owner => [remoteGrant(owner, A)], scenario: {} })
+  const check = async () => {
+    const started = performance.now()
+    const result = await Effect.runPromise(refreshSnapshot(h.exe, HOME, h.grants))
+    if (!("brief" in result)) throw Error(`Expected brief, got ${JSON.stringify(result)}`)
+    expect(result.observations?.[0]?.coverage).toBe("unavailable")
+    expect(performance.now() - started).toBeLessThan(1000)
+  }
+  chmodSync(h.ownerFile, 0o644)
+  await check()
+  chmodSync(h.ownerFile, 0o600)
   h.stopRemote()
-  const started = performance.now()
+  await check()
+})
+
+test("a status check waits for a local service that is starting", async () => {
+  const h = await harness({ sources: owner => [remoteGrant(owner, A)], scenario: {} })
+  h.setStarting(true)
+  setTimeout(() => { h.setStarting(false); void h.reconnect() }, 500)
   const result = await Effect.runPromise(refreshSnapshot(h.exe, HOME, h.grants))
   if (!("brief" in result)) throw Error(`Expected brief, got ${JSON.stringify(result)}`)
-  expect(result.observations?.[0]?.coverage).toBe("unavailable")
-  expect(performance.now() - started).toBeLessThan(1000)
+  expect(result.observations?.[0]?.coverage).toBe("current")
 })

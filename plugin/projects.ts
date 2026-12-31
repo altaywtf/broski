@@ -364,9 +364,13 @@ const worktreeMoved = Effect.fnUntraced(function*(endpoint: Target, old: string,
 const settleOwner = Effect.fnUntraced(function*(grant: Pick<typeof source.Type, "owner">) {
   if (!grant.owner) return
   const spec = yield* Schema.decodeUnknownEffect(ownerSpec)(grant.owner)
-  // The monitor opens no connection to a local service that isn't running.
-  const origin = spec.file ? (yield* Effect.tryPromise(() => Service.discover({ file: spec.file })))?.url
-    : spec.endpoint && remoteOrigin(spec.endpoint)
+  const record = spec.file ? yield* registered(spec.file) : undefined
+  // Any response means the local service is running, even if it isn't ready.
+  // Nothing opens a connection to a stopped one, so don't wait for it.
+  if (record) yield* Effect.tryPromise(signal => fetch(new URL("/api/info", record.url), {
+    redirect: "manual", signal: AbortSignal.any([signal, AbortSignal.timeout(1000)]),
+  }).then(response => response.body?.cancel()))
+  const origin = spec.file ? record?.url : spec.endpoint && remoteOrigin(spec.endpoint)
   if (origin) yield* Effect.tryPromise(signal => settled({ origin, profile: spec.file ? "" : spec.profile ?? "" }, signal))
 }, Effect.catch(() => Effect.void))
 const ownerFailure = (refusal: RefusalReason, reason = "") => ({ reason, refusal })
