@@ -73,7 +73,7 @@ priv fn track_project(source: str, task: str, owner: str) -> bool needs { Storag
 priv fn project_sources() -> Option<str> needs { Storage } {
     read_record(r#"SELECT json_group_array(json_object('source',source,'revision',revision,'since',since,'generation',generation,
         'owner',owner,'identity',coalesce(identity,''),
-        'receipts',json((SELECT json_group_array(json_object('id',receipt,'kind',kind)) FROM admissions a WHERE a.revision=projects.revision)),
+        'receipts',json((SELECT json_group_array(json_object('id',receipt,'kind',kind,'observed',a.observed)) FROM admissions a WHERE a.revision=projects.revision)),
         'pending',verified IS NULL AND EXISTS(SELECT 1 FROM project_notices n WHERE n.revision=projects.revision AND pending=1),
         'follow',EXISTS(SELECT 1 FROM follow_up f WHERE f.revision=projects.revision AND f.marker IS NOT f.shown
             AND f.action IS NOT NULL) OR (coalesce(execution,'unknown')='running' AND action IS NOT NULL AND verified IS NULL AND latest IS NULL)))

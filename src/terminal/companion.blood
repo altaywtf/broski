@@ -20,6 +20,14 @@ priv struct Admission {
     receipt: str
 }
 
+priv fn model_reference(value: str) -> bool {
+    if value.len()>256 || !terminal_text(value) || value.contains(" ") || value.contains("\n") || value.contains("\t") ||
+        value.starts_with("/") || value.ends_with("#") { return false }
+    let parts = value.split("#")
+    parts.len()<=2 && parts[0].contains("/") && !parts[0].ends_with("/") &&
+        (parts.len()==1 || (!parts[1].is_empty() && !parts[1].contains("/")))
+}
+
 priv fn companion_command(name: str) -> bool {
     match name {
         "setup" | "adopt" | "coordinator" | "model" | "track" | "verify-outcome" | "untrack" | "brief" | "detach" | "--coordinator" | "--claim-here" | "--sources" | "--refresh" | "--observe" | "--route" | "--notice" | "--admitted" | "--take" | "--follow" | "--version" => true
@@ -101,7 +109,7 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
             if matches != 1 { return report("Cannot read adoption.",2)? }
         }
         // An in-place binary upgrade can precede the next loader installation.
-        if Storage.step("SELECT count(*) FROM sqlite_schema WHERE name IN ('project_notices','project_status','admissions')","","") != 3 ||
+        if Storage.step("SELECT count(*) FROM sqlite_schema WHERE name IN ('project_notices','project_status','admissions','model_routes','follow_up')","","") != 5 ||
             Storage.step("SELECT count(*) FROM pragma_table_info('projects') WHERE name='owner'","","") != 1 {
             Storage.close()
             if !owned("broski.db",0o100000,false) || Storage.exclusive(1) != 1 ||
@@ -128,8 +136,7 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
         if args.len()==3 && args[2]=="off" && execute("DELETE FROM model_routes") {
             return report("Model routing off.",0)?
         }
-        if args.len()==4 && (args[2]=="worker" || args[2]=="coordinator") && terminal_text(args[3]) &&
-            args[3].len()<=256 && args[3].contains("/") && !args[3].contains(" ") &&
+        if args.len()==4 && (args[2]=="worker" || args[2]=="coordinator") && model_reference(args[3]) &&
             Storage.step(r#"INSERT INTO model_routes SELECT slot,?1,?2 FROM coordinator WHERE slot=1
                 ON CONFLICT(role) DO UPDATE SET model=excluded.model RETURNING 1"#,args[2],args[3])==1 {
             return report("Model preference saved. Check availability in OpenCode.",0)?

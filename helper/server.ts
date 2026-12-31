@@ -7,10 +7,11 @@ import { dirname, join, resolve } from "node:path"
 
 const sessionID = Schema.String.check(Schema.isPattern(/^ses_[a-zA-Z0-9_-]+$/))
 const messageID = Schema.String.check(Schema.isPattern(/^msg_[a-zA-Z0-9_-]+$/))
+const receipt = Schema.Struct({ id: messageID, kind: Schema.String, observed: Schema.NullOr(Schema.Int) })
 const source = Schema.Struct({
   source: sessionID, revision: Schema.Int, since: Schema.Int, generation: Schema.Int,
   identity: Schema.String, owner: Schema.optional(Schema.String),
-  receipts: Schema.optional(Schema.Array(Schema.Struct({ id: messageID, kind: Schema.String }))),
+  receipts: Schema.optional(Schema.Array(receipt)),
 })
 const sources = Schema.fromJsonString(Schema.NullOr(Schema.Array(Schema.Struct({ ...source.fields, pending: Schema.Int, follow: Schema.Int }))))
 const route = Schema.fromJsonString(Schema.NullOr(Schema.Struct({
@@ -152,18 +153,22 @@ const evidence = Schema.Struct({ data: Schema.Array(Schema.Struct({
 const queuedSignals = Schema.Struct({ data: Schema.Array(Schema.Struct({
   id: messageID, type: Schema.String, sessionID,
 })) })
-const observeMessages = Effect.fnUntraced(function*(endpoint: Endpoint, id: string, since: number, receipts: string[]) {
+const observeMessages = Effect.fnUntraced(function*(endpoint: Endpoint, id: string, since: number, receipts: readonly (typeof receipt.Type)[]) {
   const queue = yield* Schema.decodeUnknownEffect(queuedSignals)(yield* read(endpoint, `session/${id}/inbox`))
   const { data } = yield* Schema.decodeUnknownEffect(evidence)(yield* read(endpoint, `session/${id}/message?order=desc&limit=50`))
   const index = data.findIndex(m => m.type === "assistant" && m.time.created >= since &&
     m.content?.some(p => p.type === "tool" && p.name !== "broski_report" && p.state?.status === "completed"))
   const action = data[index]?.id
   const deliveries = []
-  for (const receipt of receipts) {
+  for (const { id: receipt, observed } of receipts) {
     const at = data.findIndex(m => m.id === receipt && m.type === "synthetic")
     if (at >= 0) deliveries.push({ id: receipt, state: "observed", action: index >= 0 && index < at ? action : undefined })
     else if (queue.data.some(q => q.id === receipt && q.sessionID === id && q.type === "synthetic"))
       deliveries.push({ id: receipt, state: "queued" })
+    // Managed receipts and actions are local. Only a previous positive
+    // message sighting can order a new turn beyond the history window.
+    else if (observed !== null && index >= 0 && data[index].time.created > observed)
+      deliveries.push({ id: receipt, state: "observed", action })
   }
   return { action, deliveries }
 })
@@ -174,7 +179,7 @@ const inspect = Effect.fnUntraced(function*(here: Endpoint, home: string, grant:
   if (!owner) return unavailable
   const { endpoint, identity } = owner
   const result = yield* collect(endpoint, grant)
-  const signals = (project: boolean) => (grant.receipts ?? []).filter(r => (r.kind === "handoff") === project).map(r => r.id)
+  const signals = (project: boolean) => (grant.receipts ?? []).filter(r => (r.kind === "handoff") === project)
   const observed = yield* observeMessages(endpoint, grant.source, grant.since, signals(true)).pipe(
     Effect.catch(() => Effect.succeed(undefined)),
   )

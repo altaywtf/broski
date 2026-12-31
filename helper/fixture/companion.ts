@@ -535,6 +535,9 @@ const routes = async (api: API, cli: (...args:string[]) => string) => {
   assert.equal(prior.variant,"captain")
   cli("model",home,"worker","fixture/dummy#craft")
   cli("model",home,"coordinator","fixture/dummy#lead")
+  for (const invalid of ["fixture/dummy#","/dummy","fixture/","fixture/dummy#a#b","fixture#/dummy","fixture/dummy\t"]) {
+    assert.throws(()=>cli("model",home,"worker",invalid))
+  }
   assert.equal((await delegate(home,"general")).variant,"craft")
   assert.equal((await completed(home)).model.variant,"captain")
   assert.equal((await delegate(home,"general",prior.child)).variant,"craft")
@@ -629,6 +632,16 @@ const across = Effect.fnUntraced(function*(dir: string, env: Record<string,strin
       const afterCallback = await silent()
       assert.equal(afterCallback.length,previous.length+2)
       assert(afterCallback.some(n=>n.text.includes(admission().action) && n.text.includes("verified outcome")))
+      const oldAction = status().action
+      for (let i=0;i<51;i++) await api(`session/${recipient}/synthetic`,{text:`fixture ${i}`,resume:false})
+      tool = shell("touch later-action")
+      await api(`session/${recipient}/synthetic`,{text:"later work"})
+      await wait(api,recipient)
+      assert(!list(await api(`session/${recipient}/message?limit=50&order=desc`)).some(m=>m.id===queued.id))
+      await turn(api,home,"later activity")
+      assert(status().action && status().action!==oldAction && status().action===admission().action)
+      cli("verify-outcome",recipient,status().action)
+      const prior = await silent()
       cli("untrack",recipient)
       console.log("PASS: reserved, admitted, queued, observed message, later action without inferred completion")
       const { id: project, time } = Schema.decodeUnknownSync(Schema.Struct({
@@ -670,7 +683,7 @@ const across = Effect.fnUntraced(function*(dir: string, env: Record<string,strin
       assert.equal(idle.intervention,"follow-up")
       assert.deepEqual(idle.reports,[])
       assert.throws(() => cli("verify-outcome",project,"msg_unknown"))
-      assert.deepEqual(await silent(),afterCallback)
+      assert.deepEqual(await silent(),prior)
       assert((await silent()).every(s => !s.description))
       renameSync(file,`${file}.saved`)
       try {
@@ -776,6 +789,9 @@ const lab = Effect.gen(function*() {
       old.run("DROP TABLE admissions")
       old.run("DROP TABLE project_status")
       old.run("ALTER TABLE projects DROP COLUMN owner")
+      assert(cli("brief").includes(marker))
+      old.run("DROP VIEW follow_up")
+      assert(cli("--sources",home).includes(project))
       assert(cli("brief").includes(marker))
       return { home, project, ongoing, original, unrelated }
     })
