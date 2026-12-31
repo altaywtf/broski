@@ -1355,7 +1355,8 @@ const worktrees = Effect.fnUntraced(function*(dir: string, env: Record<string,st
     await move(second.directory)
     await turn(api, home, "worktree before cancellation")
     assert.equal(status().state, "review")
-    const revision = JSON.parse(cli("--route", project)).revision
+    const revisionOf = () => sourceRows(cli, home).find(row => row.source === project)!.revision
+    const revision = revisionOf()
     cli("acknowledge", project, evidence)
     assert.equal(status().state, "review")
     const newer = idOf(await api(`session/${project}/prompt`, { text: "newer steering" })).id
@@ -1366,7 +1367,7 @@ const worktrees = Effect.fnUntraced(function*(dir: string, env: Record<string,st
     cli("acknowledge", project, newer)
     await turn(api, home, "resume reviewed work")
     assert.equal(status().state, "active")
-    assert.equal(JSON.parse(cli("--route", project)).revision, revision)
+    assert.equal(revisionOf(), revision)
     assert.equal(status().conversation, "Worktree Project")
     assert.equal(identity(), pinned)
     await turn(api, home, "acknowledged steering stays current")
@@ -1632,7 +1633,7 @@ const across = Effect.fnUntraced(function*(dir: string, env: Record<string,strin
         assert(!snapshot.includes(file) && !snapshot.includes("work on first part"))
         const externalConversation = String(status().conversation)
         assert(externalConversation.length > 0)
-        assert(snapshot.includes(externalConversation))
+        assert(snapshot.includes(`broski://conversation/${project}?`))
         assert(!snapshot.includes("build-owner"))
         for (const key of ["project", "owner", "service", "source", "project_identity"]) {
           assert(!hasEncodedKey(snapshot, key), `Unexpected ${key} in assistant snapshot`)
