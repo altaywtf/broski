@@ -1745,7 +1745,7 @@ const across = Effect.fnUntraced(function*(dir: string, env: Record<string,strin
     await wait(owner, wtProject)
     assert(existsSync(`${peer}/external-worktree-action`))
     await turn(api, home, "external worktree action observed")
-    await eventually(() => status().action !== null, "external worktree action")
+    await eventually(() => status().action !== null && status().execution === "idle", "external worktree action")
     assert(status().action && status().execution === "idle", JSON.stringify(status()))
     assert.equal(wtIdentity(), wtPinned)
     const wtClone = `${peer}/worktree-clone`
