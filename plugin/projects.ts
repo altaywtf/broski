@@ -21,7 +21,7 @@ const source = Schema.Struct({
   attempt: Schema.optional(Schema.NullOr(messageID)),
   acknowledged: Schema.optional(Schema.NullOr(messageID)),
   identity: Schema.String, owner: Schema.optional(Schema.String),
-  remote_handoff: Schema.optional(Schema.String),
+  remote_handoff: Schema.optional(Schema.String), hold: Schema.optional(Schema.String),
   receipts: Schema.optional(Schema.Array(receipt)),
 })
 export const sources = Schema.fromJsonString(Schema.NullOr(Schema.Array(Schema.Struct({ ...source.fields, pending: Schema.Int, follow: Schema.Int }))))
@@ -100,16 +100,90 @@ const storeProblemText: Record<StoreProblem, string> = {
 }
 export const notAdopted = "Conversation status is only available in the adopted assistant conversation."
 const genericStoreProblem = "Broski could not complete the private store request."
+
+export type RefusalReason =
+  | "inbox" | "background" | "pending" | "review" | "cancelled" | "completed"
+  | "archived" | "moved" | "changed" | "untracked" | "retracked"
+  | "paused" | "already-reserved" | "already-admitted" | "reservation-unknown"
+  | "service-unavailable" | "history-unreadable" | "history-incomplete" | "clock"
+  | "store-busy" | "store-unreadable" | "invalid-data" | "store-changed" | "store-generic"
+  | "assistant-unavailable" | "stale-step" | "remote-target" | "remote-registration"
+  | "remote-same-service" | "remote-unverified" | "remote-changed" | "timeout" | "aborted"
+
+const refusalText: Record<RefusalReason, (name: string) => string> = {
+  inbox: name => `Broski: ${name} has a message waiting in its inbox. Resolve it there; no handoff was sent. Do not dispatch a worker.`,
+  background: name => `Broski: a background job is running in ${name}. Wait for it to finish; no handoff was sent. Do not dispatch a worker.`,
+  pending: name => `Broski: ${name} has pending inbox input or background work. Resolve it there; no handoff was sent. Do not dispatch a worker.`,
+  review: name => `Broski: ${name} has newer input. Review and acknowledge it, then refresh the adopted conversation; no handoff was sent. Do not dispatch a worker.`,
+  cancelled: name => `Broski: the assignment for ${name} was cancelled. Leave it stopped; no handoff was sent. Do not dispatch a worker.`,
+  completed: name => `Broski: the assignment for ${name} already has a verified outcome. Track a new task for more work; no handoff was sent. Do not dispatch a worker.`,
+  archived: name => `Broski: ${name} is archived. Reopen the conversation or re-track it; no handoff was sent. Do not dispatch a worker.`,
+  moved: name => `Broski: ${name} moved to another directory or project. Re-track it after confirming the new location; no handoff was sent. Do not dispatch a worker.`,
+  changed: name => `Broski: ${name} changed or was replaced since it was tracked. Refresh the adopted conversation or re-track it; no handoff was sent. Do not dispatch a worker.`,
+  untracked: name => `Broski: ${name} is no longer an active tracked conversation for this session. Refresh the adopted conversation or re-track it; no handoff was sent. Do not dispatch a worker.`,
+  retracked: name => `Broski: ${name} was re-tracked since you chose it. Refresh the adopted conversation and copy its current link; no handoff was sent. Do not dispatch a worker.`,
+  paused: name => `Broski: handoffs are paused for ${name}. Resume them when ready; no handoff was sent. Do not dispatch a worker.`,
+  "already-reserved": name => `Broski: a duplicate handoff for ${name} was not sent; the original was already reserved and delivery is unconfirmed. Check broski brief; do not retry. Do not dispatch a worker.`,
+  "already-admitted": name => `Broski: a duplicate handoff for ${name} was not sent; the original was already admitted. Check broski brief and the conversation; do not retry. Do not dispatch a worker.`,
+  "reservation-unknown": name => `Broski: handoff for ${name} was not sent, but it may already be reserved. Check broski brief; do not send it again. Do not dispatch a worker.`,
+  "service-unavailable": name => `Broski: the OpenCode service for ${name} is unavailable. Check that the service is running; no handoff was sent. Do not dispatch a worker.`,
+  "history-unreadable": name => `Broski: the history for ${name} could not be read. Check conversation status and refresh the adopted conversation; no handoff was sent. Do not dispatch a worker.`,
+  "history-incomplete": name => `Broski: the history for ${name} is incomplete. Check the original conversation; no handoff was sent. Do not dispatch a worker.`,
+  clock: name => `Broski: the history timing for ${name} could not be verified. Check the service clocks and refresh the adopted conversation; no handoff was sent. Do not dispatch a worker.`,
+  "store-busy": () => "Broski: handoff was not sent because another Broski process is using the store. The owner can ask again later; do not retry. Do not dispatch a worker.",
+  "store-unreadable": () => "Broski: handoff was not sent because the private Broski store cannot be opened or read. Run broski setup; do not retry. Do not dispatch a worker.",
+  "invalid-data": () => "Broski: handoff was not sent because the request or private Broski store contains invalid data. Check broski brief; do not retry. Do not dispatch a worker.",
+  "store-changed": () => "Broski: handoff was not sent because the tracked conversations changed during the check. Refresh the adopted conversation; do not retry. Do not dispatch a worker.",
+  "store-generic": () => "Broski: handoff was not sent because the private Broski store request failed. Check broski brief; do not retry. Do not dispatch a worker.",
+  "assistant-unavailable": name => `Broski: the adopted assistant session is unavailable on the local service. Check that it is open and independent; no handoff was sent for ${name}. Do not dispatch a worker.`,
+  "stale-step": name => `Broski: handoff needs the current assistant step for ${name}. Continue in the current turn; no handoff was sent. Do not dispatch a worker.`,
+  "remote-target": name => `Broski: ${name} has no verified external target. Re-track it after confirming the service and root; no handoff was sent. Do not dispatch a worker.`,
+  "remote-registration": name => `Broski: the service registration for ${name} is missing, unsafe or does not match the running service. Check the service registration or re-track it; no handoff was sent. Do not dispatch a worker.`,
+  "remote-same-service": name => `Broski: the target for ${name} points to the same service, not an independent service. Re-track it on the external service; no handoff was sent. Do not dispatch a worker.`,
+  "remote-unverified": name => `Broski: the external service and conversation for ${name} are not verified yet. Refresh the adopted conversation; no handoff was sent. Do not dispatch a worker.`,
+  "remote-changed": name => `Broski: ${name} changed while checking the target. Refresh the adopted conversation and check broski brief; no handoff was sent. Do not dispatch a worker.`,
+  timeout: name => `Broski: the check for ${name} timed out. Check conversation status; no handoff was sent. Do not dispatch a worker.`,
+  aborted: name => `Broski: the handoff for ${name} was cancelled before sending. No handoff was sent. Do not dispatch a worker.`,
+}
+export const refusalMessage = (reason: RefusalReason, name = "the conversation") => refusalText[reason](name)
+
+type CliReason = StoreProblem | "duplicate" | "reserved" | "admitted" | "limit" | "paused" | "changed"
+  | "cancelled" | "review" | "completed" | "reservation-unknown"
+const cliReasons = new Set<CliReason>([...storeProblems, "duplicate", "reserved", "admitted", "limit", "paused", "changed",
+  "cancelled", "review", "completed", "reservation-unknown"])
+const parseReason = (stderr: string): CliReason | undefined => {
+  const match = /^broski-reason: ([a-z-]+)$/m.exec(stderr)
+  return match && cliReasons.has(match[1] as CliReason) ? match[1] as CliReason : undefined
+}
+const parseProblem = (stderr: string): StoreProblem | undefined => {
+  const reason = parseReason(stderr)
+  return reason && storeProblems.has(reason as StoreProblem) ? reason as StoreProblem : undefined
+}
 class CliFailure extends Error {
-  constructor(readonly problem: StoreProblem | undefined) {
+  constructor(readonly problem: StoreProblem | undefined, readonly reason: CliReason | undefined = problem) {
     super("Broski CLI failed")
   }
 }
-const parseProblem = (stderr: string): StoreProblem | undefined => {
-  const match = /^broski-reason: ([a-z-]+)$/m.exec(stderr)
-  return match && storeProblems.has(match[1] as StoreProblem) ? match[1] as StoreProblem : undefined
-}
 const cliProblem = (error: unknown) => error instanceof CliFailure ? error.problem : undefined
+const cliRefusal = (error: unknown): RefusalReason | undefined => {
+  if (!(error instanceof CliFailure)) return
+  switch (error.reason) {
+    case "busy": return "store-busy"
+    case "store-unreadable": return "store-unreadable"
+    case "invalid-data": return "invalid-data"
+    case "project-list-changed":
+    case "project-changed": return "store-changed"
+    case "reserved": return "already-reserved"
+    case "admitted": return "already-admitted"
+    case "paused": return "paused"
+    case "cancelled": return "cancelled"
+    case "review": return "review"
+    case "completed": return "completed"
+    case "reservation-unknown": return "reservation-unknown"
+    case "changed": return "changed"
+    default: return
+  }
+}
 export const storeFailureMessage = (error: unknown) => {
   const problem = cliProblem(error)
   if (problem) return storeProblemText[problem]
@@ -137,7 +211,7 @@ export const run = (exe: string, op: string, id: string, input = "", ready?: () 
       const { HOME, XDG_DATA_HOME, XDG_CONFIG_HOME } = process.env
       const child = execFile(exe, [op, id], {
         env: { HOME, XDG_DATA_HOME, XDG_CONFIG_HOME }, cwd: "/", signal, timeout: 1500, maxBuffer: 256 * 1024,
-      }, (error, out, err) => error ? reject(new CliFailure(parseProblem(err))) : resolve(out.trim()))
+      }, (error, out, err) => error ? reject(new CliFailure(parseProblem(err), parseReason(err))) : resolve(out.trim()))
       child.stdin?.on("error", reject).end(input)
     }),
     catch: error => error instanceof Error ? error : new Error("Broski CLI failed"),
@@ -152,6 +226,30 @@ class RemoteReadError extends Error {
     super("OpenCode remote request failed")
   }
 }
+class ReadFailure extends Error {
+  constructor(readonly status?: number) {
+    super("OpenCode read failed")
+  }
+}
+const preconditionChanged = (error: unknown) => error instanceof Error && error.message === "Reservation precondition changed"
+export const errorReason = (error: unknown, aborted = false): RefusalReason => {
+  if (preconditionChanged(error)) return aborted ? "aborted" : "remote-changed"
+  const cli = cliRefusal(error)
+  if (cli) return cli
+  if (error instanceof CliFailure) return "store-generic"
+  if (typeof error === "object" && error !== null && "_tag" in error && (error as { _tag?: unknown })._tag === "TimeoutError")
+    return "timeout"
+  if (error instanceof RemoteReadError) return "service-unavailable"
+  if (error instanceof ReadFailure) return error.status === 404 ? "changed" : "service-unavailable"
+  return "history-unreadable"
+}
+const reservationFailureReason = (error: unknown, aborted = false): RefusalReason => {
+  if (preconditionChanged(error)) return errorReason(error, aborted)
+  if (error instanceof CliFailure) return cliRefusal(error) ?? "reservation-unknown"
+  return "reservation-unknown"
+}
+const storeErrorReason = (error: unknown): RefusalReason =>
+  cliRefusal(error) ?? (error instanceof CliFailure ? "store-generic" : "invalid-data")
 const readLabel = (path: string) => {
   if (path === "info") return "service info"
   if (path === "session/active") return "active sessions"
@@ -194,16 +292,23 @@ const read = (endpoint: Target, path: string, trace?: ReadTrace) => Effect.tryPr
     const response = await fetch(new URL(`/api/${path}`, endpoint.url), {
       headers: Service.headers(endpoint), signal, redirect: "error",
     })
-    if (!response.ok) throw Error(`OpenCode read failed (${response.status})`)
+    if (!response.ok) throw new ReadFailure(response.status)
     return await response.json() as unknown
   },
   catch: error => error instanceof RemoteReadError ? error : error instanceof Error ? error : Error("OpenCode read failed"),
 })
 
-const independent = Effect.fnUntraced(function*(endpoint: Target, id: string, trace?: ReadTrace, observing = false) {
+const sessionProblem = Effect.fnUntraced(function*(endpoint: Target, id: string, trace?: ReadTrace, observing = false):
+  Effect.fn.Return<{ data: typeof session.Type["data"] } | { reason: RefusalReason }, unknown> {
   const { data } = yield* Schema.decodeUnknownEffect(session)(yield* read(endpoint, `session/${id}`, trace))
-  if (data.id === id && data.fork === undefined && data.parentID === undefined && (observing || data.revert === undefined) &&
-      data.time.archived === undefined && data.time.created > 0 && data.projectID && data.location.directory.startsWith("/")) return data
+  if (data.id !== id || data.fork !== undefined || data.parentID !== undefined || (!observing && data.revert !== undefined) ||
+      !(data.time.created > 0 && data.projectID && data.location.directory.startsWith("/"))) return { reason: "changed" }
+  if (data.time.archived !== undefined) return { reason: "archived" }
+  return { data }
+})
+const independent = Effect.fnUntraced(function*(endpoint: Target, id: string, trace?: ReadTrace, observing = false) {
+  const result = yield* sessionProblem(endpoint, id, trace, observing)
+  return "data" in result ? result.data : undefined
 })
 export const root = Effect.fnUntraced(function*(endpoint: Target, id: string, trace?: ReadTrace) {
   return !!(yield* independent(endpoint, id, trace))
@@ -253,6 +358,7 @@ const worktreeMoved = Effect.fnUntraced(function*(endpoint: Target, old: string,
   )
   return inventory.some(item => item.directory === directory && typeof item.strategy === "string" && item.strategy.length > 0)
 })
+const ownerFailure = (refusal: RefusalReason, reason = "") => ({ reason, refusal })
 const resolveOwnerState = Effect.fnUntraced(function*(here: Endpoint, grant: Pick<typeof source.Type,"source"|"identity"|"owner">,
   trace?: ReadTrace, clock?: ServiceClock) {
   const spec = grant.owner ? yield* Schema.decodeUnknownEffect(ownerSpec)(grant.owner) : undefined
@@ -262,16 +368,17 @@ const resolveOwnerState = Effect.fnUntraced(function*(here: Endpoint, grant: Pic
   let service: string
   if (spec && remote) {
     if (spec.file || !profileName.test(spec.profile ?? "") || !spec.host ||
-        !spec.directory.startsWith("/") || spec.directory.length > 1024) return
+        !spec.directory.startsWith("/") || spec.directory.length > 1024) return ownerFailure("remote-registration")
     endpoint = { url: remote, remote: { origin: remote, profile: spec.profile!, clock: clock ?? new ServiceClock() } }
     service = remote
   } else if (spec) {
-    if (!spec.file) return
+    if (!spec.file) return ownerFailure("remote-registration")
     record = yield* registered(spec.file)
-    if (!record || record.url === here.url || record.pid === process.pid) return
+    if (!record) return ownerFailure("remote-registration")
+    if (record.url === here.url || record.pid === process.pid) return ownerFailure("remote-same-service")
     const discovered = yield* Effect.tryPromise(() => Service.discover({ file: spec.file }))
-    if (!discovered) return { reason: "OpenCode service unavailable or timed out." }
-    if (discovered.url !== record.url || !discovered.auth) return
+    if (!discovered) return { reason: "OpenCode service unavailable or timed out.", refusal: "service-unavailable" as const }
+    if (discovered.url !== record.url || !discovered.auth) return ownerFailure("remote-registration")
     endpoint = { ...discovered, remote: { origin: discovered.url, profile: "" } }
     service = record.directory
   } else {
@@ -281,56 +388,57 @@ const resolveOwnerState = Effect.fnUntraced(function*(here: Endpoint, grant: Pic
   const server = yield* Schema.decodeUnknownEffect(info)(yield* read(endpoint, "info", trace))
   if (!server.hostname ||
       (record ? server.pid !== record.pid : !spec ? server.pid !== process.pid : false) ||
-      (spec && (server.hostname !== spec.host || (record ? server.version !== record.version : false)))) return
-  const data = yield* independent(endpoint, grant.source, trace)
-  if (!data || (spec && spec.created !== String(data.time.created))) return
+      (spec && (server.hostname !== spec.host || (record ? server.version !== record.version : false))))
+    return ownerFailure(spec ? "remote-registration" : "changed")
+  const checked = yield* sessionProblem(endpoint, grant.source, trace)
+  if (!("data" in checked)) return ownerFailure(checked.reason)
+  const data = checked.data
+  if (spec && spec.created !== String(data.time.created)) return ownerFailure("changed")
   const pins = grant.identity ? parseIdentity(grant.identity) : undefined
   if (grant.identity && (!pins || pins[0] !== service || pins[1] !== server.hostname ||
-      pins[2] !== data.time.created || pins[3] !== data.projectID)) return
-  if (pins && spec && spec.directory !== pins[4]) return
+      pins[2] !== data.time.created || pins[3] !== data.projectID)) return ownerFailure("changed")
+  if (pins && spec && spec.directory !== pins[4]) return ownerFailure("moved")
   const pinnedDirectory = pins?.[4] ?? spec?.directory ?? data.location.directory
   // Enrollment already records the external root, even before the first refresh.
   const identity = JSON.stringify([service, server.hostname, data.time.created, data.projectID, pinnedDirectory])
-  if (identity.length > 2048 || (grant.identity && grant.identity !== identity)) return
+  if (identity.length > 2048 || (grant.identity && grant.identity !== identity)) return ownerFailure("changed")
   const directory = data.location.directory
   if (pinnedDirectory !== directory &&
-      !(yield* worktreeMoved(endpoint, pinnedDirectory, data, trace).pipe(Effect.catch(() => Effect.succeed(false))))) return
+      !(yield* worktreeMoved(endpoint, pinnedDirectory, data, trace).pipe(Effect.catch(() => Effect.succeed(false))))) return ownerFailure("moved")
   return { endpoint, identity, directory, instance: record?.id, title: capTitle(data.title ?? "") }
 })
 export const resolveOwner = Effect.fnUntraced(function*(here: Endpoint, grant: Pick<typeof source.Type,"source"|"identity"|"owner">) {
   const result = yield* resolveOwnerState(here, grant)
-  return result && "endpoint" in result ? result : undefined
+  return "endpoint" in result ? result : undefined
 })
-const remoteProblem = Effect.fnUntraced(function*(here: Endpoint, grant: Pick<typeof source.Type,"source"|"identity"|"owner">) {
+const remoteProblem = Effect.fnUntraced(function*(here: Endpoint, grant: Pick<typeof source.Type,"source"|"identity"|"owner">): Effect.fn.Return<RefusalReason> {
   const spec = grant.owner
     ? yield* Schema.decodeUnknownEffect(ownerSpec)(grant.owner).pipe(Effect.catch(() => Effect.succeed(undefined)))
     : undefined
-  if (!spec) return "the target has no service registration"
+  if (!spec) return "remote-registration"
   const file = spec.file
-  if (!file) return spec.endpoint && spec.profile
-    ? "the HTTPS service or pinned root could not be verified"
-    : "the target has no service registration"
+  if (!file) return "remote-registration"
   const record = yield* registered(file).pipe(Effect.catch(() => Effect.succeed(undefined)))
-  if (!record) return "the target service registration is missing, unsafe or invalid"
-  if (record.url === here.url || record.pid === process.pid)
-    return "the target registration points to the same service, not an independent service"
+  if (!record) return "remote-registration"
+  if (record.url === here.url || record.pid === process.pid) return "remote-same-service"
   const endpoint = yield* Effect.tryPromise(() => Service.discover({ file })).pipe(
     Effect.catch(() => Effect.succeed(undefined)),
   )
-  if (!endpoint) return "the target service is offline or unreachable"
-  if (endpoint.url !== record.url || !endpoint.auth)
-    return "the target service registration does not match the running service"
+  if (!endpoint) return "service-unavailable"
+  if (endpoint.url !== record.url || !endpoint.auth) return "remote-registration"
   const server = yield* read(endpoint, "info").pipe(
     Effect.flatMap(Schema.decodeUnknownEffect(info)), Effect.catch(() => Effect.succeed(undefined)),
   )
-  if (!server) return "the target service is offline or did not answer an identity check"
+  if (!server) return "service-unavailable"
   if (!server.hostname || server.pid !== record.pid || server.hostname !== spec.host || server.version !== record.version)
-    return "the target service identity no longer matches the owner's registration"
-  const data = yield* independent(endpoint, grant.source).pipe(Effect.catch(() => Effect.succeed(undefined)))
-  if (!data) return "the target session is missing, forked, archived or not an independent root"
-  if (spec.created !== String(data.time.created) || spec.directory !== data.location.directory)
-    return "the target session moved or was replaced; re-track it after confirming the new location"
-  return "the target service or session changed from the pinned identity"
+    return "remote-registration"
+  const checked = yield* sessionProblem(endpoint, grant.source).pipe(Effect.catch(() => Effect.succeed(undefined)))
+  if (!checked) return "service-unavailable"
+  if (!("data" in checked)) return checked.reason
+  const data = checked.data
+  if (spec.created !== String(data.time.created)) return "changed"
+  if (spec.directory !== data.location.directory) return "moved"
+  return "changed"
 })
 
 // The plugin's session.context stops at compaction. Only the history API can
@@ -379,6 +487,25 @@ const collect = Effect.fnUntraced(function*(endpoint: Target, project: typeof so
   }
   return { ...grant, coverage: "current", latest, cancel }
 })
+
+type Collected = Effect.Success<ReturnType<typeof collect>>
+const collectRefusal = (result: Collected, grant: Pick<typeof source.Type, "acknowledged">, endpoint: Target): RefusalReason | undefined => {
+  if ("latest" in result) {
+    if (result.cancel) return "cancelled"
+    if (result.latest !== (grant.acknowledged ?? "")) return "review"
+    return
+  }
+  if ("background" in result) {
+    if (result.background && result.inbox) return "pending"
+    if (result.background) return "background"
+    if (result.inbox) return "inbox"
+    return "pending"
+  }
+  if (endpoint.remote?.clock?.reason) return "clock"
+  const reason = "reason" in result ? result.reason ?? "" : ""
+  if (reason.includes("acknowledged message") || reason.includes("too close to enrollment")) return "history-incomplete"
+  return "history-unreadable"
+}
 
 const activity = Schema.Struct({ data: Schema.Record(Schema.String, Schema.Struct({ type: Schema.Literal("running") })) })
 const activeAt = (endpoint: Target, trace?: ReadTrace) => read(endpoint, "session/active", trace).pipe(
@@ -692,16 +819,33 @@ export const lookup = Effect.fnUntraced(function*(exe: string, id: string) {
 })
 
 type Grant = NonNullable<typeof route.Type>
-const active = Effect.fnUntraced(function*(grant: Grant) {
-  const endpoint = yield* local()
-  if (!endpoint || !(yield* root(endpoint, grant.home))) return
-  const before = yield* resolveOwner(endpoint, grant)
-  if (!before) return
-  const check = yield* collect(endpoint, grant)
-  if (!("latest" in check) || check.cancel || check.latest !== (grant.acknowledged ?? "")) return
-  const after = yield* resolveOwner(endpoint, grant)
-  if (!after || after.identity !== before.identity || after.directory !== before.directory) return
-  return endpoint
+type ActiveOutcome = { endpoint: Endpoint } | { reason: RefusalReason }
+const active = Effect.fnUntraced(function*(grant: Grant): Effect.fn.Return<ActiveOutcome> {
+  const endpoint = yield* local().pipe(Effect.catch(() => Effect.succeed(undefined)))
+  if (!endpoint) return { reason: "service-unavailable" }
+  const home = yield* sessionProblem(endpoint, grant.home).pipe(
+    Effect.map(result => ({ result })),
+    Effect.catch(error => Effect.succeed({ reason: errorReason(error) })),
+  )
+  if ("reason" in home) return { reason: home.reason }
+  if (!("data" in home.result)) return { reason: "assistant-unavailable" }
+  const before = yield* resolveOwnerState(endpoint, grant).pipe(
+    Effect.catch(error => Effect.succeed(ownerFailure(errorReason(error)))),
+  )
+  if (!("endpoint" in before)) return { reason: before.refusal }
+  const check = yield* collect(endpoint, grant).pipe(
+    Effect.map(result => ({ result })),
+    Effect.catch(error => Effect.succeed({ reason: errorReason(error) })),
+  )
+  if ("reason" in check) return { reason: check.reason }
+  const refusal = collectRefusal(check.result, grant, endpoint)
+  if (refusal) return { reason: refusal }
+  const after = yield* resolveOwnerState(endpoint, grant).pipe(
+    Effect.catch(error => Effect.succeed(ownerFailure(errorReason(error)))),
+  )
+  if (!("endpoint" in after)) return { reason: after.refusal }
+  if (after.identity !== before.identity || after.directory !== before.directory) return { reason: "changed" }
+  return { endpoint }
 })
 
 // A callback can continue an existing brief. Synthetic text and metadata alone
@@ -779,23 +923,64 @@ export const currentBrief = Effect.fnUntraced(function*(endpoint: Endpoint, send
   return false
 })
 
-const save = Effect.fnUntraced(function*(exe: string, grant: Grant, message: string, kind: string, topic: string) {
-  const endpoint = yield* active(grant)
-  if (!endpoint) return
+const holdReason = (grant: Pick<typeof source.Type, "hold">): RefusalReason | undefined =>
+  grant.hold === "review" || grant.hold === "completed" ? grant.hold : undefined
+// `--route` hides conversations that are on hold. `--sources` still lists
+// them, so it tells a hold apart from an untracked conversation.
+const routeProblem = Effect.fnUntraced(function*(exe: string, home: string, grant: Pick<typeof source.Type, "source" | "revision">) {
+  const grants = yield* Schema.decodeUnknownEffect(sources)(yield* run(exe, "--sources", home))
+  const current = grants?.find(item => item.source === grant.source && !item.owner)
+  if (!current) return "untracked" as const
+  if (current.revision !== grant.revision) return "retracked" as const
+  return holdReason(current) ?? "changed" as const
+})
+
+type SaveOutcome = { saved: true } | { saved: false, reason: RefusalReason }
+const save = Effect.fnUntraced(function*(exe: string, grant: Grant, message: string, kind: string, topic: string,
+  onReserve?: () => void): Effect.fn.Return<SaveOutcome, unknown> {
+  const checked = yield* active(grant)
+  if ("reason" in checked) return { saved: false, reason: checked.reason }
+  if (kind === "handoff") {
+    const fresh = yield* lookup(exe, grant.source).pipe(
+      Effect.map(current => ({ current })),
+      Effect.catch(error => Effect.succeed({ failure: error })),
+    )
+    if ("failure" in fresh) return { saved: false, reason: errorReason(fresh.failure) }
+    if (!fresh.current) {
+      const reason = yield* routeProblem(exe, grant.home, grant).pipe(
+        Effect.catch(error => Effect.succeed(storeErrorReason(error))),
+      )
+      return { saved: false, reason }
+    }
+    if (fresh.current.home !== grant.home) return { saved: false, reason: "untracked" }
+    if (fresh.current.revision !== grant.revision) return { saved: false, reason: "retracked" }
+    if (fresh.current.handoff) return { saved: false, reason: fresh.current.receipt ? "already-admitted" : "already-reserved" }
+  }
+  const endpoint = checked.endpoint
   const sender = kind === "handoff" ? grant.home : grant.source
   const { data } = yield* Schema.decodeUnknownEffect(assistants)(
     yield* read(endpoint, `session/${sender}/message?type=assistant&limit=1&order=desc`),
   )
-  if (data[0]?.id !== message) return
-  if (kind === "handoff" ? !(yield* currentBrief(endpoint,sender,message)) : data[0].time.created < grant.since) return
-  return yield* run(exe, "--notice", grant.source, JSON.stringify({ revision: grant.revision, message, kind, topic }))
+  if (data[0]?.id !== message) return { saved: false, reason: "stale-step" }
+  if (kind === "handoff" ? !(yield* currentBrief(endpoint,sender,message)) : data[0].time.created < grant.since)
+    return { saved: false, reason: "stale-step" }
+  onReserve?.()
+  const outcome = yield* run(exe, "--notice", grant.source, JSON.stringify({ revision: grant.revision, message, kind, topic })).pipe(
+    Effect.map(value => ({ value })),
+    Effect.catch(error => Effect.succeed({ failure: error })),
+  )
+  if ("failure" in outcome) return { saved: false, reason: kind === "handoff"
+    ? reservationFailureReason(outcome.failure) : errorReason(outcome.failure) }
+  if (outcome.value !== "saved") return { saved: false, reason: "store-generic" }
+  return { saved: true }
 })
 
 export const lead = Effect.fnUntraced(function*(exe: string, id: string, worker?: string) {
   const initial = yield* lookup(exe, id)
   if (!initial || initial.source !== id) return
-  const endpoint = yield* active(initial)
-  if (!endpoint) return
+  const checked = yield* active(initial)
+  if ("reason" in checked) return
+  const endpoint = checked.endpoint
   // A grant may have been replaced during the history scan.
   const grant = yield* lookup(exe, id)
   if (!grant || grant.revision !== initial.revision) return
@@ -984,43 +1169,52 @@ export const send = async (exe: string, ctx: Plugin.Context, call: Call, action:
     }
     const grants = yield* Schema.decodeUnknownEffect(sources)(yield* run(exe, "--sources", call.sessionID))
     if (!grants)
-      return { denied: "Broski: handoff is only available from the adopted assistant. No message was sent." }
+      return { denied: "Broski: handoff is only available from the adopted assistant. No message was sent. Do not dispatch a worker." }
     const matched = matchConversation(action.conversation, grants)
     if (matched.status === "ambiguous") {
       const choices = matched.matches.map(match => conversationMarkdown(match.name, match.link)).join(", ")
-      return { denied: `Broski: that name matches more than one tracked conversation: ${choices}. No handoff was sent; use one exact conversation link.` }
+      return { denied: `Broski: that name matches more than one tracked conversation: ${choices}. No handoff was sent; use one exact conversation link. Do not dispatch a worker.` }
     }
     if (matched.status === "none")
-      return { denied: "Broski: no tracked conversation matches that link, session ID or name. Refresh the adopted conversation and copy a current conversation link; no handoff was sent." }
+      return { denied: "Broski: no tracked conversation matches that link, session ID or name. Refresh the adopted conversation and copy a current conversation link; no handoff was sent. Do not dispatch a worker." }
     const target = matched.match.grant
     const name = matched.match.name
     if (target.owner) return { remote: target, name }
     const grant = yield* lookup(exe, target.source)
-    if (grant?.home === call.sessionID && grant.revision === target.revision) return { local: grant, name }
-    return { denied: `Broski: ${name} is not an active local grant for this session. Refresh the adopted conversation or re-track it; no handoff was sent.` }
+    if (!grant) return { denied: refusalMessage(yield* routeProblem(exe, call.sessionID, target), name) }
+    if (grant.home !== call.sessionID) return { denied: refusalMessage("untracked", name) }
+    if (grant.revision !== target.revision) return { denied: refusalMessage("retracked", name) }
+    return { local: grant, name }
   })
-  const resolved = await Effect.runPromise(resolve.pipe(Effect.catch(() => Effect.succeed(undefined))))
+  const resolved = await Effect.runPromise(resolve.pipe(
+    Effect.catch(error => Effect.succeed(kind === "handoff" ? { failure: storeErrorReason(error) } : undefined)),
+  ))
   if (!resolved) return unavailable
+  if ("failure" in resolved) return { content: refusalMessage(resolved.failure) }
   if ("denied" in resolved) return { content: resolved.denied }
   if ("remote" in resolved) {
     const target = resolved.remote
     const name = resolved.name
     if (!target || !target.owner || !target.task)
-      return { content: `Broski: remote handoff for ${name} has no verified external target. No message was sent; do not dispatch a worker.` }
+      return { content: refusalMessage("remote-target", name) }
+    if (target.receipts?.some(receipt => receipt.kind === "handoff"))
+      return { content: refusalMessage("already-admitted", name) }
     if (target.remote_handoff === "attempted")
-      return { content: `Broski: remote handoff for ${name} was already attempted and will not be sent again. Check broski brief and both sessions; do not retry or dispatch a worker.` }
+      return { content: refusalMessage("already-reserved", name) }
     if (target.remote_handoff === "paused")
-      return { content: `Broski: handoffs are paused for ${name}. No message was sent.` }
+      return { content: refusalMessage("paused", name) }
+    const held = holdReason(target)
+    if (held) return { content: refusalMessage(held, name) }
     await ctx.permission.assert({
       sessionID: call.sessionID, agent: call.agent, action: "broski_handoff",
       resources: [target.source], save: [],
       source: { type: "tool", messageID: call.messageID, id: call.id },
     })
     const prepare = Effect.gen(function*() {
-      const problem = (text: string) => ({ problem: text })
-      const here = yield* local()
-      if (!here || !(yield* root(here, call.sessionID)))
-        return problem("Broski: the adopted assistant session is unavailable on the local service. No handoff was sent; do not dispatch a worker.")
+      const problem = (refusal: RefusalReason) => ({ refusal })
+      const here = yield* local().pipe(Effect.catch(() => Effect.succeed(undefined)))
+      if (!here || !(yield* root(here, call.sessionID).pipe(Effect.catch(() => Effect.succeed(false)))))
+        return problem("assistant-unavailable")
       // The store watcher owns connection setup and the first pin. Enrollment
       // in this turn can race both. Only re-read the local grant, never retry a send.
       let identity = target.identity
@@ -1028,61 +1222,70 @@ export const send = async (exe: string, ctx: Plugin.Context, call: Call, action:
         yield* Effect.sleep(delay)
         const grants = yield* Schema.decodeUnknownEffect(sources)(yield* run(exe, "--sources", call.sessionID))
         const current = grants?.find(g => g.revision === target.revision && g.source === target.source)
-        if (!current || current.owner !== target.owner || current.task !== target.task ||
-            current.remote_handoff === "paused" || current.remote_handoff === "attempted")
-          return problem(`Broski: ${name} changed or is no longer available. No handoff was sent.`)
+        if (!current) return problem("untracked")
+        if (current.owner !== target.owner || current.task !== target.task) return problem("remote-changed")
+        if (current.remote_handoff === "paused") return problem("paused")
+        if (current.remote_handoff === "attempted")
+          return problem(current.receipts?.some(receipt => receipt.kind === "handoff") ? "already-admitted" : "already-reserved")
         identity = current.identity
       }
-      if (!identity) return problem(`Broski: still waiting for the external service and conversation to be verified. No handoff was sent.`)
+      if (!identity) return problem("remote-unverified")
       const remoteGrant = { source: target.source, revision: target.revision, since: target.since,
         generation: target.generation, identity, owner: target.owner, acknowledged: target.acknowledged }
-      if (!(yield* currentBrief(here,call.sessionID,call.messageID)))
-        return problem("Broski: handoff needs the current assistant step. No handoff was sent; do not retry from a notification or worker.")
-      const before = yield* resolveOwnerState(here, remoteGrant)
-      if (before && "reason" in before) return problem(`Broski: remote handoff was not sent. ${before.reason}`)
-      if (!before || !("endpoint" in before) || !before.endpoint) {
-        const why = yield* remoteProblem(here, remoteGrant).pipe(
-          Effect.catch(() => Effect.succeed("the target service or session could not be verified")),
-        )
-        return problem(`Broski: remote handoff was not sent: ${why}. Check the service registration or re-track before retrying; do not dispatch a worker.`)
+      if (!(yield* currentBrief(here,call.sessionID,call.messageID).pipe(Effect.catch(() => Effect.succeed(false)))))
+        return problem("stale-step")
+      const before = yield* resolveOwnerState(here, remoteGrant).pipe(
+        Effect.catch(error => Effect.succeed(ownerFailure(errorReason(error)))),
+      )
+      if (!("endpoint" in before)) {
+        const refusal = before.refusal === "remote-registration"
+          ? yield* remoteProblem(here, remoteGrant).pipe(Effect.catch(() => Effect.succeed("remote-registration" as const)))
+          : before.refusal
+        return problem(refusal)
       }
       const endpoint = before.endpoint
-      if (!endpoint.remote) return problem("Broski: missing remote service binding.")
+      if (!endpoint.remote) return problem("remote-target")
       const client = clientFor(endpoint.remote)
-      const check = yield* collect(endpoint, remoteGrant)
-      if ("reason" in check && check.reason) return problem(`Broski: remote handoff was not sent. ${check.reason}`)
-      if (!("latest" in check) || check.coverage !== "current" || check.latest !== (target.acknowledged ?? "") || check.cancel)
-        return problem(`Broski: ${name} is on hold for review, pending input or incomplete remote history. Resolve it in the adopted conversation; no handoff was sent.`)
-      const after = yield* resolveOwnerState(here, remoteGrant, undefined, endpoint.remote.clock)
-      if (after && "reason" in after) return problem(`Broski: remote handoff was not sent. ${after.reason}`)
-      if (endpoint.remote.clock?.reason) return problem(`Broski: remote handoff was not sent. ${endpoint.remote.clock.reason}`)
-      if (!after || !("endpoint" in after) || !after.endpoint || after.identity !== before.identity ||
-          after.directory !== before.directory || after.instance !== before.instance || after.endpoint.url !== endpoint.url)
-        return problem(`Broski: ${name} changed while checking the target. No handoff was sent; refresh and check broski brief.`)
+      const check = yield* collect(endpoint, remoteGrant).pipe(
+        Effect.map(result => ({ result })),
+        Effect.catch(error => Effect.succeed({ reason: errorReason(error) })),
+      )
+      if ("reason" in check) return problem(check.reason)
+      const refusal = collectRefusal(check.result, target, endpoint)
+      if (refusal) return problem(refusal)
+      const after = yield* resolveOwnerState(here, remoteGrant, undefined, endpoint.remote.clock).pipe(
+        Effect.catch(error => Effect.succeed(ownerFailure(errorReason(error)))),
+      )
+      if (!("endpoint" in after)) return problem(after.refusal)
+      if (endpoint.remote.clock?.reason) return problem("clock")
+      if (after.identity !== before.identity || after.directory !== before.directory ||
+          after.instance !== before.instance || after.endpoint.url !== endpoint.url)
+        return problem("remote-changed")
       return { endpoint: after.endpoint, client, identity: after.identity }
     })
     const prepared = await Effect.runPromise(prepare.pipe(
-      Effect.catch(() => Effect.succeed(undefined)),
       Effect.timeout("5 seconds"),
-      Effect.catch(() => Effect.succeed({
-        problem: `Broski: remote handoff for ${name} timed out during the five-second service and history check. No message was sent or reserved. Check conversation status; do not retry or dispatch a worker.`,
-      })),
+      Effect.catch(error => Effect.succeed({ refusal: errorReason(error) as RefusalReason })),
     ), { signal: call.signal })
-    if (prepared && "problem" in prepared) return { content: prepared.problem }
-    const endpoint = prepared?.endpoint
+    if ("refusal" in prepared) return { content: refusalMessage(prepared.refusal, name) }
+    const endpoint = prepared.endpoint
     if (!endpoint || call.signal.aborted)
-      return { content: `Broski: remote handoff for ${name} could not verify the target service or session. No message was sent; do not retry or dispatch a worker.` }
+      return { content: refusalMessage("aborted", name) }
     const ready = () => !call.signal.aborted && !!endpoint.remote && clientFor(endpoint.remote) === prepared.client
     const consumed = await Effect.runPromise(run(exe, "--handoff-remote", target.source, JSON.stringify({
       revision: target.revision, message: call.messageID,
       home: call.sessionID, identity: prepared.identity, owner: target.owner, assignment: target.task,
-    }), ready).pipe(Effect.timeout("5 seconds"), Effect.catch(() => Effect.succeed(undefined))))
-    if (!consumed)
-      return { content: `Broski: remote handoff for ${name} was not sent because handoffs are paused, already used or the conversation changed. Check broski brief; do not retry or dispatch a worker.` }
+    }), ready).pipe(
+      Effect.timeout("5 seconds"),
+      Effect.map(value => ({ value })),
+      Effect.catch(error => Effect.succeed({ failure: error })),
+    ))
+    if ("failure" in consumed)
+      return { content: refusalMessage(reservationFailureReason(consumed.failure, call.signal.aborted), name) }
     let assignment = ""
-    try { assignment = Schema.decodeUnknownSync(remoteAssignment)(consumed).assignment } catch {}
+    try { assignment = Schema.decodeUnknownSync(remoteAssignment)(consumed.value).assignment } catch {}
     if (!assignment)
-      return { content: `Broski: remote handoff for ${name} was reserved but the saved assignment was unavailable. Check broski brief; do not retry or dispatch a worker.` }
+      return { content: `Broski: remote handoff for ${name} was reserved but the saved assignment was unavailable. Check broski brief; do not retry. Do not dispatch a worker.` }
     const text = handoffText(assignment)
     const id = handoffID(call.messageID,target.revision)
     try {
@@ -1104,12 +1307,19 @@ export const send = async (exe: string, ctx: Plugin.Context, call: Call, action:
   if (!grant) return unavailable
   const name = "name" in resolved && resolved.name ? resolved.name : conversationName(grant.title, grant.task)
   if (kind === "handoff" && grant.handoff)
-    return { content: `Broski: a duplicate handoff for ${name} was not sent. ${grant.receipt ? "The original was already admitted." : "The original was already reserved; delivery is unconfirmed."} Check broski brief and the conversation session; do not retry or dispatch a worker.` }
+    return { content: refusalMessage(grant.receipt ? "already-admitted" : "already-reserved", name) }
   if (kind !== "handoff") {
     const reported = await Effect.runPromise(run(exe, "--reported", grant.source, JSON.stringify({
       revision: grant.revision, kind, topic,
     })).pipe(Effect.timeout("1 second"), Effect.catch(() => Effect.succeed(undefined))))
     if (reported === "recorded") return unavailable
+  }
+  if (kind === "handoff") {
+    const early = await Effect.runPromise(active(grant).pipe(
+      Effect.timeout("5 seconds"),
+      Effect.catch(error => Effect.succeed({ reason: errorReason(error) as RefusalReason })),
+    ))
+    if ("reason" in early) return { content: refusalMessage(early.reason, name) }
   }
   await ctx.permission.assert({
     sessionID: call.sessionID, agent: call.agent,
@@ -1117,16 +1327,18 @@ export const send = async (exe: string, ctx: Plugin.Context, call: Call, action:
     resources: [kind === "handoff" ? grant.source : kind],
     source: { type: "tool", messageID: call.messageID, id: call.id },
   })
-  const saved = await Effect.runPromise(save(exe, grant, call.messageID, kind, topic).pipe(
-    Effect.timeout("5 seconds"), Effect.catch(() => Effect.succeed(undefined)),
+  let reserving = false
+  const saved = await Effect.runPromise(save(exe, grant, call.messageID, kind, topic,
+    () => { reserving = true }).pipe(
+    Effect.timeout("5 seconds"),
+    Effect.catch(error => Effect.succeed({ saved: false as const,
+      reason: kind === "handoff" && reserving ? "reservation-unknown" as const : errorReason(error) })),
   ), { signal: call.signal })
-  if (saved !== "saved")
-    return { content: kind === "handoff"
-      ? `Broski: handoff for ${name} was not sent. It may already be reserved, on hold, cancelled, moved or no longer active. Check broski brief and refresh, or re-track if the assignment changed. Do not dispatch a worker.`
-      : unavailable.content }
+  if (!saved.saved)
+    return { content: kind === "handoff" ? refusalMessage(saved.reason, name) : unavailable.content }
   if (call.signal.aborted)
     return { content: kind === "handoff"
-      ? `Broski: handoff for ${name} was reserved but not sent. Check broski brief; do not retry or dispatch a worker.`
+      ? `Broski: handoff for ${name} was reserved but not sent. Check broski brief; do not retry. Do not dispatch a worker.`
       : unavailable.content }
   if (kind === "milestone" || kind === "blocker") return { content: "Saved for the assistant's next step." }
   // Reserve before sending. An ambiguous failure must never start a second turn.
