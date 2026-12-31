@@ -264,7 +264,7 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
             return report("No remote handoff permission to revoke.",2)?
         }
         let enabled = enable_remote_handoff(session)
-        if enabled == 1 { return report("One remote handoff authorized for this task. It stays bound to the current service, project and assignment.",0)? }
+        if enabled == 1 { return report("One remote handoff authorized for this task. It stays bound to the current service, project and assignment. Repeat the handoff request in the adopted conversation.",0)? }
         if enabled == 0 { return report("Remote handoff already authorized for this task.",0)? }
         return report("Expected a current external loopback project with a verified service and root. HTTPS projects remain read-only; the native client cannot safely send a fixed write. Refresh it in the adopted conversation first.",2)?
     }

@@ -10,7 +10,7 @@ const sessionID = Schema.String.check(Schema.isPattern(/^ses_[a-zA-Z0-9_-]+$/))
 const messageID = Schema.String.check(Schema.isPattern(/^msg_[a-zA-Z0-9_-]+$/))
 const receipt = Schema.Struct({ id: messageID, kind: Schema.String, observed: Schema.NullOr(Schema.Int) })
 const source = Schema.Struct({
-  source: sessionID, revision: Schema.Int, since: Schema.Int, generation: Schema.Int,
+  source: sessionID, revision: Schema.Int, task: Schema.optional(Schema.String), since: Schema.Int, generation: Schema.Int,
   identity: Schema.String, owner: Schema.optional(Schema.String),
   remote_handoff: Schema.optional(Schema.String),
   receipts: Schema.optional(Schema.Array(receipt)),
@@ -769,7 +769,7 @@ export default (exe: string): Plugin.Plugin => ({
           if (ownerSpecValue && !ownerSpecValue.file && ownerSpecValue.endpoint && ownerSpecValue.profile)
             return { content: `Broski: remote handoff for project #${target.revision} over HTTPS is not supported by this build because the native authenticated client follows redirects and cannot safely send the fixed write. Use an authenticated native loopback registration on the same host for handoff; no message was sent.` }
           if (target.remote_handoff !== "authorized")
-            return { content: `Broski: remote handoff for project #${target.revision} is not authorized by the local owner for the current service, root and assignment. Ask the owner to fix or re-track the target and run broski handoff-remote SESSION on; no message was sent.` }
+            return { content: `Broski: remote handoff for project #${target.revision} (lead ${target.source}, owner ${JSON.stringify(ownerSpecValue?.label ?? "external owner")}, assignment ${JSON.stringify(target.task ?? "")}) is not authorized by the local owner for the current service, root and assignment. Run this exact local owner command, then repeat the handoff request:\nbroski handoff-remote ${target.source} on\nNo message was sent.` }
           await ctx.permission.assert({
             sessionID: call.sessionID, agent: call.agent, action: "broski_handoff",
             resources: [target.source],

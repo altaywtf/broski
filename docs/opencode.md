@@ -243,7 +243,11 @@ broski handoff-remote ses_project on
 This grants one single-use handoff bound to the current service, root and
 assignment. `off` withdraws it; `untrack` and `detach` also remove it. A new
 task or root needs a new opt-in. Chat, synthetic signals and tasks cannot
-grant it.
+grant it. Broski does not treat a chat answer or an OpenCode permission or
+form prompt as this opt-in: native replies do not carry a verified local
+owner identity and can be answered through the service API. When a handoff
+is requested without consent, the refusal includes the exact local command
+for that tracked target and sends nothing.
 
 From the adopted conversation, `broski_handoff` still requires an ordinary
 prompt, the `broski_handoff` permission and the current assignment. The

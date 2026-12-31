@@ -88,7 +88,7 @@ priv fn track_project(source: str, task: str, owner: str) -> bool needs { Storag
 }
 
 priv fn project_sources() -> Option<str> needs { Storage } {
-    read_record(r#"SELECT json_group_array(json_object('source',source,'revision',revision,'since',since,'generation',generation,
+    read_record(r#"SELECT json_group_array(json_object('source',source,'revision',revision,'task',task,'since',since,'generation',generation,
         'owner',owner,'identity',coalesce(identity,''),
         'remote_handoff',coalesce((SELECT state FROM remote_handoffs r WHERE r.revision=projects.revision
             AND r.source=projects.source AND r.identity=coalesce(project_status.identity,'')
