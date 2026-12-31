@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Regenerate the bundled old builds used by plugin/reload.test.ts.
-# Needs git history for the two commits; the committed outputs are used offline.
+# Needs git history for the three commits; the committed outputs are used offline.
 set -euo pipefail
 out=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$out/../../.." && pwd)
@@ -28,3 +28,4 @@ EOF
 
 build 5a7dd2e helper 5a7dd2e
 build 2bb028a plugin 2bb028a
+build 779a3ad plugin 779a3ad

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 
+const OLD_BUILDS = ["5a7dd2e", "2bb028a", "779a3ad"] as const
 const T = 1_900_000_000_000
 const HOME = "ses_fixture_home"
 const SOURCE = "ses_fixture_remote"
@@ -237,7 +238,7 @@ else if (op === "--sync" || op === "--refresh") {
 type Harness = ReturnType<typeof harness>
 
 let buildCounter = 0
-async function newBuild(root: string, id = "fixture-new"): Promise<NewBuild> {
+async function newBuild(root: string, id = "fixture-new", fault?: { file: string, at: string, then: string }): Promise<NewBuild> {
   const dir = join(root, `new-${++buildCounter}`)
   mkdirSync(dir)
   for (const file of ["links.ts", "projects.ts", "server.ts", "service.ts", "status.ts"]) {
@@ -247,13 +248,18 @@ async function newBuild(root: string, id = "fixture-new"): Promise<NewBuild> {
   // Stands in for the value injected into a packaged build.
   writeFileSync(join(dir, "service.ts"), `const __BROSKI_BUILD__ = ${JSON.stringify(id)}
 ${readFileSync(join(dir, "service.ts"), "utf8")}`)
+  if (fault) {
+    const source = readFileSync(join(dir, fault.file), "utf8")
+    expect(source.split(fault.at)).toHaveLength(2)
+    writeFileSync(join(dir, fault.file), source.replace(fault.at, fault.then))
+  }
   const projects = await import(pathToFileURL(join(dir, "projects.ts")).href) as NewBuild["projects"]
   const service = await import(pathToFileURL(join(dir, "service.ts")).href) as NewBuild["service"]
   return { projects, service }
 }
 
 let oldCounter = 0
-async function oldBuild(commit: "5a7dd2e" | "2bb028a"): Promise<OldBuild> {
+async function oldBuild(commit: typeof OLD_BUILDS[number]): Promise<OldBuild> {
   const url = pathToFileURL(join(PLUGIN, "fixture", "reload", `${commit}.js`)).href
   return await import(`${url}?instance=${++oldCounter}`) as OldBuild
 }
@@ -269,13 +275,11 @@ const permutations = [
 
 describe("plugin reload takeover", () => {
   test("old build fixtures record their source commits", () => {
-    expect(readFileSync(join(PLUGIN, "fixture", "reload", "5a7dd2e.js"), "utf8").split("\n")[0])
-      .toContain("5a7dd2e:helper/")
-    expect(readFileSync(join(PLUGIN, "fixture", "reload", "2bb028a.js"), "utf8").split("\n")[0])
-      .toContain("2bb028a:plugin/")
+    for (const commit of OLD_BUILDS)
+      expect(readFileSync(join(PLUGIN, "fixture", "reload", `${commit}.js`), "utf8").split("\n")[0]).toContain(`from ${commit}:`)
   })
 
-  for (const commit of ["2bb028a", "5a7dd2e"] as const) test(`${commit} at two locations hands over with events covered and one stream per origin`, async () => {
+  for (const commit of OLD_BUILDS) test(`${commit} at two locations hands over with events covered and one stream per origin`, async () => {
     const h = harness()
     const oldA = await oldBuild(commit)
     const oldB = await oldBuild(commit)
@@ -459,7 +463,7 @@ describe("plugin reload takeover", () => {
     const pool = poolOf()
     const stop = runtime.stop
     const binding = bindingFor(h.origin)
-    for (const commit of ["2bb028a", "5a7dd2e"] as const) {
+    for (const commit of OLD_BUILDS) {
       const old = await oldBuild(commit)
       expect(poolOf()).toBe(pool)
       expect(runtimeOf()).toBe(runtime)
@@ -522,9 +526,10 @@ describe("plugin reload takeover", () => {
     }
   }, 40000)
 
-  test("a handoff in flight across takeover posts once and reserves once", async () => {
+  // 5a7dd2e cannot send remote handoffs.
+  for (const commit of ["2bb028a", "779a3ad"] as const) test(`a ${commit} handoff in flight across takeover posts once and reserves once`, async () => {
     const h = harness({ latest: "" })
-    const old = await oldBuild("2bb028a")
+    const old = await oldBuild(commit)
     const disposeOld = old.subscribe(h.exe)
     await h.ready("")
     const runtime = runtimeOf()!
@@ -613,6 +618,48 @@ describe("plugin reload takeover", () => {
     disposeA()
     disposeB()
     expect(runtimeOf()!.users).toBe(0)
+    await waitFor(() => h.state.streams.size === 0, "zero users stop stream")
+  }, 20000)
+
+  const faults = [
+    { step: "stopping the old monitor", file: "projects.ts", at: "      stop?.()\n", then: '      stop?.()\n      throw Error("fixture fault")\n' },
+    { step: "closing old connections", file: "service.ts", at: "  return registry[registryKey] = pool(build)", then: '  throw Error("fixture fault")' },
+    { step: "starting the new monitor", file: "projects.ts", at: "  try { observeStore() }", then: '  try { observeStore(); throw Error("fixture fault") }' },
+  ]
+  for (const commit of OLD_BUILDS) for (const { step, ...fault } of faults) test(`${commit} keeps one monitor when the takeover fails while ${step}`, async () => {
+    const h = harness()
+    const olds = [await oldBuild(commit), await oldBuild(commit)]
+    const disposers = olds.map(old => old.subscribe(h.exe))
+    await h.ready()
+    const runtime = runtimeOf()!
+    const broken = await newBuild(h.root, "fixture-broken", fault)
+    // OpenCode closes a location's old plugin, loads the new one, and on
+    // failure loads the old one again.
+    for (const [index, old] of olds.entries()) {
+      disposers[index]!()
+      expect(() => broken.projects.subscribe(h.exe)).toThrow("could not replace its background monitor")
+      expect(runtime.stop).toBeUndefined()
+      expect(runtime.users).toBe(1)
+      await waitFor(() => h.state.streams.size === 0, "no monitor between failure and restore")
+      const base = h.state.streamConnections
+      disposers[index] = old.subscribe(h.exe)
+      await waitFor(() => h.state.streamConnections === base + 1, "restored stream")
+      h.setLatest(`msg_restored_${index}`)
+      h.emitHint(`evt_restored_${index}`)
+      await h.waitLatest(`msg_restored_${index}`)
+      expect(h.state.streams.size).toBe(1)
+      expect(h.state.streamConnections).toBe(base + 1)
+    }
+    const fixed = await newBuild(h.root, "fixture-fixed")
+    for (const index of olds.keys()) {
+      disposers[index]!()
+      disposers[index] = fixed.projects.subscribe(h.exe)
+    }
+    h.setLatest("msg_fixed")
+    await h.waitLatest("msg_fixed")
+    await waitFor(() => h.state.streams.size === 1, "one stream after the fixed build")
+    for (const dispose of disposers) dispose()
+    expect(runtime.users).toBe(0)
     await waitFor(() => h.state.streams.size === 0, "zero users stop stream")
   }, 20000)
 })

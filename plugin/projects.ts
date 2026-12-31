@@ -857,14 +857,18 @@ function monitor(exe: string) {
       schedule()
     } catch { failed() }
   }
-  observeStore()
-  return () => {
+  const stop = () => {
     lifetime.abort()
     clearTimeout(restart)
     watches.abort()
     clearTimeout(timer)
     reconcileServices(new Map(), () => {})
   }
+  try { observeStore() } catch (cause) {
+    stop()
+    throw cause
+  }
+  return stop
 }
 
 export const handoff = Schema.Struct({ conversation: Schema.String.check(Schema.isMaxLength(512)) })
@@ -1063,10 +1067,20 @@ export function subscribe(exe: string) {
   // delete the path that the running monitor calls.
   const running = runtime.monitor
   if (!runtime.stop || running?.stop !== runtime.stop || running.build !== build || running.exe !== exe) {
-    runtime.stop?.()
-    if (poolBuild() !== build) installPool()
-    runtime.stop = monitor(exe)
-    runtime.monitor = { build, exe, stop: runtime.stop }
+    // If a step fails, leave no monitor registered. OpenCode reports this
+    // plugin as failed and loads the previous one, which starts its own.
+    const stop = runtime.stop
+    runtime.stop = undefined
+    runtime.monitor = undefined
+    try {
+      stop?.()
+      if (poolBuild() !== build) installPool()
+      const started = monitor(exe)
+      runtime.stop = started
+      runtime.monitor = { build, exe, stop: started }
+    } catch (cause) {
+      throw Error("Broski could not replace its background monitor. Restart OpenCode.", { cause })
+    }
   }
   runtime.users++
   let active = true
