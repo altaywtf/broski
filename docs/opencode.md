@@ -178,6 +178,18 @@ Other new user messages put the task in review. Pending inputs, background jobs,
 incomplete reads and inaccessible sources hold the task; idle sessions never
 prove completion.
 
+If the task still stands after steering the lead, check the latest `evidence`
+in `broski brief` and read that message in the project. As the owner, run:
+
+```sh
+broski acknowledge ses_project msg_steering
+```
+
+Ask for a fresh `broski_projects` check. Review clears only when the latest
+input still matches. A new message needs another review. Cancellation wins.
+Acknowledging keeps the assignment, receipts and any spent handoff. Like
+`verify-outcome`, this command trusts local access to the owner's store.
+
 To change a task, `broski untrack ses_project` then track again;
 `broski detach` removes all grants and adoption. Neither edits OpenCode
 history or retracts delivered information. Updates go only to the adopted
@@ -273,7 +285,8 @@ broski handoff-remote ses_project off
 broski handoff-remote ses_project on
 ```
 
-`off` pauses the current assignment across restarts and refreshes.
+`off` pauses the current assignment across restarts and refreshes. Repeating
+it is safe. `handoff_state` in `broski brief` shows `paused` even offline.
 `on` resumes it. Neither command rearms an
 attempted handoff; `untrack` and `detach` also remove it. Changing the task
 or replacing the pinned root needs a new tracked assignment.
@@ -306,6 +319,11 @@ category and topic and up to four urgent reports. A crash or ambiguous
 failure can lose a wake; check `broski brief` and both sessions before
 reassigning. A saved report proves neither delivery nor completion, and
 withdrawal cannot recall an in-flight wake.
+
+A local reservation alone gives the lead no task instructions. If OpenCode
+delivered the handoff but recording the receipt failed, a fresh project
+check looks up the original message and records the evidence without
+resending. A reservation with no matching message stays unconfirmed.
 
 **Worker access:** In sessions managed by Broski, workers and their descendants
 cannot use Broski tools or OpenCode cross-session actions. Shell commands,

@@ -50,6 +50,70 @@ models() {
   cli model ses_home worker fixture/worker#high
   cli model ses_home coordinator fixture/lead
 }
+refuse() {
+  local status=0
+  cli "$@" >/dev/null || status=$?
+  test "$status" = 2
+}
+seed_remote() {
+  local source payload
+  for source in ses_allowed ses_sent ses_received; do
+    cli track "$source" "Task for $source" https://fixture.invalid fixture 1 /project remote fixture
+  done
+  cli --sync ses_home >/dev/null <<'JSON'
+[
+ {"source":"ses_allowed","revision":6,"generation":0,"identity":"fixture_allowed","coverage":"current","latest":"","cancel":""},
+ {"source":"ses_sent","revision":7,"generation":0,"identity":"fixture_sent","coverage":"current","latest":"","cancel":""},
+ {"source":"ses_received","revision":8,"generation":0,"identity":"fixture_received","coverage":"current","latest":"","cancel":""}
+]
+JSON
+  # Detect the incumbent protocol before candidate setup adds paused_handoffs.
+  pauses=$(sqlite3 -readonly "$db" "SELECT count(*) FROM sqlite_schema WHERE name='paused_handoffs'")
+  cli handoff-remote ses_allowed on
+  for source in ses_sent ses_received; do
+    cli handoff-remote "$source" on
+    sqlite3 -readonly "$db" "SELECT json_object('revision',revision,'message','msg_'||source)
+      FROM projects WHERE source='$source'" > "$work/$source.minimal"
+    sqlite3 -readonly "$db" "SELECT json_object('home','ses_home','revision',revision,'message','msg_'||source,
+      'owner',owner,'identity',identity,'assignment',task)
+      FROM projects JOIN project_status USING(revision) WHERE source='$source'" > "$work/$source.bound"
+    payload=minimal
+    if test "$pauses" = 1; then payload=bound; fi
+    cli --handoff-remote "$source" < "$work/$source.$payload"
+  done
+  cli --admitted ses_received <<< '{"revision":8,"kind":"handoff","topic":"general","message":"msg_ses_received","receipt":"msg_remote_receipt"}'
+  test "$(sqlite3 -readonly "$db" "SELECT count(*) FROM remote_handoffs
+    WHERE state='attempted' AND attempted>0 AND message='msg_'||source")" = 2
+}
+check_remote() {
+  local source payload=bound
+  if test "$version" = new; then
+    # A pre-upgrade plugin may still be running against the replacement CLI.
+    refuse --handoff-remote ses_allowed <<< '{"revision":6,"message":"msg_legacy"}'
+  elif test "$pauses" = 0; then
+    payload=minimal
+  fi
+  for source in ses_sent ses_received; do
+    refuse handoff-remote "$source" on
+    refuse --handoff-remote "$source" < "$work/$source.$payload"
+  done
+  cli --sources ses_home > "$work/remote-sources"
+  env -i HOME="$HOME" TMPDIR="$work" "$bun" -e '
+    const sources = await Bun.file(process.argv[1]).json()
+    for (const [name, revision, state, attempt, receipt] of [
+      ["allowed", 6, "authorized", null, null],
+      ["sent", 7, "attempted", "msg_ses_sent", null],
+      ["received", 8, "attempted", null, "msg_remote_receipt"]
+    ]) {
+      const row = sources.find(s => s.source === "ses_" + name)
+      if (row?.revision !== revision || row.identity !== "fixture_" + name ||
+          row.remote_handoff !== state || row.attempt !== attempt ||
+          row.receipts.length !== (receipt ? 1 : 0) ||
+          (receipt && (row.receipts[0].kind !== "handoff" || row.receipts[0].id !== receipt)))
+        throw Error("Unexpected remote handoff for " + name)
+    }
+  ' "$work/remote-sources"
+}
 install_pair old
 sqlite3 "$db" <<'SQL'
 BEGIN IMMEDIATE;
@@ -87,6 +151,7 @@ if test "$full" = yes; then
   cli --notice ses_active <<< '{"revision":1,"kind":"decision","topic":"general","message":"msg_report"}'
   cli --admitted ses_active <<< '{"revision":1,"kind":"decision","topic":"general","message":"msg_report","receipt":"msg_received"}'
   sqlite3 "$db" "UPDATE project_status SET identity=json_array('local','fixture',1,'proj_fixture','/project') WHERE revision=2"
+  seed_remote
 fi
 snapshot > "$work/before"
 for pair in new old; do
@@ -99,6 +164,11 @@ for pair in new old; do
   done
   cli --sources ses_home > "$work/sources"
   grep -q ses_held "$work/sources"
+  if test "$full" = yes; then
+    check_remote
+    snapshot > "$work/after"
+    diff -u "$work/before" "$work/after"
+  fi
   if test "$pair" = new && test "$full" = no; then models; fi
   sqlite3 -readonly "$db" 'SELECT role,model FROM model_routes ORDER BY role' > "$work/routes"
   printf '%s\n' 'coordinator|fixture/lead' 'worker|fixture/worker#high' | diff -u - "$work/routes"
@@ -124,21 +194,17 @@ done
 [{"source":"ses_remote","revision":2,"generation":0,"identity":"fixture","coverage":"current","latest":"","cancel":""}]
 JSON
   attempt=$(sqlite3 -readonly "$db" "SELECT json_object('home','ses_fresh','revision',revision,'identity','fixture','owner',owner,'assignment',task,'message','msg_send') FROM projects WHERE source='ses_remote'")
-  refuse() {
-    local status=0
-    cli --handoff-remote ses_remote <<< "$1" >/dev/null || status=$?
-    test "$status" = 2
-  }
-  refuse "$attempt"
+  refuse --handoff-remote ses_remote <<< "$attempt"
   cli handoff-remote ses_remote on
   cli handoff-remote ses_remote off
-  refuse "$attempt"
+  refuse --handoff-remote ses_remote <<< "$attempt"
   cli handoff-remote ses_remote on
-  refuse "${attempt/Remote assignment/Stale assignment}"
-  refuse "${attempt/ses_fresh/ses_stale}"
+  refuse --handoff-remote ses_remote <<< '{"revision":2,"message":"msg_legacy"}'
+  refuse --handoff-remote ses_remote <<< "${attempt/Remote assignment/Stale assignment}"
+  refuse --handoff-remote ses_remote <<< "${attempt/ses_fresh/ses_stale}"
   cli --handoff-remote ses_remote <<< "$attempt" > "$work/reserved"
   grep -Fq '"assignment":"Remote assignment"' "$work/reserved"
-  refuse "$attempt"
+  refuse --handoff-remote ses_remote <<< "$attempt"
   test "$(sqlite3 -readonly "$db" "SELECT count(*) FROM remote_handoffs WHERE state='attempted'")" = 1
   test "$(sqlite3 -readonly "$db" 'PRAGMA integrity_check')" = ok
   test -z "$(sqlite3 -readonly "$db" 'PRAGMA foreign_key_check')"

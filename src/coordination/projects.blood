@@ -12,7 +12,7 @@ priv fn companion_schema() -> bool needs { Storage } {
     execute(r#"CREATE TABLE IF NOT EXISTS projects(
         revision INTEGER PRIMARY KEY AUTOINCREMENT, slot INTEGER NOT NULL REFERENCES companion ON DELETE CASCADE,
         source TEXT UNIQUE NOT NULL, task TEXT NOT NULL, since INTEGER NOT NULL,
-        checked INTEGER, coverage TEXT NOT NULL DEFAULT 'unchecked', latest TEXT, cancelled TEXT,
+        checked INTEGER, coverage TEXT NOT NULL DEFAULT 'unchecked', latest TEXT, cancelled TEXT, acknowledged TEXT,
         generation INTEGER NOT NULL DEFAULT 0
     ) STRICT"#) &&
     execute(r#"CREATE TABLE IF NOT EXISTS project_notices(
@@ -50,6 +50,8 @@ priv fn companion_schema() -> bool needs { Storage } {
         execute("ALTER TABLE projects ADD COLUMN owner TEXT NOT NULL DEFAULT ''")) &&
     (Storage.step("SELECT count(*) FROM pragma_table_info('projects') WHERE name='generation'","","") == 1 ||
         execute("ALTER TABLE projects ADD COLUMN generation INTEGER NOT NULL DEFAULT 0")) &&
+    (Storage.step("SELECT count(*) FROM pragma_table_info('projects') WHERE name='acknowledged'","","") == 1 ||
+        execute("ALTER TABLE projects ADD COLUMN acknowledged TEXT")) &&
     (Storage.step("SELECT count(*) FROM pragma_table_info('project_status') WHERE name='reason'","","") == 1 ||
         execute("ALTER TABLE project_status ADD COLUMN reason TEXT NOT NULL DEFAULT ''")) &&
     (Storage.step("SELECT count(*) FROM pragma_table_info('project_status') WHERE name='background'","","") == 1 ||
@@ -73,7 +75,7 @@ priv fn companion_schema() -> bool needs { Storage } {
 
 priv fn companion_schema_current() -> bool needs { Storage } {
     Storage.step("SELECT count(*) FROM sqlite_schema WHERE name IN ('companion','coordinator','model_routes','projects','project_notices','project_status','admissions','remote_handoffs','paused_handoffs','follow_up')","","") == 10 &&
-    Storage.step("SELECT count(*) FROM pragma_table_info('projects') WHERE name IN ('owner','generation')","","") == 2 &&
+    Storage.step("SELECT count(*) FROM pragma_table_info('projects') WHERE name IN ('owner','generation','acknowledged')","","") == 3 &&
     Storage.step("SELECT count(*) FROM pragma_table_info('project_status') WHERE name IN ('reason','background','active_children','total_children')","","") == 4
 }
 
@@ -96,9 +98,9 @@ priv fn track_project(source: str, task: str, owner: str) -> bool needs { Storag
 
 priv fn project_sources() -> Option<str> needs { Storage } {
     read_record(r#"SELECT json_group_array(json_object('source',source,'revision',revision,'since',since,'generation',generation,
-        'owner',owner,'identity',coalesce(identity,''),'task',task,
-        'attempt',(SELECT message FROM remote_handoffs r WHERE r.revision=projects.revision AND r.state='attempted'
-            AND NOT EXISTS(SELECT 1 FROM admissions a WHERE a.revision=r.revision AND kind='handoff')),
+        'owner',owner,'identity',coalesce(identity,''),'task',task,'acknowledged',acknowledged,
+        'attempt',(SELECT n.message FROM project_notices n LEFT JOIN admissions a USING(revision,kind,topic)
+            WHERE n.revision=projects.revision AND n.kind='handoff' AND a.receipt IS NULL),
         'remote_handoff',coalesce((SELECT 'paused' FROM paused_handoffs WHERE revision=projects.revision),
           (SELECT state FROM remote_handoffs r WHERE r.revision=projects.revision
             AND r.source=projects.source AND r.identity=coalesce(project_status.identity,'')
@@ -124,11 +126,14 @@ priv fn notice_route(source: str) -> Option<str> needs { Storage } {
     let revision = Storage.step(r#"SELECT revision FROM projects LEFT JOIN project_status USING(revision)
         WHERE source=?1 AND cancelled IS NULL AND latest IS NULL AND owner='' AND verified IS NULL"#,source,"")
     if revision < 1 { return .Some("null") }
-    read_record(r#"SELECT json_object('home',session,'source',source,'revision',revision,'since',since,'generation',generation,
+    read_record(r#"SELECT json_object('home',session,'source',source,'revision',projects.revision,'since',since,'generation',generation,
         'identity',coalesce(identity,''),
-        'handoff',CASE WHEN EXISTS(SELECT 1 FROM project_notices n WHERE n.revision=projects.revision AND kind='handoff') THEN task END)
+        'handoff',CASE WHEN n.message IS NOT NULL THEN task END,
+        'attempt',n.message,'receipt',a.receipt,'acknowledged',acknowledged)
         FROM companion JOIN projects USING(slot) LEFT JOIN project_status USING(revision)
-        WHERE revision=?1 AND ?2=0 AND verified IS NULL"#,revision,0)
+        LEFT JOIN project_notices n ON n.revision=projects.revision AND n.kind='handoff'
+        LEFT JOIN admissions a ON a.revision=n.revision AND a.kind=n.kind AND a.topic=n.topic
+        WHERE projects.revision=?1 AND ?2=0 AND verified IS NULL"#,revision,0)
 }
 
 @derive(std.Json)
@@ -156,10 +161,10 @@ priv fn record_notice(source: str, notice: ProjectNotice) -> bool needs { Storag
 priv struct RemoteAttempt {
     revision: i64
     message: str
-    owner: str = ""
-    identity: str = ""
-    assignment: str = ""
-    home: str = ""
+    owner: str
+    identity: str
+    assignment: str
+    home: str
 }
 
 priv fn enable_remote_handoff(source: str) -> i64 needs { Storage } {
@@ -188,9 +193,10 @@ priv fn valid_remote_attempt(attempt: RemoteAttempt) -> bool {
 
 priv fn pause_remote_handoff(source: str) -> bool needs { Storage } {
     if !execute("BEGIN IMMEDIATE") { return false }
-    let paused = Storage.step(r#"INSERT OR IGNORE INTO paused_handoffs SELECT revision FROM projects p
+    let paused = Storage.step(r#"INSERT INTO paused_handoffs SELECT revision FROM projects p
         WHERE source=?1 AND owner<>'' AND cancelled IS NULL
           AND NOT EXISTS(SELECT 1 FROM remote_handoffs r WHERE r.revision=p.revision AND state='attempted')
+        ON CONFLICT(revision) DO UPDATE SET revision=excluded.revision
         RETURNING 1"#,source,"")
     if paused != 1 {
         let _ = execute("ROLLBACK")
@@ -245,10 +251,20 @@ priv fn attempt_remote_handoff(source: str, attempt: RemoteAttempt) -> Option<st
 }
 
 priv fn companion_brief() -> Option<str> needs { Storage } {
-    read_record(r#"SELECT json_object('identity','Broski, personal assistant','responsibilities',
+    // 24 rows at 3 KiB each (including 2x escaped tasks), plus 8 active rows
+    // with up to 3 KiB of escaped reason and 21 reports each (16 quiet, 4
+    // urgent, 1 handoff; <768 bytes with three 128-byte IDs). Allow framing
+    // inside 256 KiB, reserving the final byte for the CLI newline.
+    read_record_bounded(r#"SELECT json_object('identity','Broski, personal assistant','responsibilities',
         json_group_array(json_object('source',CASE WHEN owner='' THEN source END,'project',revision,'task',task,'checked_ms',checked,
         'owner',CASE WHEN owner='' THEN 'local' ELSE owner->>'label' END,
         'service',CASE WHEN owner='' THEN 'local' ELSE 'external' END,
+        'handoff_state',coalesce(
+            (SELECT CASE WHEN a.observed IS NOT NULL THEN 'observed' WHEN a.queued IS NOT NULL THEN 'queued'
+                WHEN a.accepted IS NOT NULL THEN 'accepted' ELSE 'reserved' END
+             FROM project_notices n LEFT JOIN admissions a USING(revision,kind,topic)
+             WHERE n.revision=projects.revision AND n.kind='handoff'),
+            (SELECT 'paused' FROM paused_handoffs WHERE revision=projects.revision)),
         'execution',coalesce(execution,'unknown'),'observed_ms',observed,
         'action',action,'action_seen_ms',action_seen,'verified_outcome',verified,'verified_ms',verified_at,
         'outstanding',cancelled IS NULL AND verified IS NULL,
@@ -272,7 +288,7 @@ priv fn companion_brief() -> Option<str> needs { Storage } {
                 WHERE n.revision=projects.revision AND (coverage='current' OR receipt IS NOT NULL)) END)) ORDER BY revision))
         FROM projects LEFT JOIN project_status USING(revision) WHERE ?1=?2 AND (cancelled IS NULL OR revision IN (
             SELECT revision FROM projects WHERE cancelled IS NOT NULL ORDER BY checked DESC,revision DESC LIMIT 16
-        ))"#,0,0)
+        ))"#,0,0,256 * 1024 - 1)
 }
 
 @derive(std.Json)
@@ -364,7 +380,10 @@ priv fn reconcile_projects(updates: Vec<ProjectUpdate>, partial: bool) -> bool n
             WHERE revision=CAST(?1 AS INTEGER) AND EXISTS(
                 SELECT 1 FROM project_notices n WHERE n.revision=s.revision AND kind='handoff')"#,"${update.revision}","")!=0 { return false }
         if Storage.step(r#"UPDATE projects SET checked=CAST(unixepoch('subsec')*1000 AS INTEGER),
-            coverage=?1->>'coverage', latest=coalesce(nullif(?1->>'latest',''),latest),
+            coverage=?1->>'coverage',
+            latest=CASE WHEN ?1->>'latest'=acknowledged AND ?1->>'cancel'='' THEN NULL
+                ELSE coalesce(nullif(?1->>'latest',''),latest) END,
+            acknowledged=CASE WHEN ?1->>'latest'='' OR ?1->>'latest'=acknowledged THEN acknowledged END,
             cancelled=nullif(?1->>'cancel',''), generation=generation+1
             WHERE source=(?1->>'source') AND revision=(?1->>'revision') AND cancelled IS NULL
             AND generation=(?1->>'generation')

@@ -56,7 +56,7 @@ exec "$0.real" "$@"
       row({ project: 3, state: "cancelled", outstanding: 0, evidence: "msg_cancel", action: null, missing: null }),
       row({ project: 4, state: "active", execution: "running", action: null, missing: null }),
       row({ project: 5, state: "active", verified_outcome: "msg_action", verified_ms: T - 20, outstanding: 0, missing: null }),
-      row({ project: 6, state: "unavailable", execution: "unknown", reason: "OpenCode service unavailable or timed out." }),
+      row({ project: 6, state: "unavailable", execution: "unknown", reason: "OpenCode service unavailable or timed out.", handoff_state: "reserved" }),
       row({ project: 7, state: "unavailable", execution: "unknown", reason: "" }),
       row({ project: 8, state: "active", execution: "idle", active_children: 2, total_children: 3 }),
       row({ project: 9, state: "active", execution: "idle", active_children: "unknown", total_children: 2 }),
@@ -94,13 +94,16 @@ exec "$0.real" "$@"
       latest_evidence: { kind: "verified_outcome", id: "msg_action", age_ms: elapsed + 20 },
     })
     assert.equal(offline.reason, "OpenCode service unavailable or timed out.")
+    assert.equal(offline.handoff_state, "reserved")
+    assert.equal(first.handoff_state, null)
     const remote = await replay([
-      row({ project: external, service: "external", owner: "build-owner", source: null, command: "fixture-hidden", credential: "fixture-hidden" }),
+      row({ project: external, service: "external", owner: "build-owner", source: null, command: "fixture-hidden", credential: "fixture-hidden", handoff_state: "paused" }),
     ])
     check(remote.projects[0], {
       project_identity: identity(external),
       service: "external",
       owner: "build-owner",
+      handoff_state: "paused",
       status: "idle",
       lead_activity: "idle",
       active_children: 0,

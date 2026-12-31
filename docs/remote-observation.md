@@ -16,6 +16,11 @@ background work, the expected result and the latest evidence with its age.
 If a background update changes the snapshot during a check, the tool can
 refresh once more within its deadline. A failed check returns a reason.
 
+`handoff_state` records the last durable handoff evidence independently of
+activity and service availability. It is `null` before a handoff, `paused`
+for a paused external assignment, or `reserved`, `accepted`, `queued` or
+`observed`. A reservation alone does not prove the message arrived.
+
 | Status | What it means |
 | --- | --- |
 | `verified` | The owner verified the outcome. |

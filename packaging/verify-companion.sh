@@ -24,7 +24,7 @@ BROSKI_LAB_SLICE=1 bun plugin/fixture/companion.ts "$candidate"
   cli() { env -i HOME="$work/home" "$work/bin/broski" "$@" </dev/null; }
   usage=$(cli --help)
   [[ $usage == 'Broski for OpenCode'* && $usage != *daemon* ]]
-  for command in setup adopt track brief verify-outcome handoff-remote untrack coordinator model detach; do
+  for command in setup adopt track brief verify-outcome acknowledge handoff-remote untrack coordinator model detach; do
     grep -Eq "^  $command( |$)" <<< "$usage"
   done
   test "$(cli -h)" = "$usage"
@@ -47,6 +47,7 @@ BROSKI_LAB_SLICE=1 bun plugin/fixture/companion.ts "$candidate"
 for previous in "$@"; do
   echo "Rollback target: $(shasum -a 256 "$previous")"
   bash packaging/test-upgrade.sh "$previous" "$candidate"
+  bun plugin/fixture/companion.ts "$candidate" "$previous"
 done
 if (( $# == 0 )); then
   echo "Rollback unverified: no previous archive supplied."
