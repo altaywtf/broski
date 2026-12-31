@@ -107,13 +107,14 @@ test("task fallback is shortened to 80 characters and matches as a name", () => 
   expect(matchConversation(longTask, [onlyTask])).toEqual({ status: "none" })
 })
 
-test("a shown task name with repeated whitespace still matches", () => {
-  const task = `Check${" ".repeat(30)}the\n\nnightly ${"build ".repeat(20)}`
-  const spaced = grant({ source: "ses_spaced", task })
-  // The saved brief shortens the raw task to 80 characters before the plugin sees it.
-  const shown = conversationName(task.slice(0, 80), task)
-  expect(shown).not.toContain("  ")
-  expect(matchConversation(shown, [spaced])).toMatchObject({ status: "match", match: { grant: spaced, name: shown } })
-  expect(matchConversation(task.slice(0, 80), [spaced])).toMatchObject({ status: "match" })
-  expect(conversationName("", `${" \n\t".repeat(30)}real work`)).toBe("real work")
+test("every name shown for an untitled conversation matches", () => {
+  for (const lead of ["", " ".repeat(90), "\n\t", "\u00a0", "\u2003\u3000"]) {
+    for (const body of ["a".repeat(120), `Check${" ".repeat(30)}the\n\nnightly ${"build ".repeat(20)}`]) {
+      const task = lead + body
+      const spaced = grant({ source: "ses_spaced", task })
+      const shown = conversationName(null, task)
+      expect(shown).not.toBe("")
+      expect(matchConversation(shown, [spaced])).toMatchObject({ status: "match", match: { grant: spaced, name: shown } })
+    }
+  }
 })

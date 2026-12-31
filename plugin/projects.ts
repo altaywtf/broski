@@ -558,10 +558,11 @@ const privateRows = Schema.fromJsonString(Schema.Struct({
 const assistantSnapshot = (brief: string, grants: readonly (typeof source.Type)[]) => {
   const { identity, responsibilities } = Schema.decodeUnknownSync(privateRows)(brief)
   return JSON.stringify({ identity, responsibilities: responsibilities.map(row => {
-    const { project, owner: _owner, service, source: _source, conversation, ...rest } = row
+    const { project, owner: _owner, service, source: _source, title, conversation: _conversation, ...rest } = row
     const grant = grants.find(g => g.revision === project)
+    // Name rows exactly as handoff matching does, so every shown name is accepted.
     const name = conversationName(
-      typeof conversation === "string" ? conversation : grant?.title,
+      typeof title === "string" ? title : grant?.title,
       typeof row.task === "string" ? row.task : grant?.task,
     )
     return { conversation: conversationMarkdown(name, grant && grantLink(grant)), ...rest,

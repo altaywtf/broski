@@ -49,7 +49,7 @@ export function projectStatuses(brief: string, sources: readonly StatusSource[],
     }
     const revision = raw.project
     const source = sources.find(item => item.revision === revision)
-    const name = conversationName(text(raw.conversation), raw.task)
+    const name = conversationName(text(raw.title), raw.task)
     const background = raw.background === true || raw.background === 1
     const reason = text(raw.reason) ?? (raw.state === "pending"
       ? background ? "A background job is running or awaiting collection." : "The project inbox has pending input."

@@ -262,11 +262,11 @@ priv fn companion_brief(include_private: bool) -> Option<str> needs { Storage } 
     // inside 256 KiB, reserving the final byte for the CLI newline.
     read_record_bounded(r#"SELECT json_object('identity','Broski, personal assistant','responsibilities',
         json_group_array(json(CASE WHEN ?1=1 THEN record
-        ELSE json_remove(record,'$.source','$.project','$.owner','$.service') END) ORDER BY revision))
+        ELSE json_remove(record,'$.source','$.project','$.owner','$.service','$.title') END) ORDER BY revision))
         FROM (SELECT revision,json_object('source',CASE WHEN owner='' THEN source END,'project',revision,
         'owner',CASE WHEN owner='' THEN 'local' ELSE owner->>'label' END,
         'service',CASE WHEN owner='' THEN 'local' ELSE 'external' END,
-        'session',source,'task',task,'checked_ms',checked,
+        'title',title,'session',source,'task',task,'checked_ms',checked,
         'conversation',CASE WHEN title IS NOT NULL AND trim(title)<>'' THEN substr(title,1,200) ELSE substr(ltrim(task,char(9,10,32)),1,80) END,
         'handoff_state',coalesce(
             (SELECT CASE WHEN a.observed IS NOT NULL THEN 'observed' WHEN a.queued IS NOT NULL THEN 'queued'
