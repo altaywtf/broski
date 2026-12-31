@@ -7,5 +7,5 @@ upstream notices shipped with that toolchain.
 SQLite 3.55.0 is linked statically and is in the public domain.
 https://sqlite.org/copyright.html
 
-server.js includes @opencode/client 2.6.7 (LICENSE.opencode) and
+server.js includes @opencode/client 2.7.0 (LICENSE.opencode) and
 Effect 4.1.0 (LICENSE.effect). OpenCode supplies the JavaScript runtime.

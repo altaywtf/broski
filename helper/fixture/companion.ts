@@ -1644,12 +1644,22 @@ printf '%s\n' "$pw"
   let pauseRead = ""
   let captured = Promise.withResolvers<void>()
   let releaseRead = Promise.withResolvers<void>()
+  let offsetMs = 0
+  const histories = new Map<string, {
+    since: number; prior: Map<string, number>; seen: Set<string>
+  }>()
   const traffic: string[] = []
+  const withDate = (forward: (req: Request) => Promise<Response>) => async (req: Request) => {
+    const response = await forward(req)
+    // A cached Bun Date can contradict another read in the same inspection.
+    response.headers.set("date", new Date(Date.now() + offsetMs).toUTCString())
+    return response
+  }
   const proxy = Bun.serve({
     hostname: "127.0.0.1", port: 0,
     idleTimeout: 60,
     tls: { key: readFileSync(key), cert: readFileSync(cert) },
-    async fetch(req) {
+    fetch: withDate(async req => {
       const url = new URL(req.url)
       if (url.pathname === "/capture") {
         captures++
@@ -1681,11 +1691,34 @@ printf '%s\n' "$pw"
         }
         const headers = new Headers(response.headers)
         headers.delete("content-encoding"); headers.delete("content-length"); headers.delete("transfer-encoding")
+        const root = url.pathname.replace(/\/message$/, "")
+        const service = histories.get(root)
+        if (service && response.ok) {
+          if (url.pathname === root && service.prior.size) {
+            const session = await response.json() as { data: { time: { created: number } } }
+            session.data.time.created += offsetMs - 4000
+            return Response.json(session, { headers })
+          }
+          if (url.pathname === `${root}/message`) {
+            const messages = await response.json() as { data: Array<{ id: string; type: string; time: { created: number } }> }
+            // Both history reads are newest first. Keep each assistant reply
+            // immediately after its prompt in the unfiltered evidence page.
+            let created = service.since + offsetMs
+            for (const message of messages.data.toReversed()) {
+              const prompt = service.prior.get(message.id)
+              created = message.type === "assistant" ? created + 1
+                : (prompt ?? service.since + (message.type === "synthetic" ? 2000 : 3000)) + offsetMs
+              message.time.created = created
+              if (url.searchParams.get("type") === "user") service.seen.add(message.id)
+            }
+            return Response.json(messages, { headers })
+          }
+        }
         return new Response(await response.arrayBuffer(), { status: response.status, headers })
       } catch {
         return Response.json({ _tag: "ServiceUnavailableError" }, { status: 503 })
       }
-    },
+    }),
   })
   yield* Effect.addFinalizer(() => Effect.sync(() => { proxy.stop(true) }))
   const proxyPort = proxy.port!
@@ -1769,9 +1802,15 @@ printf '%s\n' "$pw"
     cli("track", external.id, "external status", externalOrigin, hostname(),
       String(external.time.created), peer, "build-owner", fixtureProfile)
     await api(`session/${archived}`, { archived: true }, "PATCH")
-    const grants = JSON.parse(cli("--sources", home)) as Array<{ source: string; revision: number }>
+    const sources = () => Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Array(Schema.Struct({
+      source: Schema.String, since: Schema.Int, revision: Schema.Int,
+    }))))(cli("--sources", home))
+    const grants = sources()
     const revision = (source: string) => grants.find(row => row.source === source)!.revision
     const number = revision(external.id)
+    histories.set(`/api/session/${external.id}`, {
+      since: grants.find(row => row.source === external.id)!.since, prior: new Map(), seen: new Set(),
+    })
     const stored = () => JSON.parse(cli("brief").split("\n")[1]).responsibilities.find((r: {project:number}) => r.project === number)
     const until = async (test: () => boolean) => {
       for (let i=0;i<120;i++) {
@@ -1818,10 +1857,27 @@ printf '%s\n' "$pw"
       assert.equal(idOf(replay).id, recorded.receipt)
       await wait(owner,external.id)
       assert.equal(list(await owner(`session/${external.id}/message?type=synthetic`)).length,1)
-      const second = await create(owner, "Concurrent project", peer)
-      await turn(owner, second.id, "Broski: cancel")
-      await turn(owner, second.id, "previous assignment")
-      cli("track",second.id,"second project",externalOrigin,hostname(),String(second.time.created),peer,"second-owner",fixtureProfile)
+      const ownerPrompt = async (id: string, text: string) => {
+        const before = requests.length
+        const message = idOf(await owner(`session/${id}/prompt`, { text })).id
+        await wait(owner, id)
+        assert.equal(requests.length, before + 1)
+        return message
+      }
+      const trackHistory = async (title: string, task: string, name: string) => {
+        const target = await create(owner, title, peer)
+        const old = await ownerPrompt(target.id, "Broski: cancel")
+        const previous = await ownerPrompt(target.id, "previous assignment")
+        const created = target.time.created + offsetMs - 4000
+        cli("track", target.id, task, externalOrigin, hostname(), String(created), peer, name, fixtureProfile)
+        const grant = sources().find(row => row.source === target.id)!
+        // Stay clear of HTTP Date's one-second uncertainty even on a fast run.
+        const prior = new Map([[old, grant.since - 3000], [previous, grant.since - 2000]])
+        const seen = new Set<string>()
+        histories.set(`/api/session/${target.id}`, { since: grant.since, prior, seen })
+        return { id: target.id, grant, old, previous, seen }
+      }
+      const second = await trackHistory("Concurrent project", "second project", "second-owner")
       const other = () => JSON.parse(cli("brief").split("\n")[1]).responsibilities.find((r: {owner:string}) => r.owner === "second-owner")
       await until(() => other()?.state === "active")
       assert.equal(other().evidence, null, "pre-grant steering or cancellation affected a new assignment")
@@ -1850,13 +1906,6 @@ printf '%s\n' "$pw"
       await until(() => stored()?.state === "unavailable" && other()?.execution === "unknown")
       const latest = list(await api(`session/${home}/message?type=user&order=desc&limit=1`))[0]
       await api(`session/${home}/revert/stage`, { messageID: idOf(latest).id, files: false })
-      const ownerPrompt = async (id: string, text: string) => {
-        const before = requests.length
-        const message = idOf(await owner(`session/${id}/prompt`, { text })).id
-        await wait(owner, id)
-        assert.equal(requests.length, before + 1)
-        return message
-      }
       const steering = await ownerPrompt(external.id, "hold this during outage")
       const queued = idOf(await owner(`session/${external.id}/synthetic`, {
         text: "pending during outage", delivery: "queue", resume: false,
@@ -1930,6 +1979,43 @@ printf '%s\n' "$pw"
       assert.equal(captures, 0)
       assert.equal(list(await owner(`session/${third.id}/message?type=synthetic`)).length, 0)
       console.log("PASS: standing allow still asks once, stale approval refused, HTTPS 307 neither followed nor retried")
+      cli("untrack", third.id)
+      cli("untrack", external.id)
+      // Without correction +5s admits the old cancel and -5s hides new work.
+      for (const offset of [5000, -5000]) {
+        offsetMs = offset
+        const target = await trackHistory(`Service clock ${offset}`, "clock check", "clock-owner")
+        const { grant, old, previous, seen } = target
+        const row = () => JSON.parse(cli("brief").split("\n")[1]).responsibilities.find(
+          (r: { project: number }) => r.project === grant.revision)
+        await eventually(() => seen.has(old) && seen.has(previous) && row()?.state === "active",
+          `active assignment ignoring pre-grant history at ${offset}ms`)
+        assert.equal(row().evidence, null)
+        assert.equal(row().action, null)
+        const text = `clock action ${offset}`
+        toolFor = { text, value: shell(`touch clock-action-${offset}`) }
+        await owner(`session/${target.id}/synthetic`, { text })
+        await wait(owner, target.id)
+        const replies = await owner(`session/${target.id}/message?type=assistant&order=desc&limit=5`) as Array<{
+          id: string; content?: Array<{ type: string; name?: string; state?: { status?: string } }>
+        }>
+        const action = replies.find(m => m.content?.some(p =>
+          p.type === "tool" && p.name === "shell" && p.state?.status === "completed"))?.id
+        assert(action)
+        await eventually(() => row()?.action === action, `post-grant action at ${offset}ms`)
+        disconnected = true
+        events.abort()
+        await eventually(() => row()?.state === "unavailable", `outage at ${offset}ms`)
+        const stop = await ownerPrompt(target.id, "Broski: cancel")
+        const beforeReconnect = streams
+        events = new AbortController()
+        disconnected = false
+        await eventually(() => streams > beforeReconnect && seen.has(stop) && row()?.state === "cancelled",
+          `post-grant cancellation on reconnect at ${offset}ms`)
+        assert.equal(row().evidence, stop)
+        cli("untrack", target.id)
+        console.log(`PASS: HTTPS service clock ${offset}ms, pre-grant input ignored, new action observed, offline cancellation recovered`)
+      }
       cli("detach")
       return
     }

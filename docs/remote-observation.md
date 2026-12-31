@@ -9,8 +9,9 @@ data: project and owner identity, service, lead activity, active and total direc
 child worker counts when native metadata can attribute them, meaningful
 background work, outstanding expected result, and latest allowed evidence with
 its age. Child attribution uses the exact native parent session, so another
-root's workers in the same workspace are not counted; no prompt text,
-conversation bodies or new tracking store are read. `worker_state` is `active`
+root's workers in the same workspace are not counted. The plugin reads message
+history to detect steering and cancellation. The tool omits message bodies
+from its result. `worker_state` is `active`
 when a direct child is running, `inactive` when children exist but none are
 running, `never` when none were attributed, and `unknown` when native child
 metadata is unavailable or incomplete; counts are then `unknown`, not `0`.
@@ -41,6 +42,14 @@ One authenticated `@opencode/client` per service handles reads, events and
 profile through `fnox` when connecting, watches its config for changes and
 refuses redirects. A missing profile, rejected authentication, untrusted TLS certificate
 or unreachable service fails closed with a bounded reason and no secret.
+
+Keep the service and any HTTPS proxy clocks synchronized. Broski uses the
+HTTP `Date` on authenticated reads to compare remote messages with local
+enrollment and receipt times. A timestamp near the boundary can fall on
+either side because `Date` has one-second precision. If the order of user
+input is unclear, Broski holds the assignment and blocks handoff. Check
+the original conversation and clock settings before changing the assignment.
+An incorrect proxy clock can still misdate messages.
 
 ## Enrollment and limits
 

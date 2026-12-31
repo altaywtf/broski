@@ -4,15 +4,15 @@
   "type": "module",
   "packageManager": "bun@1.5.0",
   "scripts": {
-    "check": "tsc --types bun --noEmit --strict --skipLibCheck --module preserve --target esnext server.ts fixture/companion.ts fixture/remote.ts remote.test.ts",
-    "test": "bun test remote.test.ts"
+    "check": "tsc --types bun --noEmit --strict --skipLibCheck --module preserve --target esnext server.ts fixture/companion.ts fixture/remote.ts *.test.ts",
+    "test": "bun test"
   },
   "dependencies": {
-    "@opencode/client": "2.6.7",
+    "@opencode/client": "2.7.0",
     "effect": "4.1.0"
   },
   "devDependencies": {
-    "@opencode/plugin": "2.6.7",
+    "@opencode/plugin": "2.7.0",
     "@types/bun": "1.5.0",
     "typescript": "6.0.3"
   },
