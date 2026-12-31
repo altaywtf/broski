@@ -1511,6 +1511,9 @@ case "$path" in
   /api/session\?parentID=*) if [ ! -e "$marker" ]; then : > "$marker"; sleep 2.2; fi ;;
 esac
 [ ! -e "$(dirname "$config")/.slow-all-reads" ] || sleep 0.5
+if [ -e "$(dirname "$config")/.slow-info-timeout" ]; then
+  case "$path" in /api/info) sleep 4.2 ;; esac
+fi
 export OPENCODE_PASSWORD="$pw"
 shift 1
 exec opencode "$@"
@@ -1723,6 +1726,18 @@ exec opencode "$@"
     assert.equal(slowExternal.reason, "")
     assert.equal(slowExternal.project_identity, storedIdentity(externalRow.project as number))
     console.log("PASS: slow native HTTPS reads keep external status available")
+
+    writeFileSync(`${dir}/.config/fnox/.slow-info-timeout`, "")
+    let timedOut
+    try {
+      timedOut = await call(home)
+    } finally {
+      rmSync(`${dir}/.config/fnox/.slow-info-timeout`, { force: true })
+    }
+    const timedOutExternal = (timedOut.value.projects as Array<Record<string, unknown>>).find(row => row.project === externalRow.project)!
+    assert.equal(timedOutExternal.status, "offline", JSON.stringify(timedOutExternal))
+    assert.match(timedOutExternal.reason as string, /^OpenCode service unavailable or timed out \(service info, timeout, \d+ms\)\.$/)
+    console.log("PASS: native HTTPS timeout keeps operation, category and elapsed diagnostics")
 
     const childSettled = async (parent: string) => {
       for (let i = 0; i < 200; i++) {

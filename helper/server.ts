@@ -138,19 +138,22 @@ const remoteApi = (binding: RemoteBinding, path: string, signal: AbortSignal, tr
   })
   child.stdin?.on("error", error => reject(new RemoteReadError("resolution", operation, Date.now() - started))).end()
 })
-const read = (endpoint: Target, path: string, trace?: ReadTrace) => Effect.tryPromise(async signal => {
-  if (endpoint.remote) {
+const read = (endpoint: Target, path: string, trace?: ReadTrace) => Effect.tryPromise({
+  try: async signal => {
     if (trace) { trace.operation = readLabel(path); trace.started = Date.now() }
-    const output = await remoteApi(endpoint.remote, path, signal, trace)
-    try { return JSON.parse(output) as unknown } catch {
-      throw new RemoteReadError("decoding", trace?.operation ?? readLabel(path), Date.now() - (trace?.started ?? Date.now()))
+    if (endpoint.remote) {
+      const output = await remoteApi(endpoint.remote, path, signal, trace)
+      try { return JSON.parse(output) as unknown } catch {
+        throw new RemoteReadError("decoding", trace?.operation ?? readLabel(path), Date.now() - (trace?.started ?? Date.now()))
+      }
     }
-  }
-  const response = await fetch(new URL(`/api/${path}`, endpoint.url), {
-    headers: Service.headers(endpoint), signal, redirect: "error",
-  })
-  if (!response.ok) throw Error(`OpenCode read failed (${response.status})`)
-  return await response.json() as unknown
+    const response = await fetch(new URL(`/api/${path}`, endpoint.url), {
+      headers: Service.headers(endpoint), signal, redirect: "error",
+    })
+    if (!response.ok) throw Error(`OpenCode read failed (${response.status})`)
+    return await response.json() as unknown
+  },
+  catch: error => error instanceof RemoteReadError ? error : error instanceof Error ? error : Error("OpenCode read failed"),
 })
 
 const independent = Effect.fnUntraced(function*(endpoint: Target, id: string, trace?: ReadTrace) {
@@ -447,7 +450,7 @@ const refreshSnapshot = Effect.fnUntraced(function*(exe: string, id: string, gra
       ? yield* Schema.decodeUnknownEffect(ownerSpec)(grant.owner).pipe(Effect.catch(() => Effect.succeed(undefined)))
       : undefined
     // External HTTPS reads invoke the native CLI for each fixed request.
-    const timeout = spec?.endpoint && spec.profile && !spec.file ? "15 seconds" : "2 seconds"
+    const timeout = spec?.endpoint && spec.profile && !spec.file ? "15 seconds" : "5 seconds"
     const started = Date.now()
     const trace: ReadTrace = { operation: "service info", started }
     const unavailable = (category: string) => ({
@@ -460,7 +463,7 @@ const refreshSnapshot = Effect.fnUntraced(function*(exe: string, id: string, gra
       Effect.map(option => Option.isSome(option) ? option.value : unavailable("timeout")),
       Effect.catch(error => Effect.succeed(unavailable(error instanceof RemoteReadError ? error.category : "identity/decoding"))),
     )
-  }), { concurrency: 4 })
+  }), { concurrency: 8 })
   const brief = yield* run(exe, "--refresh", id, JSON.stringify(updates)).pipe(Effect.catch(() => Effect.succeed("")))
   if (!brief) return { reason: "Private Broski store unavailable or busy.", hold: true }
   return { brief }
@@ -982,7 +985,7 @@ export default (exe: string): Plugin.Plugin => ({
         }
         if (grants.some(g => g.pending)) return yield* run(exe, "--take", event.sessionID)
       })
-      if (await Effect.runPromise(take.pipe(Effect.timeout("15 seconds"), Effect.catch(() => Effect.succeed(undefined))))) {
+      if (await Effect.runPromise(take.pipe(Effect.timeout("20 seconds"), Effect.catch(() => Effect.succeed(undefined))))) {
         event.messages.push({ text: "Automated Broski update. Consult the active snapshot privately. No reply requested." })
       }
     })
