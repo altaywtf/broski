@@ -705,7 +705,7 @@ export default (exe: string): Plugin.Plugin => ({
           if (target.remote_handoff === "attempted")
             return { content: `Broski: remote handoff for project #${target.revision} was already attempted and will not be sent again. Check broski brief and both sessions; do not retry or dispatch a worker.` }
           if (target.remote_handoff !== "authorized")
-            return { content: `Broski: remote handoff for project #${target.revision} is not authorized by the local owner. Ask the owner to run broski handoff-remote SESSION on; no message was sent.` }
+            return { content: `Broski: remote handoff for project #${target.revision} is not authorized by the local owner for the current service, root and assignment. Ask the owner to fix or re-track the target and run broski handoff-remote SESSION on; no message was sent.` }
           await ctx.permission.assert({
             sessionID: call.sessionID, agent: call.agent, action: "broski_handoff",
             resources: [target.source],

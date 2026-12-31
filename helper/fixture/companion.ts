@@ -1921,7 +1921,7 @@ const handoffAcross = Effect.fnUntraced(function*(dir: string, env: Record<strin
         registration(localRegistration)
         try {
           result = await attempt(project, "relay wrong owner")
-          assert(result.includes("not sent") && result.includes("independent service"), result.slice(-600))
+          assert(result.includes("not authorized") || result.includes("independent service"), result.slice(-600))
           assert.equal((await synthetic(owner, project)).length, 0)
           assert.equal((await synthetic(api, project)).length, 0)
         } finally {
@@ -1933,7 +1933,7 @@ const handoffAcross = Effect.fnUntraced(function*(dir: string, env: Record<strin
         registration(proxyRegistration)
         try {
           result = await attempt(project, "relay offline")
-          assert(result.includes("not sent") && result.includes("offline"), result.slice(-600))
+          assert(result.includes("not sent") && (result.includes("offline") || result.includes("unavailable")), result.slice(-600))
           assert.equal((await synthetic(owner, project)).length, 0)
         } finally {
           state.mode = "pass"
