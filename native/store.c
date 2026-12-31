@@ -11,6 +11,7 @@
 #include <unistd.h>
 #include <limits.h>
 #include <stdlib.h>
+#include <time.h>
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
 #endif
@@ -52,23 +53,72 @@ typedef struct {
 static sqlite3 *db;
 static int writer = -1;
 static int mutation = -1;
+static uint64_t lock_deadline;
+
+#define LOCK_WAIT_MS 500u
+
+static int monotonic_ms(uint64_t *out) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+    *out = (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
+    return 1;
+}
+
+// Wait briefly for a contended lock. The monotonic deadline is shared by
+// both locks in one CLI call and must stay well under the plugin's 1.5 second
+// limit, so a write is not killed after waiting. EINTR is retried
+// and real errors return -1, distinct from busy (0).
+static int lock_wait(int fd, int wait) {
+    unsigned delay = 5;
+    for (;;) {
+        if (flock(fd, LOCK_EX | LOCK_NB) == 0) return 1;
+        int err = errno;
+        if (err != EINTR && err != EWOULDBLOCK && err != EAGAIN) return -1;
+        if (!wait && err != EINTR) return 0;
+        uint64_t now;
+        if (!monotonic_ms(&now)) return -1;
+        if (!lock_deadline) lock_deadline = now + LOCK_WAIT_MS;
+        if (now >= lock_deadline) return err == EINTR ? -1 : 0;
+        if (err == EINTR) continue;
+        uint64_t left = lock_deadline - now;
+        unsigned ms = delay < left ? delay : (unsigned)left;
+        if (!ms) ms = 1;
+        struct timespec req = { .tv_sec = 0, .tv_nsec = (long)ms * 1000000L };
+        struct timespec rem;
+        while (nanosleep(&req, &rem) != 0) {
+            if (errno != EINTR) break;
+            req = rem;
+        }
+        if (delay < 50) delay = delay * 2 > 50 ? 50 : delay * 2;
+    }
+}
 
 static int directory_lock(void) {
     int fd = open(".", O_RDONLY | O_CLOEXEC | O_DIRECTORY);
     if (fd < 0) return -1;
-    if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
-        int busy = errno == EWOULDBLOCK;
+    int locked = lock_wait(fd, 1);
+    if (locked != 1) {
         close(fd);
-        return busy ? 0 : -1;
+        return locked;
     }
     mutation = fd;
     return 1;
 }
 
-int32_t store_exclusive(void) {
+int32_t store_exclusive(int32_t wait) {
     umask(0077);
-    writer = open("broski.writer", O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0600);
-    return writer >= 0 && flock(writer, LOCK_EX | LOCK_NB) == 0;
+    int fd;
+    do {
+        fd = open("broski.writer", O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0600);
+    } while (fd < 0 && errno == EINTR);
+    if (fd < 0) return -1;
+    int locked = lock_wait(fd, wait);
+    if (locked != 1) {
+        close(fd);
+        return locked;
+    }
+    writer = fd;
+    return 1;
 }
 
 int32_t store_read(const char *sql, size_t len, int64_t key, int64_t after, unsigned char *out, size_t cap) {
