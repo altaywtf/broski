@@ -124,7 +124,7 @@ function harness() {
     writeFileSync(join(stateDir, "opencode", "service.json"), serviceFile("fixture-local", process.pid, localPort, "fixture-local-secret"), { mode: 0o600 })
     writeFileSync(ownerFile, serviceFile("fixture-owner", remotePid, remotePort, "fixture-remote-secret"), { mode: 0o600 })
     const syncLog = join(root, "sync.log")
-    const coordinator = JSON.stringify({ id: HOME, memory: "fixture memory", worker: null, coordinator: null, projects: [] })
+    const coordinator = JSON.stringify({ id: HOME, worker: null, coordinator: null, projects: [] })
     const sources = JSON.stringify([{
       source: SOURCE, revision: 1, since: T - 1000, generation: 0, identity: "", pending: 0, follow: 0,
       owner: JSON.stringify({ file: ownerFile, host: "fixture-owner", created: String(T), directory: "/synthetic/project", label: "owner" }),

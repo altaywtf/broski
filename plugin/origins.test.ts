@@ -422,7 +422,7 @@ describe("production inspect over HTTPS origins", () => {
 
   test("captures the session title from the existing identity read and follows renames", async () => {
     const source = "ses_fixture_title"
-    const { a, input } = await single(56001, source, { created: T - 20000 })
+    const { a } = await single(56001, source, { created: T - 20000 })
     a.session = { ...a.session, title: "Nightly build" }
     a.requests.length = 0
 

@@ -996,7 +996,7 @@ ${delivered ? `The assistant handed off this task. Continue within existing auth
 })
 
 export const policy = Schema.fromJsonString(Schema.NullOr(Schema.Struct({
-  id: sessionID, memory: Schema.String, active: Schema.optional(Schema.Boolean),
+  id: sessionID, active: Schema.optional(Schema.Boolean),
   worker: Schema.NullOr(Schema.String), coordinator: Schema.NullOr(Schema.String),
   projects: Schema.Array(Schema.Struct({ source: sessionID, identity: Schema.String })),
 })))
