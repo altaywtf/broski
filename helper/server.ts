@@ -69,11 +69,16 @@ type RemoteBinding = { origin: string; profile: string }
 type Target = Endpoint & { remote?: RemoteBinding }
 const profileName = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 const remoteOrigin = (value: string) => {
-  if (!value || value.length > 512) return
+  if (!value || value.length > 512 || !value.startsWith("https://")) return
+  const authority = value.slice("https://".length)
+  if (!authority || authority.includes("/") || authority.includes("@") ||
+      authority.includes("?") || authority.includes("#")) return
   try {
     const url = new URL(value)
     if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash ||
-        url.pathname !== "/" || value !== url.origin) return
+        url.pathname !== "/") return
+    // URL omits the default HTTPS port; accept an explicitly written :443.
+    if (value !== url.origin && !(url.port === "" && value === `${url.origin}:443`)) return
     return url.origin
   } catch {}
 }
@@ -342,7 +347,9 @@ const inspect = Effect.fnUntraced(function*(here: Endpoint, home: string, grant:
     : "unknown"
   const after = yield* resolveOwnerState(here, grant)
   if (!after || "reason" in after || after.identity !== identity || owner.instance !== after.instance || endpoint.url !== after.endpoint.url) return unavailable
-  return { ...result, identity, execution, active_children: activeChildren, action: observed?.action,
+  return { ...result, identity, execution,
+    active_children: typeof activeChildren === "number" ? activeChildren : -1,
+    action: observed?.action,
     deliveries: [...(observed?.deliveries ?? []), ...(incoming?.deliveries ?? [])] }
 })
 

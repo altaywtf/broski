@@ -1246,6 +1246,7 @@ exec opencode "$@"
   const ownerEnv = { ...remote, PATH: `${peer}/bin:/usr/bin:/bin`, NODE_EXTRA_CA_CERTS: `${peer}/status-tls/ca.pem` }
   const owner = yield* server(peer, ownerEnv)
   const expectedAuth = "Basic " + Buffer.from(`opencode:${fixturePassword}`).toString("base64")
+  let failChildren = false
   const proxy = Bun.serve({
     hostname: "127.0.0.1", port: 0,
     tls: { key: readFileSync(key), cert: readFileSync(cert) },
@@ -1254,6 +1255,8 @@ exec opencode "$@"
       if (req.method !== "GET") return Response.json({ _tag: "MethodNotAllowed" }, { status: 405 })
       if (req.headers.get("authorization") !== expectedAuth)
         return Response.json({ _tag: "UnauthorizedError" }, { status: 401 })
+      if (failChildren && url.pathname === "/api/session" && url.searchParams.has("parentID"))
+        return Response.json({ _tag: "FixtureError" }, { status: 503 })
       try {
         const response = await owner.backend(url.pathname + url.search)
         const headers = new Headers(response.headers)
@@ -1335,6 +1338,10 @@ exec opencode "$@"
     cli("track", childrenProject, "children project")
     cli("coordinator", home, "on")
     const externalOrigin = `https://127.0.0.1:${proxyPort}`
+    assert.throws(() => cli("track", external.id, "bad profile", externalOrigin, hostname(),
+      String(external.time.created), peer, "build-owner", ".hidden"))
+    assert.throws(() => cli("track", external.id, "bad origin", `${externalOrigin}/path`, hostname(),
+      String(external.time.created), peer, "build-owner", fixtureProfile))
     cli("track", external.id, "external status", externalOrigin, hostname(),
       String(external.time.created), peer, "build-owner", fixtureProfile)
     await api(`session/${archived}`, { archived: true }, "PATCH")
@@ -1506,6 +1513,17 @@ exec opencode "$@"
     assert.equal(restoredRow.active_children, 0)
     console.log("PASS: running service reloads fnox profile without restart and bounded auth failure leaks no secret")
 
+    // Unsupported child metadata is unknown without failing the project refresh.
+    failChildren = true
+    const childFailure = await call(home)
+    failChildren = false
+    const childFailureRow = (childFailure.value.projects as Array<Record<string, unknown>>).find(row => row.project === externalRow.project)!
+    assert.equal(childFailureRow.status, "idle", JSON.stringify(childFailureRow))
+    assert.equal(childFailureRow.execution, "idle")
+    assert.equal(childFailureRow.active_children, "unknown")
+    assert.equal(childFailureRow.reason, "")
+    console.log("PASS: unavailable child metadata reports unknown without failing refresh")
+
     // TLS certificate verification still fails closed before any HTTP request.
     const tlsBad = await create(owner, "TLS Bad Project", peer)
     const tlsOrigin = `https://127.0.0.1:${untrustedPort}`
@@ -1615,6 +1633,8 @@ const lab = Effect.gen(function*() {
       old.run("DROP TABLE admissions")
       old.run("DROP TABLE project_status")
       old.run("ALTER TABLE projects DROP COLUMN owner")
+      assert(cli("brief").includes(marker))
+      old.run("ALTER TABLE project_status DROP COLUMN active_children")
       assert(cli("brief").includes(marker))
       old.run("DROP VIEW follow_up")
       assert(cli("--sources",home).includes(project))
