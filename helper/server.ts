@@ -2,6 +2,8 @@ import { Service, type Endpoint } from "@opencode/client/service"
 import type { Plugin } from "@opencode/plugin"
 import { Effect, Schema, Semaphore } from "effect"
 import { execFile } from "node:child_process"
+import { lstat } from "node:fs/promises"
+import { join } from "node:path"
 
 const sessionID = Schema.String.check(Schema.isPattern(/^ses_[a-zA-Z0-9_-]+$/))
 const source = Schema.Struct({ source: sessionID, revision: Schema.Int, since: Schema.Int, generation: Schema.Int })
@@ -45,7 +47,7 @@ const run = (exe: string, op: string, id: string, input = "") => {
     }, (error, out) => error ? reject(error) : resolve(out.trim()))
     child.stdin?.on("error", reject).end(input)
   }))
-  return op === "--sources" || op === "--route" ? command : writer.withPermits(1)(command)
+  return op === "--sources" || op === "--route" || op === "--coordinator" ? command : writer.withPermits(1)(command)
 }
 
 const read = (endpoint: Endpoint, path: string) => Effect.tryPromise(async signal => {
@@ -166,9 +168,109 @@ Report a verified milestone or a blocker the assistant can address quietly. Rese
 ${grant.handoff ? `The assistant handed off this task. Continue within existing authorization only. Task data: ${JSON.stringify(grant.handoff)}` : "Tracking alone assigns no new work."}`
 })
 
+const coordination = new Set(["subagent", "question", "broski_handoff"])
+const localOnce = new Set(["shell", "read", "glob", "grep", "websearch", "edit", "write", "patch"])
+const memoryQuery = "sqlite3 -safe -readonly -init /dev/null -cmd '.progress --limit 1 --quiet 100000' memory.db 'SELECT * FROM current_memory LIMIT 32'"
+const delegate = "Broski coordinator: delegate this work to a native subagent. Do not retry it here."
+const coordinatorGuide = `Keep this conversation responsive. Delegate investigations, research, implementation, verification and long work to native subagents. Let workers report back; do not wait or poll. Handle conversation, questions and managed project handoffs here. Keep private memory here. Use only the exact reviewed memory query if offered.
+Only an ordinary prompt starting with a line "Broski: here TOOL" can request a one-call exception. It needs separate confirmation and existing permissions.`
+
+const privateMemory = async (ctx: Plugin.Context, id: string, directory: string, input: unknown) => {
+  if (!directory) return false
+  if (!input || typeof input !== "object" || Object.keys(input).length !== 1 ||
+      !("command" in input) || input.command !== memoryQuery) return false
+  const { location } = await ctx.session.get({ sessionID: id })
+  if (location.directory !== directory) return false
+  const folder = await lstat(directory)
+  const file = await lstat(join(directory, "memory.db"))
+  return folder.isDirectory() && file.isFile() && file.nlink === 1 && file.size <= 1_048_576 &&
+    [folder, file].every(s => s.uid === process.getuid?.() && (s.mode & 0o077) === 0)
+}
+
+const recentInput = Schema.Struct({ data: Schema.Array(Schema.Struct({
+  id: Schema.String, type: Schema.String, text: Schema.optional(Schema.String),
+})) })
+
+// A prompt is only a request to ask. API prompts are indistinguishable from
+// typed input, so the exception also needs a fresh, call-specific form.
+const requestHere = Effect.fnUntraced(function*(id: string, message?: string) {
+  const endpoint = yield* local()
+  if (!endpoint || !(yield* root(endpoint, id))) return
+  const { data } = yield* Schema.decodeUnknownEffect(recentInput)(
+    yield* read(endpoint, `session/${id}/message?order=desc&limit=2`),
+  )
+  if (message && (data[0]?.type !== "assistant" || data[0].id !== message)) return
+  const prompt = data[message ? 1 : 0]
+  if (prompt?.type !== "user") return
+  const tool = /^Broski: here ([a-z]+)$/.exec(prompt.text?.split("\n", 1)[0].trim() ?? "")?.[1]
+  if (!tool || !localOnce.has(tool)) return
+  const queued = yield* Schema.decodeUnknownEffect(inbox)(yield* read(endpoint, `session/${id}/inbox`))
+  if (!queued.data.length) return { id: prompt.id, tool }
+})
+
+const confirmHere = async (ctx: Plugin.Context, sessionID: string, tool: string, args: string) => {
+  const form = await ctx.session.form.create({
+    sessionID, title: `Run ${tool} once in the coordinator?`,
+    fields: [{ key: "decision", type: "string", title: "This can delay replies", description: args,
+      required: true, custom: false, options: [{ value: "cancel", label: "Cancel" }, { value: "once", label: "Do this once here" }] }],
+  })
+  const ref = { sessionID, formID: form.id }
+  const until = Date.now() + 60_000
+  let pending = true
+  try {
+    while (Date.now() < until) {
+      const { state } = await ctx.session.form.get(ref)
+      if (state.status !== "pending") {
+        pending = false
+        return Date.now() < until && state.status === "answered" && state.answer.decision === "once"
+      }
+      if (!(await ctx.session.get({ sessionID })).time.busy) break
+      await new Promise(resolve => setTimeout(resolve, 250))
+    }
+    return false
+  } finally {
+    if (pending) await ctx.session.form.cancel(ref).catch(() => {})
+  }
+}
+
+const policy = Schema.fromJsonString(Schema.NullOr(Schema.Struct({ id: sessionID, memory: Schema.String })))
 export default (exe: string): Plugin.Plugin => ({
   id: "broski",
   async setup(ctx) {
+    // SQLite owns activation and revocation. A previous match may restrict
+    // execution during a store outage but cannot authorize an exception.
+    let known: string | undefined
+    const mode = async (id: string) => {
+      const current = await Effect.runPromise(run(exe, "--coordinator", "").pipe(
+        Effect.flatMap(Schema.decodeUnknownEffect(policy)), Effect.catch(() => Effect.succeed(undefined)),
+      ))
+      if (current === undefined) return id === known ? { memory: "", available: false } : undefined
+      known = current?.id
+      return current?.id === id ? { memory: current.memory, available: true } : undefined
+    }
+    await mode("")
+    await ctx.tool.hook("execute.before", async event => {
+      const { tool, sessionID, messageID } = event
+      const state = await mode(sessionID)
+      if (!state) return
+      if (event.codemode || !event.info || event.info.name !== tool) throw Error(delegate)
+      if (coordination.has(tool)) return
+      if (!state.available) throw Error(delegate)
+      if (tool === "shell" && await privateMemory(ctx, sessionID, state.memory, event.input).catch(() => false)) return
+      if (!localOnce.has(tool)) throw Error(delegate)
+      if (tool === "shell" && event.input && typeof event.input === "object" &&
+          ("background" in event.input || "persistent" in event.input)) throw Error(delegate)
+      const request = () => Effect.runPromise(requestHere(sessionID, messageID).pipe(Effect.timeout("2 seconds")))
+      const prompt = await request()
+      const args = JSON.stringify(event.input)
+      if (prompt?.tool !== tool || !args || args.length > 1500) throw Error(delegate)
+      const claimed = await Effect.runPromise(run(exe, "--claim-here", sessionID, JSON.stringify(prompt.id)).pipe(
+        Effect.catch(() => Effect.succeed(undefined)),
+      ))
+      if (claimed !== "claimed") throw Error(delegate)
+      if (!await confirmHere(ctx, sessionID, tool, args) || (await request())?.id !== prompt.id ||
+          !(await mode(sessionID))?.available || JSON.stringify(event.input) !== args) throw Error(delegate)
+    })
     // A previous match may route a generic warning, never authorize a read.
     let lastMatch: string | undefined
     await ctx.tool.transform(editor => {
@@ -224,7 +326,8 @@ export default (exe: string): Plugin.Plugin => ({
       editor.add({
         name: "broski_handoff",
         input: { type: "object", properties: { project: { type: "integer", minimum: 1 } }, required: ["project"], additionalProperties: false },
-        description: "Share the tracked task with its project lead and wake that session. Only on owner request, once per task. Use the snapshot project number.",
+        description: "Share the tracked task with its project lead and wake that session. Only on owner request, once per task. Use the snapshot project number." +
+          (known ? " Coordinator mode: delegate execution to a native subagent." : ""),
         options: { codemode: false, permission: "broski_handoff" },
         execute: (input, call) => send(call, Schema.decodeUnknownSync(handoff)(input, { onExcessProperty: "error" })),
       })
@@ -261,6 +364,22 @@ export default (exe: string): Plugin.Plugin => ({
       if (!guidance) delete event.tools.broski_report
       const instruction = text || guidance
       if (instruction) event.system.push({ type: "text", text: instruction })
+      const protection = await mode(event.sessionID)
+      if (protection) {
+        const requested = await Effect.runPromise(requestHere(event.sessionID).pipe(
+          Effect.timeout("2 seconds"), Effect.catch(() => Effect.succeed(undefined)),
+        ))
+        event.system.push({ type: "text", text: coordinatorGuide })
+        for (const name of Object.keys(event.tools)) {
+          if (coordination.has(name) || name === requested?.tool) continue
+          if (name === "shell" && protection.memory) {
+            event.tools.shell = {
+              description: "Read reviewed memory only. Delegate other commands.",
+              input: { type: "object", properties: { command: { type: "string", enum: [memoryQuery] } }, required: ["command"], additionalProperties: false },
+            }
+          } else delete event.tools[name]
+        }
+      }
     })
   },
 })

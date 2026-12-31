@@ -208,6 +208,65 @@ role. Broski marks them as automated. It cannot distinguish a direct
 prompts and native child-agent callbacks alone. Use the managed tools
 for this route. Only one local service is supported.
 
+## Keep the assistant available
+
+Coordinator mode is optional in the source build. After setup and adoption,
+run these commands as the local owner, using the adopted session ID:
+
+```sh
+broski coordinator ses_home on
+# To return to ordinary tool use:
+broski coordinator ses_home off
+```
+
+An already loaded version of the plugin with coordinator support checks
+the setting before each model step and tool call. It leaves work already
+running alone. The setting survives `setup` and clears on `detach`.
+
+The assistant handles conversation, questions, native subagents and
+tracked handoffs. Ask it to delegate a build, then send an ordinary
+follow-up while the worker runs. The worker has its own session and
+OpenCode permissions. The assistant can answer before the worker finishes.
+The model decides whether to delegate and how to respond.
+
+For optional read-only memory, pass the absolute path of the adopted
+workspace as the final argument to `on`. This enables one fixed native
+shell command in that directory. It reads up to 32 rows of the
+`current_memory` view using SQLite safe mode, a read-only connection
+and a VM instruction limit. Use a trusted, owner-only directory with a
+private `memory.db` of at most 1 MiB. This requires a compatible `sqlite3`
+on the service path. Returned rows enter the conversation. Leave the
+directory out to disable this exception.
+
+### Do one thing here
+
+Name one tool on the first line of a new message. For example:
+
+```text
+Broski: here shell
+Run git status --short here.
+```
+
+Review the exact arguments in the confirmation form. The first matching
+call in the immediate response can ask once. Confirm within 60 seconds.
+A new queued input, dismissal or expiry invalidates the request. Native
+permissions still apply. A confirmed operation can delay further replies.
+Supported names are `shell`, `read`, `glob`, `grep`, `websearch`, `edit`,
+`write` and `patch` where available. Shell background and persistent
+options are excluded. Use trusted clients: other authorized clients
+can submit prompts and answer forms.
+
+### Limits
+
+OpenCode 2.7.0's `execute.before` hook rejects other model tool calls before
+execution, including parallel calls and outer Code Mode `execute` programs.
+Nested calls routed through the dispatcher also encounter the guard.
+Direct session shell/API actions, provider-side execution, plugin internals
+and previously started work fall outside it. A missing plugin or a private
+store unavailable at startup can prevent discovery of the opt-in. Other
+plugins must be trusted. The guard cannot guarantee a response time or
+interrupt a model generation, permission wait or confirmation.
+
 ## Verify locally
 
 After the build steps, run `mise run companion` on macOS. The lab installs
@@ -218,6 +277,9 @@ the saved brief and the reopened database. To exercise a modified archive,
 run `bun helper/fixture/companion.ts /path/to/archive.tar.gz`.
 Set `BROSKI_LAB_TUI=1` to also open a disposable stock TUI in a private
 terminal and check the notice labels and a scripted assistant reply.
+The lab also holds a real shell open, checks that a second input stays
+pending in ordinary mode, and repeats the workload with a native worker.
+It checks that the protected session answers before the worker is released.
 
 The cancellation sits beyond the first page of a compacted project's
 history. Reading only the first page fails the restart check. The lab
