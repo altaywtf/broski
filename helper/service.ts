@@ -2,6 +2,7 @@ import { OpenCode } from "@opencode/client"
 import { Service, type Endpoint } from "@opencode/client/service"
 import { Effect } from "effect"
 import { execFile } from "node:child_process"
+import { statSync, watchFile, unwatchFile } from "node:fs"
 import { join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 
@@ -40,81 +41,121 @@ function connect(endpoint: Endpoint, lifetime: AbortSignal) {
 }
 
 type Client = ReturnType<typeof connect>
-type Connection = {
+type Target = {
   profile: string
+  endpoint?: Endpoint
+  roots: Set<string>
+}
+type Connection = Target & {
   stop: AbortController
   client?: Client
-  roots: Set<string>
+  children: Map<string, Set<string>>
   connected: boolean
 }
-const services = new Map<string, Connection>()
+// OpenCode can load the plugin separately for each location. Keep the
+// authenticated endpoints private to the shared service pool.
+const registryKey = Symbol.for("broski.services.v1")
+const registry = globalThis as typeof globalThis & { [registryKey]?: ReturnType<typeof pool> }
+export const { clientFor, rememberChildren, reconcileServices } = registry[registryKey] ??= pool()
 
-export function clientFor(binding: Binding) {
-  const service = services.get(binding.origin)
-  if (!service?.client || service.profile !== binding.profile || !service.connected)
-    throw Error("Service offline")
-  return service.client
-}
+function pool() {
+  const services = new Map<string, Connection>()
 
-export function reconcileServices(targets: Map<string, { profile: string, roots: Set<string> }>,
-  changed: (origin: string, connected: boolean) => void) {
-  for (const [origin, service] of services) {
-    const next = targets.get(origin)
-    if (next && next.profile === service.profile) {
-      if ([...next.roots].some(id => !service.roots.has(id))) changed(origin, service.connected)
-      service.roots = next.roots
-      continue
-    }
-    services.delete(origin)
-    service.stop.abort()
+  function clientFor(binding: Binding) {
+    const service = services.get(binding.origin)
+    if (!service?.client || service.profile !== binding.profile || !service.connected)
+      throw Error("Service offline")
+    return service.client
   }
-  for (const [origin, target] of targets) {
-    if (services.has(origin)) continue
-    const service: Connection = { ...target, stop: new AbortController(), connected: false }
-    services.set(origin, service)
-    changed(origin, false)
-    const { signal } = service.stop
-    const listen = async () => {
-      let backoff = 250
-      while (!signal.aborted) {
-        const attempt = new AbortController()
-        const scope = AbortSignal.any([signal, attempt.signal])
-        let timer: ReturnType<typeof setTimeout>
-        const activity = () => {
-          clearTimeout(timer)
-          timer = setTimeout(() => attempt.abort(), 45000)
-        }
-        activity()
-        try {
-          const endpoint = await authenticate({ origin, profile: target.profile }, scope)
-          service.client = connect(endpoint, scope)
-          for await (const event of service.client.event.subscribe({ signal: scope, onActivity: activity,
-            types: ["session.created","session.deleted","session.moved","session.archived","session.unarchived",
-              "session.execution.started","session.execution.succeeded","session.execution.failed","session.execution.interrupted",
-              "session.inbox.enqueued","session.inbox.delivered","session.inbox.cancelled","session.synthetic",
-              "session.revert.staged","session.revert.cleared","session.tool.success","experimental.job.updated"] })) {
-            if (scope.aborted) break
-            if (event.type === "server.connected") {
-              service.connected = true
-              backoff = 250
-              changed(origin, true)
-            } else if ("sessionID" in event.data && service.roots.has(event.data.sessionID)) changed(origin, true)
-          }
-        } catch {
-          // Never expose provider diagnostics or authenticated request data.
-        } finally {
-          clearTimeout(timer!)
-          attempt.abort()
-          service.client = undefined
-          service.connected = false
-          if (!signal.aborted) changed(origin, false)
-        }
-        await delay(backoff, undefined, { signal }).catch(() => {})
-        backoff = Math.min(30000, backoff * 2)
+
+  function rememberChildren(binding: Binding, root: string, children: Set<string>) {
+    const service = services.get(binding.origin)
+    if (service?.profile === binding.profile && service.roots.has(root)) service.children.set(root, children)
+  }
+
+  function reconcileServices(targets: Map<string, Target>,
+    changed: (origin: string, connected: boolean) => void) {
+    for (const [origin, service] of services) {
+      const next = targets.get(origin)
+      if (next && next.profile === service.profile && next.endpoint?.auth?.username === service.endpoint?.auth?.username &&
+          next.endpoint?.auth?.password === service.endpoint?.auth?.password) {
+        if ([...next.roots].some(id => !service.roots.has(id))) changed(origin, service.connected)
+        service.roots = next.roots
+        for (const root of service.children.keys()) if (!next.roots.has(root)) service.children.delete(root)
+        continue
       }
+      services.delete(origin)
+      service.stop.abort()
     }
-    void Effect.runPromise(Effect.promise(listen))
+    for (const [origin, target] of targets) {
+      if (services.has(origin)) continue
+      const service: Connection = { ...target, stop: new AbortController(), connected: false, children: new Map() }
+      services.set(origin, service)
+      changed(origin, false)
+      const { signal } = service.stop
+      const listen = async () => {
+        let backoff = 250
+        while (!signal.aborted) {
+          const attempt = new AbortController()
+          const scope = AbortSignal.any([signal, attempt.signal])
+          let connectedAt = 0
+          let timer = setTimeout(() => attempt.abort(), 8000)
+          const file = join(process.env.HOME ?? "/", ".config/fnox/config.toml")
+          const version = () => {
+            try {
+              const stat = statSync(file, { bigint: true })
+              return `${stat.ino}:${stat.ctimeNs}`
+            } catch { return "" }
+          }
+          const initial = target.endpoint ? "" : version()
+          const checkProfile = () => {
+            if (initial !== version()) attempt.abort()
+          }
+          const activity = () => {
+            clearTimeout(timer)
+            timer = setTimeout(() => attempt.abort(), 45000)
+          }
+          try {
+            if (!target.endpoint) watchFile(file, { interval: 250, persistent: false }, checkProfile)
+            const endpoint = target.endpoint ?? await authenticate({ origin, profile: target.profile }, scope)
+            if (scope.aborted || !endpoint.auth || endpoint.url !== origin) throw Error("Service unavailable")
+            service.client = connect(endpoint, scope)
+            for await (const event of service.client.event.subscribe({ signal: scope, onActivity: activity,
+              types: ["session.created","session.deleted","session.moved","session.archived","session.unarchived",
+                "session.execution.started","session.execution.succeeded","session.execution.failed","session.execution.interrupted",
+                "session.inbox.enqueued","session.inbox.delivered","session.inbox.cancelled","session.synthetic",
+                "session.revert.staged","session.revert.cleared","session.tool.success","experimental.job.updated"] })) {
+              if (scope.aborted) break
+              if (event.type === "server.connected") {
+                service.connected = true
+                connectedAt = Date.now()
+                activity()
+                changed(origin, true)
+              } else if (service.connected) {
+                const id = event.type === "experimental.job.updated" ? event.data.info.sessionID : event.data.sessionID
+                if (service.roots.has(id) || (event.type === "session.created" && event.data.parentID && service.roots.has(event.data.parentID)) ||
+                    [...service.children.values()].some(children => children.has(id))) changed(origin, true)
+              }
+            }
+          } catch {
+            // Never expose provider diagnostics or authenticated request data.
+          } finally {
+            if (!target.endpoint) unwatchFile(file, checkProfile)
+            clearTimeout(timer)
+            attempt.abort()
+            service.client = undefined
+            if (service.connected && !signal.aborted) changed(origin, false)
+            service.connected = false
+            if (connectedAt && Date.now() - connectedAt > 30000) backoff = 250
+          }
+          await delay(backoff, undefined, { signal }).catch(() => {})
+          backoff = Math.min(30000, backoff * 2)
+        }
+      }
+      void Effect.runPromise(Effect.promise(listen))
+    }
   }
+  return { clientFor, rememberChildren, reconcileServices }
 }
 
 export async function readService(binding: Binding, path: string, signal: AbortSignal) {

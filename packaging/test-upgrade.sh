@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# Compare the shipped companion and its replacement in the same disposable home.
+set -euo pipefail
+test "$#" = 2
+work=$(mktemp -d)
+work=$(cd "$work" && pwd -P)
+trap 'rm -rf "$work"' EXIT
+mkdir "$work"/{home,old,new}
+tar -xzf "$1" -C "$work/old"
+tar -xzf "$2" -C "$work/new"
+bun=$(mise which bun)
+export HOME="$work/home" TMPDIR="$work" XDG_DATA_HOME="$work/home/data" XDG_CONFIG_HOME="$work/home/config"
+db=$XDG_DATA_HOME/broski/broski.db
+loader=$XDG_CONFIG_HOME/opencode/plugins/broski/index.js
+cli() { env -i HOME="$HOME" TMPDIR="$work" XDG_DATA_HOME="$XDG_DATA_HOME" XDG_CONFIG_HOME="$XDG_CONFIG_HOME" "$work/$version/bin/broski" "$@"; }
+install_pair() {
+  version=$1
+  cli setup
+  test "$(stat -f %Lp "$loader")" = 600
+  test "$(stat -f %Lp "$(dirname "$loader")")" = 700
+  test "$(stat -f %Lp "$db")" = 600
+  grep -Fq "\"$work/$version/bin/broski\"" "$loader"
+  grep -Fq "\"$work/$version/share/broski/server.js\"" "$loader"
+  env -i HOME="$HOME" TMPDIR="$work" "$bun" -e '
+    const plugin = (await import(process.argv[1])).default
+    if (plugin.id !== "broski" || typeof plugin.setup !== "function") throw Error("Invalid loader")
+  ' "$loader"
+}
+snapshot() {
+  sqlite3 -readonly "$db" <<'SQL'
+SELECT * FROM companion;
+SELECT revision,slot,source,task,since,checked,coverage,latest,cancelled,generation FROM projects ORDER BY revision;
+SQL
+  if test "$full" = yes; then
+    sqlite3 -readonly "$db" <<'SQL'
+SELECT * FROM coordinator;
+SELECT * FROM model_routes ORDER BY role;
+SELECT owner FROM projects ORDER BY revision;
+SELECT * FROM project_status ORDER BY revision;
+SELECT * FROM project_notices ORDER BY revision,kind,topic;
+SELECT * FROM admissions ORDER BY revision,kind,topic;
+SELECT * FROM remote_handoffs ORDER BY revision;
+SQL
+  fi
+}
+models() {
+  cli coordinator ses_home on
+  cli model ses_home worker fixture/worker#high
+  cli model ses_home coordinator fixture/lead
+}
+install_pair old
+cli adopt ses_home
+cli track ses_active "Check the build"
+cli track ses_held "Hold for review"
+cli track ses_done "Cancelled task"
+cli track ses_pending "Queued input"
+cli track ses_missing "Offline"
+full=no
+if cli --coordinator ses_home >/dev/null 2>&1; then
+  full=yes
+  models
+fi
+cli --refresh ses_home >/dev/null <<'JSON'
+[
+ {"source":"ses_active","revision":1,"generation":0,"coverage":"current","latest":"","cancel":""},
+ {"source":"ses_held","revision":2,"generation":0,"coverage":"current","latest":"msg_review","cancel":""},
+ {"source":"ses_done","revision":3,"generation":0,"coverage":"current","latest":"msg_stop","cancel":"msg_stop"},
+ {"source":"ses_pending","revision":4,"generation":0,"coverage":"pending","latest":"","cancel":""},
+ {"source":"ses_missing","revision":5,"generation":0,"coverage":"unavailable","latest":"","cancel":""}
+]
+JSON
+if test "$full" = yes; then
+  cli --notice ses_active <<< '{"revision":1,"kind":"decision","topic":"general","message":"msg_report"}'
+  cli --admitted ses_active <<< '{"revision":1,"kind":"decision","topic":"general","message":"msg_report","receipt":"msg_received"}'
+  sqlite3 "$db" "UPDATE project_status SET identity=json_array('local','fixture',1,'proj_fixture','/project') WHERE revision=2"
+fi
+snapshot > "$work/before"
+for pair in new old; do
+  install_pair "$pair"
+  snapshot > "$work/after"
+  diff -u "$work/before" "$work/after"
+  cli brief > "$work/brief"
+  for state in active review cancelled pending unavailable; do
+    grep -Fq "\"state\":\"$state\"" "$work/brief"
+  done
+  cli --sources ses_home | grep -q ses_held
+  if test "$pair" = new && test "$full" = no; then models; fi
+  test "$(sqlite3 -readonly "$db" 'SELECT count(*) FROM model_routes')" = 2
+  test "$(sqlite3 -readonly "$db" 'PRAGMA integrity_check')" = ok
+  test -z "$(sqlite3 -readonly "$db" 'PRAGMA foreign_key_check')"
+done
+echo "PASS: packaged upgrade and rollback, loader imports, holds, history and preferences (old coordinator: $full)"
