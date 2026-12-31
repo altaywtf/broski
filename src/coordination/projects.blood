@@ -267,7 +267,7 @@ priv fn companion_brief(include_private: bool) -> Option<str> needs { Storage } 
         'owner',CASE WHEN owner='' THEN 'local' ELSE owner->>'label' END,
         'service',CASE WHEN owner='' THEN 'local' ELSE 'external' END,
         'session',source,'task',task,'checked_ms',checked,
-        'conversation',CASE WHEN title IS NOT NULL AND trim(title)<>'' THEN substr(title,1,200) ELSE substr(task,1,80) END,
+        'conversation',CASE WHEN title IS NOT NULL AND trim(title)<>'' THEN substr(title,1,200) ELSE substr(ltrim(task,char(9,10,32)),1,80) END,
         'handoff_state',coalesce(
             (SELECT CASE WHEN a.observed IS NOT NULL THEN 'observed' WHEN a.queued IS NOT NULL THEN 'queued'
                 WHEN a.accepted IS NOT NULL THEN 'accepted' ELSE 'reserved' END

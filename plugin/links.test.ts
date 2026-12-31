@@ -115,4 +115,5 @@ test("a shown task name with repeated whitespace still matches", () => {
   expect(shown).not.toContain("  ")
   expect(matchConversation(shown, [spaced])).toMatchObject({ status: "match", match: { grant: spaced, name: shown } })
   expect(matchConversation(task.slice(0, 80), [spaced])).toMatchObject({ status: "match" })
+  expect(conversationName("", `${" \n\t".repeat(30)}real work`)).toBe("real work")
 })

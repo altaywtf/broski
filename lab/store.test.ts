@@ -230,6 +230,11 @@ test("titles persist through refresh and survive empty or missing updates", () =
   expect(rows()[0]).not.toHaveProperty("service")
 })
 
+test("an untitled task with leading blank space still has a name", () => {
+  cli(["track", "ses_blank", `${" \n\t".repeat(30)}real work`])
+  expect(rows()[0].conversation).toBe("real work")
+})
+
 test("follow-up notes identify the session without its private number or task text", () => {
   const source = "ses_followed"
   cli(["track", source, "Check the nightly build"])
