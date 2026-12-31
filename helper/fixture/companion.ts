@@ -21,6 +21,7 @@ let hold: (() => Promise<void>) | undefined
 let callbackArrived: (() => void) | undefined
 type Tool = { name: string, arguments: string }
 let tool: Tool | Tool[] | undefined
+let toolFor: { text: string; value: Tool | Tool[] } | undefined
 const offered: boolean[] = []
 const dispatch: boolean[] = []
 const menus: string[][] = []
@@ -36,8 +37,10 @@ const startProvider = () => Bun.serve({
     menus.push(body.tools?.map(t => t.function.name) ?? [])
     const last = JSON.stringify(body.messages.at(-1))
     if (last.includes("</background-result>") && last.includes('"role":"user"')) callbackArrived?.()
+    const targeted = toolFor && last.includes(toolFor.text) ? toolFor.value : undefined
+    if (targeted !== undefined) toolFor = undefined
     const args = last.includes("worker-build-probe") && last.includes('"role":"user"') && !last.includes("background-result")
-      ? blocked("worker") : tool
+      ? blocked("worker") : targeted ?? tool
     tool = undefined
     const pause = hold
     hold = undefined
@@ -151,10 +154,14 @@ const server = Effect.fnUntraced(function*(dir: string, env: Record<string, stri
     assert(response.ok, `${method} ${path}: ${response.status}`)
     if (response.status !== 204) return await response.json() as unknown
   }
+  const kill = async () => {
+    if (child.exitCode === null) child.kill("SIGKILL")
+    await child.exited
+  }
   return Object.assign(async (path: string, body?: object, method = body ? "POST" : "GET") => {
     const value = await request(path, body, method)
     if (value !== undefined) return Schema.decodeUnknownSync(Schema.Struct({ data: Schema.Unknown }))(value).data
-  }, { tui, port, raw: request })
+  }, { tui, port, raw: request, kill })
 })
 
 type API = Effect.Success<ReturnType<typeof server>>
@@ -235,7 +242,7 @@ const guard = async (api: API, home: string, dir: string, unrelated: string) => 
   const result = await attempt(home, blocked("protected"), "Investigate the build")
   assert(result.includes("Broski coordinator:"), result.slice(-600))
   assert(!existsSync(`${dir}/protected.started`))
-  assert.deepEqual(menus.at(-1)?.slice().sort(), ["broski_handoff", "question", "shell", "subagent"])
+  assert.deepEqual(menus.at(-1)?.slice().sort(), ["broski_handoff", "broski_projects", "question", "shell", "subagent"])
   const indirect = await attempt(home, [
     { name: "execute", arguments: JSON.stringify({ code: 'return await tools.shell({ command:"touch indirect" })' }) },
     shell("touch parallel"),
@@ -1165,6 +1172,216 @@ const across = Effect.fnUntraced(function*(dir: string, env: Record<string,strin
   })
 })
 
+
+const statusPath = Effect.fnUntraced(function*(dir: string, env: Record<string,string>, cli: (...args:string[]) => string) {
+  const peer = `${dir}/status-peer`
+  const remote = Object.fromEntries(Object.entries(env).map(([key,value]) => [key,value.replace(dir, peer)]))
+  mkdirSync(`${peer}/config/opencode/plugins/stub`, { recursive: true })
+  mkdirSync(`${peer}/other`, { recursive: true })
+  writeFileSync(`${peer}/config/opencode/plugins/stub/index.js`, fixture)
+  writeFileSync(`${peer}/config/opencode/opencode.json`, JSON.stringify({ model: "fixture/dummy" }))
+  const owner = yield* server(peer, remote)
+  const api = yield* server(dir, env, owner.port)
+  yield* Effect.tryPromise(async () => {
+    const create = async (target: API, title: string, directory: string) => Schema.decodeUnknownSync(Schema.Struct({
+      id: Schema.String, time: Schema.Struct({ created: Schema.Int }),
+    }))(await target("session", {
+      title, model: { providerID: "fixture", id: "dummy" }, location: { directory },
+    }))
+    const children = async (parent: string) => list(await api(`session?parentID=${parent}`))
+    const call = async (id: string) => {
+      toolFor = { text: "check project status", value: { name: "broski_projects", arguments: "{}" } }
+      await api(`session/${id}/prompt`, { text: "check project status" })
+      await wait(api, id)
+      const raw = await api(`session/${id}/message?type=assistant&order=desc&limit=5`) as Array<{
+        content?: Array<{ type?: string; name?: string; state?: { status?: string; content?: Array<{ type?: string; text?: string }>; error?: unknown } }>
+      }>
+      const part = raw.flatMap(message => message.content ?? []).find(item => item.type === "tool" && item.name === "broski_projects")
+      assert(part?.state, "missing broski_projects result")
+      const content = (part.state.content ?? []).map(item => item.type === "text" ? item.text ?? "" : "").join("")
+      const rawState = JSON.stringify(part.state)
+      if (part.state.status === "completed" && content) return { value: JSON.parse(content), raw: rawState }
+      return { value: undefined, raw: rawState }
+    }
+    const worker = async (parent: string, prompt: string) => {
+      const callback = Promise.withResolvers<void>()
+      callbackArrived = callback.resolve
+      const timeout = setTimeout(() => callback.reject(Error("Missing worker callback")), 8000)
+      try {
+        toolFor = { text: `delegate:${prompt}`, value: { name: "subagent", arguments: JSON.stringify({
+          agent: "general", description: "Legitimate worker task", prompt,
+        }) } }
+        await api(`session/${parent}/prompt`, { text: `delegate:${prompt}` })
+        await callback.promise
+        await wait(api, parent)
+      } finally {
+        clearTimeout(timeout)
+        callbackArrived = undefined
+      }
+      const turns = await api(`session/${parent}/message?type=assistant&order=desc&limit=5`) as Array<{ content?: Array<{
+        type?: string; name?: string; state?: { status?: string; metadata?: { sessionID?: string } }
+      }> }>
+      const part = turns.flatMap(message => message.content ?? []).find(item =>
+        item.type === "tool" && item.name === "subagent" && item.state?.status === "completed")
+      const child = part?.state?.metadata?.sessionID
+      assert(child, "missing native worker session")
+      return child
+    }
+
+    cli("setup")
+    const home = (await create(api, "Status Home", dir)).id
+    const project = (await create(api, "Status Project", `${dir}/other`)).id
+    const archived = (await create(api, "Archived Project", `${dir}/other`)).id
+    const stopped = (await create(api, "Stopped Project", `${dir}/other`)).id
+    const external = await create(owner, "External Project", peer)
+    cli("adopt", home)
+    cli("track", project, "status project")
+    cli("track", archived, "archived project")
+    cli("track", stopped, "stopped project")
+    cli("coordinator", home, "on")
+    cli("track", external.id, "external status", `${peer}/state/opencode/service.json`, hostname(),
+      String(external.time.created), peer, "build-owner")
+    await api(`session/${archived}`, { archived: true }, "PATCH")
+    const grants = JSON.parse(cli("--sources", home)) as Array<{ source: string; revision: number }>
+    const revision = (source: string) => grants.find(row => row.source === source)!.revision
+    toolFor = { text: "inbound status change", value: shell("touch status-inbound-action") }
+    await api(`session/${project}/synthetic`, { text: "inbound status change" })
+    await wait(api, project)
+    const projectTurns = await api(`session/${project}/message?type=assistant&order=desc&limit=5`) as Array<{
+      id?: string; content?: Array<{ type?: string; name?: string; state?: { status?: string } }>
+    }>
+    const inboundAction = projectTurns.find(message => message.content?.some(part =>
+      part.type === "tool" && part.name === "shell" && part.state?.status === "completed"))?.id
+    assert(inboundAction)
+    await api(`session/${stopped}/prompt`, { text: "Broski: cancel" })
+    await wait(api, stopped)
+
+    const beforeChildren = (await children(home)).length
+    const beforeRequests = requests.length
+    const first = await call(home)
+    assert.equal((await children(home)).length, beforeChildren, "status check created a subagent")
+    assert.equal(requests.length, beforeRequests + 2, "status check did more than one direct turn")
+    assert(menus.at(-2)?.includes("broski_projects"))
+    const rows = first.value.projects as Array<Record<string, unknown>>
+    const local = rows.find(row => row.project === revision(project))
+    const stoppedRow = rows.find(row => row.project === revision(stopped))
+    const archivedRow = rows.find(row => row.project === revision(archived))
+    const externalRow = rows.find(row => row.project === revision(external.id))
+    assert(local && stoppedRow && archivedRow && externalRow, JSON.stringify(first.value))
+    const pinned = JSON.parse(cli("--sources", home)) as Array<{ revision: number; identity: string }>
+    const storedIdentity = (revisionNumber: number) => pinned.find(row => row.revision === revisionNumber)!.identity
+    assert.equal(local.project_identity, storedIdentity(local.project as number))
+    assert.equal(local.source, project)
+    assert.equal(local.service, "local")
+    assert.equal(local.owner, "local")
+    assert.equal(local.status, "idle")
+    assert.equal(local.execution, "idle")
+    assert.equal(local.background, false)
+    assert.equal(local.expected, "verified outcome")
+    assert.equal(local.action, inboundAction)
+    assert((local.latest_evidence as { kind?: string; id?: string; age_ms?: number } | null)?.kind === "action")
+    assert.equal((local.latest_evidence as { id?: string }).id, inboundAction)
+    assert((local.latest_evidence as { age_ms?: number } | null)?.age_ms !== null && (local.latest_evidence as { age_ms?: number }).age_ms! >= 0)
+    assert.equal(stoppedRow.status, "stopped")
+    assert.equal(archivedRow.status, "unknown")
+    assert.equal(externalRow.service, "external")
+    assert.equal(externalRow.owner, "build-owner")
+    assert(!("source" in externalRow))
+    assert.equal(externalRow.project_identity, storedIdentity(externalRow.project as number))
+    assert.equal(externalRow.status, "idle")
+    assert(!JSON.stringify(first.value).includes("status-inbound-action"))
+    assert(!JSON.stringify(first.value).includes("Broski: cancel"))
+    console.log("PASS: coordinator status path includes identity, fresh evidence/age and stopped/idle/unknown without creating a subagent")
+
+    // Meaningful background work makes an idle session waiting, not idle or verified.
+    const bgTool = blocked(`${dir}/other/status-bg`)
+    toolFor = { text: "start status background", value: { name: "shell", arguments: JSON.stringify({
+      ...(JSON.parse(bgTool.arguments) as object), background: true,
+    }) } }
+    await api(`session/${project}/synthetic`, { text: "start status background" })
+    await wait(api, project)
+    await started(`${dir}/other`, "status-bg")
+    const bg = await call(home)
+    const bgRow = (bg.value.projects as Array<Record<string, unknown>>).find(row => row.project === local.project)!
+    assert.equal(bgRow.status, "waiting", JSON.stringify(bgRow))
+    assert.equal(bgRow.execution, "idle")
+    assert.equal(bgRow.background, true)
+    assert.equal(bgRow.state, "pending")
+    assert(!JSON.stringify(bg.value).includes("status-bg"))
+    writeFileSync(`${dir}/other/status-bg.release`, "")
+    for (let i = 0; i < 100 && !existsSync(`${dir}/other/status-bg.done`); i++) await Bun.sleep(30)
+    assert(existsSync(`${dir}/other/status-bg.done`), "background shell did not finish")
+    for (let i = 0; i < 100; i++) {
+      const jobs = await api(`experimental/job?sessionID=${encodeURIComponent(project)}`) as unknown[]
+      if (jobs.length === 0) break
+      await Bun.sleep(50)
+    }
+    await Bun.sleep(100)
+    const clear = await call(home)
+    const clearRow = (clear.value.projects as Array<Record<string, unknown>>).find(row => row.project === local.project)!
+    assert.equal(clearRow.status, "idle")
+    assert.equal(clearRow.background, false)
+    const action = String(clearRow.action)
+    cli("verify-outcome", project, action)
+    const verified = await call(home)
+    const verifiedRow = (verified.value.projects as Array<Record<string, unknown>>).find(row => row.project === local.project)!
+    assert.equal(verifiedRow.status, "verified")
+    assert.equal(verifiedRow.verified_outcome, action)
+    assert.equal(verifiedRow.expected, null)
+    assert.equal(verifiedRow.outstanding, false)
+    assert.equal((verifiedRow.latest_evidence as { kind?: string })?.kind, "verified_outcome")
+    console.log("PASS: background work waits and owner verification is distinct from idle")
+
+    // Worker and nested descendant are denied directly; legitimate work still runs.
+    const workerID = await worker(home, "worker-own-task-marker")
+    const grandchild = await worker(workerID, "nested-worker-marker")
+    const workerPrompt = requests.findIndex((request, index) =>
+      request.includes("worker-own-task-marker") && !menus[index]?.includes("broski_projects"))
+    const nestedPrompt = requests.findIndex((request, index) =>
+      request.includes("nested-worker-marker") && !menus[index]?.includes("broski_projects"))
+    assert(workerPrompt >= 0 && nestedPrompt >= 0)
+    const workerBefore = (await children(workerID)).length
+    const deniedWorker = await call(workerID)
+    assert(deniedWorker.raw.includes("only available in the adopted assistant conversation"), deniedWorker.raw)
+    assert.equal((await children(workerID)).length, workerBefore)
+    const deniedNested = await call(grandchild)
+    assert(deniedNested.raw.includes("only available in the adopted assistant conversation"), deniedNested.raw)
+    assert.equal((await children(grandchild)).length, 0)
+    const childMessages = await api(`session/${workerID}/message?type=assistant&order=desc&limit=2`) as Array<{ content?: Array<{
+      type?: string; text?: string
+    }> }>
+    assert(JSON.stringify(childMessages).includes('"text":"ok"'))
+    console.log("PASS: direct status denial for worker and nested descendant; worker task unaffected")
+
+    // Store failure returns the actual bounded reason with no retry or subagent fallback.
+    const fallbackBefore = (await children(home)).length
+    for (let i = 0; i < 30; i++) {
+      const quiet = requests.length
+      await Bun.sleep(100)
+      if (requests.length === quiet) break
+    }
+    const failureStart = requests.length
+    chmodSync(`${dir}/data/broski`, 0o755)
+    const failure = await call(home)
+    chmodSync(`${dir}/data/broski`, 0o700)
+    assert(failure.raw.includes("Private Broski store unavailable"), failure.raw)
+    assert.equal(requests.length, failureStart + 2, "status failure retried or delegated")
+    assert.equal((await children(home)).length, fallbackBefore)
+    console.log("PASS: status failure returns actual reason without retry or worker fallback")
+
+    // A stopped external service is offline with a reason, not idle.
+    await owner.kill()
+    const offline = await call(home)
+    const offlineRow = (offline.value.projects as Array<Record<string, unknown>>).find(row => row.project === externalRow.project)!
+    assert.equal(offlineRow.status, "offline", JSON.stringify(offlineRow))
+    assert.equal(offlineRow.execution, "unknown")
+    assert.equal(offlineRow.reason, "OpenCode service unavailable or timed out.")
+    assert.equal((await children(home)).length, fallbackBefore)
+    cli("detach")
+    console.log("PASS: offline service reports actual reason without creating workers")
+  })
+})
+
 const lab = Effect.gen(function*() {
   const dir = yield* Effect.acquireRelease(
     Effect.sync(() => realpathSync(mkdtempSync(join(tmpdir(), "companion-")))),
@@ -1377,6 +1594,7 @@ const lab = Effect.gen(function*() {
   }))
   yield* worktrees(dir,env,cli)
   yield* across(dir,env,cli)
+  yield* statusPath(dir,env,cli)
 })
 
 await Effect.runPromise(Effect.scoped(lab))

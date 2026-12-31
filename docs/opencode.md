@@ -242,6 +242,10 @@ action ID. Verification closes follow-up, handoff and reporting for this
 task. It leaves the grant in place. Explicit withdrawal still removes
 the project and its evidence.
 
+## Check status directly
+
+The adopted assistant can call the read-only `broski_projects` tool to refresh its permitted tracked projects without delegating or waking them. It returns each project's service and owner identity, fresh state, background work, expected result, and latest allowed evidence with age. It distinguishes stopped, idle, waiting (including background work), running, offline, unknown and verified statuses. Workers and nested descendants are not offered the tool and are denied if they call it. A failed refresh returns the actual bounded reason without retry or worker fallback. The tool adds no grants, permissions, credentials, endpoints or wake authority.
+
 ## Handoffs and reports
 
 These tools ship in the [source build](#build-the-local-package) after that

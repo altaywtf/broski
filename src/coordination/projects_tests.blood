@@ -35,3 +35,16 @@ test "only an unavailable project can carry a reason" {
     update.reason = ""
     assert valid_update(update)
 }
+
+test "only pending work can carry background activity" {
+    let update = ProjectUpdate { source: "ses_example", revision: 1, generation: 0, coverage: "pending",
+        background: true }
+    assert valid_update(update)
+    update.coverage = "current"
+    assert !valid_update(update)
+    update.coverage = "unavailable"
+    assert !valid_update(update)
+    update.coverage = "pending"
+    update.background = false
+    assert valid_update(update)
+}
