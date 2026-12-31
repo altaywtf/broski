@@ -1709,18 +1709,22 @@ exec opencode "$@"
     assert(!JSON.stringify(first.value).includes(fixturePassword) && !JSON.stringify(first.value).includes("ambient-fixture-secret"))
     console.log("PASS: coordinator status path uses isolated HTTPS profile CLI and keeps identity/evidence/child counts without creating subagents")
 
+    const childSettled = async (parent: string) => {
+      for (let i = 0; i < 200; i++) {
+        if (JSON.stringify(await api(`session/${parent}/message?type=synthetic`)).includes("<background-result")) return true
+        await Bun.sleep(50)
+      }
+      return false
+    }
     // A completed child on one root stays separate from another root's active worker.
     const completedWorker = Schema.decodeUnknownSync(Schema.Struct({ id: Schema.String }))(await api("session", {
       title: "Completed Worker", model: { providerID: "fixture", id: "dummy" }, parentID: completedProject,
     }))
     cli("untrack", completedProject)
-    const completedCallback = Promise.withResolvers<void>()
-    callbackArrived = completedCallback.resolve
     await api(`session/${completedWorker.id}/prompt`, { text: "completed worker task" })
     await wait(api, completedWorker.id)
-    await Promise.race([completedCallback.promise, Bun.sleep(4000).then(() => { throw Error("Missing completed worker callback") })])
+    assert(await childSettled(completedProject), "Missing completed worker callback")
     await wait(api, completedProject)
-    callbackArrived = undefined
     cli("track", completedProject, "completed project after worker")
     const completedRevision = (JSON.parse(cli("--sources", home)) as Array<{ source: string; revision: number }>)
       .find(row => row.source === completedProject)!.revision
@@ -1760,13 +1764,10 @@ exec opencode "$@"
     assert.equal(bgCompleted.total_children, 1)
     assert.equal(bgCompleted.worker_state, "inactive")
     cli("untrack", childrenProject)
-    const childCallback = Promise.withResolvers<void>()
-    callbackArrived = childCallback.resolve
     releaseChildrenWorker()
     await wait(api, childrenWorker.id)
-    await Promise.race([childCallback.promise, Bun.sleep(4000).then(() => { throw Error("Missing children worker callback") })])
+    assert(await childSettled(childrenProject), "Missing children worker callback")
     await wait(api, childrenProject)
-    callbackArrived = undefined
     cli("track", childrenProject, "children project after worker")
     writeFileSync(`${dir}/other/status-bg.release`, "")
     for (let i = 0; i < 100 && !existsSync(`${dir}/other/status-bg.done`); i++) await Bun.sleep(30)
