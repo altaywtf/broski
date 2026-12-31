@@ -194,7 +194,9 @@ for fixed read-only requests. No credential is stored in Broski or copied to
 already-running assistant service picks up credential updates without
 restart; its environment needs `fnox` and `opencode` on `PATH` and the same
 `$HOME`. TLS verification and authentication stay with the native client,
-and model input never supplies an endpoint or route.
+and model input never supplies an endpoint or route. Only local projects can
+send reports. External tracking stays read-only until the local owner grants
+one remote handoff below.
 
 For loopback, the owner must be accessible through an authenticated native
 registration (`service.json`, owner only). Use a trusted registration
@@ -225,6 +227,36 @@ still removes the project and its evidence.
 ## Check status directly
 
 The adopted assistant can call the read-only `broski_projects` tool to refresh its permitted tracked projects without delegating or waking them. It returns each project's service and owner identity, lead activity, active direct child worker count (or `unknown` when native metadata cannot confirm it), meaningful background work, expected result, and latest allowed evidence with age. It distinguishes stopped, idle, waiting (including background work), running (including active children), offline, unknown and verified statuses. Workers and nested descendants are not offered the tool and are denied if they call it. A failed refresh returns the actual bounded reason without retry or worker fallback. The tool adds no grants, permissions, credentials, endpoints or wake authority.
+
+### One remote handoff
+
+Tracking an external project stays read-only. To allow one handoff to that
+project's existing lead, run as the local owner after the project is current:
+
+```sh
+broski handoff-remote ses_project on
+```
+
+This grants one single-use handoff bound to the current service, root and
+assignment. `off` withdraws it; `untrack` and `detach` also remove it. A new
+task or root needs a new opt-in. Chat, synthetic signals and tasks cannot
+grant it.
+
+From the adopted conversation, `broski_handoff` still requires an ordinary
+prompt, the `broski_handoff` permission and the current assignment. The
+remote side is standard OpenCode and needs no Broski plugin; the handoff
+uses its synthetic steer, labelled **Broski · handoff**, with the task data.
+A same-ID session on another service is never selected. This build reaches
+the target through its authenticated native loopback registration on the
+same host; an HTTPS service needs the shared native transport and owner
+credential mechanism, which this build does not provide.
+
+Offline, wrong-owner, moved, archived, held or revoked projects are refused
+before sending. After reservation, a lost or ambiguous response leaves one
+attempt and is never retried automatically or on duplicate calls or restart.
+Recover with `broski brief`: `reserved` is attempted, `accepted` is admitted,
+`observed` is seen in remote history, and `verified_outcome` follows
+`broski verify-outcome`. Reports from external leads remain local-only.
 
 ## Handoffs and reports
 
@@ -260,7 +292,8 @@ the tools and write replies. Set OpenCode permissions for `broski_handoff`
 and `broski_report` for explicit approval. Managed inputs appear as
 automated synthetic history in the user role; ordinary prompts and native
 child-agent callbacks are left alone, so use the managed tools for this
-route. Only one local service is supported.
+route. Coordinator mode and reports use one local service; an external
+handoff additionally needs the one-time opt-in above.
 
 ## Keep the assistant available
 

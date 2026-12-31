@@ -22,6 +22,7 @@ let callbackArrived: (() => void) | undefined
 type Tool = { name: string, arguments: string }
 let tool: Tool | Tool[] | undefined
 let toolFor: { text: string; value: Tool | Tool[] } | undefined
+let handoffAction: Tool | undefined
 const offered: boolean[] = []
 const dispatch: boolean[] = []
 const menus: string[][] = []
@@ -39,8 +40,11 @@ const startProvider = () => Bun.serve({
     if (last.includes("</background-result>") && last.includes('"role":"user"')) callbackArrived?.()
     const targeted = toolFor && last.includes(toolFor.text) ? toolFor.value : undefined
     if (targeted !== undefined) toolFor = undefined
-    const args = last.includes("worker-build-probe") && last.includes('"role":"user"') && !last.includes("background-result")
+    const handoff = last.includes("Automated Broski handoff. Consult") && last.includes('"role":"user"')
+    const args = handoff && handoffAction ? handoffAction
+      : last.includes("worker-build-probe") && last.includes('"role":"user"') && !last.includes("background-result")
       ? blocked("worker") : targeted ?? tool
+    if (handoff && handoffAction && args === handoffAction) handoffAction = undefined
     tool = undefined
     const pause = hold
     hold = undefined
@@ -1578,6 +1582,235 @@ exec opencode "$@"
   })
 })
 
+const handoffAcross = Effect.fnUntraced(function*(dir: string, env: Record<string,string>, cli: (...args:string[]) => string) {
+  tool = undefined
+  handoffAction = undefined
+  const relay = `${dir}/relay`
+  const remote = Object.fromEntries(Object.entries(env).map(([key,value]) => [key,value.replace(dir, relay)]))
+  mkdirSync(`${relay}/config/opencode/plugins/stub`, { recursive: true })
+  writeFileSync(`${relay}/config/opencode/plugins/stub/index.js`, fixture)
+  writeFileSync(`${relay}/config/opencode/opencode.json`, JSON.stringify({ model: "fixture/dummy" }))
+  const file = `${relay}/state/opencode/service.json`
+  const create = (api: API, directory: string, id?: string) => api("session", {
+    id, location: { directory }, model: { providerID: "fixture", id: "dummy" },
+  })
+  const synthetic = async (api: API, id: string) => Schema.decodeUnknownSync(Schema.Array(Schema.Struct({
+    id: Schema.String, type: Schema.Literal("synthetic"), text: Schema.String, description: Schema.optional(Schema.String),
+  })))(await api(`session/${id}/message?type=synthetic&limit=100&order=desc`))
+  const user = async (api: API, id: string) => Schema.decodeUnknownSync(Schema.Array(Schema.Struct({ id: Schema.String })))(
+    await api(`session/${id}/message?type=user&limit=100&order=desc`))
+  let home = ""
+  let uncertain = ""
+  let uncertainRevision = 0
+  type RelayMode = { mode: "pass" | "offline" | "drop", dropPath: string }
+  const serveRelay = (port: number, state: RelayMode) => Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    async fetch(req) {
+      if (state.mode === "offline") return new Response(null, { status: 503 })
+      const url = new URL(req.url)
+      const method = req.method
+      const headers = new Headers(req.headers)
+      headers.delete("host")
+      headers.delete("content-length")
+      const body = method === "GET" || method === "HEAD" ? undefined : await req.arrayBuffer()
+      const response = await fetch(`http://127.0.0.1:${port}${url.pathname}${url.search}`, {
+        method, headers, body, redirect: "error",
+      })
+      const buffer = await response.arrayBuffer()
+      if (state.mode === "drop" && method === "POST" && url.pathname === state.dropPath)
+        return new Response("lost", { status: 502 })
+      const contentType = response.headers.get("content-type")
+      return new Response(buffer, { status: response.status, headers: contentType ? { "content-type": contentType } : {} })
+    },
+  })
+  yield* Effect.scoped(Effect.gen(function*() {
+    const owner = yield* server(relay, remote)
+    const state: RelayMode = { mode: "pass", dropPath: "" }
+    const proxy = yield* Effect.acquireRelease(
+      Effect.sync(() => serveRelay(owner.port!, state)), server => Effect.promise(() => server.stop(true)))
+    const actualRegistration = readFileSync(file, "utf8")
+    const proxyRegistration = JSON.stringify({
+      ...(JSON.parse(actualRegistration) as Record<string, unknown>), url: `http://127.0.0.1:${proxy.port}`,
+    })
+    const registration = (value: string) => {
+      writeFileSync(file, value)
+      chmodSync(file, 0o600)
+    }
+    yield* Effect.scoped(Effect.gen(function*() {
+      const api = yield* server(dir, env, [owner.port!, proxy.port!])
+      const localRegistration = readFileSync(`${dir}/state/opencode/service.json`, "utf8")
+      yield* Effect.tryPromise(async () => {
+        cli("setup")
+        home = idOf(await create(api, dir)).id
+        cli("adopt", home)
+        const { id: project, time } = Schema.decodeUnknownSync(Schema.Struct({
+          id: Schema.String, time: Schema.Struct({ created: Schema.Int }),
+        }))(await create(owner, relay))
+        await create(api, dir, project)
+        const track = (source: string, task: string, created: number) =>
+          cli("track", source, task, file, hostname(), String(created), relay, "relay-owner")
+        track(project, "relay the task", time.created)
+        await turn(api, home, "check relay")
+        const rows = () => Schema.decodeUnknownSync(Schema.Array(Schema.Struct({
+          source: Schema.String, revision: Schema.Int, remote_handoff: Schema.String,
+        })))(JSON.parse(cli("--sources", home)))
+        const source = (id: string) => rows().find(row => row.source === id)!
+        const revisionOf = (id: string) => source(id).revision
+        const brief = () => JSON.parse(cli("brief").split("\n")[1])
+        const status = (id: string) => brief().responsibilities.find((r: { project: number }) => r.project === revisionOf(id))
+        const attempt = async (id: string, text: string) => {
+          tool = { name: "broski_handoff", arguments: JSON.stringify({ project: revisionOf(id) }) }
+          await api(`session/${home}/prompt`, { text })
+          await wait(api, home)
+          tool = undefined
+          return JSON.stringify(await api(`session/${home}/message?type=assistant&limit=4&order=desc`))
+        }
+        assert.equal(status(project).state, "active")
+        assert.throws(() => cli("handoff-remote", "ses_missing", "on"))
+        let result = await attempt(project, "relay without authority")
+        assert(result.includes("not authorized"), result.slice(-600))
+        assert.equal((await synthetic(owner, project)).length, 0)
+        assert.equal((await synthetic(api, project)).length, 0)
+        assert(!JSON.stringify(status(project).reports).includes('"handoff"'))
+        assert.match(cli("handoff-remote", project, "on"), /One remote handoff authorized/)
+        assert.equal(source(project).remote_handoff, "authorized")
+
+        registration(localRegistration)
+        try {
+          result = await attempt(project, "relay wrong owner")
+          assert(result.includes("unavailable") || result.includes("not authorized"), result.slice(-600))
+          assert.equal((await synthetic(owner, project)).length, 0)
+          assert.equal((await synthetic(api, project)).length, 0)
+        } finally {
+          registration(actualRegistration)
+        }
+        assert.equal(source(project).remote_handoff, "authorized")
+
+        state.mode = "offline"
+        registration(proxyRegistration)
+        try {
+          result = await attempt(project, "relay offline")
+          assert(result.includes("unavailable") || result.includes("not authorized"), result.slice(-600))
+          assert.equal((await synthetic(owner, project)).length, 0)
+        } finally {
+          state.mode = "pass"
+          registration(actualRegistration)
+        }
+        assert.equal(source(project).remote_handoff, "authorized")
+
+        const pause = idOf(await owner(`session/${project}/prompt`, { text: "pause relay", resume: false }))
+        try {
+          result = await attempt(project, "relay held")
+          assert(result.includes("unavailable") || result.includes("not authorized"), result.slice(-600))
+          assert.equal((await synthetic(owner, project)).length, 0)
+        } finally {
+          await owner(`session/${project}/inbox/${pause.id}`, undefined, "DELETE")
+        }
+        assert.equal(source(project).remote_handoff, "authorized")
+
+        assert.match(cli("handoff-remote", project, "off"), /revoked/)
+        assert.equal(source(project).remote_handoff, "")
+        result = await attempt(project, "relay revoked")
+        assert(result.includes("not authorized"), result.slice(-600))
+        assert.equal((await synthetic(owner, project)).length, 0)
+        assert.match(cli("handoff-remote", project, "on"), /authorized/)
+
+        handoffAction = shell("touch remote-handoff-action")
+        result = await attempt(project, "relay the instruction")
+        await wait(owner, project)
+        assert(result.includes("Signal admitted"), result.slice(-600))
+        assert(existsSync(`${relay}/remote-handoff-action`))
+        const delivered = await synthetic(owner, project)
+        assert.equal(delivered.length, 1)
+        assert.equal(delivered[0].description, "Broski · handoff")
+        assert(delivered[0].text.startsWith("Automated Broski handoff. Consult"))
+        assert(delivered[0].text.includes("relay the task"))
+        assert.equal((await synthetic(api, project)).length, 0)
+        assert.equal((await user(owner, project)).length, 0)
+        await turn(api, home, "check relay handoff")
+        const observed = status(project)
+        assert.equal(observed.execution, "idle")
+        assert.equal(observed.reports.length, 1)
+        assert.equal(observed.reports[0].kind, "handoff")
+        assert.equal(observed.reports[0].delivery, "observed")
+        assert(observed.reports[0].receipt && observed.reports[0].observed_ms)
+        assert(observed.action && observed.reports[0].action === observed.action)
+        assert(!observed.verified_outcome)
+        assert.equal(observed.missing, "verified outcome")
+        result = await attempt(project, "relay duplicate")
+        assert(result.includes("not authorized"), result.slice(-600))
+        assert.equal((await synthetic(owner, project)).length, 1)
+        assert.equal(status(project).reports.length, 1)
+        cli("verify-outcome", project, observed.action)
+        const verified = status(project)
+        assert.equal(verified.verified_outcome, observed.action)
+        assert(!verified.outstanding)
+        console.log("PASS: remote handoff refused without authority, wrong owner, offline, held, revoked and duplicate")
+
+        const { id: next, time: later } = Schema.decodeUnknownSync(Schema.Struct({
+          id: Schema.String, time: Schema.Struct({ created: Schema.Int }),
+        }))(await create(owner, relay))
+        uncertain = next
+        await create(api, dir, uncertain)
+        track(uncertain, "relay uncertain task", later.created)
+        await turn(api, home, "check uncertain")
+        assert.equal(status(uncertain).state, "active")
+        assert.match(cli("handoff-remote", uncertain, "on"), /authorized/)
+        state.mode = "drop"
+        state.dropPath = `/api/session/${uncertain}/synthetic`
+        registration(proxyRegistration)
+        try {
+          result = await attempt(uncertain, "relay uncertain delivery")
+        } finally {
+          state.mode = "pass"
+          registration(actualRegistration)
+        }
+        await wait(owner, uncertain)
+        assert(result.includes("wake unconfirmed"), result.slice(-600))
+        assert.equal((await synthetic(owner, uncertain)).length, 1)
+        assert.equal(source(uncertain).remote_handoff, "attempted")
+        await turn(api, home, "check uncertain attempt")
+        const attempted = status(uncertain)
+        assert.equal(attempted.reports.length, 1)
+        assert.equal(attempted.reports[0].kind, "handoff")
+        assert.equal(attempted.reports[0].delivery, "reserved")
+        assert(!attempted.reports[0].receipt)
+        assert(!attempted.reports[0].accepted_ms && !attempted.reports[0].observed_ms)
+        result = await attempt(uncertain, "relay uncertain retry")
+        assert(result.includes("not authorized"), result.slice(-600))
+        assert.equal((await synthetic(owner, uncertain)).length, 1)
+        assert.equal((await synthetic(api, uncertain)).length, 0)
+        uncertainRevision = revisionOf(uncertain)
+      })
+    }))
+  }))
+  yield* Effect.scoped(Effect.gen(function*() {
+    const owner = yield* server(relay, remote)
+    yield* Effect.scoped(Effect.gen(function*() {
+      const api = yield* server(dir, env, owner.port)
+      yield* Effect.tryPromise(async () => {
+        await turn(api, home, "after relay restart")
+        assert.equal((await synthetic(owner, uncertain)).length, 1)
+        tool = { name: "broski_handoff", arguments: JSON.stringify({ project: uncertainRevision }) }
+        await api(`session/${home}/prompt`, { text: "relay after restart" })
+        await wait(api, home)
+        tool = undefined
+        const result = JSON.stringify(await api(`session/${home}/message?type=assistant&limit=4&order=desc`))
+        assert(result.includes("not authorized"), result.slice(-600))
+        assert.equal((await synthetic(owner, uncertain)).length, 1)
+        const rows = Schema.decodeUnknownSync(Schema.Array(Schema.Struct({
+          source: Schema.String, revision: Schema.Int, remote_handoff: Schema.String,
+        })))(JSON.parse(cli("--sources", home)))
+        assert.equal(rows.find(row => row.source === uncertain)?.remote_handoff, "attempted")
+        const brief = JSON.parse(cli("brief").split("\n")[1])
+        const project = brief.responsibilities.find((r: { project: number }) => r.project === uncertainRevision)
+        assert.equal(project.reports[0].delivery, "reserved")
+        console.log("PASS: uncertain remote delivery attempted once with no retry across duplicate and local restart")
+      })
+    }))
+  }))
+})
+
 const lab = Effect.gen(function*() {
   const dir = yield* Effect.acquireRelease(
     Effect.sync(() => realpathSync(mkdtempSync(join(tmpdir(), "companion-")))),
@@ -1793,6 +2026,7 @@ const lab = Effect.gen(function*() {
   yield* worktrees(dir,env,cli)
   yield* across(dir,env,cli)
   yield* statusPath(dir,env,cli)
+  yield* handoffAcross(dir,env,cli)
 })
 
 await Effect.runPromise(Effect.scoped(lab))

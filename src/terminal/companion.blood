@@ -1,6 +1,6 @@
 namespace broski
 
-priv const COMPANION_USAGE: str = "Usage: broski setup | adopt SESSION | coordinator SESSION on [MEMORY_DIRECTORY] | coordinator SESSION off | model SESSION worker|coordinator MODEL | track PROJECT_SESSION TASK [REGISTRATION HOST CREATED_MS DIRECTORY LABEL | HTTPS_ORIGIN HOST CREATED_MS DIRECTORY LABEL PROFILE] | verify-outcome SESSION MESSAGE | untrack PROJECT_SESSION | brief | detach"
+priv const COMPANION_USAGE: str = "Usage: broski setup | adopt SESSION | coordinator SESSION on [MEMORY_DIRECTORY] | coordinator SESSION off | model SESSION worker|coordinator MODEL | track PROJECT_SESSION TASK [REGISTRATION HOST CREATED_MS DIRECTORY LABEL | HTTPS_ORIGIN HOST CREATED_MS DIRECTORY LABEL PROFILE] | handoff-remote PROJECT_SESSION on|off | verify-outcome SESSION MESSAGE | untrack PROJECT_SESSION | brief | detach"
 
 @derive(std.Json)
 priv struct ProjectOwner {
@@ -50,7 +50,7 @@ priv fn model_reference(value: str) -> bool {
 
 priv fn companion_command(name: str) -> bool {
     match name {
-        "setup" | "adopt" | "coordinator" | "model" | "track" | "verify-outcome" | "untrack" | "brief" | "detach" | "--coordinator" | "--claim-here" | "--sources" | "--refresh" | "--observe" | "--route" | "--notice" | "--admitted" | "--reported" | "--take" | "--follow" | "--version" => true
+        "setup" | "adopt" | "coordinator" | "model" | "track" | "handoff-remote" | "verify-outcome" | "untrack" | "brief" | "detach" | "--coordinator" | "--claim-here" | "--sources" | "--refresh" | "--observe" | "--route" | "--notice" | "--admitted" | "--handoff-remote" | "--reported" | "--take" | "--follow" | "--version" => true
         _ => false
     }
 }
@@ -110,7 +110,7 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
     if !setup && op != "brief" && op != "detach" && op != "--coordinator" && !sdk_id(session,"ses_") {
         return report(COMPANION_USAGE,2)?
     }
-    let batch = if op == "--refresh" || op == "--observe" || op == "--notice" || op == "--admitted" || op == "--reported" || op == "--claim-here" { std.sys.Stdio.read_all_bytes(65536)? } else { std.bytes.Bytes.new() }
+    let batch = if op == "--refresh" || op == "--observe" || op == "--notice" || op == "--admitted" || op == "--handoff-remote" || op == "--reported" || op == "--claim-here" { std.sys.Stdio.read_all_bytes(65536)? } else { std.bytes.Bytes.new() }
     defer Storage.close()
     if op == "--coordinator" {
         if Storage.reader() != 1 { return report("Cannot read store.",2)? }
@@ -129,7 +129,7 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
             if matches != 1 { return report("Cannot read adoption.",2)? }
         }
         // An in-place binary upgrade can precede the next loader installation.
-        if Storage.step("SELECT count(*) FROM sqlite_schema WHERE name IN ('project_notices','project_status','admissions','model_routes','follow_up')","","") != 5 ||
+        if Storage.step("SELECT count(*) FROM sqlite_schema WHERE name IN ('project_notices','project_status','admissions','remote_handoffs','model_routes','follow_up')","","") != 6 ||
             Storage.step("SELECT count(*) FROM pragma_table_info('projects') WHERE name='owner'","","") != 1 ||
             Storage.step("SELECT count(*) FROM pragma_table_info('project_status') WHERE name='active_children'","","") != 1 {
             Storage.close()
@@ -255,6 +255,17 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
         if !companion_schema() || !track_project(session,args[2],owner) { return report("Check adoption, independent source and task (1–512 bytes, up to eight projects). Untrack before changing a task.",2)? }
         return report("Tracking. Send “Broski: cancel” in that project to cancel this responsibility.",0)?
     }
+    if op == "handoff-remote" && args.len() == 3 && (args[2] == "on" || args[2] == "off") {
+        if !companion_schema() { return report("Cannot read remote handoff permissions.",2)? }
+        if args[2] == "off" {
+            if revoke_remote_handoff(session) { return report("Remote handoff permission revoked.",0)? }
+            return report("No remote handoff permission to revoke.",2)?
+        }
+        let enabled = enable_remote_handoff(session)
+        if enabled == 1 { return report("One remote handoff authorized for this task. It stays bound to the current service, project and assignment.",0)? }
+        if enabled == 0 { return report("Remote handoff already authorized for this task.",0)? }
+        return report("Expected a current external project with a verified service and root. Refresh it in the adopted conversation first.",2)?
+    }
     if op == "verify-outcome" && args.len() == 3 && sdk_id(args[2],"msg_") {
         if execute("BEGIN IMMEDIATE") && Storage.step(r#"UPDATE project_status SET verified=?2,verified_at=CAST(unixepoch('subsec')*1000 AS INTEGER)
             WHERE action=?2 AND verified IS NULL AND revision IN
@@ -276,6 +287,14 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
             AND NOT EXISTS(SELECT 1 FROM project_status s WHERE s.revision=projects.revision AND verified IS NOT NULL)
             RETURNING 1"#,session,std.json.encode(a)) == 1 { return report("accepted",0)? }
         return report("Admission unavailable.",2)?
+    }
+    if op == "--handoff-remote" && args.len() == 2 {
+        let attempt = std.json.decode_bytes<RemoteAttempt>(batch.view_of()) catch {
+            std.json.Bad { .. } => return report("Invalid remote handoff.",2)?
+        }
+        let result = attempt_remote_handoff(session,attempt)
+        if result is .Some(assignment) { return report(assignment,0)? }
+        return report("Remote handoff not authorized, used, held or unavailable.",2)?
     }
     if op == "--notice" && args.len() == 2 {
         let notice = std.json.decode_bytes<ProjectNotice>(batch.view_of()) catch {
