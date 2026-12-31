@@ -181,6 +181,51 @@ edits OpenCode history or retracts information already delivered. The hook
 adds the full snapshot only to the adopted root session. Messages already
 in history can still be copied when someone forks it.
 
+## Follow work on another service
+
+In the source build, the short `track` command still means this service.
+Existing projects keep their grant, history, holds and cancellation state.
+For a read-only project on a different service, supply its existing private
+OpenCode registration and the expected values from the owner:
+
+```sh
+broski track ses_project "Check the build" "$registration" "$hostname" "$created_ms" "$directory"
+```
+
+Use the owner's `/api/info` hostname and session `time.created` and
+`location.directory`. The owner must already be accessible through an
+authenticated native loopback registration (`service.json`, owner only).
+Use a trusted registration directory. Keep one private store per assistant
+service. Broski creates no transport, copies no credentials and never
+searches other services for a session. It refuses a second grant for the
+same ID. Only local projects can send reports or receive handoffs.
+
+Each check validates the registration, process and independent session.
+The first successful check pins the host, creation time, project and
+directory, plus the external registration directory's filesystem identity.
+The service can restart in place. A changed identity, moved or archived
+session, inaccessible service or incomplete history puts work on hold.
+Check the owner before replacing a binding. OpenCode supplies no stable
+server certificate here; the trusted registration directory is part of
+the identity. Do not point it at a different installation or clone.
+
+`state: active` describes responsibility. `execution` records a separate
+observation of the owner's `/api/session/active`: running, idle or unknown.
+Only a successful read can establish idle. The next assistant snapshot
+flags unfinished idle work for quiet inspection. No monitor wakes a
+session or retries a delivery. Offline observations can be stale.
+
+For a managed wake, `reserved` means an attempt, `accepted` includes the
+returned receipt, `queued` records an inbox sighting, and `observed` means
+the synthetic message appeared in the destination history. Timestamps
+are local observation times in milliseconds. The plugin checks the most
+recent 50 messages for receipts and completed tool calls. Missing evidence
+can leave an earlier observation in place. A subsequent tool call shows
+activity; it cannot prove what caused it or whether the task succeeded.
+After independently checking the result, the owner can record that judgment
+with `broski verify-outcome ses_project msg_action` using the observed
+action ID. Verification leaves the grant in place.
+
 ## Handoffs and reports
 
 These tools ship in the [source build](#build-the-local-package) after

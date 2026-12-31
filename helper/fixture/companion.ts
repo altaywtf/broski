@@ -2,8 +2,8 @@ import { Service } from "@opencode/client/service"
 import { Effect, Schema } from "effect"
 import { strict as assert } from "node:assert"
 import { execFileSync } from "node:child_process"
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs"
-import { homedir, networkInterfaces, tmpdir } from "node:os"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { homedir, hostname, networkInterfaces, tmpdir } from "node:os"
 import { join } from "node:path"
 import { Database } from "bun:sqlite"
 
@@ -81,13 +81,14 @@ const fixture = `export default {
   },
 }`
 
-const server = Effect.fnUntraced(function*(dir: string, env: Record<string, string>) {
+const server = Effect.fnUntraced(function*(dir: string, env: Record<string, string>, peer?: number) {
   const socket = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() })
   const port = socket.port
   yield* Effect.promise(() => socket.stop(true))
   const policy = `(version 1)(allow default)(deny network*)
     (allow network-inbound network-bind (local ip "localhost:${port}"))
     (allow network-outbound (remote ip "localhost:${port}") (remote ip "localhost:${env.STUB}"))
+    ${peer ? `(allow network-outbound (remote ip "localhost:${peer}"))` : ""}
     (deny file-read* (subpath (param "USER_HOME")))
     (deny file-write*)(allow file-write* (subpath (param "LAB")) (literal "/dev/null"))`
   const sandbox = darwin ? [
@@ -142,7 +143,7 @@ const server = Effect.fnUntraced(function*(dir: string, env: Record<string, stri
     })
     assert(response.ok, `${method} ${path}: ${response.status}`)
     if (response.status !== 204) return Schema.decodeUnknownSync(Schema.Struct({ data: Schema.Unknown }))(await response.json()).data
-  }, { tui })
+  }, { tui, port })
 })
 
 type API = Effect.Success<ReturnType<typeof server>>
@@ -336,6 +337,7 @@ const notices = async (api: API, home: string, project: string, unrelated: strin
   assert.equal((await handoff()).length, 2)
 
   const next = await turn(api, home, "real steering")
+  assert(cli("brief").includes('"delivery":"observed"'), "handoff receipt missing from project history")
   assert(next.includes("Automated Broski update") && next.includes("real steering") && next.includes('\\"milestone\\"'))
   assert(!next.includes("private-project-input"))
   assert.equal(offered.at(-1), false)
@@ -440,6 +442,128 @@ const boundaries = async (api: API, home: string, cli: (...args: string[]) => st
   console.log("PASS: rejected and revoked reports, native child callback")
 }
 
+const across = Effect.fnUntraced(function*(dir: string, env: Record<string,string>, cli: (...args:string[]) => string) {
+  const peer = `${dir}/peer`
+  const remote = Object.fromEntries(Object.entries(env).map(([key,value]) => [key,value.replace(dir, peer)]))
+  mkdirSync(`${peer}/config/opencode/plugins/stub`, { recursive: true })
+  writeFileSync(`${peer}/config/opencode/plugins/stub/index.js`, fixture)
+  writeFileSync(`${peer}/config/opencode/opencode.json`, JSON.stringify({ model: "fixture/dummy" }))
+  const file = `${peer}/state/opencode/service.json`
+  const create = (api: API, directory: string, id?: string) => api("session", {
+    id, location: { directory }, model: { providerID: "fixture", id: "dummy" },
+  })
+  const status = () => JSON.parse(cli("brief").split("\n")[1]).responsibilities[0]
+  const { home, project } = yield* Effect.scoped(Effect.gen(function*() {
+    const owner = yield* server(peer, remote)
+    const api = yield* server(dir, env, owner.port)
+    return yield* Effect.tryPromise(async () => {
+      const home = idOf(await create(api,dir)).id
+      cli("adopt", home)
+      const recipient = idOf(await create(api,dir)).id
+      cli("track",recipient,"local receipt")
+      await turn(api,home,"prepare receipt test")
+      const revision = status().project
+      const message = list(await api(`session/${home}/message?type=assistant&limit=1`))[0].id
+      const record = (op: string, receipt?: string) => execFileSync(`${dir}/bin/broski`, [op, recipient], {
+        env, cwd: dir, input: JSON.stringify({ revision, message, kind: "handoff", topic: "general", receipt }),
+      })
+      record("--notice")
+      const queued = idOf(await api(`session/${recipient}/synthetic`, { text: "queued work", resume: false, delivery: "queue" }))
+      record("--admitted",queued.id)
+      assert.throws(() => record("--admitted",queued.id))
+      const admission = () => status().reports[0]
+      assert.equal(admission().delivery,"accepted")
+      assert(admission().accepted_ms && !admission().queued_ms && !admission().observed_ms && !admission().action)
+      await turn(api,home,"inbox only")
+      assert.equal(admission().delivery,"queued")
+      assert.equal(admission().receipt,queued.id)
+      assert(admission().queued_ms && !admission().observed_ms && !admission().action)
+      assert.deepEqual(await api(`session/${recipient}/message?type=synthetic`),[])
+      await api(`session/${recipient}/synthetic`,{text:"continue"})
+      await wait(api,recipient)
+      await turn(api,home,"message delivered")
+      assert.equal(admission().delivery,"observed")
+      assert(admission().queued_ms && admission().observed_ms)
+      assert.equal(admission().action,null)
+      tool = shell("touch action")
+      await api(`session/${recipient}/synthetic`,{text:"partial work"})
+      await wait(api,recipient)
+      await turn(api,home,"observed activity")
+      assert.equal(admission().delivery,"observed")
+      assert(admission().action && admission().action_seen_ms && !status().verified_outcome)
+      cli("untrack",recipient)
+      console.log("PASS: reserved, admitted, queued, observed message, later action without inferred completion")
+      const { id: project, time } = Schema.decodeUnknownSync(Schema.Struct({
+        id: Schema.String, time: Schema.Struct({ created: Schema.Int }),
+      }))(await create(owner, peer))
+      await create(api,dir,project)
+      await api(`session/${project}`, { archived: true }, "PATCH")
+      const track = (host = hostname(), created = time.created, directory = peer) =>
+        cli("track", project, "external build", file, host, String(created), directory)
+      for (const bind of [() => track("wrong.invalid"), () => track(hostname(), time.created + 1),
+        () => track(hostname(),time.created,dir)]) {
+        bind()
+        await turn(api, home, "wrong owner")
+        assert.equal(status().execution,"unknown")
+        assert.equal(status().state,"unavailable")
+        cli("untrack",project)
+      }
+      track()
+      assert.throws(() => cli("track", project, "duplicate"))
+      assert.equal(cli("--route",project).trim(),"null")
+      tool = blocked("partial")
+      await owner(`session/${project}/synthetic`, { text: "work on first part" })
+      try {
+        await started(peer,"partial")
+        const snapshot = await turn(api,home,"execution?")
+        assert(!snapshot.includes(file) && !snapshot.includes("work on first part"))
+        assert.equal(status().execution,"running", JSON.stringify(status()))
+      } finally {
+        writeFileSync(`${peer}/partial.release`,"")
+      }
+      await wait(owner,project)
+      await turn(api,home,"what remains?")
+      const idle = status()
+      assert.equal(idle.execution,"idle")
+      assert(idle.observed_ms && idle.action && idle.action_seen_ms && idle.intervention && !idle.verified_outcome)
+      assert.throws(() => cli("verify-outcome",project,"msg_unknown"))
+      assert.deepEqual(await api(`session/${home}/message?type=synthetic`), [])
+      renameSync(file,`${file}.saved`)
+      try {
+        writeFileSync(file, JSON.stringify({ id:"stale",pid:1,version:"2.7.0",url:`http://127.0.0.1:${owner.port}` }), { mode:0o600 })
+        await turn(api,home,"stale registration")
+        assert.equal(status().execution,"unknown")
+        assert.equal(status().state,"unavailable")
+      } finally {
+        renameSync(`${file}.saved`,file)
+      }
+      return { home, project }
+    })
+  }))
+  yield* Effect.scoped(Effect.gen(function*() {
+    const api = yield* server(dir,env)
+    yield* Effect.tryPromise(async () => {
+      await turn(api,home,"owner offline")
+      assert.equal(status().execution,"unknown")
+      assert.equal(status().observed_ms,null)
+    })
+  }))
+  const owner = yield* server(peer, remote)
+  const api = yield* server(dir,env,owner.port)
+  yield* Effect.tryPromise(async () => {
+    await turn(api,home,"recover after restart")
+    assert.equal(status().execution,"idle")
+    cli("verify-outcome",project,status().action)
+    assert(status().verified_ms && !status().intervention)
+    await owner(`session/${project}`, { archived: true }, "PATCH")
+    await turn(api,home,"archived owner")
+    assert.equal(status().execution,"unknown")
+    assert.equal(status().state,"unavailable")
+    cli("detach")
+    console.log("PASS: two owners, archived duplicate, wrong identity, activity, partial idle, outage, recovery and owner verification")
+  })
+})
+
 const lab = Effect.gen(function*() {
   const dir = yield* Effect.acquireRelease(
     Effect.sync(() => realpathSync(mkdtempSync(join(tmpdir(), "companion-")))),
@@ -488,6 +612,9 @@ const lab = Effect.gen(function*() {
       // Simulate the schema in the previous release after an in-place upgrade.
       using old = new Database(`${dir}/data/broski/broski.db`, { readwrite: true, create: false })
       old.run("DROP TABLE project_notices")
+      old.run("DROP TABLE admissions")
+      old.run("DROP TABLE project_status")
+      old.run("ALTER TABLE projects DROP COLUMN owner")
       assert(cli("brief").includes(marker))
       return { home, project, ongoing, original, unrelated }
     })
@@ -544,6 +671,7 @@ const lab = Effect.gen(function*() {
   cli("coordinator", home, "on", `${dir}/`)
   assert.equal(JSON.parse(cli("--coordinator")).memory, dir)
   cli("setup")
+  yield* Effect.scoped(Effect.gen(function*() {
   const api = yield* server(dir, env)
   yield* Effect.tryPromise(async () => {
     const back = await turn(api, home, "what changed?")
@@ -638,6 +766,8 @@ const lab = Effect.gen(function*() {
     assert(!(await turn(api, home, "detached")).includes("Broski, personal assistant"))
     console.log("PASS: installed CLI, two compacted sessions, restart, cancellation, replay, fork, withdrawal")
   })
+  }))
+  yield* across(dir,env,cli)
 })
 
 await Effect.runPromise(Effect.scoped(lab))
