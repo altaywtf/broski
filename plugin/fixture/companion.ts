@@ -2982,13 +2982,16 @@ const handoffAcross = Effect.fnUntraced(function*(dir: string, env: Record<strin
           assert(result.includes("no handoff was sent") && (result.includes("offline") || result.includes("unavailable")), result.slice(-600))
           assert.equal((await syntheticMessages(owner, project)).length, 0)
         } finally {
-          state.mode = "pass"
           registration(actualRegistration)
         }
         assert.equal(source(project).remote_handoff, "")
 
         const pause = idOf(await owner(`session/${project}/prompt`, { text: "pause relay", resume: false }))
         try {
+          // Restoring the registration reopens the monitor's connection. The proxy
+          // is still offline, so only the restored service can report this input.
+          await eventually(() => status(project).state === "pending", "reconnected service")
+          state.mode = "pass"
           result = await attempt(project, "relay held")
           assert(result.includes("waiting in its inbox"), result.slice(-600))
           assert.equal((await syntheticMessages(owner, project)).length, 0)
