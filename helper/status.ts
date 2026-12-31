@@ -16,7 +16,7 @@ const age = (timestamp: number | null, now: number) =>
 
 const serviceUnavailable = "OpenCode service unavailable or timed out."
 
-function projectStatus(state: string, execution: string, reason: string, verified: string | null, background: boolean) {
+function projectStatus(state: string, execution: string, reason: string, verified: string | null, background: boolean, activeChildren: number | "unknown") {
   if (verified) return "verified"
   if (state === "cancelled") return "stopped"
   if (state === "unavailable") {
@@ -25,7 +25,7 @@ function projectStatus(state: string, execution: string, reason: string, verifie
     return "unknown"
   }
   if (state === "pending" || state === "review" || background) return "waiting"
-  if (execution === "running") return "running"
+  if (execution === "running" || (typeof activeChildren === "number" && activeChildren > 0)) return "running"
   if (state === "active" && execution === "idle") return "idle"
   return "unknown"
 }
@@ -49,6 +49,8 @@ export function projectStatuses(brief: string, sources: readonly StatusSource[],
     const identity = sources.find(source => source.revision === revision)?.identity ?? ""
     const reason = typeof raw.reason === "string" ? raw.reason : ""
     const background = raw.background === true || raw.background === 1
+    const activeChildren = integer(raw.active_children) !== null && integer(raw.active_children)! >= 0
+      ? integer(raw.active_children)! : "unknown"
     const action = text(raw.action)
     const verified = text(raw.verified_outcome)
     const evidence = text(raw.evidence)
@@ -57,7 +59,7 @@ export function projectStatuses(brief: string, sources: readonly StatusSource[],
     const observed = integer(raw.observed_ms)
     const actionSeen = integer(raw.action_seen_ms)
     const verifiedAt = integer(raw.verified_ms)
-    const status = projectStatus(raw.state, raw.execution, reason, verified, background)
+    const status = projectStatus(raw.state, raw.execution, reason, verified, background, activeChildren)
     const expected = verified || raw.state === "cancelled" ? null : missing ?? (action ? "verified outcome" : "action")
     const latest = verified
       ? { kind: "verified_outcome", id: verified, age_ms: age(verifiedAt, now) }
@@ -76,6 +78,8 @@ export function projectStatuses(brief: string, sources: readonly StatusSource[],
       status,
       state: raw.state,
       execution: raw.execution,
+      lead_activity: raw.execution,
+      active_children: activeChildren,
       background,
       outstanding: raw.outstanding === true || raw.outstanding === 1,
       expected,

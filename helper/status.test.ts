@@ -42,9 +42,11 @@ describe("project status snapshot", () => {
       row({ project: 5, state: "active", verified_outcome: "msg_action", verified_ms: T - 20, outstanding: 0, missing: null }),
       row({ project: 6, state: "unavailable", execution: "unknown", reason: "OpenCode service unavailable or timed out." }),
       row({ project: 7, state: "unavailable", execution: "unknown", reason: "" }),
+      row({ project: 8, state: "active", execution: "idle", active_children: 2 }),
+      row({ project: 9, state: "active", execution: "idle", active_children: "unknown" }),
     ]), sources, T)
     expect(result.projects.map(project => project.status)).toEqual([
-      "idle", "waiting", "stopped", "running", "verified", "offline", "unknown",
+      "idle", "waiting", "stopped", "running", "verified", "offline", "unknown", "running", "idle",
     ])
     expect(result.projects[0]).toMatchObject({
       project_identity: sources[0]!.identity,
@@ -53,7 +55,10 @@ describe("project status snapshot", () => {
       latest_evidence: { kind: "action", id: "msg_action", age_ms: 40 },
       checked_age_ms: 50,
     })
+    expect(result.projects[0]).toMatchObject({ lead_activity: "idle", active_children: "unknown" })
     expect(result.projects[1]).toMatchObject({ background: true, execution: "idle", state: "pending" })
+    expect(result.projects[7]).toMatchObject({ lead_activity: "idle", active_children: 2 })
+    expect(result.projects[8]).toMatchObject({ lead_activity: "idle", active_children: "unknown" })
     expect(result.projects[2]).toMatchObject({ expected: null, latest_evidence: { kind: "evidence", id: "msg_cancel" } })
     expect(result.projects[4]).toMatchObject({
       expected: null, verified_outcome: "msg_action",
@@ -72,6 +77,8 @@ describe("project status snapshot", () => {
       service: "external",
       owner: "build-owner",
       status: "idle",
+      lead_activity: "idle",
+      active_children: "unknown",
     })
     expect(result.projects[0]).not.toHaveProperty("source")
     expect(JSON.stringify(result)).not.toContain("command")

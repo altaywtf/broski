@@ -28,7 +28,8 @@ priv fn companion_schema() -> bool needs { Storage } {
         identity TEXT NOT NULL DEFAULT '',
         execution TEXT NOT NULL DEFAULT 'unknown', observed INTEGER,
         action TEXT, action_seen INTEGER, verified TEXT, verified_at INTEGER, shown TEXT,
-        reason TEXT NOT NULL DEFAULT '', background INTEGER NOT NULL DEFAULT 0
+        reason TEXT NOT NULL DEFAULT '', background INTEGER NOT NULL DEFAULT 0,
+        active_children INTEGER NOT NULL DEFAULT -1
     ) STRICT"#) &&
     execute(r#"CREATE TABLE IF NOT EXISTS admissions(
         revision INTEGER NOT NULL, kind TEXT NOT NULL, topic TEXT NOT NULL,
@@ -45,6 +46,8 @@ priv fn companion_schema() -> bool needs { Storage } {
         execute("ALTER TABLE project_status ADD COLUMN reason TEXT NOT NULL DEFAULT ''")) &&
     (Storage.step("SELECT count(*) FROM pragma_table_info('project_status') WHERE name='background'","","") == 1 ||
         execute("ALTER TABLE project_status ADD COLUMN background INTEGER NOT NULL DEFAULT 0")) &&
+    (Storage.step("SELECT count(*) FROM pragma_table_info('project_status') WHERE name='active_children'","","") == 1 ||
+        execute("ALTER TABLE project_status ADD COLUMN active_children INTEGER NOT NULL DEFAULT -1")) &&
     execute(r#"CREATE VIEW IF NOT EXISTS follow_up AS
         SELECT p.revision, s.action, a.receipt, s.shown,
             CASE WHEN n.message IS NOT NULL AND a.receipt IS NULL THEN 'admission'
@@ -143,6 +146,7 @@ priv fn companion_brief() -> Option<str> needs { Storage } {
         'evidence',CASE WHEN coverage='current' THEN coalesce(cancelled,latest) END,
         'reason',CASE WHEN coverage='unavailable' THEN coalesce(reason,'') ELSE '' END,
         'background',coalesce(background,0),
+        'active_children',CASE WHEN active_children>=0 THEN active_children ELSE 'unknown' END,
         'reports',json(CASE WHEN coverage IN ('current','pending') AND cancelled IS NULL AND latest IS NULL AND verified IS NULL THEN
             (SELECT json_group_array(json_object('kind',kind,'topic',topic,'message',message,
                 'delivery',CASE WHEN a.observed IS NOT NULL THEN 'observed' WHEN queued IS NOT NULL THEN 'queued'
@@ -177,6 +181,7 @@ priv struct ProjectUpdate {
     deliveries: Vec<NoticeDelivery> = []
     reason: str = ""
     background: bool = false
+    active_children: i64 = -1
 }
 
 priv fn valid_update(update: ProjectUpdate) -> bool {
@@ -186,6 +191,7 @@ priv fn valid_update(update: ProjectUpdate) -> bool {
     if !update.action.is_empty() && !sdk_id(update.action,"msg_") { return false }
     if update.reason.len() > 512 || (update.coverage != "unavailable" && !update.reason.is_empty()) { return false }
     if update.background && update.coverage != "pending" { return false }
+    if update.active_children < -1 || update.active_children > 1000 { return false }
     match update.coverage {
         "current" => (update.latest.is_empty() || sdk_id(update.latest,"msg_")) &&
             (update.cancel.is_empty() || (sdk_id(update.cancel,"msg_") && !update.latest.is_empty()))
@@ -203,17 +209,18 @@ priv fn reconcile_projects(updates: Vec<ProjectUpdate>, partial: bool) -> bool n
     for update in updates {
         if !valid_update(update) || seen.contains(update.revision) { return false }
         seen.push(update.revision)
-        if Storage.step(r#"INSERT INTO project_status(revision,identity,execution,observed,action,action_seen,reason,background)
+        if Storage.step(r#"INSERT INTO project_status(revision,identity,execution,observed,action,action_seen,reason,background,active_children)
             VALUES(?1->>'revision',?1->>'identity',?1->>'execution',
                 CASE WHEN ?1->>'execution'<>'unknown' THEN CAST(unixepoch('subsec')*1000 AS INTEGER) END,
                 nullif(?1->>'action',''),CASE WHEN ?1->>'action'<>'' THEN CAST(unixepoch('subsec')*1000 AS INTEGER) END,
                 CASE WHEN ?1->>'coverage'='unavailable' THEN coalesce(?1->>'reason','') ELSE '' END,
-                CASE WHEN (?1->>'background')=1 THEN 1 ELSE 0 END)
+                CASE WHEN (?1->>'background')=1 THEN 1 ELSE 0 END,
+                CAST(coalesce(?1->>'active_children','-1') AS INTEGER))
             ON CONFLICT(revision) DO UPDATE SET
                 identity=coalesce(nullif(excluded.identity,''),identity),
                 execution=excluded.execution,observed=excluded.observed,
                 action=coalesce(excluded.action,action),action_seen=coalesce(excluded.action_seen,action_seen),
-                reason=excluded.reason,background=excluded.background
+                reason=excluded.reason,background=excluded.background,active_children=excluded.active_children
             WHERE identity='' OR excluded.identity='' OR identity=excluded.identity RETURNING 1"#,std.json.encode(update),"") != 1 { return false }
         for delivery in update.deliveries {
             if !sdk_id(delivery.id,"msg_") || (delivery.state!="queued" && delivery.state!="observed") ||

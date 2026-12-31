@@ -45,7 +45,7 @@ fn invocation() needs { Harness } {
     let root = temp_root()
     defer cleanup(root)
     timeout_ms(3000)
-    let companion_usage = "Usage: broski setup | adopt SESSION | coordinator SESSION on [MEMORY_DIRECTORY] | coordinator SESSION off | model SESSION worker|coordinator MODEL | track PROJECT_SESSION TASK [REGISTRATION HOST CREATED_MS DIRECTORY LABEL] | verify-outcome SESSION MESSAGE | untrack PROJECT_SESSION | brief | detach"
+    let companion_usage = "Usage: broski setup | adopt SESSION | coordinator SESSION on [MEMORY_DIRECTORY] | coordinator SESSION off | model SESSION worker|coordinator MODEL | track PROJECT_SESSION TASK [REGISTRATION HOST CREATED_MS DIRECTORY LABEL | HTTPS_ORIGIN HOST CREATED_MS DIRECTORY LABEL PROFILE] | verify-outcome SESSION MESSAGE | untrack PROJECT_SESSION | brief | detach"
     let terminal_usage = "Usage: broski talk | init | doctor | daemon [--live | --synthetic | --setup-synthetic | --synthetic-private] | pair (--synthetic | --loopback PORT) | follow (latest | [before] REFERENCE) | recent | inspect CASE | status [CASE REV] | chat CASE EVENT [--think] | correct CASE REV EVENT [--think] | stop CASE REV"
     let expected_usage = "$companion_usage\n$terminal_usage\n"
     let tty = Native.spawn(root, "./broski", "", "", 4 + 8 + 32)

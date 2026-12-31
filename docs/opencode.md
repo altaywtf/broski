@@ -175,32 +175,46 @@ root session; forked history can still copy messages already delivered.
 In the source build, short `track` still means this service; existing
 projects keep their grant, history, holds and cancellation state. For a
 read-only project on another service, replace `REGISTRATION`, `HOST`,
-`CREATED_MS`, `DIRECTORY` and `LABEL` with the owner's values:
+`CREATED_MS`, `DIRECTORY` and `LABEL` with the owner's values. For HTTPS,
+replace `HTTPS_ORIGIN` and `PROFILE` instead of `REGISTRATION`:
 
 ```sh
 broski track ses_project "Check the build" REGISTRATION HOST CREATED_MS DIRECTORY LABEL
+broski track ses_project "Check the build" HTTPS_ORIGIN HOST CREATED_MS DIRECTORY LABEL PROFILE
 ```
 
 Use the owner's `/api/info` hostname for `HOST` and session `time.created`
 and `location.directory` for `CREATED_MS` and `DIRECTORY`, with a short
-`LABEL` such as `build-owner`. The owner must be accessible through an
-authenticated native loopback registration (`service.json`, owner only).
-Use a trusted registration directory. Keep one private store per assistant
-service. Broski creates no transport, copies no credentials and never
-searches other services for a session. It refuses a second grant for the same
-ID. Only local projects can send reports or receive handoffs.
+`LABEL` such as `build-owner`. For HTTPS, `HTTPS_ORIGIN` is an exact
+`https://host:port` origin without path, query or credentials. `PROFILE` is a
+non-secret name in the trusted operator's `$HOME/.config/fnox/config.toml`;
+its scoped `OPENCODE_PASSWORD` is resolved only by the native OpenCode CLI
+for fixed read-only requests. No credential is stored in Broski or copied to
+`service.json`. The selected profile is re-read on each refresh, so an
+already-running assistant service picks up credential updates without
+restart; its environment needs `fnox` and `opencode` on `PATH` and the same
+`$HOME`. TLS verification and authentication stay with the native client,
+and model input never supplies an endpoint or route.
 
-The service may restart in place. Tracking goes on hold if its registration
-or identity changes, or the service or session becomes moved, archived,
-inaccessible or its history is incomplete, removing Broski's snapshot and
-managed tools while native turns remain. The trusted registration directory
-is part of identity and must not point at another installation or clone.
-Moving a session into a native worktree of the same repository changes its
-directory and puts tracking on hold: `broski brief` reports the reason and
-Broski does not re-bind. Confirm with `broski untrack SESSION` and track
-again; moving back restores tracking without a new grant. External services
-have no event subscription; idle alone never wakes the assistant, and no
-delivery is retried. Offline observations can be stale.
+For loopback, the owner must be accessible through an authenticated native
+registration (`service.json`, owner only). Use a trusted registration
+directory. Keep one private store per assistant service. Broski stores no
+credentials, adds no proxy or credential store and never searches other
+services for a session. It refuses a second grant for the same ID. Only local
+projects can send reports or receive handoffs.
+
+The service may restart in place. Tracking goes on hold if its registration,
+HTTPS origin or identity changes, or the service or session becomes moved,
+archived, inaccessible or its history is incomplete, removing Broski's
+snapshot and managed tools while native turns remain. The trusted registration
+directory is part of loopback identity and must not point at another
+installation or clone; native TLS authenticates an HTTPS origin. Moving a
+session into a native worktree of the same repository changes its directory
+and puts tracking on hold: `broski brief` reports the reason and Broski does
+not re-bind. Confirm with `broski untrack SESSION` and track again; moving
+back restores tracking without a new grant. External services have no event
+subscription; idle alone never wakes the assistant, and no delivery is
+retried. Offline observations can be stale.
 
 After independently checking the result, the owner can record that judgment
 with `broski verify-outcome ses_project ACTION_ID`, replacing `ACTION_ID`
@@ -210,7 +224,7 @@ still removes the project and its evidence.
 
 ## Check status directly
 
-The adopted assistant can call the read-only `broski_projects` tool to refresh its permitted tracked projects without delegating or waking them. It returns each project's service and owner identity, fresh state, background work, expected result, and latest allowed evidence with age. It distinguishes stopped, idle, waiting (including background work), running, offline, unknown and verified statuses. Workers and nested descendants are not offered the tool and are denied if they call it. A failed refresh returns the actual bounded reason without retry or worker fallback. The tool adds no grants, permissions, credentials, endpoints or wake authority.
+The adopted assistant can call the read-only `broski_projects` tool to refresh its permitted tracked projects without delegating or waking them. It returns each project's service and owner identity, lead activity, active direct child worker count (or `unknown` when native metadata cannot confirm it), meaningful background work, expected result, and latest allowed evidence with age. It distinguishes stopped, idle, waiting (including background work), running (including active children), offline, unknown and verified statuses. Workers and nested descendants are not offered the tool and are denied if they call it. A failed refresh returns the actual bounded reason without retry or worker fallback. The tool adds no grants, permissions, credentials, endpoints or wake authority.
 
 ## Handoffs and reports
 

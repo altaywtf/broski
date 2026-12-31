@@ -165,15 +165,28 @@ export function createReadOnlyClient(input: {
   if (!input.sessions.length || input.sessions.some(id => !SESSION.test(id))) throw Error("Invalid remote session allowlist")
   const allowed = new Set(input.sessions)
   if (allowed.size !== input.sessions.length) throw Error("Duplicate remote session allowlist")
-  let offset = 0
+  // HTTP Date has one-second resolution. Each header bounds the service clock
+  // offset to a 999 ms interval; keep the intersection of observed intervals.
+  let offsetLow = -Infinity
+  let offsetHigh = Infinity
   const captureDate: RemoteTransport = async (resource, init) => {
     const response = await input.transport(resource, init)
     const date = response.headers.get("date")
     if (date) {
       const parsed = Date.parse(date)
-      // HTTP Date has one-second resolution. Its floor is the earliest remote
-      // clock reading, so a cancellation after the grant is not skipped.
-      if (Number.isFinite(parsed)) offset = parsed - Date.now()
+      if (Number.isFinite(parsed)) {
+        const low = parsed - Date.now()
+        const high = low + 999
+        const nextLow = Math.max(offsetLow, low)
+        const nextHigh = Math.min(offsetHigh, high)
+        if (nextLow <= nextHigh) {
+          offsetLow = nextLow
+          offsetHigh = nextHigh
+        } else {
+          offsetLow = low
+          offsetHigh = high
+        }
+      }
     }
     return response
   }
@@ -187,7 +200,9 @@ export function createReadOnlyClient(input: {
   }
   return {
     origin,
-    serverOffset: () => offset,
+    // When the interval contains zero, compare in the caller's clock directly;
+    // otherwise use the latest possible offset so pre-grant items never match.
+    serverOffset: () => offsetLow <= 0 && 0 <= offsetHigh ? 0 : offsetHigh,
     info: signal => sdk.server.info({ signal }),
     session: (id, signal) => sdk.session.get({ sessionID: sessionID(id) }, { signal }),
     active: signal => sdk.session.active({ signal }),
@@ -327,7 +342,7 @@ async function collect(client: ReadOnlyClient, source: string, since: number, si
     const result = parseMessagePage(await client.messages(source,
       next ? { limit: PAGE_LIMIT, type: "user", cursor: next } : { limit: PAGE_LIMIT, type: "user", order: "desc" }, signal), true)
     for (const message of result.data) {
-      const prompt = message.created >= since
+      const prompt = message.created >= remoteSince
       const stop = message.text?.trim().toLowerCase() === "broski: cancel" && message.created >= remoteSince
       if (!prompt && !stop) continue
       if (prompt) latest ||= message.id
@@ -337,7 +352,7 @@ async function collect(client: ReadOnlyClient, source: string, since: number, si
       }
     }
     next = result.cursor
-    if (!next || cancel || result.data.some(message => message.created < since)) break
+    if (!next || cancel || result.data.some(message => message.created < remoteSince)) break
     if (page === MAX_PAGES - 1) return
   }
   const pending = parseInbox(await client.inbox(source, signal))

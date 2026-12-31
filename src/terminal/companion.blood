@@ -1,10 +1,12 @@
 namespace broski
 
-priv const COMPANION_USAGE: str = "Usage: broski setup | adopt SESSION | coordinator SESSION on [MEMORY_DIRECTORY] | coordinator SESSION off | model SESSION worker|coordinator MODEL | track PROJECT_SESSION TASK [REGISTRATION HOST CREATED_MS DIRECTORY LABEL] | verify-outcome SESSION MESSAGE | untrack PROJECT_SESSION | brief | detach"
+priv const COMPANION_USAGE: str = "Usage: broski setup | adopt SESSION | coordinator SESSION on [MEMORY_DIRECTORY] | coordinator SESSION off | model SESSION worker|coordinator MODEL | track PROJECT_SESSION TASK [REGISTRATION HOST CREATED_MS DIRECTORY LABEL | HTTPS_ORIGIN HOST CREATED_MS DIRECTORY LABEL PROFILE] | verify-outcome SESSION MESSAGE | untrack PROJECT_SESSION | brief | detach"
 
 @derive(std.Json)
 priv struct ProjectOwner {
     file: str
+    endpoint: str
+    profile: str
     host: str
     created: str
     directory: str
@@ -25,6 +27,17 @@ priv struct ReportedQuery {
     revision: i64
     kind: str
     topic: str
+}
+
+priv fn profile_name(value: str) -> bool {
+    if value.len() < 1 || value.len() > 64 { return false }
+    let first = value.byte(0)
+    if !((first >= 48 && first <= 57) || (first >= 65 && first <= 90) || (first >= 97 && first <= 122)) { return false }
+    for i in 1..value.len() {
+        let b = value.byte(i)
+        if !((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 46 || b == 95 || b == 45) { return false }
+    }
+    true
 }
 
 priv fn model_reference(value: str) -> bool {
@@ -117,7 +130,8 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
         }
         // An in-place binary upgrade can precede the next loader installation.
         if Storage.step("SELECT count(*) FROM sqlite_schema WHERE name IN ('project_notices','project_status','admissions','model_routes','follow_up')","","") != 5 ||
-            Storage.step("SELECT count(*) FROM pragma_table_info('projects') WHERE name='owner'","","") != 1 {
+            Storage.step("SELECT count(*) FROM pragma_table_info('projects') WHERE name='owner'","","") != 1 ||
+            Storage.step("SELECT count(*) FROM pragma_table_info('project_status') WHERE name='active_children'","","") != 1 {
             Storage.close()
             if !owned("broski.db",0o100000,false) || Storage.exclusive(1) != 1 ||
                 reopen(250).state is .Unavailable || !companion_schema() || !execute("BEGIN") {
@@ -212,15 +226,30 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
         }
         return report("Project access removed.",0)?
     }
-    if op == "track" && (args.len() == 3 || args.len() == 8) {
+    if op == "track" && (args.len() == 3 || args.len() == 8 || args.len() == 9) {
         let owner = ""
-        if args.len() == 8 {
-            if !args[3].starts_with("/") || !args[3].ends_with("/service.json") || !owned(args[3],0o100000,false) ||
-                !terminal_text(args[4]) || !terminal_text(args[5]) || !args[6].starts_with("/") ||
+        if args.len() == 8 || args.len() == 9 {
+            if !terminal_text(args[4]) || !terminal_text(args[5]) || !args[6].starts_with("/") ||
                 args[7]=="local" || args[7].contains("ses_") || args[7].len()>40 || !sdk_id("id_${args[7]}","id_") {
                 return report(COMPANION_USAGE,2)?
             }
-            owner = std.json.encode(ProjectOwner { file: args[3].clone(), host: args[4].clone(), created: args[5].clone(), directory: args[6].clone(), label: args[7].clone() })
+            if args.len() == 8 {
+                if !args[3].starts_with("/") || !args[3].ends_with("/service.json") || !owned(args[3],0o100000,false) {
+                    return report(COMPANION_USAGE,2)?
+                }
+                owner = std.json.encode(ProjectOwner { file: args[3].clone(), endpoint: "", profile: "",
+                    host: args[4].clone(), created: args[5].clone(), directory: args[6].clone(), label: args[7].clone() })
+            } else {
+                let origin_parts = args[3].split("/")
+                if !args[3].starts_with("https://") || args[3].len()>512 || !terminal_text(args[3]) ||
+                    origin_parts.len() != 3 || origin_parts[2].is_empty() ||
+                    args[3].contains("@") || args[3].contains("?") || args[3].contains("#") ||
+                    !profile_name(args[8]) {
+                    return report(COMPANION_USAGE,2)?
+                }
+                owner = std.json.encode(ProjectOwner { file: "", endpoint: args[3].clone(), profile: args[8].clone(),
+                    host: args[4].clone(), created: args[5].clone(), directory: args[6].clone(), label: args[7].clone() })
+            }
             if owner.len() > 2048 { return report(COMPANION_USAGE,2)? }
         }
         if !companion_schema() || !track_project(session,args[2],owner) { return report("Check adoption, independent source and task (1–512 bytes, up to eight projects). Untrack before changing a task.",2)? }
@@ -283,6 +312,7 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
         return report("No new follow-up.",2)?
     }
     if (op == "--refresh" || op=="--observe") && args.len() == 2 && adopted(session) {
+        if !companion_schema() { return report("Cannot upgrade store. Run broski setup.",2)? }
         let updates = std.json.decode_bytes<Vec<ProjectUpdate>>(batch.view_of()) catch {
             std.json.Bad { .. } => return report("Invalid project updates.",2)?
         }
