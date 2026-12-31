@@ -165,7 +165,7 @@ const server = Effect.fnUntraced(function*(dir: string, env: Record<string, stri
   const request = async (path: string, body?: object, method = body ? "POST" : "GET") => {
     const response = await fetch(`${endpoint.url}/api/${path}`, {
       headers: { ...Service.headers(endpoint), "Content-Type": "application/json", "x-opencode-directory": dir },
-      method, body: JSON.stringify(body), signal: AbortSignal.timeout(8000), redirect: "error",
+      method, body: JSON.stringify(body), signal: AbortSignal.timeout(20000), redirect: "error",
     })
     assert(response.ok, `${method} ${path}: ${response.status}`)
     if (response.status !== 204) return await response.json() as unknown

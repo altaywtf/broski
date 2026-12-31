@@ -893,7 +893,7 @@ export default (exe: string): Plugin.Plugin => ({
               return { unavailable: "Malformed project status snapshot." }
             }
           }).pipe(
-            Effect.timeout("12 seconds"),
+            Effect.timeout("15 seconds"),
             Effect.catch(() => Effect.succeed({ unavailable: "Project status timed out." })),
           ))
           return { content: JSON.stringify(result) }
@@ -935,7 +935,7 @@ export default (exe: string): Plugin.Plugin => ({
         }
         if (grants.some(g => g.pending)) return yield* run(exe, "--take", event.sessionID)
       })
-      if (await Effect.runPromise(take.pipe(Effect.timeout("3 seconds"), Effect.catch(() => Effect.succeed(undefined))))) {
+      if (await Effect.runPromise(take.pipe(Effect.timeout("15 seconds"), Effect.catch(() => Effect.succeed(undefined))))) {
         event.messages.push({ text: "Automated Broski update. Consult the active snapshot privately. No reply requested." })
       }
     })
@@ -952,7 +952,7 @@ export default (exe: string): Plugin.Plugin => ({
       const caller = await ctx.session.get({ sessionID: event.sessionID }).catch(() => undefined)
       const worker = !!caller?.parentID
       const text = worker ? undefined : await Effect.runPromise(snapshot(event.sessionID).pipe(
-        Effect.timeout("12 seconds"),
+        Effect.timeout("15 seconds"),
         Effect.catch(() => Effect.succeed(lastMatch === event.sessionID ? hold : undefined)),
       ))
       if (worker || !text) delete event.tools.broski_projects
