@@ -216,12 +216,15 @@ observation of the owner's `/api/session/active`: running, idle or unknown.
 Only a successful read can establish idle. The next assistant snapshot
 flags unfinished idle work for quiet inspection. Outstanding work retains
 its project number and missing evidence across restarts. Review and pending
-input suspend follow-up. After partial progress, the next eligible assistant
-step can carry one hidden reminder per change in evidence. It names the
-project, receipt, action and missing evidence without copying task text.
-A local lead's idle hook can save activity before the next assistant step.
-The service may still report running during that hook. A later check must
-confirm idle. External services have no event subscription here. A native
+input suspend follow-up. A local lead's idle hook can save activity or a
+confirmed local handoff observation before the next assistant step. The
+service may still report running during that hook. A later check must
+confirm idle. After a confirmed local handoff is observed and the lead is
+idle without a completed tool, or after partial progress, the next
+eligible assistant step can carry one hidden reminder per change in
+evidence. It names the project, receipt, action and missing evidence
+without copying task text. External services have no event subscription
+here. A native
 callback or other input can start a step without a foreground prompt;
 idle alone never wakes the assistant. No delivery is retried. Offline
 observations can be stale.
@@ -276,7 +279,9 @@ delivery nor completion. Withdrawal cannot recall a wake already in flight.
 
 **Guided:** the models choose when to hand off, classify progress, call
 the tools and write replies. Set OpenCode permissions for `broski_handoff`
-and `broski_report` if you want explicit approval. Synthetic inputs persist
+and `broski_report` if you want explicit approval. A report already
+recorded for the current task does not ask again because it cannot save or
+wake anything. Synthetic inputs persist
 as synthetic history; OpenCode presents their text to models in the user
 role. Broski marks them as automated. It cannot distinguish a direct
 `session.prompt` callback from real user input, so it leaves ordinary

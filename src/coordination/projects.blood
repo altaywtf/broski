@@ -76,7 +76,17 @@ priv fn project_sources() -> Option<str> needs { Storage } {
         'receipts',json((SELECT json_group_array(json_object('id',receipt,'kind',kind,'observed',a.observed)) FROM admissions a WHERE a.revision=projects.revision)),
         'pending',verified IS NULL AND EXISTS(SELECT 1 FROM project_notices n WHERE n.revision=projects.revision AND pending=1),
         'follow',EXISTS(SELECT 1 FROM follow_up f WHERE f.revision=projects.revision AND f.marker IS NOT f.shown
-            AND f.action IS NOT NULL) OR (coalesce(execution,'unknown')='running' AND action IS NOT NULL AND verified IS NULL AND latest IS NULL)))
+            AND (f.action IS NOT NULL OR (projects.owner='' AND EXISTS(
+                SELECT 1 FROM project_notices n JOIN admissions a USING(revision,kind,topic)
+                WHERE n.revision=f.revision AND n.kind='handoff'
+                  AND a.receipt IS NOT NULL AND a.observed IS NOT NULL))))
+            OR (coalesce(execution,'unknown')='running' AND action IS NOT NULL AND verified IS NULL AND latest IS NULL)
+            OR (projects.owner='' AND coalesce(execution,'unknown')='running' AND verified IS NULL AND latest IS NULL
+                AND coverage='current' AND EXISTS(
+                    SELECT 1 FROM project_notices n JOIN admissions a USING(revision,kind,topic)
+                    WHERE n.revision=projects.revision AND n.kind='handoff'
+                      AND a.receipt IS NOT NULL AND a.observed IS NOT NULL
+                      AND json_array(n.message,a.receipt,a.observed,project_status.action) IS NOT project_status.shown))))
         FROM projects LEFT JOIN project_status USING(revision) WHERE ?1=?2 AND cancelled IS NULL"#,0,0)
 }
 
