@@ -808,13 +808,26 @@ export const send = async (exe: string, ctx: Plugin.Context, call: Call, action:
       resources: [target.source], save: [],
       source: { type: "tool", messageID: call.messageID, id: call.id },
     })
-    const remoteGrant = { source: target.source, revision: target.revision, since: target.since,
-      generation: target.generation, identity: target.identity, owner: target.owner }
     const prepare = Effect.gen(function*() {
       const problem = (text: string) => ({ problem: text })
       const here = yield* local()
       if (!here || !(yield* root(here, call.sessionID)))
         return problem("Broski: the adopted assistant session is unavailable on the local service. No handoff was sent; do not dispatch a worker.")
+      // The store watcher owns connection setup and the first pin. Enrollment
+      // in this turn can race both. Only re-read the local grant, never retry a send.
+      let identity = target.identity
+      for (let delay = 50; !identity && delay <= 1600; delay *= 2) {
+        yield* Effect.sleep(delay)
+        const grants = yield* Schema.decodeUnknownEffect(sources)(yield* run(exe, "--sources", call.sessionID))
+        const current = grants?.find(g => g.revision === target.revision && g.source === target.source)
+        if (!current || current.owner !== target.owner || current.task !== target.task ||
+            current.remote_handoff === "paused" || current.remote_handoff === "attempted")
+          return problem("Broski: the assignment changed or is no longer available. No handoff was sent.")
+        identity = current.identity
+      }
+      if (!identity) return problem("Broski: still waiting for the external service and project to be verified. No handoff was sent.")
+      const remoteGrant = { source: target.source, revision: target.revision, since: target.since,
+        generation: target.generation, identity, owner: target.owner }
       if (!(yield* currentBrief(here,call.sessionID,call.messageID)))
         return problem("Broski: handoff needs the current assistant step. No handoff was sent; do not retry from a notification or worker.")
       const before = yield* resolveOwnerState(here, remoteGrant)
@@ -838,18 +851,11 @@ export const send = async (exe: string, ctx: Plugin.Context, call: Call, action:
       if (!after || !("endpoint" in after) || !after.endpoint || after.identity !== before.identity ||
           after.directory !== before.directory || after.instance !== before.instance || after.endpoint.url !== endpoint.url)
         return problem(`Broski: project #${remoteGrant.revision} changed while checking the target. No handoff was sent; refresh and check broski brief.`)
-      // Enrollment can precede the observer's first refresh in this same turn.
-      // Save only the exact revision we just checked. A concurrent refresh may
-      // win; reservation still requires its pin and current coverage to match.
-      if (!target.identity) {
-        yield* run(exe, "--sync", call.sessionID, JSON.stringify([{ ...check, identity: after.identity }]))
-          .pipe(Effect.catch(() => Effect.void))
-      }
       return { endpoint: after.endpoint, client, identity: after.identity }
     })
     const prepared = await Effect.runPromise(prepare.pipe(
       Effect.timeout("5 seconds"), Effect.catch(() => Effect.succeed(undefined)),
-    ))
+    ), { signal: call.signal })
     if (prepared && "problem" in prepared) return { content: prepared.problem }
     const endpoint = prepared?.endpoint
     if (!endpoint || call.signal.aborted)

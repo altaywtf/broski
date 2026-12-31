@@ -2199,7 +2199,8 @@ printf '%s\n' "$pw"
       }
       await wait(api, home)
       await wait(owner, fresh.id)
-      assert.equal(remoteState(fresh.id), "attempted")
+      const reply = JSON.stringify(await api(`session/${home}/message?type=assistant&order=desc&limit=3`))
+      assert.equal(remoteState(fresh.id), "attempted", reply.match(/Broski: [^"]+/)?.[0] ?? "missing same-turn attempt")
       assert.equal(traffic.filter(r => r.startsWith("POST")).length, 4)
       assert.match((await syntheticMessages(owner, fresh.id))[0].text, /same-turn task/)
       cli("untrack", fresh.id)
