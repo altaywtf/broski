@@ -925,7 +925,9 @@ function monitor(exe: string) {
     }
     try {
       const files = watch(directory, { signal }, (_, name) => {
-        if (!name || name.startsWith("broski.db")) {
+        // Reads touch -shm too. Reacting to it would make each check start the
+        // next one. A commit also changes the database or its -wal file.
+        if (!name || (name.startsWith("broski.db") && name !== "broski.db-shm")) {
           failures = 0
           schedule()
         }
