@@ -2199,6 +2199,27 @@ const lab = Effect.gen(function*() {
       old.run("DROP VIEW follow_up")
       assert(cli("--sources",home).includes(project))
       assert(cli("brief").includes(marker))
+      // Older releases kept every table and view while missing newer columns.
+      const dropColumns = (...columns: string[]) => {
+        const legacy = new Database(`${dir}/data/broski/broski.db`, { readwrite: true, create: false })
+        try {
+          for (const column of columns) legacy.run(`ALTER TABLE project_status DROP COLUMN ${column}`)
+        } finally {
+          legacy.close()
+        }
+      }
+      for (const missing of [["background", "reason"], ["background"]]) {
+        dropColumns(...missing)
+        assert(cli("--sources", home).includes(project))
+        assert(cli("brief").includes(marker))
+        const grants = JSON.parse(cli("--sources", home)) as Array<{ source: string; revision: number; generation: number }>
+        dropColumns(...missing)
+        const refresh = Bun.spawnSync([`${dir}/bin/broski`, "--refresh", home], {
+          env, cwd: dir, stdin: Buffer.from(JSON.stringify(grants.map(grant => ({ ...grant, coverage: "current" })))),
+        })
+        assert.equal(refresh.exitCode, 0, refresh.stderr.toString())
+        assert(refresh.stdout.toString().includes(marker))
+      }
       return { home, project, ongoing, original, unrelated }
     })
   }))

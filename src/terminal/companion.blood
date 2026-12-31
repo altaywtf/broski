@@ -130,9 +130,7 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
             if matches != 1 { return report("Cannot read adoption.",2)? }
         }
         // An in-place binary upgrade can precede the next loader installation.
-        if Storage.step("SELECT count(*) FROM sqlite_schema WHERE name IN ('project_notices','project_status','admissions','remote_handoffs','model_routes','follow_up')","","") != 6 ||
-            Storage.step("SELECT count(*) FROM pragma_table_info('projects') WHERE name='owner'","","") != 1 ||
-            Storage.step("SELECT count(*) FROM pragma_table_info('project_status') WHERE name='active_children'","","") != 1 {
+        if !companion_schema_current() {
             Storage.close()
             if !owned("broski.db",0o100000,false) || Storage.exclusive(1) != 1 ||
                 reopen(250).state is .Unavailable || !companion_schema() || !execute("BEGIN") {
@@ -332,7 +330,7 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
         return report("No new follow-up.",2)?
     }
     if (op == "--refresh" || op=="--observe") && args.len() == 2 && adopted(session) {
-        if !companion_schema() { return report("Cannot upgrade store. Run broski setup.",2)? }
+        if !companion_schema_current() && !companion_schema() { return report("Cannot upgrade store. Run broski setup.",2)? }
         let updates = std.json.decode_bytes<Vec<ProjectUpdate>>(batch.view_of()) catch {
             std.json.Bad { .. } => return report("Invalid project updates.",2)?
         }

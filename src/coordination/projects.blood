@@ -67,6 +67,12 @@ priv fn companion_schema() -> bool needs { Storage } {
             AND s.execution='idle' AND s.verified IS NULL"#)
 }
 
+priv fn companion_schema_current() -> bool needs { Storage } {
+    Storage.step("SELECT count(*) FROM sqlite_schema WHERE name IN ('project_notices','project_status','admissions','remote_handoffs','model_routes','follow_up')","","") == 6 &&
+    Storage.step("SELECT count(*) FROM pragma_table_info('projects') WHERE name IN ('owner','generation')","","") == 2 &&
+    Storage.step("SELECT count(*) FROM pragma_table_info('project_status') WHERE name IN ('reason','background','active_children')","","") == 3
+}
+
 priv fn has_companion() -> bool needs { Storage } {
     Storage.step("SELECT count(*) FROM companion","","") == 1
 }
