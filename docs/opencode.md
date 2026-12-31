@@ -124,11 +124,11 @@ from there:
   dir=$(mktemp -d "$root/$version.XXXXXX")
   tar -xzf "dist/homebrew-broski/broski-$version.tar.gz" -C "$dir"
   "$dir/bin/broski" setup
-  printf 'Installed to %s\n' "$dir"
+  printf 'Use %s\n' "$dir/bin/broski"
 )
 ```
 
-Use the printed `bin/broski` path in place of `broski` below. Rerun setup
+Use the printed executable path in place of `broski` below. Rerun setup
 after changing installations; existing responsibilities stay.
 
 ## Adopt and follow
@@ -160,9 +160,10 @@ and inaccessible sources hold the task; idle sessions never prove completion.
 
 Ask “Who are you, what are you following and what changed?” in the adopted
 conversation. The plugin reads authorized history, including before
-compaction, and starts no turns while you are away. `broski brief` works
-offline and shows the last saved check, which may be stale. Check
-`broski brief` and store permissions before relying on old answers.
+compaction, and starts no turns while you are away; observation alone does
+not wake OpenCode and waits for the next turn. `broski brief` works offline
+and shows the last saved check, which may be stale. Check `broski brief` and
+store permissions before relying on old answers.
 
 To change a task, `broski untrack ses_project` then track again;
 `broski detach` removes all grants and adoption. Neither edits OpenCode
@@ -220,10 +221,6 @@ Change the task by untracking and tracking again. The lead keeps details;
 `broski_report` accepts a category and optional topic such as access or
 verification, and the assistant gets labels, project reference and evidence
 message ID.
-
-Milestone and blocker reports are observations: they wait for the next
-normal step and start no turn. Decision and critical reports can steer a new
-turn:
 
 - **Milestone or addressable blocker:** picked up quietly without starting
   a turn.

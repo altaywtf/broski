@@ -55,10 +55,9 @@ unset. From the checkout, create a new instance and start the daemon:
 )
 ```
 
-In another terminal from the checkout:
+In another terminal from `pilot`:
 
 ```sh
-cd pilot
 printf '[run-17 / test] Expected 8 rows, got 7.\nWhich step failed? Quote the evidence.\n' | ../broski chat 7 101 --think
 ../broski recent
 ../broski inspect 7
@@ -149,10 +148,9 @@ with no existing `offline` directory:
 ```
 
 `doctor` reports `Offline` and exits 1 before the daemon starts. In a second
-terminal from the checkout:
+terminal from `offline`:
 
 ```sh
-cd offline
 ../broski status
 ../broski doctor
 ```
@@ -256,11 +254,11 @@ While `pair` waits, send the displayed phrase in the intended private
 conversation, then type `share progress` or `share progress and preferences`
 in the terminal. The phrase must appear once in the first 100 pending updates,
 and pairing does not acknowledge them; a phrase behind an already full batch
-cannot be verified. If an attempt failed, send the new phrase and rerun the
-pair-and-poll block. From `pair`, restart with current consent by running
-`../broski daemon --synthetic-private`; `../broski status` reports when
-polling exits or reasoning stops. Missing messages cannot be recovered by
-polling; check the original chat. After consent withdrawal use
+cannot be verified. If an attempt failed, rerun the pair-and-poll block first,
+then send the newly displayed phrase. From `pair`, restart with current
+consent by running `../broski daemon --synthetic-private`; `../broski status`
+reports when polling exits or reasoning stops. Missing messages cannot be
+recovered by polling; check the original chat. After consent withdrawal use
 `../broski daemon --synthetic` from `pair`; pairing by phrase requires a new
 instance.
 
