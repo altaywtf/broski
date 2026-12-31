@@ -1,0 +1,98 @@
+# Temporary: prove monitor takeover in one real OpenCode 2.7.0 process, then close without merging.
+name: Monitor takeover proof
+on:
+  pull_request:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  proof:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
+        with:
+          version: 2026.12.22
+          cache: false
+      - run: mise run setup
+      - name: Fetch published packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/proof-packages" "$RUNNER_TEMP/downloads"
+          gh run download 53019760489 --repo "$GITHUB_REPOSITORY" --name tested-companion --dir "$RUNNER_TEMP/downloads/2bb028a"
+          gh run download 53026628497 --repo "$GITHUB_REPOSITORY" --name tested-companion --dir "$RUNNER_TEMP/downloads/779a3ad"
+          gh run download 53033336346 --repo "$GITHUB_REPOSITORY" --name tested-companion --dir "$RUNNER_TEMP/downloads/f3f4a8b"
+          archive=broski-0.1.0-macos-arm64.tar.gz
+          shasum -a 256 -c - <<EOF
+          b3d9de47b0c15e6eea8a35d8e24d70ff8bfa316928d9a11c651601ad64a9af14  $RUNNER_TEMP/downloads/2bb028a/$archive
+          ca74d63d1668a3d45e0e2c12db474c5a6b5a3e5e104a92508fe1afd93d91fda3  $RUNNER_TEMP/downloads/779a3ad/$archive
+          7f1d36418756b09ddd99044a11da23018ccd9a2ab78152ef89e3019f2caf94a7  $RUNNER_TEMP/downloads/f3f4a8b/$archive
+          EOF
+          cp "$RUNNER_TEMP/downloads/2bb028a/$archive" "$RUNNER_TEMP/proof-packages/2bb028a.tar.gz"
+          cp "$RUNNER_TEMP/downloads/779a3ad/$archive" "$RUNNER_TEMP/proof-packages/779a3ad.tar.gz"
+          cp "$RUNNER_TEMP/downloads/f3f4a8b/$archive" "$RUNNER_TEMP/proof-packages/f3f4a8b.tar.gz"
+      - name: Build 5a7dd2e from its commit
+        run: |
+          mkdir -p "$RUNNER_TEMP/old-5a7dd2e"
+          git archive 5a7dd2eecadd98f2d36eecbdd97091cb8892200f | tar -x -C "$RUNNER_TEMP/old-5a7dd2e"
+          bun_bin=$(mise which bun)
+          blood_bin=$(mise which blood)
+          (
+            cd "$RUNNER_TEMP/old-5a7dd2e" || exit 1
+            "$blood_bin" pkg fetch
+            "$blood_bin" run lab/setup_sqlite.blood
+            "$bun_bin" install --cwd helper --frozen-lockfile --ignore-scripts
+            stage=$(mktemp -d "$RUNNER_TEMP/stage-5a7dd2e.XXXXXX")
+            mkdir -p "$stage/bin" "$stage/share/broski/blood"
+            BLOOD_CPU=generic "$blood_bin" build --release -o "$stage/bin/broski"
+            test "$("$stage/bin/broski" --version)" = "broski 0.1.0"
+            "$bun_bin" build helper/server.ts --target=node --minify --outfile "$stage/share/broski/server.js"
+            compiler=$(dirname "$blood_bin")
+            cp "$compiler"/{LICENSE,THIRD-PARTY-NOTICES.md,UNICODE-LICENSE.txt} "$stage/share/broski/blood/"
+            cp LICENSE packaging/{LICENSE.opencode,NOTICES} "$stage/share/broski/"
+            cp helper/node_modules/effect/LICENSE "$stage/share/broski/LICENSE.effect"
+            (cd "$stage/share/broski" && shasum -a 256 -c -) < packaging/notices.sha256
+            COPYFILE_DISABLE=1 tar -C "$stage" -czf "$RUNNER_TEMP/proof-packages/5a7dd2e.tar.gz" bin share
+            rm -rf "$stage"
+          )
+      - name: Build new and broken packages
+        run: |
+          mise run companion-build
+          cp dist/homebrew-broski/broski-0.1.0-macos-arm64.tar.gz "$RUNNER_TEMP/proof-packages/new.tar.gz"
+          mkdir -p "$RUNNER_TEMP/broken-src/plugin"
+          cp plugin/{links,projects,server,service,status}.ts plugin/bun.lock plugin/package.json "$RUNNER_TEMP/broken-src/plugin/"
+          ln -s "$PWD/plugin/node_modules" "$RUNNER_TEMP/broken-src/plugin/node_modules"
+          python3 - "$RUNNER_TEMP/broken-src/plugin/projects.ts" <<'PY'
+          import pathlib, sys
+          path = pathlib.Path(sys.argv[1])
+          text = path.read_text()
+          old = "      stop?.()\n"
+          if text.count(old) != 1:
+              raise SystemExit("Expected one stop?.() call")
+          path.write_text(text.replace(old, old + '      throw Error("fixture fault")\n'))
+          PY
+          (
+            cd "$RUNNER_TEMP/broken-src" || exit 1
+            build=$(shasum -a 256 plugin/{links,projects,server,service,status}.ts plugin/bun.lock | shasum -a 256 | cut -d' ' -f1)
+            bun build plugin/server.ts --target=node --minify --define "__BROSKI_BUILD__=\"$build\"" --outfile "$RUNNER_TEMP/broken-server.js"
+            grep -qF "$build" "$RUNNER_TEMP/broken-server.js"
+            grep -qF 'fixture fault' "$RUNNER_TEMP/broken-server.js"
+          )
+          mkdir -p "$RUNNER_TEMP/broken-pkg"
+          tar -xzf "$RUNNER_TEMP/proof-packages/new.tar.gz" -C "$RUNNER_TEMP/broken-pkg"
+          cp "$RUNNER_TEMP/broken-server.js" "$RUNNER_TEMP/broken-pkg/share/broski/server.js"
+          (cd "$RUNNER_TEMP/broken-pkg" && COPYFILE_DISABLE=1 tar -czf "$RUNNER_TEMP/proof-packages/broken.tar.gz" bin share)
+      - name: Install OpenCode 2.7.0 and run proof
+        run: |
+          mkdir "$RUNNER_TEMP/opencode"
+          curl -qfsSL --max-time 180 --retry 2 -o "$RUNNER_TEMP/opencode.zip" \
+            https://github.com/anomalyco/opencode/releases/download/v2.7.0/opencode-darwin-arm64.zip
+          echo "241b846a3008c6b5ca091f50d9cedcfcebd21b298d51e9b83c451bb2821a055c  $RUNNER_TEMP/opencode.zip" | shasum -a 256 -c -
+          tar -xf "$RUNNER_TEMP/opencode.zip" -C "$RUNNER_TEMP/opencode"
+          export PATH="$RUNNER_TEMP/opencode:$PATH"
+          bun plugin/monitor-takeover-proof.ts "$RUNNER_TEMP/proof-packages"
