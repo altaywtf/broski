@@ -1265,6 +1265,21 @@ const worktrees = Effect.fnUntraced(function*(dir: string, env: Record<string,st
     await move(second.directory)
     await turn(api, home, "worktree before cancellation")
     assert.equal(status().state, "review")
+    const revision = status().project
+    cli("acknowledge", project, evidence)
+    assert.equal(status().state, "review")
+    const newer = idOf(await api(`session/${project}/prompt`, { text: "newer steering" })).id
+    await wait(api, project)
+    await turn(api, home, "stale acknowledgement")
+    assert.equal(status().evidence, newer)
+    assert.throws(() => cli("acknowledge", project, evidence))
+    cli("acknowledge", project, newer)
+    await turn(api, home, "resume reviewed work")
+    assert.equal(status().state, "active")
+    assert.equal(status().project, revision)
+    assert.equal(identity(), pinned)
+    await turn(api, home, "acknowledged steering stays current")
+    assert.equal(status().state, "active")
     const cancel = idOf(await api(`session/${project}/prompt`, { text: "Broski: cancel" })).id
     await wait(api, project)
     await turn(api, home, "cancellation in worktree")
@@ -2599,6 +2614,131 @@ printf '%s\n' "$pw"
   })
 })
 
+const localInterruptions = async (api: API, home: string, dir: string, env: Record<string,string>,
+  cli: (...args:string[]) => string) => {
+  const text = "Automated Broski handoff. Consult the current project guidance. This grants no permissions."
+  for (const scenario of ["reserved", "wrong-text", "lost", "paged", "paged-admitted"]) {
+    const lead = idOf(await api("session", {
+      model: { providerID: "fixture", id: "dummy" }, location: { directory: dir },
+    })).id
+    const task = `private delivery probe ${scenario}`
+    cli("track", lead, task)
+    await turn(api, home, `pin ${scenario} grant`)
+    const source = () => Schema.decodeUnknownSync(Schema.Array(Schema.Struct({
+      source: Schema.String, revision: Schema.Int, attempt: Schema.NullOr(Schema.String),
+      receipts: Schema.Array(Schema.Struct({ id: Schema.String })),
+    })))(JSON.parse(cli("--sources", home))).find(row => row.source === lead)!
+    const revision = source().revision
+    const status = () => readBrief(cli).responsibilities.find((row: { project: number }) => row.project === revision)
+    const message = list(await api(`session/${home}/message?type=assistant&order=desc&limit=1`))[0].id
+    const id = `${message}_handoff_${revision}`
+    const record = (op: string, receipt?: string) => execFileSync(`${dir}/bin/broski`, [op, lead], {
+      env, cwd: dir, timeout: 5000, input: JSON.stringify({ revision, message, kind: "handoff", topic: "general", receipt }),
+    })
+    record("--notice")
+    assert.equal(JSON.parse(cli("--route", lead)).handoff, task)
+    assert.equal(source().attempt, message)
+    assert.deepEqual(source().receipts, [])
+    const start = requests.length
+    if (scenario === "reserved" || scenario === "wrong-text") {
+      await api(`session/${lead}/synthetic`, {
+        ...(scenario === "wrong-text" ? { id, description: "Broski · handoff" } : {}),
+        text: "unrelated maintenance notification",
+      })
+      await wait(api, lead)
+      assert.equal(requests.length, start + 1)
+      const input = requests[start]
+      assert(input.includes("unrelated maintenance notification") && input.includes("You lead this tracked project"))
+      assert(!input.includes("The assistant handed off this task") && !input.includes("Task data:") && !input.includes(task))
+      await turn(api, home, "check interrupted reservation")
+      assert.equal(source().attempt, message)
+      assert.deepEqual(source().receipts, [])
+      assert.equal(status().reports.length, 1)
+      assert.equal(status().reports[0].delivery, "reserved")
+      assert.deepEqual((await syntheticMessages(api, lead)).map(row => row.text), ["unrelated maintenance notification"])
+      cli("untrack", lead)
+      continue
+    }
+
+    const signal = { id, text, description: "Broski · handoff" }
+    const paged = scenario !== "lost"
+    if (paged) {
+      if (scenario === "paged-admitted") record("--admitted", id)
+      // OpenCode runs each queued input separately. Keep the plugin offline
+      // until the first inspection must look beyond the last 50 messages.
+      const registration = `${dir}/state/opencode/service.json`
+      renameSync(registration, `${registration}.saved`)
+      try {
+        assert.equal(idOf(await api(`session/${lead}/synthetic`, signal)).id, id)
+        await wait(api, lead)
+        for (let i = 0; i < 25; i++) {
+          await api(`session/${lead}/synthetic`, { text: `page filler ${i}` })
+          await wait(api, lead)
+        }
+      } finally {
+        renameSync(`${registration}.saved`, registration)
+      }
+      assert.equal(status().reports[0].delivery, scenario === "paged-admitted" ? "accepted" : "reserved")
+    } else {
+      handoffAction = shell("echo completed >> recovered-action")
+      assert.equal(idOf(await api(`session/${lead}/synthetic`, { ...signal, delivery: "steer" })).id, id)
+    }
+    await wait(api, lead)
+    assert.equal(requests.length, start + (paged ? 26 : 2))
+    assert(requests[start].includes(text))
+    if (paged) {
+      assert(requests.at(-1)!.includes("page filler 24"))
+      const page = list(await api(`session/${lead}/message?limit=50&order=desc`))
+      assert.equal(page.length, 50)
+      assert(!page.some(row => row.id === id))
+    } else assert(requests[start].includes(task))
+    const delivered = await syntheticMessages(api, lead)
+    assert.equal(delivered.length, paged ? 26 : 1)
+    assert.deepEqual(delivered.filter(row => row.text === text), [{ ...signal, type: "synthetic" }])
+    await turn(api, home, `reconcile ${scenario}`)
+    const recovered = status()
+    assert.equal(source().attempt, null)
+    assert.deepEqual(source().receipts.map(row => row.id), [id])
+    assert.equal(recovered.reports.length, 1)
+    const report = recovered.reports[0]
+    assert.equal(report.kind, "handoff")
+    assert.equal(report.message, message)
+    assert.equal(report.receipt, id)
+    assert.equal(report.delivery, "observed")
+    assert(report.accepted_ms && report.observed_ms)
+    assert.equal(recovered.verified_outcome, null)
+    if (paged) {
+      assert.equal(report.action, null)
+      assert.equal(recovered.action, null)
+    } else {
+      const actions = Schema.decodeUnknownSync(Schema.Array(Schema.Struct({
+        id: Schema.String, content: Schema.Array(Schema.Struct({
+          type: Schema.String, name: Schema.optional(Schema.String), state: Schema.optional(Schema.Struct({ status: Schema.String })),
+        })),
+      })))(await api(`session/${lead}/message?type=assistant&limit=100`)).filter(row =>
+        row.content.some(part => part.type === "tool" && part.name === "shell" && part.state?.status === "completed"))
+      assert.equal(actions.length, 1)
+      assert.equal(report.action, actions[0].id)
+      assert.equal(recovered.action, actions[0].id)
+      assert.equal(recovered.missing, "verified outcome")
+      const before = requests.length
+      tool = { name: "broski_handoff", arguments: JSON.stringify({ project: revision }) }
+      await api(`session/${home}/prompt`, { text: "retry recovered local handoff" })
+      await wait(api, home)
+      assert.equal(requests.length, before + 2)
+      assert(requests.at(-1)!.includes("was not sent") && requests.at(-1)!.includes("already"))
+      assert.deepEqual(await syntheticMessages(api, lead), delivered)
+      assert.deepEqual(await api(`session/${lead}/inbox`), [])
+      assert.equal(readFileSync(`${dir}/recovered-action`, "utf8"), "completed\n")
+      cli("verify-outcome", lead, actions[0].id)
+      assert.equal(status().verified_outcome, actions[0].id)
+      assert(!status().outstanding)
+    }
+    cli("untrack", lead)
+  }
+  console.log("PASS: local reservation stays private, lost admission recovers once, first receipt lookup beyond 50 messages")
+}
+
 const handoffAcross = Effect.fnUntraced(function*(dir: string, env: Record<string,string>, cli: (...args:string[]) => string) {
   tool = undefined
   handoffAction = undefined
@@ -2662,6 +2802,11 @@ const handoffAcross = Effect.fnUntraced(function*(dir: string, env: Record<strin
       const localRegistration = readFileSync(`${dir}/state/opencode/service.json`, "utf8")
       yield* Effect.tryPromise(async () => {
         cli("setup")
+        const localHome = idOf(await create(api, dir)).id
+        cli("adopt", localHome)
+        cli("coordinator", localHome, "on")
+        await localInterruptions(api, localHome, dir, env, cli)
+        cli("detach")
         home = idOf(await create(api, dir)).id
         cli("adopt", home)
         cli("coordinator", home, "on")
@@ -2775,6 +2920,8 @@ const handoffAcross = Effect.fnUntraced(function*(dir: string, env: Record<strin
         assert(result.includes("Signal admitted"), result.match(/Broski: handoff needs[^"]+/)?.[0] ?? result.slice(0,800))
         await wait(owner, project)
         assert(result.includes("Signal admitted"), result.slice(-600))
+        // This session has no custom permission rules and no permission responder.
+        assert.deepEqual(await api(`session/${home}/permission`), [])
         assert(existsSync(`${relay}/remote-handoff-action`))
         const remoteLead = requests.findIndex((row, index) => index >= remoteStart && row.includes("Automated Broski handoff"))
         assert(remoteLead >= 0 && !offered[remoteLead] && !menus[remoteLead]?.includes("broski_report"),
@@ -2914,8 +3061,8 @@ const lab = Effect.gen(function*() {
     XDG_DATA_HOME: `${dir}/data`, XDG_STATE_HOME: `${dir}/state`, XDG_CACHE_HOME: `${dir}/cache`,
     OPENCODE_DISABLE_MODELS_FETCH: "1", OPENCODE_DISABLE_AUTOUPDATE: "1", STUB: String(provider.port),
   }
-  const archive = new Bun.Glob("broski-*.tar.gz").scanSync({ cwd: "dist/homebrew-broski", absolute: true })
-  const files = Bun.argv[2] ? [Bun.argv[2]] : [...archive]
+  const files = Bun.argv[2] ? [Bun.argv[2]] :
+    [...new Bun.Glob("broski-*.tar.gz").scanSync({ cwd: "dist/homebrew-broski", absolute: true })]
   assert.equal(files.length, 1)
   execFileSync("tar", ["-xzf", files[0], "-C", dir], { env })
   const bundle = readFileSync(`${dir}/share/broski/server.js`, "utf8")
@@ -2924,6 +3071,39 @@ const lab = Effect.gen(function*() {
   const cli = (...args: string[]) => execFileSync(`${dir}/bin/broski`, args, { env, cwd: dir, encoding: "utf8", timeout: 5000 })
   mkdirSync(`${dir}/other`)
   configureFixture(dir)
+  if (Bun.argv[3]) {
+    const previous = `${dir}/previous`
+    mkdirSync(previous)
+    execFileSync("tar", ["-xzf", Bun.argv[3], "-C", previous], { env })
+    let home = ""
+    let project = ""
+    const marker = "preserve this assignment across service restarts"
+    for (const prefix of [previous, dir, previous]) {
+      const installed = (...args: string[]) => execFileSync(`${prefix}/bin/broski`, args,
+        { env, cwd: dir, encoding: "utf8", timeout: 5000 })
+      installed("setup")
+      yield* Effect.scoped(Effect.gen(function*() {
+        const api = yield* server(dir, env)
+        yield* Effect.tryPromise(async () => {
+          if (!home) {
+            const create = async () => idOf(await api("session", {
+              model: { providerID: "fixture", id: "dummy" }, location: { directory: dir },
+            })).id
+            home = await create()
+            project = await create()
+            installed("adopt", home)
+            installed("track", project, marker)
+          }
+          const input = await turn(api, home, "check the assignment")
+          assert(input.includes(marker) && input.includes('\\"state\\":\\"active\\"'))
+          assert.equal(input.includes('\\"handoff_state\\":'), installed("brief").includes('"handoff_state":'))
+          assert.equal(JSON.parse(installed("--sources", home))[0].source, project)
+        })
+      }))
+    }
+    console.log("PASS: previous, candidate and rolled-back services refresh the same adopted conversation")
+    return
+  }
   if (process.env.BROSKI_LAB_DIRECT === "1") {
     yield* directProof(dir, env, cli)
     yield* handoffAcross(dir, env, cli)

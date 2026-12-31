@@ -10,6 +10,7 @@ Usage: broski COMMAND
   track PROJECT_SESSION TASK HTTPS_ORIGIN HOST CREATED_MS DIRECTORY LABEL PROFILE
   brief                         Show the last saved project state
   verify-outcome PROJECT_SESSION MESSAGE
+  acknowledge PROJECT_SESSION MESSAGE    Accept the latest steering message for this assignment
   handoff-remote PROJECT_SESSION on|off    Resume or pause an unused remote handoff
   untrack PROJECT_SESSION
   coordinator SESSION on [MEMORY_DIRECTORY]

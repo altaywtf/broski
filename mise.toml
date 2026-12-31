@@ -21,6 +21,7 @@ blood test
 bun run --cwd plugin check
 bun run --cwd plugin test
 blood build -o broski
+bun test lab/store.test.ts
 version=$(sed -n 's/^    version: "\(.*\)"/\1/p' package.blood)
 test -n "$version"
 test "$(./broski --version)" = "broski $version"

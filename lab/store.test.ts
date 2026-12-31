@@ -1,0 +1,186 @@
+import { Database } from "bun:sqlite"
+import { afterEach, beforeEach, expect, test } from "bun:test"
+import { spawnSync } from "node:child_process"
+import { mkdtempSync, realpathSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+
+const home = "ses_home"
+let root: string
+
+function cli(args: string[], input?: unknown, status = 0) {
+  const result = spawnSync("./broski", args, {
+    env: { HOME: root, TMPDIR: root, XDG_DATA_HOME: `${root}/data`, XDG_CONFIG_HOME: `${root}/config` },
+    encoding: "utf8",
+    input: JSON.stringify(input),
+  })
+  if (result.error) throw result.error
+  expect(result.status, `${args[0]}: ${result.stderr}${result.stdout}`).toBe(status)
+  return result.stdout.trim()
+}
+
+beforeEach(() => {
+  root = realpathSync(mkdtempSync(join(tmpdir(), "broski-store-")))
+  // The standalone verify binary initializes the store before looking for the packaged plugin.
+  expect(cli(["setup"], undefined, 2)).toStartWith("Store ready.")
+  cli(["adopt", home])
+})
+
+afterEach(() => rmSync(root, { recursive: true, force: true }))
+
+const sources = () => JSON.parse(cli(["--sources", home]))
+const brief = () => {
+  const output = cli(["brief"])
+  return output.slice(output.indexOf("\n") + 1)
+}
+const rows = () => JSON.parse(brief()).responsibilities
+
+test("local reservation retains its message and delivery progress through an offline hold", () => {
+  const source = "ses_local"
+  const route = () => JSON.parse(cli(["--route", source]))
+  const row = () => rows().find((r: { source: string }) => r.source === source)
+  cli(["track", source, "Review"])
+  cli(["track", "ses_other", "Independent"])
+  const { revision, generation } = route()
+  const notice = { revision, kind: "handoff", topic: "general", message: "msg_original" }
+  const receipt = "msg_received"
+  expect(row().handoff_state).toBeNull()
+  cli(["--notice", source], notice)
+  cli(["--notice", source], { ...notice, message: "msg_duplicate" }, 2)
+  expect(sources().find((r: { source: string }) => r.source === source).attempt).toBe(notice.message)
+  expect(route()).toMatchObject({ attempt: notice.message, receipt: null })
+  expect(row().handoff_state).toBe("reserved")
+
+  const offline = { source, revision, generation, coverage: "unavailable", reason: "offline" }
+  cli(["--sync", home], [offline])
+  expect(row()).toMatchObject({ state: "unavailable", reports: null, handoff_state: "reserved" })
+  cli(["--admitted", source], { ...notice, receipt })
+  expect(route().receipt).toBe(receipt)
+  expect(row().handoff_state).toBe("accepted")
+  for (const state of ["queued", "observed"]) {
+    cli(["--sync", home], [{ ...offline, generation: route().generation, deliveries: [{ id: receipt, state }] }])
+    expect(row()).toMatchObject({ state: "unavailable", reports: null, handoff_state: state })
+  }
+  expect(rows().find((r: { source: string }) => r.source === "ses_other").handoff_state).toBeNull()
+})
+
+test("remote pause is idempotent and resume permits one attempt on the matching revision", () => {
+  const source = "ses_remote"
+  const assignment = "Check build"
+  cli(["track", source, assignment, "https://fixture.invalid", "fixture", "1", "/project", "remote", "fixture"])
+  const [{ revision, generation, owner }] = sources()
+  const identity = "fixture"
+  const update = { source, revision, generation, identity, coverage: "current" }
+  cli(["--sync", home], [update])
+  const attempt = { revision, owner, identity, assignment, home, message: "msg_first" }
+  const reserve = ["--handoff-remote", source]
+  for (let i = 0; i < 2; i++) {
+    cli(["handoff-remote", source, "off"])
+    expect(sources()[0].remote_handoff).toBe("paused")
+    expect(rows()[0].handoff_state).toBe("paused")
+    cli(reserve, attempt, 2)
+  }
+  cli(["--sync", home], [{ ...update, generation: generation + 1, coverage: "unavailable" }])
+  expect(rows()[0]).toMatchObject({ state: "unavailable", handoff_state: "paused" })
+  cli(["--sync", home], [{ ...update, generation: generation + 2 }])
+  cli(["handoff-remote", source, "on"])
+  expect(sources()[0].remote_handoff).toBe("authorized")
+  cli(reserve, { ...attempt, revision: revision + 1 }, 2)
+  expect(JSON.parse(cli(reserve, attempt))).toMatchObject({ revision, assignment })
+  cli(reserve, { ...attempt, message: "msg_second" }, 2)
+  expect(sources()[0]).toMatchObject({ remote_handoff: "attempted", attempt: attempt.message })
+  expect(rows()[0].handoff_state).toBe("reserved")
+})
+
+test("a stale second update rolls back the first project's cancellation and identity", () => {
+  cli(["track", "ses_first", "First"])
+  cli(["track", "ses_second", "Second"])
+  const before = sources()
+  const snapshot = rows()
+  const [first, second] = before
+  const update = { coverage: "current", identity: "fixture" }
+  cli(["--refresh", home], [
+    { ...update, source: first.source, revision: first.revision, generation: first.generation, latest: "msg_stop", cancel: "msg_stop" },
+    { ...update, source: second.source, revision: second.revision, generation: second.generation + 1 },
+  ], 2)
+  expect(sources()).toEqual(before)
+  expect(rows()).toEqual(snapshot)
+})
+
+test("acknowledgement requires fresh matching steering and never rearms a spent handoff", () => {
+  const source = "ses_review"
+  cli(["track", source, "Finish the build"])
+  const [{ revision }] = sources()
+  const notice = { revision, kind: "handoff", topic: "general", message: "msg_original" }
+  cli(["--notice", source], notice)
+  cli(["--admitted", source], { ...notice, receipt: "msg_received" })
+  const update = (latest: string, cancel = "") => ({
+    source, revision, generation: sources()[0].generation, coverage: "current", latest, cancel,
+  })
+  const refresh = (latest: string, cancel = "") => cli(["--sync", home], [update(latest, cancel)])
+  const acknowledge = (id: string, code = 0) => cli(["acknowledge", source, id], undefined, code)
+  refresh("msg_first")
+  const stale = update("msg_first")
+  acknowledge("msg_wrong", 2)
+  acknowledge("msg_first")
+  expect(rows()[0].state).toBe("review")
+  cli(["--sync", home], [stale], 2)
+  refresh("msg_new")
+  expect(rows()[0]).toMatchObject({ state: "review", evidence: "msg_new" })
+  acknowledge("msg_first", 2)
+  acknowledge("msg_new")
+  refresh("msg_new")
+  refresh("msg_new")
+  expect(rows()[0]).toMatchObject({ state: "active", project: revision, handoff_state: "accepted" })
+  expect(rows()[0].reports[0].receipt).toBe("msg_received")
+  cli(["--notice", source], { ...notice, message: "msg_duplicate" }, 2)
+  refresh("msg_last")
+  acknowledge("msg_last")
+  refresh("msg_last", "msg_cancel")
+  expect(rows()[0].state).toBe("cancelled")
+  acknowledge("msg_last", 2)
+})
+
+test("refresh and saved brief retain all projects and reports beyond 64 KiB", () => {
+  const task = 'Review "'.padEnd(512, '"')
+  const topics = ["general", "scope", "access", "approval", "implementation", "verification", "delivery", "safety"]
+  const db = new Database(`${root}/data/broski/broski.db`, { readwrite: true })
+  try {
+    const project = db.prepare("INSERT INTO projects(revision,slot,source,task,since,coverage,cancelled) VALUES (?,1,?,?,1,'current',?)")
+    const notice = db.prepare("INSERT INTO project_notices(revision,kind,topic,message,pending) VALUES (?,?,?,?,?)")
+    const admit = db.prepare("INSERT INTO admissions(revision,kind,topic,receipt,accepted) VALUES (?,?,?,?,1)")
+    db.transaction(() => {
+      for (let id = 1; id <= 24; id++) {
+        project.run(id, `ses_${id}`, task, id <= 16 ? `msg_stop${id}` : null)
+        if (id <= 16) continue
+        for (const kind of ["milestone", "blocker", "decision", "handoff"]) {
+          const quiet = kind === "milestone" || kind === "blocker"
+          for (const topic of topics.slice(0, quiet ? 8 : kind === "decision" ? 4 : 1)) {
+            const key = `${id}_${kind}_${topic}`
+            notice.run(id, kind, topic, `msg_${key}`, Number(quiet))
+            if (!quiet) admit.run(id, kind, topic, `msg_received_${key}`)
+          }
+        }
+      }
+    })()
+  } finally {
+    db.close()
+  }
+
+  const updates = Array.from({ length: 8 }, (_, i) => ({
+    source: `ses_${17 + i}`, revision: 17 + i, generation: 0, coverage: "current",
+  }))
+  const refreshed = cli(["--refresh", home], updates)
+  expect(Buffer.byteLength(refreshed)).toBeGreaterThan(64 * 1024)
+  const saved = JSON.parse(brief())
+  expect(saved).toEqual(JSON.parse(refreshed))
+  expect(saved.responsibilities).toHaveLength(24)
+  for (const [i, row] of saved.responsibilities.entries()) {
+    expect(row).toMatchObject({ project: i + 1, task, state: i < 16 ? "cancelled" : "active" })
+    if (i < 16) continue
+    expect(row.handoff_state).toBe("accepted")
+    expect(row.reports).toHaveLength(21)
+    expect(row.reports.filter((r: { kind: string }) => r.kind === "decision")).toHaveLength(4)
+    expect(row.reports).toContainEqual(expect.objectContaining({ kind: "handoff", receipt: `msg_received_${i + 1}_handoff_general` }))
+  }
+})

@@ -16,6 +16,8 @@ mise run verify
 ```
 
 Repeat setup after changing the compiler, SQLite pin or lockfile.
+`verify` runs the standalone CLI against disposable stores, including
+interrupted handoffs, review acknowledgements and large snapshots.
 To build an installable archive, follow the [local package guide](opencode.md#build-the-local-package).
 
 ## Verify the installed package

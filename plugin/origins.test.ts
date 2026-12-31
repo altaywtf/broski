@@ -192,6 +192,94 @@ test("a long handoff turn follows the history cursor and stops at the newest inp
   expect(await allowed()).toBe(false)
 })
 
+describe("native child callbacks", () => {
+  const childID = "ses_child"
+  const child = { ...sessionInfo(childID, "prj_fixture", "/synthetic/a", T + 5), parentID: HOME }
+  const user = userMessage("msg_request", "delegate the task", T)
+  const current = { id: "msg_current", type: "assistant", time: { created: T + 100 } }
+  const callback = (at: number) => ({
+    id: `msg_callback_${at}`, type: "synthetic", time: { created: T + at },
+    metadata: { source: "subagent", childID, state: "completed" },
+    text: `<background-result kind="subagent" sessionID="${childID}" state="completed">\ndone\n</background-result>`,
+  })
+  const result = (created: number, completed: number) => ({
+    id: "msg_result", type: "assistant", time: { created: T + created, completed: T + completed },
+    content: [{ type: "text", text: "done" }],
+  })
+  const delegate = (ran: number, completed: number) => ({
+    id: `msg_delegate_${ran}`, type: "assistant", time: { created: T + ran - 3 },
+    content: [{
+      id: `call_${ran}`, type: "tool", name: "subagent",
+      time: { created: T + ran - 2, ran: T + ran, completed: T + completed },
+      state: {
+        status: "completed", metadata: { sessionID: childID }, input: ran === 5 ? {} : { sessionID: childID },
+        content: [{ type: "text", text: "started" }],
+      },
+    }],
+  })
+  const first = delegate(5, 15)
+  const followUp = delegate(50, 55)
+  const allowed = (history: Message[], reply: Message, session = child) => {
+    globalThis.fetch = (async (input: Parameters<typeof fetch>[0]) => {
+      const url = new URL(String(input))
+      if (url.pathname === `/api/session/${HOME}/message`) {
+        const start = url.searchParams.get("cursor") === "older+page" ? 50 : 0
+        const data = [current, ...history, user]
+        return Response.json({
+          data: data.slice(start, start + 50), cursor: data.length > start + 50 ? { next: "older+page" } : {},
+        })
+      }
+      if (url.pathname === `/api/session/${childID}`) return Response.json({ data: session })
+      if (url.pathname === `/api/session/${childID}/message` &&
+          url.searchParams.get("type") === "assistant" && url.searchParams.get("order") === "desc" &&
+          url.searchParams.get("limit") === "1") return Response.json({ data: [reply], cursor: {} })
+      throw Error("unexpected callback evidence request")
+    }) as typeof fetch
+    return Effect.runPromise(currentBrief(LOCAL, HOME, current.id))
+  }
+
+  test("accepts a fast native reply and rejects a copied callback without a new delegation", async () => {
+    const reply = result(6, 10)
+    expect(await allowed([callback(10), first], reply)).toBe(true)
+    expect(await allowed([callback(80), callback(10), first], reply)).toBe(false)
+    expect(await allowed([callback(10), first], reply, { ...child, parentID: "ses_other" })).toBe(false)
+    expect(await allowed([callback(10), first], { ...reply, content: [{ type: "text", text: "other" }] })).toBe(false)
+  })
+
+  test("a reused child must produce a fresh reply for the newest delegation", async () => {
+    const history = [callback(80), followUp, callback(30), first]
+    expect(await allowed(history, result(51, 70))).toBe(true)
+    expect(await allowed(history, result(10, 20))).toBe(false)
+    expect(await allowed([callback(80), followUp, first], result(49, 60))).toBe(false)
+  })
+
+  test("rejects ambiguous or inconsistent timing without falling back to an older call", async () => {
+    const history = [callback(80), followUp, first]
+    for (const reply of [
+      result(50, 60), result(60, 59), result(60, 81),
+      { ...result(60, 70), time: { completed: T + 70 } },
+      { ...result(60, 70), time: { created: T + 60 } },
+    ]) {
+      expect(await allowed(history, reply)).toBe(false)
+    }
+    expect(await allowed([callback(101), followUp], result(60, 70))).toBe(false)
+    const [call] = followUp.content
+    for (const time of [undefined, { created: T + 48, completed: T + 55 }, { ...call.time, completed: T + 49 }]) {
+      const ambiguous = { ...followUp, content: [{ ...call, time }] }
+      expect(await allowed([callback(80), ambiguous, first], result(60, 70))).toBe(false)
+    }
+    const duplicate = { ...followUp, content: [call, { ...call, id: "call_duplicate" }] }
+    expect(await allowed([callback(80), duplicate, first], result(60, 70))).toBe(false)
+  })
+
+  test("keeps the newest delegation across a history page boundary", async () => {
+    const steps = Array.from({ length: 47 }, (_, i) => assistantAction(`msg_step_${i}`, T + 79))
+    const history = [callback(80), ...steps, followUp, callback(30), first]
+    expect(await allowed(history, result(60, 70))).toBe(true)
+    expect(await allowed(history, result(10, 20))).toBe(false)
+  })
+})
+
 describe("production inspect over HTTPS origins", () => {
   test("untrusted, missing or invalid time cannot establish current evidence", async () => {
     const source = "ses_unordered"

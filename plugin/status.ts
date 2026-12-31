@@ -15,12 +15,14 @@ const age = (timestamp: number | null, now: number) =>
   timestamp === null ? null : Math.max(0, now - timestamp)
 
 const serviceUnavailable = "OpenCode service unavailable or timed out."
+const handoffStates = new Set(["paused", "reserved", "accepted", "queued", "observed"])
 
 function projectStatus(state: string, execution: string, reason: string, verified: string | null, background: boolean, activeChildren: number | "unknown") {
   if (verified) return "verified"
   if (state === "cancelled") return "stopped"
   if (state === "unavailable") {
     if (reason === serviceUnavailable || reason.startsWith(`${serviceUnavailable.slice(0, -1)} (`)) return "offline"
+    // Earlier installed versions persisted a confirmation hold on worktree moves.
     if (reason.includes("worktree") || reason.includes("confirmation")) return "waiting"
     return "unknown"
   }
@@ -90,6 +92,7 @@ export function projectStatuses(brief: string, sources: readonly StatusSource[],
       total_children: totalChildren,
       worker_state: workerState,
       background,
+      handoff_state: typeof raw.handoff_state === "string" && handoffStates.has(raw.handoff_state) ? raw.handoff_state : null,
       outstanding: raw.outstanding === true || raw.outstanding === 1,
       expected,
       missing,
