@@ -165,7 +165,7 @@ const server = Effect.fnUntraced(function*(dir: string, env: Record<string, stri
   const request = async (path: string, body?: object, method = body ? "POST" : "GET") => {
     const response = await fetch(`${endpoint.url}/api/${path}`, {
       headers: { ...Service.headers(endpoint), "Content-Type": "application/json", "x-opencode-directory": dir },
-      method, body: JSON.stringify(body), signal: AbortSignal.timeout(20000), redirect: "error",
+      method, body: JSON.stringify(body), signal: AbortSignal.timeout(30000), redirect: "error",
     })
     assert(response.ok, `${method} ${path}: ${response.status}`)
     if (response.status !== 204) return await response.json() as unknown
@@ -1510,6 +1510,7 @@ marker="$(dirname "$config")/.slow-session-read"
 case "$path" in
   /api/session\?parentID=*) if [ ! -e "$marker" ]; then : > "$marker"; sleep 2.2; fi ;;
 esac
+[ ! -e "$(dirname "$config")/.slow-all-reads" ] || sleep 0.5
 export OPENCODE_PASSWORD="$pw"
 shift 1
 exec opencode "$@"
@@ -1708,6 +1709,20 @@ exec opencode "$@"
     assert(!fnoxCalls.join("\n").includes(fixturePassword) && !fnoxCalls.join("\n").includes("ambient-fixture-secret"))
     assert(!JSON.stringify(first.value).includes(fixturePassword) && !JSON.stringify(first.value).includes("ambient-fixture-secret"))
     console.log("PASS: coordinator status path uses isolated HTTPS profile CLI and keeps identity/evidence/child counts without creating subagents")
+
+    // Native HTTPS CLI startup cost across all fixed reads fits the bounded remote timeout.
+    writeFileSync(`${dir}/.config/fnox/.slow-all-reads`, "")
+    let slow
+    try {
+      slow = await call(home)
+    } finally {
+      rmSync(`${dir}/.config/fnox/.slow-all-reads`, { force: true })
+    }
+    const slowExternal = (slow.value.projects as Array<Record<string, unknown>>).find(row => row.project === externalRow.project)!
+    assert.equal(slowExternal.status, "idle", JSON.stringify(slowExternal))
+    assert.equal(slowExternal.reason, "")
+    assert.equal(slowExternal.project_identity, storedIdentity(externalRow.project as number))
+    console.log("PASS: slow native HTTPS reads keep external status available")
 
     const childSettled = async (parent: string) => {
       for (let i = 0; i < 200; i++) {
