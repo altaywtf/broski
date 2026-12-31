@@ -388,7 +388,7 @@ const guard = async (api: API, home: string, dir: string, unrelated: string) => 
 }
 
 const directHandoffProof = async (api: API, home: string, cli: (...args: string[]) => string, dir: string,
-  lead: string, revision: number, blockedName: string, label: string) => {
+  lead: string, blockedName: string, label: string) => {
   const snapshot = async () => {
     const rows = await sessionRows(api)
     return {
@@ -522,7 +522,7 @@ const workerRoles = async (api: API, home: string, cli: (...args: string[]) => s
   const localRevision = revisionOf(localProject)
   assert.equal(statusOf(localRevision).state, "active")
   const beforeTarget = JSON.stringify(await api(`session/${trackedProject}/message?limit=100`))
-  await directHandoffProof(api, home, cli, dir, localProject, localRevision, "localSteer", "local direct steer")
+  await directHandoffProof(api, home, cli, dir, localProject, "localSteer", "local direct steer")
   cli("untrack", localProject)
   assert.equal(JSON.stringify(await api(`session/${trackedProject}/message?limit=100`)), beforeTarget)
   console.log("PASS: local coordinator handoff creates one receipt, lead action and returned report with zero workers or new roots")
@@ -598,7 +598,6 @@ const workerRoles = async (api: API, home: string, cli: (...args: string[]) => s
   cli("untrack", callbackProject)
 
   const targetRevision = revisionOf(trackedProject)
-  const targetBefore = JSON.stringify(await api(`session/${home}/message?limit=200`))
   const targetUser = await userMessages(api, trackedProject)
   const targetSynthetic = await syntheticMessages(api, trackedProject)
   const relay = (sessionID: string, text: string): Tool => ({
@@ -687,7 +686,7 @@ const workerRoles = async (api: API, home: string, cli: (...args: string[]) => s
   assert((await transcript(ordinary.child)).includes(adminError) ||
     requests.slice(ordinary.index).some(row => row.includes(adminError)), "ordinary-mode worker admin call was not denied")
   assert.equal(JSON.stringify(await api(`session/${trackedProject}/message?limit=100`)), ordinaryBefore)
-  cli("coordinator", home, "on", dir)
+  cli("coordinator", home, "on")
   console.log("PASS: worker descendants deny management and cross-session tools while code work and unrelated workers stay native")
 }
 
@@ -2338,7 +2337,7 @@ printf '%s\n' "$pw"
         dateBehind = lag
         const label = lag ? `${offset}ms with cached Date ${lag}ms behind` : `${offset}ms`
         const target = await trackHistory(`Service clock ${label}`, "clock check", "clock-owner")
-        const { grant, old, previous, seen } = target
+        const { old, previous, seen } = target
         const row = () => briefRow(cli, target.id)
         await eventually(() => seen.has(old) && seen.has(previous) && row()?.state === "active",
           `active assignment ignoring pre-grant history at ${label}`)
@@ -2536,8 +2535,6 @@ printf '%s\n' "$pw"
     assert(await childSettled(completedProject), "Missing completed worker callback")
     await wait(api, completedProject)
     cli("track", completedProject, "completed project after worker")
-    const completedRevision = (JSON.parse(cli("--sources", home)) as Array<{ source: string; revision: number }>)
-      .find(row => row.source === completedProject)!.revision
     // An active native child changes status to running and returns to idle when done.
     const childrenWorker = Schema.decodeUnknownSync(Schema.Struct({ id: Schema.String }))(await api("session", {
       title: "Children Worker", model: { providerID: "fixture", id: "dummy" }, parentID: childrenProject,
@@ -2592,8 +2589,6 @@ printf '%s\n' "$pw"
     assert.equal(clearRow.total_children, 0)
     assert.equal(clearRow.worker_state, "never")
     assert.equal(clearRow.background, false)
-    const childrenRevision = (JSON.parse(cli("--sources", home)) as Array<{ source: string; revision: number }>)
-      .find(row => row.source === childrenProject)!.revision
     const clearChildren = rowOf(clear.value.projects as Array<Record<string, unknown>>, childrenProject)!
     assert.equal(clearChildren.status, "idle")
     assert.equal(clearChildren.active_children, 0)
@@ -2674,8 +2669,6 @@ printf '%s\n' "$pw"
     const tlsBad = await create(owner, "TLS Bad Project", peer)
     const tlsOrigin = `https://127.0.0.1:${untrustedPort}`
     cli("track", tlsBad.id, "tls failure", tlsOrigin, hostname(), String(tlsBad.time.created), peer, "tls-owner", fixtureProfile)
-    const tlsBadRevision = (JSON.parse(cli("--sources", home)) as Array<{ source: string; revision: number }>)
-      .find(row => row.source === tlsBad.id)!.revision
     const tlsBadCall = await call(home)
     const tlsBadRow = rowOf(tlsBadCall.value.projects as Array<Record<string, unknown>>, tlsBad.id, "tls failure")!
     assert.equal(tlsBadRow.status, "offline", JSON.stringify(tlsBadRow))
@@ -2877,7 +2870,6 @@ const handoffAcross = Effect.fnUntraced(function*(dir: string, env: Record<strin
   })
   let home = ""
   let uncertain = ""
-  let uncertainRevision = 0
   type RelayMode = { mode: "pass" | "offline" | "drop", dropPath: string }
   const serveRelay = (port: number, state: RelayMode) => Bun.serve({
     hostname: "127.0.0.1", port: 0,
@@ -2936,7 +2928,6 @@ const handoffAcross = Effect.fnUntraced(function*(dir: string, env: Record<strin
           source: Schema.String, revision: Schema.Int, remote_handoff: Schema.String,
         })))(JSON.parse(cli("--sources", home)))
         const source = (id: string) => rows().find(row => row.source === id)!
-        const revisionOf = (id: string) => source(id).revision
         const status = (id: string) => briefRow(cli, id)
         const snapshot = async (svc: API) => {
           const rows = await sessionRows(svc)
@@ -3112,7 +3103,6 @@ const handoffAcross = Effect.fnUntraced(function*(dir: string, env: Record<strin
         assert(result.includes("already admitted"), result.slice(-600))
         assert.equal((await syntheticMessages(owner, uncertain)).length, 1)
         assert.equal((await syntheticMessages(api, uncertain)).length, 0)
-        uncertainRevision = revisionOf(uncertain)
       })
     }))
   }))
@@ -3141,33 +3131,6 @@ const handoffAcross = Effect.fnUntraced(function*(dir: string, env: Record<strin
       })
     }))
   }))
-})
-
-const directProof = Effect.fnUntraced(function*(dir: string, env: Record<string,string>, cli: (...args:string[]) => string) {
-  cli("setup")
-  const api = yield* server(dir, env)
-  yield* Effect.tryPromise(async () => {
-    const create = async (title: string) => idOf(await api("session", {
-      title, model: { providerID: "fixture", id: "dummy" }, location: { directory: dir },
-    })).id
-    const home = await create("Direct proof home")
-    const lead = await create("Direct proof coordinator")
-    const initial = Schema.decodeUnknownSync(Schema.Array(Schema.Struct({
-      id: Schema.String, parentID: Schema.optional(Schema.String),
-    })))(await api("session?limit=1000"))
-    assert.deepEqual(initial.map(row => row.id).sort(), [home, lead].sort())
-    assert(initial.every(row => row.parentID === undefined), "direct proof started with worker sessions")
-    cli("adopt", home)
-    cli("coordinator", home, "on")
-    cli("track", lead, "direct handoff proof")
-    await turn(api, home, "pin direct proof grant")
-    const revision = Schema.decodeUnknownSync(Schema.Array(Schema.Struct({
-      source: Schema.String, revision: Schema.Int,
-    })))(JSON.parse(cli("--sources", home))).find(row => row.source === lead)!.revision
-    await directHandoffProof(api, home, cli, dir, lead, revision, "directLead", "direct handoff proof")
-    cli("detach")
-    console.log("PASS: isolated installed direct handoff in coordinator mode has one synthetic receipt, lead action, returned report and zero extra sessions or roots")
-  })
 })
 
 const lab = Effect.gen(function*() {
@@ -3222,11 +3185,6 @@ const lab = Effect.gen(function*() {
       }))
     }
     console.log("PASS: previous, candidate and rolled-back services refresh the same adopted conversation")
-    return
-  }
-  if (process.env.BROSKI_LAB_DIRECT === "1") {
-    yield* directProof(dir, env, cli)
-    yield* handoffAcross(dir, env, cli)
     return
   }
   if (process.env.BROSKI_LAB_SLICE) {
@@ -3350,14 +3308,8 @@ const lab = Effect.gen(function*() {
     })
   }))
   assert.throws(() => cli("coordinator", unrelated, "on"))
-  using memory = new Database(`${dir}/memory.db`)
-  memory.run("CREATE VIEW current_memory AS SELECT 'reviewed-note' AS fact")
-  chmodSync(`${dir}/memory.db`, 0o600)
-  mkdirSync(`${dir}/large`, { mode: 0o700 })
-  writeFileSync(`${dir}/large/memory.db`, Buffer.alloc(1_048_577), { mode: 0o600 })
-  assert.throws(() => cli("coordinator", home, "on", `${dir}/large`), { status: 2, stdout: /1 MiB/ })
-  cli("coordinator", home, "on", `${dir}/`)
-  assert.equal(JSON.parse(cli("--coordinator")).memory, dir)
+  assert.throws(() => cli("coordinator", home, "on", dir), { status: 2, stdout: /Usage: broski/ })
+  cli("coordinator", home, "on")
   cli("setup")
   yield* Effect.scoped(Effect.gen(function*() {
   const api = yield* server(dir, env)

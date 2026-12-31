@@ -155,6 +155,29 @@ package's `bin/broski setup`, restart and check the same state. This
 switches the loader without restoring a database snapshot. If state
 differs, stop and preserve both copies for investigation.
 
+## Uninstall
+
+1. Stop OpenCode, including any background service and OpenCode Desktop.
+2. To remove your adoption and every tracked task, run `broski detach`. Skip
+   this if you plan to come back.
+3. Remove both plugins:
+
+   ```sh
+   rm -r "${XDG_CONFIG_HOME:-$HOME/.config}/opencode/plugins/broski"
+   rm -r "${XDG_CONFIG_HOME:-$HOME/.config}/opencode/plugins/broski-links"
+   ```
+
+4. Remove the package the way you installed it:
+   - **mise:** `mise unuse -g github:altaywtf/broski`
+   - **Homebrew:** `brew uninstall altaywtf/tap/broski`
+   - **Source build:** delete `broski-packages` in `$XDG_DATA_HOME`
+     (default `~/.local/share`).
+5. Start OpenCode.
+
+This keeps the private store in `$XDG_DATA_HOME/broski` (default
+`~/.local/share/broski`). To erase its history too, delete that folder. You
+can't undo this without a backup. Conversations stay in OpenCode.
+
 ## Adopt and follow
 
 As the local owner, run `broski setup` once. It creates
@@ -418,9 +441,8 @@ it to delegate a build, then send a follow-up while the worker runs. The
 worker has its own session and permissions and the assistant can answer
 before it finishes.
 
-Existing memory directory settings are preserved. The plugin no longer
-restricts the shell to a single memory query. Review native permissions
-before upgrading. A long foreground command can delay replies.
+Coordinator mode no longer takes a memory directory. A saved one is kept but
+not used. A long foreground command can delay replies.
 
 ### Choose models for delegation
 

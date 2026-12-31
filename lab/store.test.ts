@@ -641,3 +641,15 @@ test("follow-up notes identify the session without its private number or task te
     session: source, missing: "verified outcome", receipt: null, action: "msg_action",
   }])
 })
+
+test("coordinator mode takes no directory and keeps one saved by an older version", () => {
+  expect(cli(["coordinator", home, "on", root], undefined, 2)).toContain("Usage: broski")
+  cli(["coordinator", home, "on"])
+  expect(JSON.parse(cli(["--coordinator"]))).toMatchObject({ active: true, memory: "" })
+  {
+    using db = new Database(`${root}/data/broski/broski.db`, { readwrite: true })
+    db.run("UPDATE coordinator SET memory='/synthetic/memory'")
+  }
+  cli(["coordinator", home, "on"])
+  expect(JSON.parse(cli(["--coordinator"]))).toMatchObject({ active: true, memory: "/synthetic/memory" })
+})

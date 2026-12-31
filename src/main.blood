@@ -13,7 +13,7 @@ Usage: broski COMMAND
   acknowledge PROJECT_SESSION MESSAGE    Accept the latest steering message for this assignment
   handoff-remote PROJECT_SESSION on|off    Resume or pause an unused remote handoff
   untrack PROJECT_SESSION
-  coordinator SESSION on [MEMORY_DIRECTORY]
+  coordinator SESSION on
   coordinator SESSION off
   model SESSION worker|coordinator PROVIDER/MODEL[#VARIANT]
   model SESSION off

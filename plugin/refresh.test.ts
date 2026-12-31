@@ -15,7 +15,6 @@ const L = "ses_fixture_local"
 const L2 = "ses_fixture_local_b"
 const BRIEF = JSON.stringify({ identity: "Broski, personal assistant", responsibilities: [] })
 const BUSY = "Another Broski process is using the store. Try again."
-const LIST_CHANGED = "The list of tracked conversations changed during the check. Try again."
 const PROJECT_CHANGED = "A tracked conversation changed during the check. Try again."
 const UNREADABLE = "The private Broski store cannot be opened or read. Run broski setup."
 const GENERIC = "Broski could not complete the private store request."

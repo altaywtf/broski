@@ -6,7 +6,7 @@ if (( $# < 1 )); then
 fi
 candidate=$1
 shift
-unset BROSKI_LAB_DIRECT BROSKI_LAB_SLICE
+unset BROSKI_LAB_SLICE
 version=$(opencode --version)
 case "$version" in
   'opencode v2.7.0'|'2.7.0') ;;
