@@ -61,4 +61,11 @@ test "active children are bounded or unknown" {
     assert !valid_update(update)
     update.active_children = 1001
     assert !valid_update(update)
+    update.active_children = 0
+    update.total_children = 3
+    assert valid_update(update)
+    update.total_children = -2
+    assert !valid_update(update)
+    update.total_children = 1001
+    assert !valid_update(update)
 }

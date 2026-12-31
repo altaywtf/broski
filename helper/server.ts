@@ -314,17 +314,21 @@ const executionAt = (endpoint: Target, id: string) => activeAt(endpoint).pipe(
 const childrenAt = Effect.fnUntraced(function*(endpoint: Target, id: string, active: Record<string, unknown>) {
   const seen = new Set<string>()
   let next: string | undefined
-  let count = 0
+  let activeCount = 0
+  let total = 0
   for (let pageIndex = 0; pageIndex < 4; pageIndex++) {
     const query = `session?parentID=${encodeURIComponent(id)}&limit=50${next ? `&cursor=${encodeURIComponent(next)}` : ""}`
     const { data, cursor } = yield* Schema.decodeUnknownEffect(childPage)(yield* read(endpoint, query))
     for (const child of data) {
       if (child.parentID !== id || child.id === id || seen.has(child.id)) return "unknown"
       seen.add(child.id)
-      if (child.fork === undefined && Object.hasOwn(active, child.id)) count++
+      if (child.fork === undefined) {
+        total++
+        if (Object.hasOwn(active, child.id)) activeCount++
+      }
     }
     next = cursor.next ?? undefined
-    if (!next) return count
+    if (!next) return { active: activeCount, total }
     if (next.length > 4096) return "unknown"
   }
   return "unknown"
@@ -376,13 +380,14 @@ const inspect = Effect.fnUntraced(function*(here: Endpoint, home: string, grant:
   ) : undefined
   const active = yield* activeAt(endpoint).pipe(Effect.catch(() => Effect.succeed(undefined)))
   const execution = active ? (Object.hasOwn(active, grant.source) ? "running" : "idle") : "unknown"
-  const activeChildren = active
-    ? yield* childrenAt(endpoint, grant.source, active).pipe(Effect.catch(() => Effect.succeed("unknown")))
-    : "unknown"
+  const children = active
+    ? yield* childrenAt(endpoint, grant.source, active).pipe(Effect.catch(() => Effect.succeed("unknown" as const)))
+    : "unknown" as const
   const after = yield* resolveOwnerState(here, grant)
   if (!after || "reason" in after || after.identity !== identity || owner.instance !== after.instance || endpoint.url !== after.endpoint.url) return unavailable
   return { ...result, identity, execution,
-    active_children: typeof activeChildren === "number" ? activeChildren : -1,
+    active_children: children === "unknown" ? -1 : children.active,
+    total_children: children === "unknown" ? -1 : children.total,
     action: observed?.action,
     deliveries: [...(observed?.deliveries ?? []), ...(incoming?.deliveries ?? [])] }
 })
