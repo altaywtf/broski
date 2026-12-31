@@ -2,30 +2,17 @@ name: OpenCode companion
 
 on:
   pull_request:
-    paths:
-      - .github/workflows/release.yml
-      - wax.json
-      - packaging/**
-      - helper/server.ts
-      - helper/projects.ts
-      - helper/service.ts
-      - helper/status.ts
-      - helper/fixture/companion.ts
-      - helper/bun.lock
-      - helper/package.json
-      - helper/patches/**
-      - src/**
-      - native/**
-      - lab/setup_sqlite.blood
-      - package.blood
-      - package.lock
-      - mise.toml
-      - LICENSE
   push:
     branches: [main]
 
 permissions: {}
 jobs:
+  scope:
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/scope.yml
+
   plan:
     if: >-
       github.event_name == 'push' && github.repository_id == '1513972508' &&
@@ -36,9 +23,11 @@ jobs:
     uses: uinaf/.github/.github/workflows/plan-track.yml@4f72fc2e9e12df1be95683f44e9762b5924bc857 # v6.6.1
 
   build:
-    needs: plan
+    needs: [plan, scope]
     if: >-
-      !cancelled() && (github.event_name == 'pull_request' || needs.plan.result == 'success')
+      !cancelled() && (needs.plan.result == 'success' ||
+      (github.event_name == 'pull_request' &&
+      (needs.scope.result != 'success' || needs.scope.outputs.run != 'false')))
     permissions:
       contents: read
     runs-on: macos-latest
