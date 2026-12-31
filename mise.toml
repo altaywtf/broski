@@ -61,6 +61,11 @@ description = "Exercise an isolated installed conversation on macOS with OpenCod
 depends = ["companion-build"]
 run = 'bun helper/fixture/companion.ts'
 
+[tasks.companion-direct]
+description = "Exercise isolated installed direct coordinator handoff proof on macOS with OpenCode 2.7.0"
+depends = ["companion-build"]
+run = 'BROSKI_LAB_DIRECT=1 bun helper/fixture/companion.ts'
+
 [tasks.live-cases]
 description = "Exercise installed Linux live cases against a disposable loopback service"
 depends = ["lab-build"]

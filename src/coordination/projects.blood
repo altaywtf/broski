@@ -38,6 +38,12 @@ priv fn companion_schema() -> bool needs { Storage } {
         PRIMARY KEY(revision,kind,topic),
         FOREIGN KEY(revision,kind,topic) REFERENCES project_notices ON DELETE CASCADE
     ) STRICT"#) &&
+    execute(r#"CREATE TABLE IF NOT EXISTS remote_handoffs(
+        revision INTEGER PRIMARY KEY REFERENCES projects ON DELETE CASCADE,
+        source TEXT NOT NULL, identity TEXT NOT NULL, owner TEXT NOT NULL,
+        assignment TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('authorized','attempted')) DEFAULT 'authorized',
+        message TEXT, attempted INTEGER
+    ) STRICT"#) &&
     (Storage.step("SELECT count(*) FROM pragma_table_info('projects') WHERE name='owner'","","") == 1 ||
         execute("ALTER TABLE projects ADD COLUMN owner TEXT NOT NULL DEFAULT ''")) &&
     (Storage.step("SELECT count(*) FROM pragma_table_info('projects') WHERE name='generation'","","") == 1 ||
@@ -81,6 +87,9 @@ priv fn track_project(source: str, task: str, owner: str) -> bool needs { Storag
 priv fn project_sources() -> Option<str> needs { Storage } {
     read_record(r#"SELECT json_group_array(json_object('source',source,'revision',revision,'since',since,'generation',generation,
         'owner',owner,'identity',coalesce(identity,''),
+        'remote_handoff',coalesce((SELECT state FROM remote_handoffs r WHERE r.revision=projects.revision
+            AND r.source=projects.source AND r.identity=coalesce(project_status.identity,'')
+            AND r.owner=projects.owner AND r.assignment=projects.task),''),
         'receipts',json((SELECT json_group_array(json_object('id',receipt,'kind',kind,'observed',a.observed)) FROM admissions a WHERE a.revision=projects.revision)),
         'pending',verified IS NULL AND EXISTS(SELECT 1 FROM project_notices n WHERE n.revision=projects.revision AND pending=1),
         'follow',EXISTS(SELECT 1 FROM follow_up f WHERE f.revision=projects.revision AND f.marker IS NOT f.shown
@@ -128,6 +137,72 @@ priv fn record_notice(source: str, notice: ProjectNotice) -> bool needs { Storag
         ON CONFLICT DO NOTHING RETURNING 1"#,source,std.json.encode(notice)) == 1 &&
     (notice.kind!="handoff" || Storage.step(r#"UPDATE project_status SET action=NULL,action_seen=NULL
         WHERE revision=(SELECT revision FROM projects WHERE source=?1)"#,source,"")==0) && execute("COMMIT")
+}
+
+@derive(std.Json)
+priv struct RemoteAttempt {
+    revision: i64
+    message: str
+}
+
+priv fn enable_remote_handoff(source: str) -> i64 needs { Storage } {
+    let inserted = Storage.step(r#"INSERT INTO remote_handoffs(revision,source,identity,owner,assignment)
+        SELECT p.revision,p.source,s.identity,p.owner,p.task
+        FROM projects p JOIN project_status s USING(revision)
+        WHERE p.source=?1 AND p.owner<>'' AND p.cancelled IS NULL AND p.latest IS NULL
+          AND p.coverage='current' AND s.verified IS NULL AND s.identity<>''
+          AND json_extract(p.owner,'$.file') IS NOT NULL AND json_extract(p.owner,'$.file')<>''
+        ON CONFLICT(revision) DO NOTHING RETURNING 1"#,source,"")
+    if inserted == 1 { return 1 }
+    if inserted != 0 { return -1 }
+    let existing = Storage.step(r#"SELECT CASE WHEN r.state='authorized' AND r.source=p.source
+        AND r.identity=s.identity AND r.owner=p.owner AND r.assignment=p.task THEN 1 ELSE 2 END
+        FROM remote_handoffs r JOIN projects p USING(revision) JOIN project_status s USING(revision)
+        WHERE p.source=?1 AND p.cancelled IS NULL AND p.latest IS NULL AND p.coverage='current'
+          AND p.owner<>'' AND s.verified IS NULL
+          AND json_extract(p.owner,'$.file') IS NOT NULL AND json_extract(p.owner,'$.file')<>''"#,source,"")
+    if existing == 1 { 0 } else { -1 }
+}
+
+priv fn revoke_remote_handoff(source: str) -> bool needs { Storage } {
+    Storage.step(r#"DELETE FROM remote_handoffs WHERE revision IN
+        (SELECT revision FROM projects WHERE source=?1) RETURNING 1"#,source,"") == 1
+}
+
+// The local owner's one-time opt-in is consumed in the same transaction that
+// records the attempt. An uncertain delivery therefore leaves nothing to retry.
+priv fn attempt_remote_handoff(source: str, attempt: RemoteAttempt) -> Option<str> needs { Storage } {
+    let payload = std.json.encode(attempt)
+    if !sdk_id(attempt.message,"msg_") || attempt.revision < 1 || !execute("BEGIN IMMEDIATE") { return .None }
+    let consumed = Storage.step(r#"UPDATE remote_handoffs SET state='attempted', message=?2->>'message',
+        attempted=CAST(unixepoch('subsec')*1000 AS INTEGER)
+        WHERE source=?1 AND revision=(?2->>'revision') AND state='authorized'
+        AND EXISTS(SELECT 1 FROM projects p JOIN project_status s USING(revision)
+            WHERE p.revision=remote_handoffs.revision AND p.source=remote_handoffs.source
+            AND p.source=?1 AND p.owner=remote_handoffs.owner AND p.owner<>''
+            AND p.task=remote_handoffs.assignment AND s.identity=remote_handoffs.identity
+            AND p.cancelled IS NULL AND p.latest IS NULL AND p.coverage='current'
+            AND s.verified IS NULL
+            AND json_extract(p.owner,'$.file') IS NOT NULL AND json_extract(p.owner,'$.file')<>'')
+        RETURNING 1"#,source,payload)
+    if consumed != 1 {
+        let _ = execute("ROLLBACK")
+        return .None
+    }
+    let notice = Storage.step(r#"INSERT INTO project_notices(revision,kind,topic,message,pending)
+        SELECT revision,'handoff','general',message,0 FROM remote_handoffs
+        WHERE source=?1 AND revision=(?2->>'revision') AND state='attempted' AND message=(?2->>'message')
+        ON CONFLICT DO NOTHING RETURNING 1"#,source,payload)
+    if notice != 1 ||
+        Storage.step(r#"UPDATE project_status SET action=NULL,action_seen=NULL
+            WHERE revision=(?2->>'revision') AND EXISTS(SELECT 1 FROM remote_handoffs r
+                WHERE r.revision=project_status.revision AND r.source=?1 AND r.message=(?2->>'message'))"#,source,payload) != 0 ||
+        !execute("COMMIT") {
+        let _ = execute("ROLLBACK")
+        return .None
+    }
+    read_record(r#"SELECT json_object('revision',revision,'assignment',assignment)
+        FROM remote_handoffs WHERE revision=?1 AND ?2=0 AND state='attempted'"#,attempt.revision,0)
 }
 
 priv fn companion_brief() -> Option<str> needs { Storage } {
