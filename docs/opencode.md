@@ -128,6 +128,12 @@ before switching. Stop the OpenCode service and back up the private
 including `broski.db` and any SQLite sidecars. Keep the directory mode
 `0700` and database mode `0600`.
 
+**Before upgrading:** The source build allows one handoff for each current
+assignment, including existing external projects. Review tracked tasks and
+native OpenCode permissions. To pause an external handoff, run
+`broski handoff-remote ses_project off` with the new CLI before restarting.
+Older versions do not recognize these pauses.
+
 Run `broski setup` from the new installation as the same owner with the
 same data and config paths. Setup upgrades the existing store and points
 the loader at that package's CLI and plugin. Restart OpenCode and compare
@@ -168,8 +174,9 @@ programs with access to your account can read the store.
 
 Send `Broski: cancel` as the entire project-session message to cancel that
 responsibility; remote work needs separate confirmation that it stopped.
-Other new user messages put the task in review. Pending inputs, incomplete reads
-and inaccessible sources hold the task; idle sessions never prove completion.
+Other new user messages put the task in review. Pending inputs, background jobs,
+incomplete reads and inaccessible sources hold the task; idle sessions never
+prove completion.
 
 To change a task, `broski untrack ses_project` then track again;
 `broski detach` removes all grants and adoption. Neither edits OpenCode
@@ -203,18 +210,20 @@ such as `build-owner`.
 
 Keep one private store per assistant service. The operator chooses the route.
 Broski rejects duplicate session IDs and never searches other services for
-a match. Tracking grants observation only. Both routes support a
+a match. Tracking starts no work. Both routes support a
 [one-time handoff](#one-remote-handoff); only local projects can send reports.
 
 Each service shares one event stream. After a reconnect Broski checks for
-missed input before reporting activity. A changed identity, moved or archived
-session, inaccessible service or incomplete history puts tracking on hold.
-Native OpenCode turns remain available.
+missed input before reporting activity. A changed identity, archived session,
+clone, unverified worktree move, inaccessible service or incomplete history
+puts tracking on hold. Native OpenCode turns remain available.
 
-Check `broski brief` for the reason. Even a move to another worktree of the
-same repository changes the directory. Move back to resume tracking, or
-confirm the new location before running `broski untrack ses_project` and
-tracking it again.
+A move to a registered OpenCode worktree of the same repository is followed
+automatically: Broski verifies the old and new directories against the same
+project and OpenCode worktree inventory, keeps the original pin and uses the
+live directory. Check `broski brief` for the state and any reason. Archived
+sessions, clones and moves Broski cannot verify stay held; move back to resume
+tracking or re-track after confirming a different location.
 
 After independently checking the result, the owner can record that judgment
 with `broski verify-outcome ses_project ACTION_ID`, replacing `ACTION_ID`
@@ -227,49 +236,55 @@ still removes the project and its evidence.
 Ordinary turns use saved external observations. Ask the adopted assistant
 to use `broski_projects` for a fresh check without waking project leads.
 See [Reading project status](remote-observation.md) for worker counts,
-evidence age and the difference between `idle` and `verified`.
+evidence age, pending jobs and inbox input, and the difference between `idle`
+and `verified`.
 
 ### One remote handoff
 
-Tracking grants observation only. Ask the assistant to hand off the tracked
-assignment with `requestApproval: true`. Check the service, directory, lead
-and assignment in the native permission prompt before approving once.
-Only use trusted clients: the native reply identifies the permission
-request but does not attest who answered it.
-Alternatively, preauthorize one handoff as the local owner:
+Installing Broski authorizes the adopted assistant to send each tracked
+assignment once to its exact service and project lead. If you ask before
+tracking the project in the same turn, you don't need to ask again.
+OpenCode's `broski_handoff` rule still applies: `allow` sends silently,
+`ask` prompts you and `deny` blocks the call. Use only trusted clients:
+OpenCode identifies the permission request but cannot attest who replied.
+
+From the adopted conversation, `broski_handoff` uses the active project number
+to send the tracked task to its lead once. The remote side is standard
+OpenCode and needs no Broski plugin; the handoff uses its synthetic steer,
+labelled **Broski · handoff**, with the task data. A same-ID session on another
+service is never selected. The owner can steer the lead directly in OpenCode.
+New owner input puts tracking on review hold. Native skill attachments belong
+on prompts; the stock synthetic API accepts no skill attachments.
+
+Offline, wrong-owner, unverified, archived, held, paused or revoked projects are
+refused before sending. The authorization is bound to the current service,
+root and assignment and is consumed once. After reservation, a lost or
+ambiguous response leaves one attempt. Broski checks the stable message ID
+and assignment against the lead's transcript without resending on a duplicate
+call or restart. Recover with `broski brief`: `reserved` is attempted,
+`accepted` is admitted, `observed` is seen in remote history, and
+`verified_outcome` follows `broski verify-outcome`. Check the external lead's
+session for details.
+
+The legacy command pauses or resumes handoffs for an external task:
 
 ```sh
+broski handoff-remote ses_project off
 broski handoff-remote ses_project on
 ```
 
-This grants one single-use handoff bound to the current service, root and
-assignment. `off` withdraws it; `untrack` and `detach` also remove it. A new
-task or root needs a new opt-in. Chat, synthetic signals and tasks cannot
-grant it.
-
-From the adopted conversation, `broski_handoff` requires the
-`broski_handoff` permission and the current assignment. The
-remote side is standard OpenCode and needs no Broski plugin; the handoff
-uses its synthetic steer, labelled **Broski · handoff**, with the task data.
-A same-ID session on another service is never selected. The owner can
-steer the lead directly in OpenCode. New owner input puts tracking on
-review hold. Native skill attachments belong on prompts; the stock
-synthetic API accepts no skill attachments.
-
-Offline, wrong-owner, moved, archived, held or revoked projects are refused
-before sending. After reservation, a lost or ambiguous response leaves one
-attempt. Broski checks the stable message ID and assignment against the
-lead's transcript without resending on a duplicate call or restart.
-Recover with `broski brief`: `reserved` is attempted, `accepted` is admitted,
-`observed` is seen in remote history, and `verified_outcome` follows
-`broski verify-outcome`. Check the external lead's session for details.
+`off` pauses the current assignment across restarts and refreshes.
+`on` resumes it. Neither command rearms an
+attempted handoff; `untrack` and `detach` also remove it. Changing the task
+or replacing the pinned root needs a new tracked assignment.
 
 ## Handoffs and reports
 
 In the adopted conversation, ask **“Hand off the nightly build check to its
 project lead.”** `broski_handoff` uses the project number to send the task
 to the lead's model and wake the project with **Broski · handoff**.
-External projects also require [one-time approval](#one-remote-handoff).
+For external projects, the tracked assignment authorizes
+[one remote handoff](#one-remote-handoff).
 
 A local lead can use `broski_report` with a category and optional topic
 such as access or verification. The assistant gets the labels, project
@@ -299,10 +314,11 @@ independent clients can still reach OpenCode outside the plugin's hooks.
 Limit workers' filesystem access, permissions and credentials accordingly.
 
 **Permissions:** Models choose when to hand off, classify progress, call
-the tools and write replies. Set OpenCode permissions for `broski_handoff`
-and `broski_report` for explicit approval. Managed inputs appear as
-automated synthetic history in the user role; ordinary prompts and native
-child-agent callbacks are unchanged.
+the tools and write replies. Native OpenCode permissions for `broski_handoff`
+and `broski_report` remain effective; set them to `ask` or `deny` as needed.
+Managed inputs appear as automated synthetic history
+in the user role; ordinary prompts and native child-agent callbacks are
+unchanged.
 
 ## Keep the assistant available
 

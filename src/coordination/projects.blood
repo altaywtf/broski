@@ -39,6 +39,7 @@ priv fn companion_schema() -> bool needs { Storage } {
         PRIMARY KEY(revision,kind,topic),
         FOREIGN KEY(revision,kind,topic) REFERENCES project_notices ON DELETE CASCADE
     ) STRICT"#) &&
+    execute("CREATE TABLE IF NOT EXISTS paused_handoffs(revision INTEGER PRIMARY KEY REFERENCES projects ON DELETE CASCADE) STRICT") &&
     execute(r#"CREATE TABLE IF NOT EXISTS remote_handoffs(
         revision INTEGER PRIMARY KEY REFERENCES projects ON DELETE CASCADE,
         source TEXT NOT NULL, identity TEXT NOT NULL, owner TEXT NOT NULL,
@@ -71,7 +72,7 @@ priv fn companion_schema() -> bool needs { Storage } {
 }
 
 priv fn companion_schema_current() -> bool needs { Storage } {
-    Storage.step("SELECT count(*) FROM sqlite_schema WHERE name IN ('companion','coordinator','model_routes','projects','project_notices','project_status','admissions','remote_handoffs','follow_up')","","") == 9 &&
+    Storage.step("SELECT count(*) FROM sqlite_schema WHERE name IN ('companion','coordinator','model_routes','projects','project_notices','project_status','admissions','remote_handoffs','paused_handoffs','follow_up')","","") == 10 &&
     Storage.step("SELECT count(*) FROM pragma_table_info('projects') WHERE name IN ('owner','generation')","","") == 2 &&
     Storage.step("SELECT count(*) FROM pragma_table_info('project_status') WHERE name IN ('reason','background','active_children','total_children')","","") == 4
 }
@@ -98,7 +99,8 @@ priv fn project_sources() -> Option<str> needs { Storage } {
         'owner',owner,'identity',coalesce(identity,''),'task',task,
         'attempt',(SELECT message FROM remote_handoffs r WHERE r.revision=projects.revision AND r.state='attempted'
             AND NOT EXISTS(SELECT 1 FROM admissions a WHERE a.revision=r.revision AND kind='handoff')),
-        'remote_handoff',coalesce((SELECT state FROM remote_handoffs r WHERE r.revision=projects.revision
+        'remote_handoff',coalesce((SELECT 'paused' FROM paused_handoffs WHERE revision=projects.revision),
+          (SELECT state FROM remote_handoffs r WHERE r.revision=projects.revision
             AND r.source=projects.source AND r.identity=coalesce(project_status.identity,'')
             AND r.owner=projects.owner AND r.assignment=projects.task),''),
         'receipts',json((SELECT json_group_array(json_object('id',receipt,'kind',kind,'observed',a.observed)) FROM admissions a WHERE a.revision=projects.revision)),
@@ -177,34 +179,50 @@ priv fn enable_remote_handoff(source: str) -> i64 needs { Storage } {
     if existing == 1 { 0 } else { -1 }
 }
 
-priv fn revoke_remote_handoff(source: str) -> bool needs { Storage } {
-    Storage.step(r#"DELETE FROM remote_handoffs WHERE state='authorized' AND revision IN
-        (SELECT revision FROM projects WHERE source=?1) RETURNING 1"#,source,"") == 1
+priv fn valid_remote_attempt(attempt: RemoteAttempt) -> bool {
+    sdk_id(attempt.message,"msg_") && attempt.revision > 0 && sdk_id(attempt.home,"ses_") &&
+    !attempt.owner.is_empty() && attempt.owner.len() <= 2048 &&
+    !attempt.identity.is_empty() && attempt.identity.len() <= 2048 &&
+    valid_text(attempt.assignment) && attempt.assignment.len() <= 512
 }
 
-// The local owner's one-time opt-in is consumed in the same transaction that
-// records the attempt. An uncertain delivery therefore leaves nothing to retry.
+priv fn pause_remote_handoff(source: str) -> bool needs { Storage } {
+    if !execute("BEGIN IMMEDIATE") { return false }
+    let paused = Storage.step(r#"INSERT OR IGNORE INTO paused_handoffs SELECT revision FROM projects p
+        WHERE source=?1 AND owner<>'' AND cancelled IS NULL
+          AND NOT EXISTS(SELECT 1 FROM remote_handoffs r WHERE r.revision=p.revision AND state='attempted')
+        RETURNING 1"#,source,"")
+    if paused != 1 {
+        let _ = execute("ROLLBACK")
+        return false
+    }
+    if Storage.step(r#"DELETE FROM remote_handoffs WHERE state='authorized' AND revision IN
+        (SELECT revision FROM projects WHERE source=?1)"#,source,"") != 0 {
+        let _ = execute("ROLLBACK")
+        return false
+    }
+    if !execute("COMMIT") {
+        let _ = execute("ROLLBACK")
+        return false
+    }
+    true
+}
+
+// Reserve once before network I/O. A pause or assignment change during
+// preflight must win even when the caller holds an older snapshot.
 priv fn attempt_remote_handoff(source: str, attempt: RemoteAttempt) -> Option<str> needs { Storage } {
     let payload = std.json.encode(attempt)
-    if !sdk_id(attempt.message,"msg_") || attempt.revision < 1 || !execute("BEGIN IMMEDIATE") { return .None }
-    if !attempt.home.is_empty() && (!adopted(attempt.home) ||
-        Storage.step(r#"INSERT INTO remote_handoffs(revision,source,identity,owner,assignment)
-            SELECT p.revision,p.source,s.identity,p.owner,p.task FROM projects p JOIN project_status s USING(revision)
-            WHERE p.source=?1 AND p.revision=?2->>'revision' AND p.owner=?2->>'owner'
-              AND s.identity<>'' AND s.identity=?2->>'identity' AND p.task=?2->>'assignment'
-            ON CONFLICT DO NOTHING RETURNING 1"#,source,payload) != 1) {
-        let _ = execute("ROLLBACK")
-        return .None
-    }
-    let consumed = Storage.step(r#"UPDATE remote_handoffs SET state='attempted', message=?2->>'message',
-        attempted=CAST(unixepoch('subsec')*1000 AS INTEGER)
-        WHERE source=?1 AND revision=(?2->>'revision') AND state='authorized'
-        AND EXISTS(SELECT 1 FROM projects p JOIN project_status s USING(revision)
-            WHERE p.revision=remote_handoffs.revision AND p.source=remote_handoffs.source
-            AND p.source=?1 AND p.owner=remote_handoffs.owner AND p.owner<>''
-            AND p.task=remote_handoffs.assignment AND s.identity=remote_handoffs.identity
-            AND p.cancelled IS NULL AND p.latest IS NULL AND p.coverage='current'
-            AND s.verified IS NULL)
+    if !valid_remote_attempt(attempt) || !execute("BEGIN IMMEDIATE") { return .None }
+    let consumed = Storage.step(r#"INSERT INTO remote_handoffs(revision,source,identity,owner,assignment,state,message,attempted)
+        SELECT p.revision,p.source,s.identity,p.owner,p.task,'attempted',?2->>'message',CAST(unixepoch('subsec')*1000 AS INTEGER)
+        FROM projects p JOIN project_status s USING(revision) JOIN companion c USING(slot)
+        WHERE p.source=?1 AND p.revision=?2->>'revision' AND p.owner<>'' AND s.identity<>''
+          AND c.session=?2->>'home' AND p.owner=?2->>'owner' AND s.identity=?2->>'identity' AND p.task=?2->>'assignment'
+          AND p.cancelled IS NULL AND p.latest IS NULL AND p.coverage='current' AND s.verified IS NULL
+          AND NOT EXISTS(SELECT 1 FROM paused_handoffs WHERE revision=p.revision)
+        ON CONFLICT(revision) DO UPDATE SET state='attempted',message=excluded.message,attempted=excluded.attempted
+          WHERE state='authorized' AND source=excluded.source AND identity=excluded.identity
+            AND owner=excluded.owner AND assignment=excluded.assignment
         RETURNING 1"#,source,payload)
     if consumed != 1 {
         let _ = execute("ROLLBACK")
@@ -240,7 +258,7 @@ priv fn companion_brief() -> Option<str> needs { Storage } {
                      WHEN coverage<>'current' THEN coverage
                      WHEN latest IS NOT NULL THEN 'review' ELSE 'active' END,
         'evidence',CASE WHEN coverage='current' THEN coalesce(cancelled,latest) END,
-        'reason',CASE WHEN coverage='unavailable' THEN coalesce(reason,'') ELSE '' END,
+        'reason',CASE WHEN coverage IN ('unavailable','pending') THEN coalesce(reason,'') ELSE '' END,
         'background',coalesce(background,0),
         'active_children',CASE WHEN active_children>=0 THEN active_children ELSE 'unknown' END,
         'total_children',CASE WHEN total_children>=0 THEN total_children ELSE 'unknown' END,
@@ -278,6 +296,7 @@ priv struct ProjectUpdate {
     deliveries: Vec<NoticeDelivery> = []
     reason: str = ""
     background: bool = false
+    inbox: bool = false
     active_children: i64 = -1
     total_children: i64 = -1
 }
@@ -288,7 +307,7 @@ priv fn valid_update(update: ProjectUpdate) -> bool {
         (update.execution != "running" && update.execution != "idle")) { return false }
     if !update.action.is_empty() && !sdk_id(update.action,"msg_") { return false }
     if update.reason.len() > 512 || (update.coverage != "unavailable" && !update.reason.is_empty()) { return false }
-    if update.background && update.coverage != "pending" { return false }
+    if (update.background || update.inbox) && update.coverage != "pending" { return false }
     if update.active_children < -1 || update.active_children > 1000 { return false }
     if update.total_children < -1 || update.total_children > 1000 { return false }
     match update.coverage {
@@ -312,7 +331,11 @@ priv fn reconcile_projects(updates: Vec<ProjectUpdate>, partial: bool) -> bool n
             VALUES(?1->>'revision',?1->>'identity',?1->>'execution',
                 CASE WHEN ?1->>'execution'<>'unknown' THEN CAST(unixepoch('subsec')*1000 AS INTEGER) END,
                 nullif(?1->>'action',''),CASE WHEN ?1->>'action'<>'' THEN CAST(unixepoch('subsec')*1000 AS INTEGER) END,
-                CASE WHEN ?1->>'coverage'='unavailable' THEN coalesce(?1->>'reason','') ELSE '' END,
+                CASE WHEN ?1->>'coverage'='unavailable' THEN coalesce(?1->>'reason','')
+                     WHEN ?1->>'background' AND ?1->>'inbox' THEN 'A background job and inbox input are pending.'
+                     WHEN ?1->>'background' THEN 'A background job is running or awaiting collection.'
+                     WHEN ?1->>'coverage'='pending' THEN 'The project inbox has pending input.'
+                     ELSE '' END,
                 CASE WHEN (?1->>'background')=1 THEN 1 ELSE 0 END,
                 CAST(coalesce(?1->>'active_children','-1') AS INTEGER),
                 CAST(coalesce(?1->>'total_children','-1') AS INTEGER))

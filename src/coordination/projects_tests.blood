@@ -49,6 +49,31 @@ test "only pending work can carry background activity" {
     assert valid_update(update)
 }
 
+test "remote handoff attempts require the exact adopted assignment fields" {
+    let attempt = RemoteAttempt { revision: 1, message: "msg_example", owner: "{}",
+        identity: "[]", assignment: "Check the build", home: "ses_home" }
+    assert valid_remote_attempt(attempt)
+    attempt.message = "ses_wrong"
+    assert !valid_remote_attempt(attempt)
+    attempt.message = "msg_example"
+    attempt.revision = 0
+    assert !valid_remote_attempt(attempt)
+    attempt.revision = 1
+    attempt.home = ""
+    assert !valid_remote_attempt(attempt)
+    attempt.home = "ses_home"
+    attempt.owner = ""
+    assert !valid_remote_attempt(attempt)
+    attempt.owner = "{}"
+    attempt.identity = ""
+    assert !valid_remote_attempt(attempt)
+    attempt.identity = "[]"
+    attempt.assignment = " \n"
+    assert !valid_remote_attempt(attempt)
+    attempt.assignment = "Check the build"
+    assert valid_remote_attempt(attempt)
+}
+
 test "active children are bounded or unknown" {
     let update = ProjectUpdate { source: "ses_example", revision: 1, generation: 0, coverage: "current",
         active_children: 0 }

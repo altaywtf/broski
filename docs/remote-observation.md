@@ -21,10 +21,17 @@ refresh once more within its deadline. A failed check returns a reason.
 | `verified` | The owner verified the outcome. |
 | `stopped` | The assignment was cancelled. Work may still be running. |
 | `offline` | The service is unavailable. |
-| `waiting` | Check for queued input, review, a move that needs confirmation or background work. |
+| `waiting` | Check for queued or pending inbox input, review or background jobs. |
 | `running` | The lead or a direct child is active. |
 | `idle` | The lead is idle. Check the result before marking it complete. |
-| `unknown` | The available evidence cannot establish the state. |
+| `unknown` | The available evidence cannot establish the state, including an archived session, clone or unverified worktree move. |
+
+Queued or pending inbox entries and running or unconsumed background jobs put
+the project on `pending` coverage and show `waiting`, even when the lead is
+idle. `background` is true when jobs are outstanding; `state` stays `pending`
+for either inbox input or jobs. Check `reason` for the cause.
+Resolve the input or wait for jobs to finish
+before expecting `idle`.
 
 Only workers whose native parent is the project session count toward its
 active and total workers. `worker_state` is `active` if any are running,
@@ -57,5 +64,5 @@ enrollment or a proxy rewriting dates can still cause incorrect ordering.
 
 The operator [chooses the sessions](opencode.md#adopt-and-follow) and
 [configures external access](opencode.md#follow-work-on-another-service).
-Tracking alone grants read access. A service restart preserves the grant
+Tracking starts no work. A service restart preserves the grant
 only if the origin, host and session identity still match.

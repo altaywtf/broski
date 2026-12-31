@@ -55,12 +55,6 @@ export default (exe: string): Plugin.Plugin => ({
       return current
     }
     await load()
-    await ctx.permission.hook("evaluate", event => {
-      if (event.action === "broski_handoff" && event.metadata?.confirmRemote === true && event.effect !== "deny") {
-        event.effect = "ask"
-        event.message = `Send this assignment once? ${event.resources.join(" · ")}`
-      }
-    })
     await ctx.tool.hook("execute.before", async event => {
       const { tool, sessionID } = event
       if (tool === "broski_projects") {
@@ -126,8 +120,8 @@ export default (exe: string): Plugin.Plugin => ({
       })
       editor.add({
         name: "broski_handoff",
-        input: { type: "object", properties: { project: { type: "integer", minimum: 1 }, requestApproval: { type: "boolean" } }, required: ["project"], additionalProperties: false },
-        description: "Share the tracked task directly with its project lead. Only on owner request, once per task. Use the snapshot project number. Set requestApproval for native approval if the external task lacks a grant. Check delivery evidence separately.",
+        input: { type: "object", properties: { project: { type: "integer", minimum: 1 } }, required: ["project"], additionalProperties: false },
+        description: "Send the tracked assignment directly to its lead once. Use the snapshot project number and check delivery evidence separately.",
         options: { codemode: false, permission: "broski_handoff" },
         execute: (input, call) => send(exe,ctx,call, Schema.decodeUnknownSync(handoff)(input, { onExcessProperty: "error" })),
       })

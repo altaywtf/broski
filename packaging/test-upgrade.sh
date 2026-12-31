@@ -111,14 +111,38 @@ done
   install_pair new
   cli adopt ses_fresh
   cli track ses_first "Before rollback"
+  cli track ses_remote "Remote assignment" https://fixture.invalid fixture 1 /project remote fixture
+  cli handoff-remote ses_remote off
   install_pair old
   cli track ses_second "During rollback"
   install_pair new
   cli --sources ses_fresh > "$work/fresh-sources"
   grep -q ses_first "$work/fresh-sources"
   grep -q ses_second "$work/fresh-sources"
+  grep -Fq '"remote_handoff":"paused"' "$work/fresh-sources"
+  cli --sync ses_fresh >/dev/null <<'JSON'
+[{"source":"ses_remote","revision":2,"generation":0,"identity":"fixture","coverage":"current","latest":"","cancel":""}]
+JSON
+  attempt=$(sqlite3 -readonly "$db" "SELECT json_object('home','ses_fresh','revision',revision,'identity','fixture','owner',owner,'assignment',task,'message','msg_send') FROM projects WHERE source='ses_remote'")
+  refuse() {
+    local status=0
+    cli --handoff-remote ses_remote <<< "$1" >/dev/null || status=$?
+    test "$status" = 2
+  }
+  refuse "$attempt"
+  cli handoff-remote ses_remote on
+  cli handoff-remote ses_remote off
+  refuse "$attempt"
+  cli handoff-remote ses_remote on
+  refuse "${attempt/Remote assignment/Stale assignment}"
+  refuse "${attempt/ses_fresh/ses_stale}"
+  cli --handoff-remote ses_remote <<< "$attempt" > "$work/reserved"
+  grep -Fq '"assignment":"Remote assignment"' "$work/reserved"
+  refuse "$attempt"
+  test "$(sqlite3 -readonly "$db" "SELECT count(*) FROM remote_handoffs WHERE state='attempted'")" = 1
   test "$(sqlite3 -readonly "$db" 'PRAGMA integrity_check')" = ok
   test -z "$(sqlite3 -readonly "$db" 'PRAGMA foreign_key_check')"
 )
 echo "PASS: a fresh candidate store accepts writes from the previous package and reopens"
+echo "PASS: pause survives rollback and refresh; only the current assignment can be reserved once"
 echo "PASS: packaged upgrade and rollback, loader imports, holds, history and preferences (old coordinator: $full)"

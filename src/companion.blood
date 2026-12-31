@@ -245,10 +245,20 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
     if op == "handoff-remote" && args.len() == 3 && (args[2] == "on" || args[2] == "off") {
         if !companion_schema() { return report("Cannot read remote handoff permissions.",2)? }
         if args[2] == "off" {
-            if revoke_remote_handoff(session) { return report("Remote handoff permission revoked.",0)? }
-            return report("No remote handoff permission to revoke.",2)?
+            if pause_remote_handoff(session) { return report("Remote handoff paused.",0)? }
+            return report("Expected an external task with an unused, unpaused handoff.",2)?
         }
+        if !execute("BEGIN IMMEDIATE") { return report("Private store busy.",2)? }
         let enabled = enable_remote_handoff(session)
+        if enabled >= 0 {
+            if Storage.step("DELETE FROM paused_handoffs WHERE revision IN (SELECT revision FROM projects WHERE source=?1)",session,"") != 0 ||
+                !execute("COMMIT") {
+                let _ = execute("ROLLBACK")
+                return report("Cannot resume remote handoff.",2)?
+            }
+        } else {
+            let _ = execute("ROLLBACK")
+        }
         if enabled == 1 { return report("One remote handoff authorized for this task. It stays bound to the current service, project and assignment.",0)? }
         if enabled == 0 { return report("Remote handoff already authorized for this task.",0)? }
         return report("Expected a current external project with a verified service and root. Refresh it in the adopted conversation first.",2)?
@@ -279,6 +289,7 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
         return report("Admission unavailable.",2)?
     }
     if op == "--handoff-remote" && args.len() == 2 {
+        if !companion_schema() { return report("Cannot upgrade store. Run broski setup.",2)? }
         let attempt = std.json.decode_bytes<RemoteAttempt>(batch.view_of()) catch {
             std.json.Bad { .. } => return report("Invalid remote handoff.",2)?
         }
