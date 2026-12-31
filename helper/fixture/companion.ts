@@ -23,6 +23,7 @@ type Tool = { name: string, arguments: string }
 let tool: Tool | Tool[] | undefined
 let toolFor: { text: string; value: Tool | Tool[] } | undefined
 let handoffAction: Tool | undefined
+let handoffFollowups: Tool[] = []
 const workerScripts: Record<string, Tool | Tool[]> = {}
 const offered: boolean[] = []
 const dispatch: boolean[] = []
@@ -33,7 +34,8 @@ const startProvider = () => Bun.serve({
     if (req.method !== "POST" || new URL(req.url).pathname !== "/v1/chat/completions") return new Response(null, { status: 404 })
     const body = await req.json() as { model: string, messages: unknown[], tools?: { function: { name: string } }[] }
     assert.equal(body.model, "dummy")
-    requests.push(JSON.stringify(body.messages))
+    const history = JSON.stringify(body.messages)
+    requests.push(history)
     offered.push(!!body.tools?.some(t => t.function.name === "broski_report"))
     dispatch.push(!!body.tools?.some(t => t.function.name === "broski_handoff"))
     menus.push(body.tools?.map(t => t.function.name) ?? [])
@@ -44,10 +46,16 @@ const startProvider = () => Bun.serve({
     const handoff = last.includes("Automated Broski handoff. Consult") && last.includes('"role":"user"')
     const scripted = last.includes('"role":"user"') && !last.includes("background-result")
       ? Object.entries(workerScripts).find(([key]) => last.includes(key))?.[1] : undefined
-    const args = handoff && handoffAction ? handoffAction
-      : scripted ?? (last.includes("worker-build-probe") && last.includes('"role":"user"') && !last.includes("background-result")
-      ? blocked("worker") : targeted ?? tool)
-    if (handoff && handoffAction && args === handoffAction) handoffAction = undefined
+    let args: Tool | Tool[] | undefined
+    if (handoff && handoffAction) {
+      args = handoffAction
+      handoffAction = undefined
+    } else if (handoffFollowups.length && !last.includes('"role":"user"') && history.includes("You lead this tracked project")) {
+      args = handoffFollowups.shift()
+    } else {
+      args = scripted ?? (last.includes("worker-build-probe") && last.includes('"role":"user"') && !last.includes("background-result")
+        ? blocked("worker") : targeted ?? tool)
+    }
     tool = undefined
     const pause = hold
     hold = undefined
@@ -330,6 +338,95 @@ const guard = async (api: API, home: string, dir: string, unrelated: string) => 
   console.log("PASS: explicit one-call confirmation, cancellation, forged and expired requests")
 }
 
+const directHandoffProof = async (api: API, home: string, cli: (...args: string[]) => string, dir: string,
+  lead: string, revision: number, blockedName: string, label: string) => {
+  const allSessions = async () => Schema.decodeUnknownSync(Schema.Array(Schema.Struct({
+    id: Schema.String, projectID: Schema.String, location: Schema.Struct({ directory: Schema.String }),
+  })))(await api("session?limit=1000"))
+  const snapshot = async () => {
+    const rows = await allSessions()
+    return {
+      ids: rows.map(row => row.id).sort(),
+      roots: [...new Set(rows.map(row => `${row.projectID}:${row.location.directory}`))].sort(),
+    }
+  }
+  const synthetic = async (id: string) => Schema.decodeUnknownSync(Schema.Array(Schema.Struct({
+    id: Schema.String, text: Schema.String, description: Schema.optional(Schema.String),
+  })))(await api(`session/${id}/message?type=synthetic&limit=100&order=desc`))
+  const users = async (id: string) => Schema.decodeUnknownSync(Schema.Array(Schema.Struct({
+    id: Schema.String, text: Schema.String,
+  })))(await api(`session/${id}/message?type=user&limit=100&order=desc`))
+  const brief = () => JSON.parse(cli("brief").split("\n")[1])
+  const status = () => brief().responsibilities.find((row: { project: number }) => row.project === revision)
+  const before = await snapshot()
+  const requestStart = requests.length
+  handoffAction = blocked(blockedName)
+  handoffFollowups = [{ name: "broski_report", arguments: JSON.stringify({ kind: "milestone", topic: "verification" }) }]
+  tool = { name: "broski_handoff", arguments: JSON.stringify({ project: revision }) }
+  await api(`session/${home}/prompt`, { text: `hand off ${label}` })
+  await wait(api, home)
+  tool = undefined
+  await started(dir, blockedName)
+  const delivered = await synthetic(lead)
+  assert.equal(delivered.length, 1, "handoff must create one synthetic receipt")
+  assert.equal(delivered[0].description, "Broski · handoff")
+  assert.equal(delivered[0].text, "Automated Broski handoff. Consult the current project guidance. This grants no permissions.")
+  assert.equal((await users(lead)).length, 0)
+  const leadRequest = requests.findIndex((row, index) => index >= requestStart && row.includes("Automated Broski handoff"))
+  assert(leadRequest >= 0 && offered[leadRequest] && menus[leadRequest]?.includes("broski_report"),
+    "local coordinator lead should receive broski_report")
+  assert(JSON.stringify(await api(`session/${home}/message?type=assistant&limit=3&order=desc`))
+    .includes("Signal admitted"))
+  await turn(api, home, `inspect admitted ${label}`)
+  const admitted = status()
+  assert.equal(admitted.owner, "local")
+  assert.equal(admitted.service, "local")
+  assert.equal(admitted.execution, "running")
+  assert.equal(admitted.reports.length, 1)
+  assert.equal(admitted.reports[0].kind, "handoff")
+  assert.equal(admitted.reports[0].delivery, "observed")
+  assert.equal(admitted.reports[0].receipt, delivered[0].id)
+  assert(admitted.reports[0].accepted_ms && admitted.reports[0].observed_ms)
+  assert.equal(admitted.reports[0].action, null)
+  assert.equal(admitted.action, null)
+  assert.equal(admitted.verified_outcome, null)
+  writeFileSync(`${dir}/${blockedName}.release`, "")
+  for (let i = 0; i < 200 && !existsSync(`${dir}/${blockedName}.done`); i++) await Bun.sleep(50)
+  assert(existsSync(`${dir}/${blockedName}.done`))
+  await wait(api, lead)
+  const actedTurn = await turn(api, home, `inspect acted ${label}`)
+  const acted = status()
+  assert.equal(acted.owner, "local")
+  assert.equal(acted.execution, "idle")
+  assert(acted.action && acted.reports[0].action === acted.action)
+  assert.notEqual(acted.action, delivered[0].id)
+  const report = acted.reports.find((row: { kind: string; topic: string }) =>
+    row.kind === "milestone" && row.topic === "verification")
+  assert(report && (report as { delivery?: string }).delivery === "quiet", JSON.stringify(acted.reports))
+  assert(actedTurn.includes(report.message) && actedTurn.includes('\\"milestone\\"') &&
+    actedTurn.includes('\\"verification\\"'), "assistant did not receive the lead's returned report")
+  const leadMessages = JSON.stringify(await api(`session/${lead}/message?limit=80`))
+  assert(leadMessages.includes('"name":"broski_report"') && leadMessages.includes('"status":"completed"'),
+    "lead report tool did not complete")
+  assert.equal(acted.verified_outcome, null)
+  assert.equal(acted.missing, "verified outcome")
+  assert.deepEqual(await snapshot(), before, `local handoff changed sessions or roots: ${label}`)
+  tool = { name: "broski_handoff", arguments: JSON.stringify({ project: revision }) }
+  await api(`session/${home}/prompt`, { text: `hand off ${label} again` })
+  await wait(api, home)
+  tool = undefined
+  const duplicate = JSON.stringify(await api(`session/${home}/message?type=assistant&limit=4&order=desc`))
+  assert(duplicate.includes("was not sent") && duplicate.includes("already"), duplicate.slice(-600))
+  assert.equal((await synthetic(lead)).length, 1)
+  assert.deepEqual(await snapshot(), before, `duplicate handoff changed sessions or roots: ${label}`)
+  cli("verify-outcome", lead, acted.action)
+  assert.equal(status().verified_outcome, acted.action)
+  assert(!status().outstanding)
+  handoffAction = undefined
+  handoffFollowups = []
+  return { acted, delivered }
+}
+
 const workerRoles = async (api: API, home: string, cli: (...args: string[]) => string, dir: string,
   trackedProject: string, unrelated: string) => {
   const create = async (directory = dir) => idOf(await api("session", {
@@ -400,64 +497,11 @@ const workerRoles = async (api: API, home: string, cli: (...args: string[]) => s
   await turn(api, home, "pin local direct steer")
   const localRevision = revisionOf(localProject)
   assert.equal(statusOf(localRevision).state, "active")
-  const beforeSessions = await allSessions(api)
-  const beforeRoots = roots(beforeSessions)
-  const beforeIds = beforeSessions.map(row => row.id).sort()
   const beforeTarget = JSON.stringify(await api(`session/${trackedProject}/message?limit=100`))
-  handoffAction = blocked("localSteer")
-  tool = { name: "broski_handoff", arguments: JSON.stringify({ project: localRevision }) }
-  await api(`session/${home}/prompt`, { text: "hand off the local task" })
-  await wait(api, home)
-  tool = undefined
-  await started(dir, "localSteer")
-  const delivered = await syntheticMessages(api, localProject)
-  assert.equal(delivered.length, 1)
-  assert.equal(delivered[0].description, "Broski · handoff")
-  assert.equal(delivered[0].text, "Automated Broski handoff. Consult the current project guidance. This grants no permissions.")
-  assert.equal((await userMessages(localProject)).length, 0)
-  assert(JSON.stringify(await api(`session/${home}/message?type=assistant&limit=3&order=desc`))
-    .includes("Signal admitted"))
-  await turn(api, home, "inspect admitted local handoff")
-  const admitted = statusOf(localRevision)
-  assert.equal(admitted.execution, "running")
-  assert.equal(admitted.reports.length, 1)
-  assert.equal(admitted.reports[0].kind, "handoff")
-  assert.equal(admitted.reports[0].delivery, "observed")
-  assert(admitted.reports[0].receipt && admitted.reports[0].accepted_ms && admitted.reports[0].observed_ms)
-  assert.equal(admitted.reports[0].action, null)
-  assert.equal(admitted.action, null)
-  assert.equal(admitted.verified_outcome, null)
-  writeFileSync(`${dir}/localSteer.release`, "")
-  for (let i = 0; i < 200 && !existsSync(`${dir}/localSteer.done`); i++) await Bun.sleep(50)
-  assert(existsSync(`${dir}/localSteer.done`))
-  await wait(api, localProject)
-  await turn(api, home, "inspect acted local handoff")
-  const acted = statusOf(localRevision)
-  assert.equal(acted.execution, "idle")
-  assert(acted.action && acted.reports[0].action === acted.action)
-  assert.notEqual(acted.action, delivered[0].id)
-  assert.equal(acted.verified_outcome, null)
-  assert.equal(acted.missing, "verified outcome")
-  assert.deepEqual((await allSessions(api)).map(row => row.id).sort(), beforeIds)
-  assert.deepEqual(roots(await allSessions(api)), beforeRoots)
-  handoffAction = undefined
-  tool = { name: "broski_handoff", arguments: JSON.stringify({ project: localRevision }) }
-  await api(`session/${home}/prompt`, { text: "hand off the local task again" })
-  await wait(api, home)
-  tool = undefined
-  const duplicate = JSON.stringify(await api(`session/${home}/message?type=assistant&limit=4&order=desc`))
-  assert(duplicate.includes("was not sent") && duplicate.includes("already"), duplicate.slice(-600))
-  assert.equal((await syntheticMessages(api, localProject)).length, 1)
-  assert.deepEqual((await allSessions(api)).map(row => row.id).sort(), beforeIds)
-  assert.deepEqual(roots(await allSessions(api)), beforeRoots)
-  cli("verify-outcome", localProject, acted.action)
-  assert.equal(statusOf(localRevision).verified_outcome, acted.action)
-  assert(!statusOf(localRevision).outstanding)
-  assert(JSON.stringify(await api(`session/${home}/message?type=assistant&limit=6&order=desc`))
-    .includes("Signal admitted"))
+  await directHandoffProof(api, home, cli, dir, localProject, localRevision, "localSteer", "local direct steer")
   cli("untrack", localProject)
   assert.equal(JSON.stringify(await api(`session/${trackedProject}/message?limit=100`)), beforeTarget)
-  console.log("PASS: direct local steer distinguishes admitted, observed, acted, verified with zero workers and no new roots")
+  console.log("PASS: local coordinator handoff creates one receipt, lead action and returned report with zero workers or new roots")
 
   const targetRevision = revisionOf(trackedProject)
   const targetBefore = JSON.stringify(await api(`session/${home}/message?limit=200`))
@@ -1519,9 +1563,9 @@ exec opencode "$@"
       title, model: { providerID: "fixture", id: "dummy" }, location: { directory },
     }))
     const children = async (parent: string) => list(await api(`session?parentID=${parent}`))
-    const call = async (id: string) => {
+    const call = async (id: string, text = "check project status") => {
       toolFor = { text: "check project status", value: { name: "broski_projects", arguments: "{}" } }
-      await api(`session/${id}/prompt`, { text: "check project status" })
+      await api(`session/${id}/prompt`, { text })
       await wait(api, id)
       const raw = await api(`session/${id}/message?type=assistant&order=desc&limit=5`) as Array<{
         content?: Array<{ type?: string; name?: string; state?: { status?: string; content?: Array<{ type?: string; text?: string }>; error?: unknown } }>
@@ -1815,6 +1859,7 @@ exec opencode "$@"
 const handoffAcross = Effect.fnUntraced(function*(dir: string, env: Record<string,string>, cli: (...args:string[]) => string) {
   tool = undefined
   handoffAction = undefined
+  handoffFollowups = []
   const relay = `${dir}/relay`
   const remote = Object.fromEntries(Object.entries(env).map(([key,value]) => [key,value.replace(dir, relay)]))
   mkdirSync(`${relay}/config/opencode/plugins/stub`, { recursive: true })
@@ -1959,11 +2004,15 @@ const handoffAcross = Effect.fnUntraced(function*(dir: string, env: Record<strin
         assert.equal((await synthetic(owner, project)).length, 0)
         assert.match(cli("handoff-remote", project, "on"), /authorized/)
 
+        const remoteStart = requests.length
         handoffAction = shell("touch remote-handoff-action")
         result = await attempt(project, "relay the instruction")
         await wait(owner, project)
         assert(result.includes("Signal admitted"), result.slice(-600))
         assert(existsSync(`${relay}/remote-handoff-action`))
+        const remoteLead = requests.findIndex((row, index) => index >= remoteStart && row.includes("Automated Broski handoff"))
+        assert(remoteLead >= 0 && !offered[remoteLead] && !menus[remoteLead]?.includes("broski_report"),
+          "external standard OpenCode lead must not receive Broski report tool")
         const delivered = await synthetic(owner, project)
         assert.equal(delivered.length, 1)
         assert.equal(delivered[0].description, "Broski · handoff")
@@ -1973,6 +2022,8 @@ const handoffAcross = Effect.fnUntraced(function*(dir: string, env: Record<strin
         assert.equal((await user(owner, project)).length, 0)
         await turn(api, home, "check relay handoff")
         const observed = status(project)
+        assert.equal(observed.owner, "relay-owner")
+        assert.equal(observed.service, "external")
         assert.equal(observed.execution, "idle")
         assert.equal(observed.reports.length, 1)
         assert.equal(observed.reports[0].kind, "handoff")
@@ -2055,6 +2106,33 @@ const handoffAcross = Effect.fnUntraced(function*(dir: string, env: Record<strin
   }))
 })
 
+const directProof = Effect.fnUntraced(function*(dir: string, env: Record<string,string>, cli: (...args:string[]) => string) {
+  cli("setup")
+  const api = yield* server(dir, env)
+  yield* Effect.tryPromise(async () => {
+    const create = async (title: string) => idOf(await api("session", {
+      title, model: { providerID: "fixture", id: "dummy" }, location: { directory: dir },
+    })).id
+    const home = await create("Direct proof home")
+    const lead = await create("Direct proof coordinator")
+    const initial = Schema.decodeUnknownSync(Schema.Array(Schema.Struct({
+      id: Schema.String, parentID: Schema.optional(Schema.String),
+    })))(await api("session?limit=1000"))
+    assert.deepEqual(initial.map(row => row.id).sort(), [home, lead].sort())
+    assert(initial.every(row => row.parentID === undefined), "direct proof started with worker sessions")
+    cli("adopt", home)
+    cli("coordinator", home, "on")
+    cli("track", lead, "direct handoff proof")
+    await turn(api, home, "pin direct proof grant")
+    const revision = Schema.decodeUnknownSync(Schema.Array(Schema.Struct({
+      source: Schema.String, revision: Schema.Int,
+    })))(JSON.parse(cli("--sources", home))).find(row => row.source === lead)!.revision
+    await directHandoffProof(api, home, cli, dir, lead, revision, "directLead", "direct handoff proof")
+    cli("detach")
+    console.log("PASS: isolated installed direct handoff in coordinator mode has one synthetic receipt, lead action, returned report and zero extra sessions or roots")
+  })
+})
+
 const lab = Effect.gen(function*() {
   const dir = yield* Effect.acquireRelease(
     Effect.sync(() => realpathSync(mkdtempSync(join(tmpdir(), "companion-")))),
@@ -2078,6 +2156,11 @@ const lab = Effect.gen(function*() {
   mkdirSync(`${dir}/other`)
   writeFileSync(`${dir}/config/opencode/plugins/stub/index.js`, fixture)
   writeFileSync(`${dir}/config/opencode/opencode.json`, JSON.stringify({ model: "fixture/dummy" }))
+  if (process.env.BROSKI_LAB_DIRECT === "1") {
+    yield* directProof(dir, env, cli)
+    yield* handoffAcross(dir, env, cli)
+    return
+  }
   const marker = "check the synthetic build"
   const state = (value: string) => `\\"state\\":\\"${value}\\"`
   const { home, project, ongoing, original, unrelated } = yield* Effect.scoped(Effect.gen(function*() {
