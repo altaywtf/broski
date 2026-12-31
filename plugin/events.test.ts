@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test"
+import { afterEach, describe, expect, test } from "bun:test"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -29,6 +29,9 @@ const json = (data: unknown, status = 200) => Response.json(data, { status })
 const session = (id: string, projectID: string, directory: string) => ({
   data: { id, projectID, location: { directory }, time: { created: T } },
 })
+// Bun can time out a test without unwinding its pending async function.
+let cleanup: (() => void) | undefined
+afterEach(() => { cleanup?.(); cleanup = undefined })
 function harness() {
   const root = mkdtempSync(join(tmpdir(), "broski-events-"))
   const previous = Object.fromEntries(ENV.map(key => [key, process.env[key]])) as Record<typeof ENV[number], string | undefined>
@@ -152,7 +155,8 @@ else if (op === "--sync" || op === "--refresh") { const input = await Bun.stdin.
       await waitFor(() => syncs().some(entry => entry.input.some(update =>
         update.source === SOURCE && update.coverage === "current" && update.execution === "idle")), "initial current remote snapshot")
     }
-    return { state, syncs, emit, emitHint, delivered, ready, [Symbol.dispose]: close }
+    cleanup = close
+    return { state, syncs, emit, emitHint, delivered, ready }
   } catch (error) {
     close()
     throw error
@@ -161,7 +165,7 @@ else if (op === "--sync" || op === "--refresh") { const input = await Bun.stdin.
 type Harness = ReturnType<typeof harness>
 const monitorTest = (name: string, run: (h: Harness) => Promise<void>) =>
   test(name, async () => {
-    using h = harness()
+    const h = harness()
     await h.ready()
     await run(h)
   }, 15000)
@@ -232,8 +236,11 @@ describe("production monitor event hints", () => {
     await h.delivered()
     await waitSync(h, second + 1, "refresh from duplicate-ID burst")
     expect(h.state.activeReads).toBe(reads + 2)
-    const barrier = await holdRefresh(h, "evt_sentinel")
+    const barrier = gate()
+    h.state.activeGate = barrier
+    h.emitHint("evt_sentinel")
     await h.delivered()
+    await waitForRead(barrier, "sentinel")
     const commits = h.syncs().length
     barrier.release.resolve()
     await waitFor(() => h.syncs().length > commits, "sentinel refresh commit")
