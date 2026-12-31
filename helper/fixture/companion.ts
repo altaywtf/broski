@@ -165,7 +165,7 @@ const server = Effect.fnUntraced(function*(dir: string, env: Record<string, stri
   const request = async (path: string, body?: object, method = body ? "POST" : "GET") => {
     const response = await fetch(`${endpoint.url}/api/${path}`, {
       headers: { ...Service.headers(endpoint), "Content-Type": "application/json", "x-opencode-directory": dir },
-      method, body: JSON.stringify(body), signal: AbortSignal.timeout(8000), redirect: "error",
+      method, body: JSON.stringify(body), signal: AbortSignal.timeout(20000), redirect: "error",
     })
     assert(response.ok, `${method} ${path}: ${response.status}`)
     if (response.status !== 204) return await response.json() as unknown
@@ -1506,6 +1506,10 @@ pw=$(sed -n "s/.*\"$profile\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" "$c
 [ -n "$pw" ] || exit 1
 case "$origin" in https://*) ;; *) exit 2 ;; esac
 case "$path" in /api/*) ;; *) exit 3 ;; esac
+marker="$(dirname "$config")/.slow-session-read"
+case "$path" in
+  /api/session\?parentID=*) if [ ! -e "$marker" ]; then : > "$marker"; sleep 2.2; fi ;;
+esac
 export OPENCODE_PASSWORD="$pw"
 shift 1
 exec opencode "$@"
@@ -1608,12 +1612,14 @@ exec opencode "$@"
     const archived = (await create(api, "Archived Project", `${dir}/other`)).id
     const stopped = (await create(api, "Stopped Project", `${dir}/other`)).id
     const childrenProject = (await create(api, "Children Project", `${dir}/other`)).id
+    const completedProject = (await create(api, "Completed Project", `${dir}/other`)).id
     const external = await create(owner, "External Project", peer)
     cli("adopt", home)
     cli("track", project, "status project")
     cli("track", archived, "archived project")
     cli("track", stopped, "stopped project")
     cli("track", childrenProject, "children project")
+    cli("track", completedProject, "completed project")
     cli("coordinator", home, "on")
     const externalOrigin = `https://127.0.0.1:${proxyPort}`
     assert.throws(() => cli("track", external.id, "bad profile", externalOrigin, hostname(),
@@ -1648,8 +1654,9 @@ exec opencode "$@"
     const stoppedRow = rows.find(row => row.project === revision(stopped))
     const archivedRow = rows.find(row => row.project === revision(archived))
     const childrenRow = rows.find(row => row.project === revision(childrenProject))
+    const completedRow = rows.find(row => row.project === revision(completedProject))
     const externalRow = rows.find(row => row.project === revision(external.id))
-    assert(local && stoppedRow && archivedRow && childrenRow && externalRow, JSON.stringify(first.value))
+    assert(local && stoppedRow && archivedRow && childrenRow && completedRow && externalRow, JSON.stringify(first.value))
     const pinned = JSON.parse(cli("--sources", home)) as Array<{ revision: number; identity: string }>
     const storedIdentity = (revisionNumber: number) => pinned.find(row => row.revision === revisionNumber)!.identity
     assert.equal(local.project_identity, storedIdentity(local.project as number))
@@ -1660,6 +1667,8 @@ exec opencode "$@"
     assert.equal(local.execution, "idle")
     assert.equal(local.lead_activity, "idle")
     assert.equal(local.active_children, 0)
+    assert.equal(local.total_children, 0)
+    assert.equal(local.worker_state, "never")
     assert.equal(local.background, false)
     assert.equal(local.expected, "verified outcome")
     assert.equal(local.action, inboundAction)
@@ -1668,11 +1677,19 @@ exec opencode "$@"
     assert((local.latest_evidence as { age_ms?: number } | null)?.age_ms !== null && (local.latest_evidence as { age_ms?: number }).age_ms! >= 0)
     assert.equal(stoppedRow.status, "stopped")
     assert.equal(stoppedRow.active_children, 0)
+    assert.equal(stoppedRow.total_children, 0)
+    assert.equal(stoppedRow.worker_state, "never")
     assert.equal(childrenRow.status, "idle")
     assert.equal(childrenRow.lead_activity, "idle")
     assert.equal(childrenRow.active_children, 0)
+    assert.equal(childrenRow.total_children, 0)
+    assert.equal(childrenRow.worker_state, "never")
+    assert.equal(completedRow.status, "idle")
+    assert.equal(completedRow.worker_state, "never")
     assert.equal(archivedRow.status, "unknown")
     assert.equal(archivedRow.active_children, "unknown")
+    assert.equal(archivedRow.total_children, "unknown")
+    assert.equal(archivedRow.worker_state, "unknown")
     assert.equal(externalRow.service, "external")
     assert.equal(externalRow.owner, "build-owner")
     assert(!("source" in externalRow))
@@ -1680,6 +1697,8 @@ exec opencode "$@"
     assert.equal(externalRow.status, "idle")
     assert.equal(externalRow.lead_activity, "idle")
     assert.equal(externalRow.active_children, 0)
+    assert.equal(externalRow.total_children, 0)
+    assert.equal(externalRow.worker_state, "never")
     assert(!JSON.stringify(first.value).includes("status-inbound-action"))
     assert(!JSON.stringify(first.value).includes("Broski: cancel"))
     const fnoxCalls = readFileSync(`${dir}/fnox-calls.log`, "utf8").trim().split("\n")
@@ -1690,6 +1709,25 @@ exec opencode "$@"
     assert(!JSON.stringify(first.value).includes(fixturePassword) && !JSON.stringify(first.value).includes("ambient-fixture-secret"))
     console.log("PASS: coordinator status path uses isolated HTTPS profile CLI and keeps identity/evidence/child counts without creating subagents")
 
+    const childSettled = async (parent: string) => {
+      for (let i = 0; i < 200; i++) {
+        if (JSON.stringify(await api(`session/${parent}/message?type=synthetic`)).includes("<background-result")) return true
+        await Bun.sleep(50)
+      }
+      return false
+    }
+    // A completed child on one root stays separate from another root's active worker.
+    const completedWorker = Schema.decodeUnknownSync(Schema.Struct({ id: Schema.String }))(await api("session", {
+      title: "Completed Worker", model: { providerID: "fixture", id: "dummy" }, parentID: completedProject,
+    }))
+    cli("untrack", completedProject)
+    await api(`session/${completedWorker.id}/prompt`, { text: "completed worker task" })
+    await wait(api, completedWorker.id)
+    assert(await childSettled(completedProject), "Missing completed worker callback")
+    await wait(api, completedProject)
+    cli("track", completedProject, "completed project after worker")
+    const completedRevision = (JSON.parse(cli("--sources", home)) as Array<{ source: string; revision: number }>)
+      .find(row => row.source === completedProject)!.revision
     // An active native child changes status to running and returns to idle when done.
     const childrenWorker = Schema.decodeUnknownSync(Schema.Struct({ id: Schema.String }))(await api("session", {
       title: "Children Worker", model: { providerID: "fixture", id: "dummy" }, parentID: childrenProject,
@@ -1708,6 +1746,8 @@ exec opencode "$@"
     assert.equal(bgRow.status, "waiting", JSON.stringify(bgRow))
     assert.equal(bgRow.execution, "idle")
     assert.equal(bgRow.active_children, 0)
+    assert.equal(bgRow.total_children, 0)
+    assert.equal(bgRow.worker_state, "never")
     assert.equal(bgRow.background, true)
     assert.equal(bgRow.state, "pending")
     assert(!JSON.stringify(bg.value).includes("status-bg"))
@@ -1716,14 +1756,18 @@ exec opencode "$@"
     assert.equal(bgChildren.execution, "idle")
     assert.equal(bgChildren.lead_activity, "idle")
     assert.equal(bgChildren.active_children, 1)
+    assert.equal(bgChildren.total_children, 1)
+    assert.equal(bgChildren.worker_state, "active")
+    const bgCompleted = (bg.value.projects as Array<Record<string, unknown>>).find(row => row.project === completedRevision)!
+    assert.equal(bgCompleted.status, "idle")
+    assert.equal(bgCompleted.active_children, 0)
+    assert.equal(bgCompleted.total_children, 1)
+    assert.equal(bgCompleted.worker_state, "inactive")
     cli("untrack", childrenProject)
-    const childCallback = Promise.withResolvers<void>()
-    callbackArrived = childCallback.resolve
     releaseChildrenWorker()
     await wait(api, childrenWorker.id)
-    await Promise.race([childCallback.promise, Bun.sleep(4000).then(() => { throw Error("Missing children worker callback") })])
+    assert(await childSettled(childrenProject), "Missing children worker callback")
     await wait(api, childrenProject)
-    callbackArrived = undefined
     cli("track", childrenProject, "children project after worker")
     writeFileSync(`${dir}/other/status-bg.release`, "")
     for (let i = 0; i < 100 && !existsSync(`${dir}/other/status-bg.done`); i++) await Bun.sleep(30)
@@ -1738,12 +1782,21 @@ exec opencode "$@"
     const clearRow = (clear.value.projects as Array<Record<string, unknown>>).find(row => row.project === local.project)!
     assert.equal(clearRow.status, "idle")
     assert.equal(clearRow.active_children, 0)
+    assert.equal(clearRow.total_children, 0)
+    assert.equal(clearRow.worker_state, "never")
     assert.equal(clearRow.background, false)
     const childrenRevision = (JSON.parse(cli("--sources", home)) as Array<{ source: string; revision: number }>)
       .find(row => row.source === childrenProject)!.revision
     const clearChildren = (clear.value.projects as Array<Record<string, unknown>>).find(row => row.project === childrenRevision)!
     assert.equal(clearChildren.status, "idle")
     assert.equal(clearChildren.active_children, 0)
+    assert.equal(clearChildren.total_children, 1)
+    assert.equal(clearChildren.worker_state, "inactive")
+    const clearCompleted = (clear.value.projects as Array<Record<string, unknown>>).find(row => row.project === completedRevision)!
+    assert.equal(clearCompleted.status, "idle")
+    assert.equal(clearCompleted.active_children, 0)
+    assert.equal(clearCompleted.total_children, 1)
+    assert.equal(clearCompleted.worker_state, "inactive")
     const action = String(clearRow.action)
     cli("verify-outcome", project, action)
     const verified = await call(home)
@@ -1753,7 +1806,7 @@ exec opencode "$@"
     assert.equal(verifiedRow.expected, null)
     assert.equal(verifiedRow.outstanding, false)
     assert.equal((verifiedRow.latest_evidence as { kind?: string })?.kind, "verified_outcome")
-    console.log("PASS: background work waits and owner verification is distinct from idle")
+    console.log("PASS: background work waits, owner verification is distinct, and child workers stay scoped to their root")
 
     // Store failure returns the actual bounded reason with no retry or subagent fallback.
     const fallbackBefore = (await children(home)).length
@@ -1781,6 +1834,8 @@ exec opencode "$@"
     assert.equal(deniedRow.status, "offline", JSON.stringify(deniedRow))
     assert.equal(deniedRow.execution, "unknown")
     assert.equal(deniedRow.active_children, "unknown")
+    assert.equal(deniedRow.total_children, "unknown")
+    assert.equal(deniedRow.worker_state, "unknown")
     assert.equal(deniedRow.reason, "OpenCode service unavailable or timed out.")
     const deniedText = JSON.stringify(denied.value)
     assert(!deniedText.includes(fixturePassword) && !deniedText.includes("wrong-fixture-password") && !deniedText.includes("ambient-fixture-secret"))
@@ -1789,6 +1844,8 @@ exec opencode "$@"
     const restoredRow = (restored.value.projects as Array<Record<string, unknown>>).find(row => row.project === externalRow.project)!
     assert.equal(restoredRow.status, "idle")
     assert.equal(restoredRow.active_children, 0)
+    assert.equal(restoredRow.total_children, 0)
+    assert.equal(restoredRow.worker_state, "never")
     console.log("PASS: running service reloads fnox profile without restart and bounded auth failure leaks no secret")
 
     // Unsupported child metadata is unknown without failing the project refresh.
@@ -1799,6 +1856,8 @@ exec opencode "$@"
     assert.equal(childFailureRow.status, "idle", JSON.stringify(childFailureRow))
     assert.equal(childFailureRow.execution, "idle")
     assert.equal(childFailureRow.active_children, "unknown")
+    assert.equal(childFailureRow.total_children, "unknown")
+    assert.equal(childFailureRow.worker_state, "unknown")
     assert.equal(childFailureRow.reason, "")
     console.log("PASS: unavailable child metadata reports unknown without failing refresh")
 
@@ -1813,6 +1872,8 @@ exec opencode "$@"
     assert.equal(tlsBadRow.status, "offline", JSON.stringify(tlsBadRow))
     assert.equal(tlsBadRow.execution, "unknown")
     assert.equal(tlsBadRow.active_children, "unknown")
+    assert.equal(tlsBadRow.total_children, "unknown")
+    assert.equal(tlsBadRow.worker_state, "unknown")
     assert.equal(tlsBadRow.reason, "OpenCode service unavailable or timed out.")
     assert.equal(untrustedHits, 0)
     assert(!JSON.stringify(tlsBadCall.value).includes(fixturePassword))
@@ -1826,6 +1887,8 @@ exec opencode "$@"
     assert.equal(offlineRow.status, "offline", JSON.stringify(offlineRow))
     assert.equal(offlineRow.execution, "unknown")
     assert.equal(offlineRow.active_children, "unknown")
+    assert.equal(offlineRow.total_children, "unknown")
+    assert.equal(offlineRow.worker_state, "unknown")
     assert.equal(offlineRow.reason, "OpenCode service unavailable or timed out.")
     assert.equal((await children(home)).length, fallbackBefore)
     assert(!JSON.stringify(offline.value).includes(fixturePassword) && !JSON.stringify(offline.value).includes("ambient-fixture-secret"))
@@ -2195,6 +2258,7 @@ const lab = Effect.gen(function*() {
       old.run("ALTER TABLE projects DROP COLUMN owner")
       assert(cli("brief").includes(marker))
       old.run("ALTER TABLE project_status DROP COLUMN active_children")
+      old.run("ALTER TABLE project_status DROP COLUMN total_children")
       assert(cli("brief").includes(marker))
       old.run("DROP VIEW follow_up")
       assert(cli("--sources",home).includes(project))

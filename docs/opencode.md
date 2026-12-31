@@ -185,8 +185,10 @@ broski track ses_project "Check the build" HTTPS_ORIGIN HOST CREATED_MS DIRECTOR
 
 Use the owner's `/api/info` hostname for `HOST` and session `time.created`
 and `location.directory` for `CREATED_MS` and `DIRECTORY`, with a short
-`LABEL` such as `build-owner`. For HTTPS, `HTTPS_ORIGIN` is an exact
-`https://host:port` origin without path, query or credentials. `PROFILE` is a
+`LABEL` such as `build-owner`. Enrollment records observation only: it does
+not wake the root, change its assignment or create a worker. For HTTPS,
+`HTTPS_ORIGIN` is an exact `https://host:port` origin without path, query or
+credentials. `PROFILE` is a
 non-secret name in the trusted operator's `$HOME/.config/fnox/config.toml`;
 its scoped `OPENCODE_PASSWORD` is resolved only by the native OpenCode CLI
 for fixed read-only requests. No credential is stored in Broski or copied to
@@ -227,7 +229,7 @@ still removes the project and its evidence.
 
 ## Check status directly
 
-The adopted assistant can call the read-only `broski_projects` tool to refresh its permitted tracked projects without delegating or waking them. It returns each project's service and owner identity, lead activity, active direct child worker count (or `unknown` when native metadata cannot confirm it), meaningful background work, expected result, and latest allowed evidence with age. It distinguishes stopped, idle, waiting (including background work), running (including active children), offline, unknown and verified statuses. Workers and nested descendants are not offered the tool and are denied if they call it. A failed refresh returns the actual bounded reason without retry or worker fallback. The tool adds no grants, permissions, credentials, endpoints or wake authority.
+The adopted assistant can call the read-only `broski_projects` tool to refresh its permitted tracked projects without delegating or waking them. It returns each project's service and owner identity, lead activity, active and total direct child worker counts scoped to that exact native parent, worker state (`active`, `inactive`, `never` or `unknown`), meaningful background work, expected result, and latest allowed evidence with age. It distinguishes stopped, idle, waiting (including background work), running (including active children), offline, unknown and verified statuses. The tool takes no arguments and cannot enroll roots, wake them or change assignments. Workers and nested descendants are not offered the tool and are denied if they call it. A failed refresh returns the actual bounded reason without retry or worker fallback. The tool adds no grants, permissions, credentials, endpoints or wake authority.
 
 ### One remote handoff
 

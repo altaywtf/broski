@@ -51,6 +51,11 @@ export function projectStatuses(brief: string, sources: readonly StatusSource[],
     const background = raw.background === true || raw.background === 1
     const activeChildren = integer(raw.active_children) !== null && integer(raw.active_children)! >= 0
       ? integer(raw.active_children)! : "unknown"
+    const totalChildren = integer(raw.total_children) !== null && integer(raw.total_children)! >= 0
+      ? integer(raw.total_children)! : "unknown"
+    const workerState = activeChildren === "unknown" || totalChildren === "unknown"
+      ? "unknown"
+      : activeChildren > 0 ? "active" : totalChildren > 0 ? "inactive" : "never"
     const action = text(raw.action)
     const verified = text(raw.verified_outcome)
     const evidence = text(raw.evidence)
@@ -80,6 +85,8 @@ export function projectStatuses(brief: string, sources: readonly StatusSource[],
       execution: raw.execution,
       lead_activity: raw.execution,
       active_children: activeChildren,
+      total_children: totalChildren,
+      worker_state: workerState,
       background,
       outstanding: raw.outstanding === true || raw.outstanding === 1,
       expected,

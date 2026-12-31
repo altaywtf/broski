@@ -5,11 +5,15 @@
 The installed plugin offers the adopted assistant a native, read-only
 `broski_projects` tool. It refreshes each permitted tracked project through its
 existing native local or external binding and returns only allowed project
-data: project and owner identity, service, lead activity, active direct child
-worker count when native metadata can attribute it, meaningful background work,
-outstanding expected result, and latest allowed evidence with its age. When
-native child metadata is unavailable or incomplete, the count is `unknown`, not
-`0`.
+data: project and owner identity, service, lead activity, active and total direct
+child worker counts when native metadata can attribute them, meaningful
+background work, outstanding expected result, and latest allowed evidence with
+its age. Child attribution uses the exact native parent session, so another
+root's workers in the same workspace are not counted; no prompt text,
+conversation bodies or new tracking store are read. `worker_state` is `active`
+when a direct child is running, `inactive` when children exist but none are
+running, `never` when none were attributed, and `unknown` when native child
+metadata is unavailable or incomplete; counts are then `unknown`, not `0`.
 
 It distinguishes stopped, idle, waiting (including queued input and meaningful
 background work), running (including active children), offline, unknown and
@@ -42,10 +46,26 @@ restart; its environment needs `fnox` and `opencode` on `PATH` and the same
 `$HOME`. A missing profile, rejected authentication, untrusted TLS certificate
 or unreachable service fails closed with a bounded reason and no secret.
 
-## Limits
+## Enrollment and limits
 
-Observation is read-only and on demand. Event subscriptions, automatic
-background listeners, synthetic wakes and automatic notification delivery are
-not enabled. Credential provisioning, encrypted references and owner `/api/info`
-checks remain operator work; no new proxies, public servers or credential stores
-are added.
+The trusted operator enrolls an additional local root on the adopted assistant
+service with:
+
+```sh
+broski track SESSION TASK
+```
+
+`SESSION` is the root session ID (not a fork or subagent) and `TASK` is its
+short description. For another host, use the fixed HTTPS origin and fnox
+profile form above with the owner's `/api/info` hostname and session
+`time.created` and `location.directory`. Run enrollment as the assistant
+service account. Enrollment records observation only; it does not wake the
+root, change its assignment, create a worker or grant model write authority.
+
+Observation is read-only and on demand. `broski_projects` takes no arguments;
+it refreshes only existing permitted grants and exposes bounded identity,
+activity, worker counts, evidence age and failure reason. Event subscriptions,
+automatic background listeners, synthetic wakes and automatic notification
+delivery are not enabled. Credential provisioning, encrypted references and
+owner `/api/info` checks remain operator work; no new proxies, public servers or
+credential stores are added.

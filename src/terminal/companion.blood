@@ -132,7 +132,8 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
         // An in-place binary upgrade can precede the next loader installation.
         if Storage.step("SELECT count(*) FROM sqlite_schema WHERE name IN ('project_notices','project_status','admissions','remote_handoffs','model_routes','follow_up')","","") != 6 ||
             Storage.step("SELECT count(*) FROM pragma_table_info('projects') WHERE name='owner'","","") != 1 ||
-            Storage.step("SELECT count(*) FROM pragma_table_info('project_status') WHERE name='active_children'","","") != 1 {
+            Storage.step("SELECT count(*) FROM pragma_table_info('project_status') WHERE name='active_children'","","") != 1 ||
+            Storage.step("SELECT count(*) FROM pragma_table_info('project_status') WHERE name='total_children'","","") != 1 {
             Storage.close()
             if !owned("broski.db",0o100000,false) || Storage.exclusive(1) != 1 ||
                 reopen(250).state is .Unavailable || !companion_schema() || !execute("BEGIN") {

@@ -314,17 +314,21 @@ const executionAt = (endpoint: Target, id: string) => activeAt(endpoint).pipe(
 const childrenAt = Effect.fnUntraced(function*(endpoint: Target, id: string, active: Record<string, unknown>) {
   const seen = new Set<string>()
   let next: string | undefined
-  let count = 0
+  let activeCount = 0
+  let total = 0
   for (let pageIndex = 0; pageIndex < 4; pageIndex++) {
     const query = `session?parentID=${encodeURIComponent(id)}&limit=50${next ? `&cursor=${encodeURIComponent(next)}` : ""}`
     const { data, cursor } = yield* Schema.decodeUnknownEffect(childPage)(yield* read(endpoint, query))
     for (const child of data) {
       if (child.parentID !== id || child.id === id || seen.has(child.id)) return "unknown"
       seen.add(child.id)
-      if (child.fork === undefined && Object.hasOwn(active, child.id)) count++
+      if (child.fork === undefined) {
+        total++
+        if (Object.hasOwn(active, child.id)) activeCount++
+      }
     }
     next = cursor.next ?? undefined
-    if (!next) return count
+    if (!next) return { active: activeCount, total }
     if (next.length > 4096) return "unknown"
   }
   return "unknown"
@@ -376,13 +380,14 @@ const inspect = Effect.fnUntraced(function*(here: Endpoint, home: string, grant:
   ) : undefined
   const active = yield* activeAt(endpoint).pipe(Effect.catch(() => Effect.succeed(undefined)))
   const execution = active ? (Object.hasOwn(active, grant.source) ? "running" : "idle") : "unknown"
-  const activeChildren = active
-    ? yield* childrenAt(endpoint, grant.source, active).pipe(Effect.catch(() => Effect.succeed("unknown")))
-    : "unknown"
+  const children = active
+    ? yield* childrenAt(endpoint, grant.source, active).pipe(Effect.catch(() => Effect.succeed("unknown" as const)))
+    : "unknown" as const
   const after = yield* resolveOwnerState(here, grant)
   if (!after || "reason" in after || after.identity !== identity || owner.instance !== after.instance || endpoint.url !== after.endpoint.url) return unavailable
   return { ...result, identity, execution,
-    active_children: typeof activeChildren === "number" ? activeChildren : -1,
+    active_children: children === "unknown" ? -1 : children.active,
+    total_children: children === "unknown" ? -1 : children.total,
     action: observed?.action,
     deliveries: [...(observed?.deliveries ?? []), ...(incoming?.deliveries ?? [])] }
 })
@@ -402,7 +407,8 @@ const refreshSnapshot = Effect.fnUntraced(function*(exe: string, id: string, gra
   const independent = yield* root(endpoint, id).pipe(Effect.catch(() => Effect.succeed(false)))
   if (!independent) return { reason: "Adopted session is not an independent OpenCode session.", hold: false }
   const updates = yield* Effect.forEach(grants, grant => inspect(endpoint, id, grant).pipe(
-    Effect.timeout("2 seconds"),
+    // External HTTPS reads invoke the native CLI for each fixed request.
+    Effect.timeout("5 seconds"),
     Effect.catch(() => Effect.succeed({
       source: grant.source, revision: grant.revision, generation: grant.generation, coverage: "unavailable",
       reason: "OpenCode service unavailable or timed out.", background: false,
@@ -887,7 +893,7 @@ export default (exe: string): Plugin.Plugin => ({
               return { unavailable: "Malformed project status snapshot." }
             }
           }).pipe(
-            Effect.timeout("5 seconds"),
+            Effect.timeout("15 seconds"),
             Effect.catch(() => Effect.succeed({ unavailable: "Project status timed out." })),
           ))
           return { content: JSON.stringify(result) }
@@ -929,7 +935,7 @@ export default (exe: string): Plugin.Plugin => ({
         }
         if (grants.some(g => g.pending)) return yield* run(exe, "--take", event.sessionID)
       })
-      if (await Effect.runPromise(take.pipe(Effect.timeout("3 seconds"), Effect.catch(() => Effect.succeed(undefined))))) {
+      if (await Effect.runPromise(take.pipe(Effect.timeout("15 seconds"), Effect.catch(() => Effect.succeed(undefined))))) {
         event.messages.push({ text: "Automated Broski update. Consult the active snapshot privately. No reply requested." })
       }
     })
@@ -946,7 +952,7 @@ export default (exe: string): Plugin.Plugin => ({
       const caller = await ctx.session.get({ sessionID: event.sessionID }).catch(() => undefined)
       const worker = !!caller?.parentID
       const text = worker ? undefined : await Effect.runPromise(snapshot(event.sessionID).pipe(
-        Effect.timeout("6 seconds"),
+        Effect.timeout("15 seconds"),
         Effect.catch(() => Effect.succeed(lastMatch === event.sessionID ? hold : undefined)),
       ))
       if (worker || !text) delete event.tools.broski_projects
