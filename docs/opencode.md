@@ -22,12 +22,10 @@ mise use -g github:altaywtf/broski@0.1.0
 broski --version
 ```
 
-Or use Homebrew. The formula lives in the Broski repository, so include
-the repository URL when adding the tap:
+Or use Homebrew:
 
 ```sh
-brew tap altaywtf/broski https://github.com/altaywtf/broski.git
-brew install altaywtf/broski/broski
+brew install altaywtf/tap/broski
 broski --version
 ```
 

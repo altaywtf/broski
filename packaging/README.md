@@ -33,7 +33,8 @@ verify the downloads and compare mise and temporary Homebrew tap installs
 with the signed package. The CLI needs the adjacent plugin and licenses.
 
 After verifying the release, update the URLs and SHA-256 digests in
-[`Formula/broski.rb`](../Formula/broski.rb) in a separate pull request.
+[`Formula/broski.rb`](https://github.com/altaywtf/homebrew-tap/blob/main/Formula/broski.rb)
+in a separate pull request to the shared tap.
 The tap installs the same archives as mise.
 
 If publication stops, preserve the original run, artifacts, draft and tag.
