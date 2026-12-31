@@ -7,6 +7,15 @@ Pull requests exercise the CLI and plugin against an isolated OpenCode
 service, install the archive through Homebrew and compare the files with
 the [Wax stable track](../wax.json). They cannot sign or publish.
 
+Hosted builds download the immutable [v0.1.0 macOS arm64 archive](https://github.com/altaywtf/broski/releases/tag/v0.1.0)
+and verify its pinned SHA-256 before extraction. The same candidate must
+pass the OpenCode checks, upgrade a v0.1.0 home and roll back to v0.1.0
+with assignments, holds, history and model preferences intact. The previous
+CLI must also be able to add a project to a fresh candidate store and
+the candidate must read both projects after switching back. A failed
+download, checksum or rollback stops the build before artifact staging.
+Keep the release URL and GitHub asset digest together in `test-companion.sh`.
+
 ## Release approval
 
 Confirm immutable releases, protection against changes to `v*` tags and

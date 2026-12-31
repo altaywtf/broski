@@ -6,7 +6,48 @@ import { statSync, watchFile, unwatchFile } from "node:fs"
 import { join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 
-export type Binding = { origin: string; profile: string }
+export type Binding = { origin: string; profile: string; clock?: ServiceClock }
+
+// HTTP Date truncates to seconds. Bun.serve can cache that value for
+// another second. Allow both delays, plus the full request round trip.
+export class ServiceClock {
+  private low = -Infinity
+  private high = Infinity
+  private lifetime?: AbortSignal
+  private problem = ""
+
+  sample(headers: Headers, sent: number, received: number, lifetime: AbortSignal) {
+    if (this.lifetime && this.lifetime !== lifetime) {
+      this.problem = "Remote connection changed during inspection. Refresh the project."
+      return
+    }
+    this.lifetime = lifetime
+    const date = headers.get("date")
+    const time = Date.parse(date ?? "")
+    if (!Number.isFinite(time) || new Date(time).toUTCString() !== date ||
+        received < sent || (headers.get("age") ?? "0") !== "0") {
+      this.problem = "Missing or invalid remote clock sample. Check the service and proxy Date headers."
+      return
+    }
+    this.low = Math.max(this.low, time - received)
+    this.high = Math.min(this.high, time + 1999 - sent)
+    if (this.low > this.high || this.low > 5000 || this.high < -5000)
+      this.problem = "Inconsistent remote clock. Check service and proxy time synchronization."
+  }
+
+  get reason() {
+    if (!this.lifetime) return "No remote clock samples. Check the service and restart OpenCode after upgrades."
+    if (this.lifetime.aborted) return "Remote connection closed during inspection. Refresh the project."
+    return this.problem
+  }
+
+  compare(created: number, local: number) {
+    if (this.reason) return "unknown"
+    if (created < local + this.low) return "before"
+    if (created > local + this.high) return "after"
+    return "unknown"
+  }
+}
 
 const authenticate = (binding: Binding, signal: AbortSignal) => new Promise<Endpoint>((resolve, reject) => {
   const home = process.env.HOME
@@ -35,7 +76,11 @@ function connect(endpoint: Endpoint, lifetime: AbortSignal) {
     const signals = [lifetime]
     if (init?.signal) signals.push(init.signal)
     if (url.pathname !== "/api/event") signals.push(AbortSignal.timeout(4000))
-    return fetch(url, { ...init, redirect: "error", signal: AbortSignal.any(signals) })
+    const clock = init?.signal && clocks.get(init.signal)
+    const sent = Date.now()
+    const response = await fetch(url, { ...init, redirect: "error", signal: AbortSignal.any(signals) })
+    if (response.ok) clock?.sample(response.headers, sent, Date.now(), lifetime)
+    return response
   }) as typeof fetch
   return OpenCode.make({ baseUrl: origin, headers: Service.headers(endpoint), fetch: guarded })
 }
@@ -56,10 +101,17 @@ type Connection = Target & {
 // authenticated endpoints private to the shared service pool.
 const registryKey = Symbol.for("broski.services.v1")
 const registry = globalThis as typeof globalThis & { [registryKey]?: ReturnType<typeof pool> }
-export const { clientFor, rememberChildren, reconcileServices } = registry[registryKey] ??= pool()
+const shared = registry[registryKey] ??= pool()
+// An older loader can still own the pool until restart. Without samples
+// the new loader holds HTTPS projects instead of opening a second stream.
+const { clocks } = shared
+export const { clientFor, rememberChildren, reconcileServices } = shared
 
 function pool() {
   const services = new Map<string, Connection>()
+  // The stock client forwards the request signal to fetch. Concurrent roots
+  // share the client but never contribute samples to each other's scans.
+  const clocks = new WeakMap<AbortSignal, ServiceClock>()
 
   function clientFor(binding: Binding) {
     const service = services.get(binding.origin)
@@ -157,11 +209,12 @@ function pool() {
       void Effect.runPromise(Effect.promise(listen))
     }
   }
-  return { clientFor, rememberChildren, reconcileServices }
+  return { clientFor, rememberChildren, reconcileServices, clocks }
 }
 
 export async function readService(binding: Binding, path: string, signal: AbortSignal) {
   const client = clientFor(binding)
+  if (binding.clock) clocks?.set(signal, binding.clock)
   const [route, query] = path.split("?")
   const params = new URLSearchParams(query)
   const cursor = params.get("cursor") ?? undefined

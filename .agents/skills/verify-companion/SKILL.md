@@ -36,7 +36,7 @@ fixture removes older schema columns. An install error proves nothing.
 
 ## Scope
 
-The [driver](../../../helper/fixture/companion.ts) starts stock OpenCode in
+The [driver](../../../plugin/fixture/companion.ts) starts stock OpenCode in
 disposable homes, uses loopback services and removes them on exit. It scripts
 the model, credential provider and network faults. The status replay substitutes
 the CLI refresh response for historical data shapes. No live account, provider

@@ -5,7 +5,7 @@ import { execFile } from "node:child_process"
 import { lstat, readFile } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
 import { watch } from "node:fs"
-import { clientFor, readService, reconcileServices, rememberChildren } from "./service"
+import { clientFor, readService, reconcileServices, rememberChildren, ServiceClock, type Binding } from "./service"
 
 export const sessionID = Schema.String.check(Schema.isPattern(/^ses_[a-zA-Z0-9_-]+$/))
 const messageID = Schema.String.check(Schema.isPattern(/^msg_[a-zA-Z0-9_-]+$/))
@@ -78,8 +78,7 @@ export const run = (exe: string, op: string, id: string, input = "", ready?: () 
   return op === "--sources" || op === "--route" || op === "--coordinator" || op === "--reported" ? command : writer.withPermits(1)(command)
 }
 
-type RemoteBinding = { origin: string; profile: string }
-type Target = Endpoint & { remote?: RemoteBinding }
+type Target = Endpoint & { remote?: Binding }
 type ReadTrace = { operation: string; started: number }
 class RemoteReadError extends Error {
   constructor(readonly category: string, readonly operation: string, readonly elapsedMs: number) {
@@ -199,7 +198,8 @@ const worktreeMoved = Effect.fnUntraced(function*(endpoint: Target, old: string,
   )
   return inventory.some(item => item.directory === directory && typeof item.strategy === "string" && item.strategy.length > 0)
 })
-const resolveOwnerState = Effect.fnUntraced(function*(here: Endpoint, grant: Pick<typeof source.Type,"source"|"identity"|"owner">, trace?: ReadTrace) {
+const resolveOwnerState = Effect.fnUntraced(function*(here: Endpoint, grant: Pick<typeof source.Type,"source"|"identity"|"owner">,
+  trace?: ReadTrace, clock?: ServiceClock) {
   const spec = grant.owner ? yield* Schema.decodeUnknownEffect(ownerSpec)(grant.owner) : undefined
   const remote = spec?.endpoint && spec.profile && !spec.file ? remoteOrigin(spec.endpoint) : undefined
   let endpoint: Target
@@ -208,7 +208,7 @@ const resolveOwnerState = Effect.fnUntraced(function*(here: Endpoint, grant: Pic
   if (spec && remote) {
     if (spec.file || !profileName.test(spec.profile ?? "") || !spec.host ||
         !spec.directory.startsWith("/") || spec.directory.length > 1024) return
-    endpoint = { url: remote, remote: { origin: remote, profile: spec.profile! } }
+    endpoint = { url: remote, remote: { origin: remote, profile: spec.profile!, clock: clock ?? new ServiceClock() } }
     service = remote
   } else if (spec) {
     if (!spec.file) return
@@ -291,20 +291,28 @@ const collect = Effect.fnUntraced(function*(endpoint: Target, project: typeof so
   let next: string | undefined
   let latest = ""
   let cancel = ""
+  const clock = endpoint.remote?.clock
+  let ambiguous = false
   for (let i = 0; i < 20; i++) {
     const query: string = next ? `cursor=${encodeURIComponent(next)}` : "order=desc"
     const result = yield* Schema.decodeUnknownEffect(page)(
       yield* read(endpoint, `session/${source}/message?type=user&limit=50&${query}`, trace),
     )
+    if (clock?.reason) return { ...grant, coverage: "unavailable", reason: clock.reason }
+    let before = false
     for (const m of result.data) {
-      if (m.time.created < since) continue
+      const order = clock ? clock.compare(m.time.created, since) : m.time.created < since ? "before" : "after"
+      if (order === "before") { before = true; continue }
+      if (order === "unknown") { ambiguous = true; continue }
       latest ||= m.id
       if (m.text.trim().toLowerCase() === "broski: cancel") cancel ||= m.id
     }
     next = result.cursor.next ?? undefined
-    if (!next || cancel || result.data.some(m => m.time.created < since)) break
+    if (!next || cancel || before) break
     if (i === 19) return { ...grant, coverage: "unavailable" }
   }
+  if (ambiguous && !cancel) return { ...grant, coverage: "unavailable",
+    reason: "Remote input is too close to enrollment to determine its order. Check the original conversation." }
   const pending = yield* Schema.decodeUnknownEffect(inbox)(yield* read(endpoint, `session/${source}/inbox`, trace))
   const active = yield* Schema.decodeUnknownEffect(jobs)(
     yield* read(endpoint, `experimental/job?sessionID=${encodeURIComponent(source)}`, trace),
@@ -365,7 +373,9 @@ const queuedSignals = Schema.Struct({ data: Schema.Array(Schema.Struct({
 const observeMessages = Effect.fnUntraced(function*(endpoint: Target, id: string, since: number, receipts: readonly (typeof receipt.Type)[], trace?: ReadTrace) {
   const queue = yield* Schema.decodeUnknownEffect(queuedSignals)(yield* read(endpoint, `session/${id}/inbox`, trace))
   const { data } = yield* Schema.decodeUnknownEffect(evidence)(yield* read(endpoint, `session/${id}/message?order=desc&limit=50`, trace))
-  const index = data.findIndex(m => m.type === "assistant" && m.time.created >= since &&
+  const clock = endpoint.remote?.clock
+  const index = data.findIndex(m => m.type === "assistant" &&
+    (clock ? clock.compare(m.time.created, since) === "after" : m.time.created >= since) &&
     m.content?.some(p => p.type === "tool" && p.name !== "broski_report" && p.state?.status === "completed"))
   const action = data[index]?.id
   const deliveries = []
@@ -383,7 +393,8 @@ const observeMessages = Effect.fnUntraced(function*(endpoint: Target, id: string
         deliveries.push({ id: receipt, state: "observed" })
     }
     // Only a previous positive sighting can order a turn beyond the window.
-    else if (observed !== null && index >= 0 && data[index].time.created > observed)
+    else if (observed !== null && index >= 0 &&
+        (clock ? clock.compare(data[index].time.created, observed) === "after" : data[index].time.created > observed))
       deliveries.push({ id: receipt, state: "observed", action })
   }
   return { action, deliveries }
@@ -416,8 +427,9 @@ export const inspect = Effect.fnUntraced(function*(here: Endpoint, home: string,
   const children = active
     ? yield* childrenAt(endpoint, grant.source, active, trace).pipe(Effect.catch(() => Effect.succeed("unknown" as const)))
     : "unknown" as const
-  const after = yield* resolveOwnerState(here, grant, trace)
+  const after = yield* resolveOwnerState(here, grant, trace, endpoint.remote?.clock)
   if (!after || "reason" in after || after.identity !== identity || owner.instance !== after.instance || endpoint.url !== after.endpoint.url) return unavailable
+  if (endpoint.remote?.clock?.reason) return { ...unavailable, reason: endpoint.remote.clock.reason }
   const deliveries = [...(observed?.deliveries ?? []), ...(incoming?.deliveries ?? [])]
   if (exe && reserved && grant.task && recovered?.type === "synthetic" && recovered.id === reserved &&
       recovered.text === handoffText(grant.task) && "latest" in result && !result.latest && !result.cancel) {
@@ -772,10 +784,12 @@ export const send = async (exe: string, ctx: Plugin.Context, call: Call, action:
       if (!endpoint.remote) return problem("Broski: missing remote service binding.")
       const client = clientFor(endpoint.remote)
       const check = yield* collect(endpoint, remoteGrant)
+      if ("reason" in check && check.reason) return problem(`Broski: remote handoff was not sent. ${check.reason}`)
       if (!("latest" in check) || check.coverage !== "current" || check.latest || check.cancel)
         return problem(`Broski: project #${remoteGrant.revision} is on hold for review, pending input or incomplete remote history. Resolve it in the adopted conversation; no handoff was sent.`)
-      const after = yield* resolveOwnerState(here, remoteGrant)
+      const after = yield* resolveOwnerState(here, remoteGrant, undefined, endpoint.remote.clock)
       if (after && "reason" in after) return problem(`Broski: remote handoff was not sent. ${after.reason}`)
+      if (endpoint.remote.clock?.reason) return problem(`Broski: remote handoff was not sent. ${endpoint.remote.clock.reason}`)
       if (!after || !("endpoint" in after) || !after.endpoint || after.identity !== before.identity ||
           after.instance !== before.instance || after.endpoint.url !== endpoint.url)
         return problem(`Broski: project #${remoteGrant.revision} changed while checking the target. No handoff was sent; refresh and check broski brief.`)

@@ -59,7 +59,7 @@ jobs:
         run: |
           test "$(uname -m)" = arm64
           mise run setup
-          bun run --cwd helper check
+          bun run --cwd plugin check
           mise run companion-build
       - name: Check the release archive and restart OpenCode
         run: bash packaging/test-companion.sh "$VERSION"

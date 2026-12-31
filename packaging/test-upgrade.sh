@@ -63,9 +63,15 @@ cli track ses_held "Hold for review"
 cli track ses_done "Cancelled task"
 cli track ses_pending "Queued input"
 cli track ses_missing "Offline"
-full=no
-if cli --coordinator ses_home >/dev/null 2>&1; then
-  full=yes
+# v0.1.0 predates coordinator mode. A failed CLI read must not skip its checks.
+tables=$(sqlite3 -readonly "$db" "SELECT count(*) FROM sqlite_schema WHERE name IN ('coordinator','model_routes')")
+case "$tables" in
+  0) full=no ;;
+  2) full=yes ;;
+  *) echo "Incomplete coordinator schema" >&2; exit 1 ;;
+esac
+if test "$full" = yes; then
+  cli --coordinator ses_home >/dev/null
   models
 fi
 cli --refresh ses_home >/dev/null <<'JSON'
@@ -94,8 +100,25 @@ for pair in new old; do
   cli --sources ses_home > "$work/sources"
   grep -q ses_held "$work/sources"
   if test "$pair" = new && test "$full" = no; then models; fi
-  test "$(sqlite3 -readonly "$db" 'SELECT count(*) FROM model_routes')" = 2
+  sqlite3 -readonly "$db" 'SELECT role,model FROM model_routes ORDER BY role' > "$work/routes"
+  printf '%s\n' 'coordinator|fixture/lead' 'worker|fixture/worker#high' | diff -u - "$work/routes"
   test "$(sqlite3 -readonly "$db" 'PRAGMA integrity_check')" = ok
   test -z "$(sqlite3 -readonly "$db" 'PRAGMA foreign_key_check')"
 done
+(
+  export XDG_DATA_HOME="$HOME/fresh"
+  db=$XDG_DATA_HOME/broski/broski.db
+  install_pair new
+  cli adopt ses_fresh
+  cli track ses_first "Before rollback"
+  install_pair old
+  cli track ses_second "During rollback"
+  install_pair new
+  cli --sources ses_fresh > "$work/fresh-sources"
+  grep -q ses_first "$work/fresh-sources"
+  grep -q ses_second "$work/fresh-sources"
+  test "$(sqlite3 -readonly "$db" 'PRAGMA integrity_check')" = ok
+  test -z "$(sqlite3 -readonly "$db" 'PRAGMA foreign_key_check')"
+)
+echo "PASS: a fresh candidate store accepts writes from the previous package and reopens"
 echo "PASS: packaged upgrade and rollback, loader imports, holds, history and preferences (old coordinator: $full)"
