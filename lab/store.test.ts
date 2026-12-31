@@ -38,7 +38,7 @@ const rows = () => JSON.parse(brief()).responsibilities
 test("local reservation retains its message and delivery progress through an offline hold", () => {
   const source = "ses_local"
   const route = () => JSON.parse(cli(["--route", source]))
-  const row = () => rows().find((r: { source: string }) => r.source === source)
+  const row = () => rows().find((r: { session: string }) => r.session === source)
   cli(["track", source, "Review"])
   cli(["track", "ses_other", "Independent"])
   const { revision, generation } = route()
@@ -61,7 +61,7 @@ test("local reservation retains its message and delivery progress through an off
     cli(["--sync", home], [{ ...offline, generation: route().generation, deliveries: [{ id: receipt, state }] }])
     expect(row()).toMatchObject({ state: "unavailable", reports: null, handoff_state: state })
   }
-  expect(rows().find((r: { source: string }) => r.source === "ses_other").handoff_state).toBeNull()
+  expect(rows().find((r: { session: string }) => r.session === "ses_other").handoff_state).toBeNull()
 })
 
 test("remote pause is idempotent and resume permits one attempt on the matching revision", () => {
@@ -131,7 +131,7 @@ test("acknowledgement requires fresh matching steering and never rearms a spent 
   acknowledge("msg_new")
   refresh("msg_new")
   refresh("msg_new")
-  expect(rows()[0]).toMatchObject({ state: "active", project: revision, handoff_state: "accepted" })
+  expect(rows()[0]).toMatchObject({ state: "active", session: source, handoff_state: "accepted" })
   expect(rows()[0].reports[0].receipt).toBe("msg_received")
   cli(["--notice", source], { ...notice, message: "msg_duplicate" }, 2)
   refresh("msg_last")
@@ -172,10 +172,23 @@ test("refresh and saved brief retain all projects and reports beyond 64 KiB", ()
   }))
   const refreshed = cli(["--refresh", home], updates)
   expect(Buffer.byteLength(refreshed)).toBeGreaterThan(64 * 1024)
+  const internal = JSON.parse(refreshed)
   const saved = JSON.parse(brief())
-  expect(saved).toEqual(JSON.parse(refreshed))
+  expect(saved.identity).toBe(internal.identity)
+  expect(saved.responsibilities).toEqual(internal.responsibilities.map((row: Record<string, unknown>) => {
+    const publicRow = { ...row }
+    for (const key of ["project", "owner", "service", "source", "identity", "title"]) delete publicRow[key]
+    return publicRow
+  }))
   expect(saved.responsibilities).toHaveLength(24)
-  for (const [i, row] of saved.responsibilities.entries()) {
+  for (const row of saved.responsibilities) {
+    expect(row).not.toHaveProperty("project")
+    expect(row).not.toHaveProperty("owner")
+    expect(row).not.toHaveProperty("service")
+    expect(row.session).toMatch(/^ses_/)
+    expect(row.conversation).toBe(task.slice(0, 80))
+  }
+  for (const [i, row] of internal.responsibilities.entries()) {
     expect(row).toMatchObject({ project: i + 1, task, state: i < 16 ? "cancelled" : "active" })
     if (i < 16) continue
     expect(row.handoff_state).toBe("accepted")
@@ -183,4 +196,53 @@ test("refresh and saved brief retain all projects and reports beyond 64 KiB", ()
     expect(row.reports.filter((r: { kind: string }) => r.kind === "decision")).toHaveLength(4)
     expect(row.reports).toContainEqual(expect.objectContaining({ kind: "handoff", receipt: `msg_received_${i + 1}_handoff_general` }))
   }
+})
+
+test("titles persist through refresh and survive empty or missing updates", () => {
+  const source = "ses_titled"
+  const task = "T".repeat(120)
+  cli(["track", source, task])
+  const update = (extra: Record<string, unknown> = {}) => {
+    const grant = sources().find((row: { source: string }) => row.source === source)
+    return { source, revision: grant.revision, generation: grant.generation, coverage: "current", ...extra }
+  }
+  expect(sources()[0].title).toBeNull()
+  expect(JSON.parse(cli(["--route", source])).title).toBeNull()
+  expect(rows()[0].conversation).toBe(task.slice(0, 80))
+
+  cli(["--refresh", home], [update({ title: "Nightly build" })])
+  expect(sources()[0].title).toBe("Nightly build")
+  expect(JSON.parse(cli(["--route", source])).title).toBe("Nightly build")
+  expect(rows()[0].conversation).toBe("Nightly build")
+
+  cli(["--refresh", home], [update({ title: "" })])
+  expect(sources()[0].title).toBe("Nightly build")
+  expect(rows()[0].conversation).toBe("Nightly build")
+
+  cli(["--refresh", home], [update()])
+  expect(sources()[0].title).toBe("Nightly build")
+
+  cli(["--refresh", home], [update({ title: "Renamed build" })])
+  expect(sources()[0].title).toBe("Renamed build")
+  expect(rows()[0].conversation).toBe("Renamed build")
+  expect(rows()[0]).not.toHaveProperty("project")
+  expect(rows()[0]).not.toHaveProperty("owner")
+  expect(rows()[0]).not.toHaveProperty("service")
+})
+
+test("an untitled task with leading blank space still has a name", () => {
+  cli(["track", "ses_blank", `${" \n\t".repeat(30)}real work`])
+  expect(rows()[0].conversation).toBe("real work")
+})
+
+test("follow-up notes identify the session without its private number or task text", () => {
+  const source = "ses_followed"
+  cli(["track", source, "Check the nightly build"])
+  const { revision, generation } = JSON.parse(cli(["--route", source]))
+  cli(["--refresh", home], [{
+    source, revision, generation, coverage: "current", title: "Nightly build", identity: "fixture", execution: "idle", action: "msg_action",
+  }])
+  expect(JSON.parse(cli(["--follow", home]))).toEqual([{
+    session: source, missing: "verified outcome", receipt: null, action: "msg_action",
+  }])
 })

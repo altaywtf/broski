@@ -40,8 +40,9 @@ const fixture = (name: string, pid: number, session: Session): Fixture => {
     failures: new Map(), requests: [], offset: 0,
   }
 }
-const sessionInfo = (id: string, projectID: string, directory: string, created: number) => ({
+const sessionInfo = (id: string, projectID: string, directory: string, created: number, title?: string) => ({
   id, projectID, agent: "build", cost: 0, tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+  ...(title === undefined ? {} : { title }),
   time: { created, updated: created }, location: { directory },
 })
 const userMessage = (id: string, text: string, created: number): Message => ({
@@ -417,6 +418,33 @@ describe("production inspect over HTTPS origins", () => {
 
     expect(observed).toMatchObject({ source, revision: 1, generation: 0, coverage: "unavailable" })
     expect(a.requests).toEqual(["GET /api/info"])
+  })
+
+  test("captures the session title from the existing identity read and follows renames", async () => {
+    const source = "ses_fixture_title"
+    const { a, input } = await single(56001, source, { created: T - 20000 })
+    a.session = { ...a.session, title: "Nightly build" }
+    a.requests.length = 0
+
+    const first = await observe(grant(a))
+    expect(first).toMatchObject({ coverage: "current", title: "Nightly build" })
+    expect(a.requests.some(line => /[?&]title=/.test(line))).toBe(false)
+    expect(a.requests.filter(line => line === `GET /api/session/${source}`)).toHaveLength(2)
+
+    a.session.title = "Renamed nightly build"
+    const renamed = await observe(grant(a))
+    expect(renamed).toMatchObject({ coverage: "current", title: "Renamed nightly build" })
+
+    a.session.title = "A".repeat(250)
+    const capped = await observe(grant(a))
+    expect("title" in capped && capped.title).toBe("A".repeat(200))
+
+    a.session.title = ""
+    const cleared = await observe(grant(a))
+    expect("title" in cleared && cleared.title).toBe("")
+    delete a.session.title
+    const missing = await observe(grant(a))
+    expect("title" in missing && missing.title).toBe("")
   })
 
   test("rejects direct 401 authentication failure before reading the session", async () => {

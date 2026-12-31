@@ -19,6 +19,9 @@ check() {
   loader="$home/.config/opencode/plugins/broski/index.js"
   grep -F "\"$prefix/share/broski/server.js\"" "$loader"
   grep -F "\"$prefix/bin/broski\"" "$loader"
+  for file in init.js open.js plugin.toml; do
+    test -f "$home/.config/opencode/plugins/broski-links/$file"
+  done
 }
 
 export HOMEBREW_NO_AUTO_UPDATE=1

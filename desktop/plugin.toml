@@ -1,0 +1,8 @@
+# Managed by broski setup
+id = "broski-links"
+name = "Broski links"
+version = "0.1.0"
+contract = "1.15"
+description = "Open Broski conversation links on the right server"
+entry = "init.js"
+os = ["macos"]

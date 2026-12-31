@@ -165,12 +165,20 @@ are you tracking and what changed?”** in the adopted conversation.
 
 The plugin validates sessions on the next model request and checks authorized
 history, including messages before compaction. Observation never starts a
-turn. `broski brief` works offline and shows the last saved check.
+turn. `broski brief` works offline and shows the last saved check. Each row names
+the conversation, shows its session ID for commands, and leaves out project
+numbers, owner labels and service labels. The assistant sees each
+responsibility as a Markdown link with the same conversation name. Titles come
+from OpenCode session titles; renamed conversations use the new title after
+the next check, and untitled sessions fall back to the start of the tracked
+task.
 
-**Privacy:** The adopted conversation's model receives the role, tasks,
-status, session IDs and evidence message IDs. The plugin leaves project
-message text out of the summary. Use a trusted provider and plugins. Other
-programs with access to your account can read the store.
+**Privacy:** The adopted conversation's model receives the role, conversation
+names and links, tasks, status, session IDs and evidence message IDs. The
+plugin leaves project message text out of the summary. Links carry only the
+session ID, creation time and a host tag, never the raw hostname, owner label
+or service address. Use a trusted provider and plugins. Other programs with
+access to your account can read the store.
 
 Send `Broski: cancel` as the entire project-session message to cancel that
 responsibility; remote work needs separate confirmation that it stopped.
@@ -194,6 +202,36 @@ To change a task, `broski untrack ses_project` then track again;
 `broski detach` removes all grants and adoption. Neither edits OpenCode
 history or retracts delivered information. Updates go only to the adopted
 root session; forked history can still copy messages already delivered.
+
+## Open conversations from Broski
+
+`broski setup` installs a small desktop plugin in
+`$XDG_CONFIG_HOME/opencode/plugins/broski-links` (default
+`~/.config/opencode/plugins/broski-links`). OpenCode Desktop reads it on the
+next launch and asks once **Enable plugin "Broski links"?** The plugin
+requests no privileged capabilities. The prompt returns when the plugin's
+files change.
+
+The assistant writes conversation names as links. When you click one, the
+plugin asks the servers connected in OpenCode Desktop for their hostname, then
+opens the conversation on the server where the hostname, session ID and
+creation time all match. It never falls back to another server or a browser.
+Links work only in OpenCode Desktop with this plugin enabled; elsewhere you
+still see the name.
+
+If two services on one machine hold copies of the same conversation and only
+one is connected, the plugin cannot tell them apart and opens the connected
+one.
+
+OpenCode Desktop shows one of these messages instead of opening a
+conversation:
+
+- This Broski link is not valid.
+- This conversation is archived.
+- This conversation could not be opened.
+- This conversation exists on more than one server.
+- This conversation's server is unavailable or not connected in OpenCode.
+- This conversation is no longer there.
 
 ## Follow work on another service
 
@@ -260,11 +298,16 @@ OpenCode's `broski_handoff` rule still applies: `allow` sends silently,
 `ask` prompts you and `deny` blocks the call. Use only trusted clients:
 OpenCode identifies the permission request but cannot attest who replied.
 
-From the adopted conversation, `broski_handoff` uses the active project number
-to send the tracked task to its lead once. The remote side is standard
-OpenCode and needs no Broski plugin; the handoff uses its synthetic steer,
-labelled **Broski · handoff**, with the task data. A same-ID session on another
-service is never selected. The owner can steer the lead directly in OpenCode.
+From the adopted conversation, `broski_handoff` takes a conversation: copy
+the conversation link exactly from the snapshot, use the session ID, or use
+the conversation name. A link must match the tracked session, creation time
+and host tag. If a name matches more than one conversation, the handoff is
+refused and the matching links are listed. If nothing matches, refresh the
+adopted conversation and copy a current link. Broski then sends the tracked
+task to its lead once. The remote side is standard OpenCode and needs no
+Broski plugin; the handoff uses its synthetic steer, labelled **Broski ·
+handoff**, with the task data. A same-ID session on another service is never
+selected. The owner can steer the lead directly in OpenCode.
 New owner input puts tracking on review hold. Native skill attachments belong
 on prompts; the stock synthetic API accepts no skill attachments.
 
@@ -294,24 +337,25 @@ or replacing the pinned root needs a new tracked assignment.
 ## Handoffs and reports
 
 In the adopted conversation, ask **“Hand off the nightly build check to its
-project lead.”** `broski_handoff` uses the project number to send the task
-to the lead's model and wake the project with **Broski · handoff**.
+lead.”** `broski_handoff` takes the conversation link, session ID or name and
+sends the task to the lead's model, waking the conversation with **Broski ·
+handoff**. The assistant refers to each conversation by its name and link.
 For external projects, the tracked assignment authorizes
 [one remote handoff](#one-remote-handoff).
 
 A local lead can use `broski_report` with a category and optional topic
-such as access or verification. The assistant gets the labels, project
+such as access or verification. The assistant gets the labels, conversation
 reference and evidence message ID. Details stay in the project.
 
 - **Milestone or addressable blocker:** picked up quietly without starting
   a turn.
 - **Owner decision or serious failure:** a synthetic steer such as
-  **Project #2 · decision** or **Project #2 · failure** can start a paid
+  **Nightly build · decision** or **Nightly build · failure** can start a paid
   turn at the next eligible step, including pending approval. The assistant
-  gives a short alert; check the project for details.
+  gives a short alert; check the conversation for details.
 
 The plugin checks the calling session, same-service roots, current
-grant, project input and native tool permissions. A native child callback
+grant, conversation input and native tool permissions. A native child callback
 can continue a brief when the parent transcript shows the delegation and
 the child belongs to that parent. A callback grants no authority.
 Each task allows one handoff, one report per
