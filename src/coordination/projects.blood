@@ -148,13 +148,24 @@ priv struct RemoteAttempt {
     message: str
 }
 
+@derive(std.Json)
+priv struct RemoteConsent {
+    revision: i64
+    message: str
+    identity: str
+    owner: str
+    assignment: str
+}
+
 priv fn enable_remote_handoff(source: str) -> i64 needs { Storage } {
     let inserted = Storage.step(r#"INSERT INTO remote_handoffs(revision,source,identity,owner,assignment)
         SELECT p.revision,p.source,s.identity,p.owner,p.task
         FROM projects p JOIN project_status s USING(revision)
         WHERE p.source=?1 AND p.owner<>'' AND p.cancelled IS NULL AND p.latest IS NULL
           AND p.coverage='current' AND s.verified IS NULL AND s.identity<>''
-          AND json_extract(p.owner,'$.file') IS NOT NULL AND json_extract(p.owner,'$.file')<>''
+          AND ((json_extract(p.owner,'$.file') IS NOT NULL AND json_extract(p.owner,'$.file')<>'')
+            OR (json_extract(p.owner,'$.endpoint') IS NOT NULL AND json_extract(p.owner,'$.endpoint')<>''
+                AND json_extract(p.owner,'$.profile') IS NOT NULL AND json_extract(p.owner,'$.profile')<>''))
         ON CONFLICT(revision) DO NOTHING RETURNING 1"#,source,"")
     if inserted == 1 { return 1 }
     if inserted != 0 { return -1 }
@@ -163,7 +174,9 @@ priv fn enable_remote_handoff(source: str) -> i64 needs { Storage } {
         FROM remote_handoffs r JOIN projects p USING(revision) JOIN project_status s USING(revision)
         WHERE p.source=?1 AND p.cancelled IS NULL AND p.latest IS NULL AND p.coverage='current'
           AND p.owner<>'' AND s.verified IS NULL
-          AND json_extract(p.owner,'$.file') IS NOT NULL AND json_extract(p.owner,'$.file')<>''"#,source,"")
+          AND ((json_extract(p.owner,'$.file') IS NOT NULL AND json_extract(p.owner,'$.file')<>'')
+            OR (json_extract(p.owner,'$.endpoint') IS NOT NULL AND json_extract(p.owner,'$.endpoint')<>''
+                AND json_extract(p.owner,'$.profile') IS NOT NULL AND json_extract(p.owner,'$.profile')<>''))"#,source,"")
     if existing == 1 { 0 } else { -1 }
 }
 
@@ -186,7 +199,9 @@ priv fn attempt_remote_handoff(source: str, attempt: RemoteAttempt) -> Option<st
             AND p.task=remote_handoffs.assignment AND s.identity=remote_handoffs.identity
             AND p.cancelled IS NULL AND p.latest IS NULL AND p.coverage='current'
             AND s.verified IS NULL
-            AND json_extract(p.owner,'$.file') IS NOT NULL AND json_extract(p.owner,'$.file')<>'')
+            AND ((json_extract(p.owner,'$.file') IS NOT NULL AND json_extract(p.owner,'$.file')<>'')
+            OR (json_extract(p.owner,'$.endpoint') IS NOT NULL AND json_extract(p.owner,'$.endpoint')<>''
+                AND json_extract(p.owner,'$.profile') IS NOT NULL AND json_extract(p.owner,'$.profile')<>'')))
         RETURNING 1"#,source,payload)
     if consumed != 1 {
         let _ = execute("ROLLBACK")
@@ -206,6 +221,42 @@ priv fn attempt_remote_handoff(source: str, attempt: RemoteAttempt) -> Option<st
     }
     read_record(r#"SELECT json_object('revision',revision,'assignment',assignment)
         FROM remote_handoffs WHERE revision=?1 AND ?2=0 AND state='attempted'"#,attempt.revision,0)
+}
+
+// A one-off in-conversation owner confirmation records and consumes the
+// attempt atomically. No authorized row exists between consent and sending.
+priv fn confirm_remote_handoff(source: str, consent: RemoteConsent) -> Option<str> needs { Storage } {
+    let payload = std.json.encode(consent)
+    if !sdk_id(consent.message,"msg_") || consent.revision < 1 || consent.identity.is_empty() ||
+        consent.owner.is_empty() || consent.assignment.is_empty() || !execute("BEGIN IMMEDIATE") { return .None }
+    let inserted = Storage.step(r#"INSERT INTO remote_handoffs(revision,source,identity,owner,assignment,state,message,attempted)
+        SELECT p.revision,p.source,s.identity,p.owner,p.task,'attempted',?2->>'message',CAST(unixepoch('subsec')*1000 AS INTEGER)
+        FROM projects p JOIN project_status s USING(revision)
+        WHERE p.revision=(?2->>'revision') AND p.source=?1
+          AND p.owner=?2->>'owner' AND p.task=?2->>'assignment' AND s.identity=?2->>'identity'
+          AND p.cancelled IS NULL AND p.latest IS NULL AND p.coverage='current' AND s.verified IS NULL
+          AND ((json_extract(p.owner,'$.file') IS NOT NULL AND json_extract(p.owner,'$.file')<>'')
+            OR (json_extract(p.owner,'$.endpoint') IS NOT NULL AND json_extract(p.owner,'$.endpoint')<>''
+                AND json_extract(p.owner,'$.profile') IS NOT NULL AND json_extract(p.owner,'$.profile')<>''))
+        ON CONFLICT(revision) DO NOTHING RETURNING 1"#,source,payload)
+    if inserted != 1 {
+        let _ = execute("ROLLBACK")
+        return .None
+    }
+    let notice = Storage.step(r#"INSERT INTO project_notices(revision,kind,topic,message,pending)
+        SELECT revision,'handoff','general',message,0 FROM remote_handoffs
+        WHERE source=?1 AND revision=(?2->>'revision') AND state='attempted' AND message=(?2->>'message')
+        ON CONFLICT DO NOTHING RETURNING 1"#,source,payload)
+    if notice != 1 ||
+        Storage.step(r#"UPDATE project_status SET action=NULL,action_seen=NULL
+            WHERE revision=(?2->>'revision') AND EXISTS(SELECT 1 FROM remote_handoffs r
+                WHERE r.revision=project_status.revision AND r.source=?1 AND r.message=(?2->>'message'))"#,source,payload) != 0 ||
+        !execute("COMMIT") {
+        let _ = execute("ROLLBACK")
+        return .None
+    }
+    read_record(r#"SELECT json_object('revision',revision,'assignment',assignment)
+        FROM remote_handoffs WHERE revision=?1 AND ?2=0 AND state='attempted'"#,consent.revision,0)
 }
 
 priv fn companion_brief() -> Option<str> needs { Storage } {

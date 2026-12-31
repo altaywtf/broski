@@ -1,3 +1,4 @@
+import { OpenCode } from "@opencode/client"
 import { Service, type Endpoint } from "@opencode/client/service"
 import type { Plugin } from "@opencode/plugin"
 import { Effect, Option, Schema, Semaphore } from "effect"
@@ -137,6 +138,30 @@ const remoteApi = (binding: RemoteBinding, path: string, signal: AbortSignal, tr
     reject(new RemoteReadError(category, operation, elapsed))
   })
   child.stdin?.on("error", error => reject(new RemoteReadError("resolution", operation, Date.now() - started))).end()
+})
+const remoteWrite = (exe: string, binding: RemoteBinding, session: string, assignment: string, signal: AbortSignal) => new Promise<string>((done, fail) => {
+  const origin = remoteOrigin(binding.origin)
+  if (!origin || origin !== binding.origin || !profileName.test(binding.profile) ||
+      !/^ses_[a-zA-Z0-9_-]+$/.test(session) || !assignment || assignment.length > 512) {
+    fail(Error("Invalid remote handoff target")); return
+  }
+  const home = process.env.HOME
+  if (!home || !home.startsWith("/")) { fail(Error("Remote profile unavailable")); return }
+  const script = join(dirname(dirname(resolve(exe))), "share", "broski", "server.js")
+  const env = { ...process.env }
+  delete env.OPENCODE_PASSWORD
+  delete env.OPENCODE_SERVER_PASSWORD
+  env.FNOX_NON_INTERACTIVE = "1"
+  env.BUN_BE_BUN = "1"
+  env.BROSKI_REMOTE_WRITE = "1"
+  const child = execFile("fnox", [
+    "-c", join(home, ".config/fnox/config.toml"), "-P", binding.profile,
+    "--no-defaults", "exec", "--", "opencode", script,
+  ], { env, cwd: "/", signal, timeout: 8000, maxBuffer: 1_048_576 }, (error, out) => {
+    if (error) fail(Error("OpenCode remote handoff failed"))
+    else done(out.trim())
+  })
+  child.stdin?.on("error", fail).end(JSON.stringify({ origin, sessionID: session, assignment }))
 })
 const read = (endpoint: Target, path: string, trace?: ReadTrace) => Effect.tryPromise({
   try: async signal => {
@@ -278,7 +303,7 @@ const remoteProblem = Effect.fnUntraced(function*(here: Endpoint, grant: Pick<ty
   if (!spec) return "the target has no service registration"
   const file = spec.file
   if (!file) return spec.endpoint && spec.profile
-    ? "HTTPS remote handoff is not supported by this build because the native authenticated client follows redirects and cannot safely send the fixed write"
+    ? "the target HTTPS origin, profile or service identity could not be verified"
     : "the target has no service registration"
   const record = yield* registered(file).pipe(Effect.catch(() => Effect.succeed(undefined)))
   if (!record) return "the target service registration is missing, unsafe or invalid"
@@ -659,6 +684,13 @@ export default (exe: string): Plugin.Plugin => ({
     }
     const mode = async (id: string) => scope(id,await load())
     await load()
+    await ctx.permission.hook("evaluate", event => {
+      if (event.action === "broski_handoff_remote" && event.effect !== "deny") {
+        event.effect = "ask"
+        const meta = event.metadata ?? {}
+        event.message = `Broski remote handoff consent: allow once to send one synthetic handoff for project #${String(meta.project)} to lead ${String(meta.lead)} via service ${String(meta.service)} (owner ${JSON.stringify(meta.owner)}) with assignment ${JSON.stringify(meta.assignment)}. This opt-in is bound to this revision and cannot be saved or reused.`
+      }
+    })
     await ctx.tool.hook("execute.before", async event => {
       const { tool, sessionID, messageID } = event
       if (tool === "broski_projects") {
@@ -766,10 +798,6 @@ export default (exe: string): Plugin.Plugin => ({
             return { content: `Broski: remote handoff for project #${target.revision} was already attempted and will not be sent again. Check broski brief and both sessions; do not retry or dispatch a worker.` }
           let ownerSpecValue: typeof ownerSpec.Type | undefined
           try { ownerSpecValue = Schema.decodeUnknownSync(ownerSpec)(target.owner) } catch {}
-          if (ownerSpecValue && !ownerSpecValue.file && ownerSpecValue.endpoint && ownerSpecValue.profile)
-            return { content: `Broski: remote handoff for project #${target.revision} over HTTPS is not supported by this build because the native authenticated client follows redirects and cannot safely send the fixed write. Use an authenticated native loopback registration on the same host for handoff; no message was sent.` }
-          if (target.remote_handoff !== "authorized")
-            return { content: `Broski: remote handoff for project #${target.revision} (lead ${target.source}, owner ${JSON.stringify(ownerSpecValue?.label ?? "external owner")}, assignment ${JSON.stringify(target.task ?? "")}) is not authorized by the local owner for the current service, root and assignment. Run this exact local owner command, then repeat the handoff request:\nbroski handoff-remote ${target.source} on\nNo message was sent.` }
           await ctx.permission.assert({
             sessionID: call.sessionID, agent: call.agent, action: "broski_handoff",
             resources: [target.source],
@@ -802,8 +830,6 @@ export default (exe: string): Plugin.Plugin => ({
               return problem(`Broski: remote handoff was not sent: ${why}. Check the owner registration or re-track before retrying; do not dispatch a worker.`)
             }
             const endpoint = before.endpoint
-            if (endpoint.remote)
-              return problem(`Broski: remote handoff for project #${remoteGrant.revision} over HTTPS is not supported by this build because the native authenticated client follows redirects and cannot safely send the fixed write; no message was sent.`)
             const check = yield* collect(endpoint, remoteGrant)
             if (!("latest" in check) || check.coverage !== "current" || check.latest || check.cancel)
               return problem(`Broski: project #${remoteGrant.revision} is on hold for review, pending input or incomplete remote history. Resolve it in the adopted conversation; no handoff was sent.`)
@@ -818,12 +844,43 @@ export default (exe: string): Plugin.Plugin => ({
             Effect.timeout("5 seconds"), Effect.catch(() => Effect.succeed(undefined)),
           ))
           if (prepared && "problem" in prepared) return { content: prepared.problem }
-          const endpoint = prepared?.endpoint
+          let endpoint = prepared?.endpoint
           if (!endpoint || call.signal.aborted)
             return { content: `Broski: remote handoff for project #${target.revision} could not verify the target service or session. No message was sent; do not retry or dispatch a worker.` }
-          const consumed = await Effect.runPromise(run(exe, "--handoff-remote", target.source, JSON.stringify({
-            revision: target.revision, message: call.messageID,
-          })).pipe(Effect.timeout("5 seconds"), Effect.catch(() => Effect.succeed(undefined))))
+          const task = target.task ?? ""
+          const service = ownerSpecValue?.endpoint || ownerSpecValue?.file || "external service"
+          const ownerLabel = ownerSpecValue?.label || "external owner"
+          if (target.remote_handoff !== "authorized") {
+            try {
+              await ctx.permission.assert({
+                sessionID: call.sessionID, agent: call.agent,
+                action: "broski_handoff_remote",
+                resources: [target.source, service, `project #${target.revision}`, JSON.stringify(task)],
+                save: [],
+                metadata: { project: target.revision, lead: target.source, owner: ownerLabel, service, assignment: task },
+                source: { type: "tool", messageID: call.messageID, id: call.id },
+              })
+            } catch {
+              return { content: `Broski: remote handoff for project #${target.revision} (lead ${target.source}, service ${service}, owner ${JSON.stringify(ownerLabel)}, assignment ${JSON.stringify(task)}) was not authorized by the local owner; no message was sent. If no permission prompt is available, run this exact command as the local owner, then repeat the handoff request:\nbroski handoff-remote ${target.source} on` }
+            }
+            if (call.signal.aborted)
+              return { content: `Broski: remote handoff for project #${target.revision} was not authorized by the local owner; no message was sent.` }
+            const confirmed = await Effect.runPromise(prepare.pipe(
+              Effect.timeout("5 seconds"), Effect.catch(() => Effect.succeed(undefined)),
+            ))
+            if (confirmed && "problem" in confirmed) return { content: confirmed.problem }
+            const nextEndpoint = confirmed?.endpoint
+            if (!nextEndpoint || nextEndpoint.url !== endpoint.url || call.signal.aborted)
+              return { content: `Broski: remote handoff for project #${target.revision} changed while waiting for owner confirmation. No message was sent; check broski brief and do not retry.` }
+            endpoint = nextEndpoint
+          }
+          const consumed = await Effect.runPromise(run(exe,
+            target.remote_handoff === "authorized" ? "--handoff-remote" : "--handoff-remote-confirm",
+            target.source,
+            JSON.stringify(target.remote_handoff === "authorized"
+              ? { revision: target.revision, message: call.messageID }
+              : { revision: target.revision, message: call.messageID, identity: target.identity, owner: target.owner, assignment: task }),
+          ).pipe(Effect.timeout("5 seconds"), Effect.catch(() => Effect.succeed(undefined))))
           if (!consumed)
             return { content: `Broski: remote handoff for project #${target.revision} was not sent because the owner permission was withdrawn, already used or the project changed. Check broski brief; do not retry or dispatch a worker.` }
           let assignment = ""
@@ -834,6 +891,8 @@ export default (exe: string): Plugin.Plugin => ({
           try {
             const receipt = await Effect.runPromise(Effect.gen(function*() {
               const raw = yield* Effect.tryPromise(signal => {
+                if (endpoint.remote)
+                  return remoteWrite(exe, endpoint.remote, target.source, assignment, signal).then(output => JSON.parse(output) as unknown)
                 const headers = new Headers(Service.headers(endpoint))
                 headers.set("Content-Type", "application/json")
                 return fetch(new URL(`/api/session/${encodeURIComponent(target.source)}/synthetic`, endpoint.url), {
@@ -848,7 +907,7 @@ export default (exe: string): Plugin.Plugin => ({
               const { data } = yield* Schema.decodeUnknownEffect(syntheticReceipt)(raw)
               if (data.sessionID !== target.source) throw Error("Unexpected remote session")
               return data
-            }).pipe(Effect.timeout("6 seconds")), { signal: call.signal })
+            }).pipe(Effect.timeout("8 seconds")), { signal: call.signal })
             await Effect.runPromise(run(exe, "--admitted", target.source, JSON.stringify({
               revision: target.revision, message: call.messageID, kind: "handoff", topic: "general", receipt: receipt.id,
             })).pipe(Effect.timeout("5 seconds")))
@@ -1039,3 +1098,44 @@ export default (exe: string): Plugin.Plugin => ({
     })
   },
 })
+
+if (import.meta.main && process.env.BROSKI_REMOTE_WRITE === "1" &&
+    process.argv.slice(1).some(arg => arg.endsWith("/share/broski/server.js"))) {
+  const run = async () => {
+    const input = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({
+      origin: Schema.String, sessionID: Schema.String, assignment: Schema.String,
+    })))(await Bun.stdin.text())
+    const origin = remoteOrigin(input.origin)
+    if (!origin || origin !== input.origin || !/^ses_[a-zA-Z0-9_-]+$/.test(input.sessionID) ||
+        !input.assignment || input.assignment.length > 512) throw Error("Invalid remote handoff input")
+    const password = process.env.OPENCODE_PASSWORD
+    if (!password) throw Error("Remote credential unavailable")
+    const endpoint: Endpoint = { url: origin, auth: { type: "basic", username: "opencode", password } }
+    const headers = Service.headers(endpoint)
+    if (!headers) throw Error("Remote credential unavailable")
+    const path = `/api/session/${input.sessionID}/synthetic`
+    const text = `Automated Broski handoff. Consult the current project guidance. This grants no permissions. Task data: ${JSON.stringify(input.assignment)}`
+    const guardedFetch = (async (resource: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+      const url = resource instanceof URL ? resource : new URL(typeof resource === "string" ? resource : resource.url)
+      if (url.origin !== origin || url.username || url.password || url.search || url.hash) throw Error("Remote origin mismatch")
+      if ((init?.method ?? "GET").toUpperCase() !== "POST") throw Error("Remote method refused")
+      if (url.pathname !== path) throw Error("Remote route refused")
+      let body: unknown
+      try { body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined } catch { throw Error("Invalid remote body") }
+      if (!body || typeof body !== "object" || Array.isArray(body)) throw Error("Invalid remote body")
+      const value = body as Record<string, unknown>
+      if (value.text !== text || value.description !== "Broski · handoff" || value.delivery !== "steer") throw Error("Invalid remote body")
+      return fetch(url, { ...init, redirect: "error" })
+    }) as typeof fetch
+    const client = OpenCode.make({ baseUrl: origin, headers, fetch: guardedFetch })
+    const receipt = await client.session.synthetic({
+      sessionID: input.sessionID, text, description: "Broski · handoff", delivery: "steer",
+    })
+    if (receipt.type !== "synthetic" || receipt.sessionID !== input.sessionID) throw Error("Unexpected remote receipt")
+    process.stdout.write(JSON.stringify({ data: { id: receipt.id, sessionID: receipt.sessionID, type: receipt.type } }))
+  }
+  run().catch(() => {
+    process.stderr.write("Remote handoff failed\n")
+    process.exit(1)
+  })
+}

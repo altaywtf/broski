@@ -198,15 +198,15 @@ restart; its environment needs `fnox` and `opencode` on `PATH` and the same
 `$HOME`. TLS verification and authentication stay with the native client,
 and model input never supplies an endpoint or route. Only local projects can
 send reports. External tracking stays read-only until the local owner grants
-one loopback remote handoff below.
+one remote handoff below.
 
 For loopback, the owner must be accessible through an authenticated native
 registration (`service.json`, owner only). Use a trusted registration
 directory. Keep one private store per assistant service. Broski stores no
 credentials, adds no proxy or credential store and never searches other
 services for a session. It refuses a second grant for the same ID. Only local
-projects can send reports; an external loopback project can receive one
-owner-authorized handoff below. HTTPS projects remain read-only.
+projects can send reports; an external project can receive one owner-authorized
+handoff below.
 
 The service may restart in place. Tracking goes on hold if its registration,
 HTTPS origin or identity changes, or the service or session becomes moved,
@@ -233,8 +233,22 @@ The adopted assistant can call the read-only `broski_projects` tool to refresh i
 
 ### One remote handoff
 
-Tracking an external project stays read-only. To allow one handoff to that
-project's existing lead, run as the local owner after the project is current:
+Tracking an external project stays read-only. From the adopted conversation,
+`broski_handoff` asks the local owner for one explicit one-off confirmation in
+a native permission prompt (`broski_handoff_remote`) bound to the exact
+service, root/project revision, lead session, owner label and assignment. The
+request has `save: []`, so the choice cannot be saved or reused, and Broski
+forces `ask` even when a standing permission allows the action. After the
+owner replies, Broski revalidates the target and atomically records and
+consumes the attempt before sending anything. No separate CLI command or
+repeated request is required.
+
+Chat answers, synthetic signals, tasks, agent responses, form prompts and
+standing tool permissions are not consent. Native permission replies do not
+carry a verified local owner identity and can be answered by any client with
+service access; that remains the limitation of this one-off interaction.
+
+As a headless fallback, the local owner can run after the project is current:
 
 ```sh
 broski handoff-remote ses_project on
@@ -242,26 +256,26 @@ broski handoff-remote ses_project on
 
 This grants one single-use handoff bound to the current service, root and
 assignment. `off` withdraws it; `untrack` and `detach` also remove it. A new
-task or root needs a new opt-in. Chat, synthetic signals and tasks cannot
-grant it. Broski does not treat a chat answer or an OpenCode permission or
-form prompt as this opt-in: native replies do not carry a verified local
-owner identity and can be answered through the service API. When a handoff
-is requested without consent, the refusal includes the exact local command
-for that tracked target and sends nothing.
+task, root or revision needs a fresh opt-in. When a handoff is requested
+without consent and no permission prompt can be answered, the refusal includes
+the exact local command for that tracked target and sends nothing.
 
 From the adopted conversation, `broski_handoff` still requires an ordinary
-prompt, the `broski_handoff` permission and the current assignment. The
-remote side is standard OpenCode and needs no Broski plugin; the handoff
-uses its synthetic steer, labelled **Broski · handoff**, with the task data.
-A same-ID session on another service is never selected. This handoff uses
-an authenticated native loopback registration on the same host. HTTPS
-tracking and status observation use the operator's fnox profile for fixed
-read-only native requests. HTTPS handoff is not supported by this build:
-the native authenticated client follows redirects, including forwarding the
-body and preserving same-origin credentials, so it cannot safely send the
-fixed managed write. A redirect-rejecting native client or fixed write
-operation is required before HTTPS handoff can be enabled. Observation
-profiles and grants never authorize a handoff.
+prompt, the `broski_handoff` permission and the current assignment. The remote
+side is standard OpenCode and needs no Broski plugin; the handoff uses its
+synthetic steer, labelled **Broski · handoff**, with the task data. A same-ID
+session on another service is never selected.
+
+Loopback handoff uses the authenticated native registration (`service.json`,
+owner only) on the same host. HTTPS handoff uses the operator's fnox profile
+for one fixed native write through the bundled `@opencode/client` helper. The
+profile supplies only that child process's credential; ambient credentials are
+removed, and no proxy, broker or alternate SSH is used. The helper refuses any
+request other than the exact HTTPS origin, `POST /api/session/<id>/synthetic`
+with the fixed handoff body, and sets `redirect: "error"`, so a redirect fails
+closed without following or resending. The server receipt must match the
+target session and type. Observation profiles and grants never authorize a
+handoff.
 
 Offline, wrong-owner, moved, archived, held or revoked projects are refused
 before sending. After reservation, a lost or ambiguous response leaves one
@@ -308,11 +322,12 @@ scoped accordingly.
 
 **Guided:** the models choose when to hand off, classify progress, call
 the tools and write replies. Set OpenCode permissions for `broski_handoff`
-and `broski_report` for explicit approval. Managed inputs appear as
+and `broski_report` for explicit approval. `broski_handoff_remote` always
+requires a fresh one-off reply and cannot be saved. Managed inputs appear as
 automated synthetic history in the user role; ordinary prompts and native
 child-agent callbacks are left alone, so use the managed tools for this
 route. Coordinator mode and reports use one local service; an external
-handoff additionally needs the one-time opt-in above.
+handoff additionally needs the one-time consent above.
 
 ## Keep the assistant available
 

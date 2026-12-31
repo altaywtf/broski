@@ -616,6 +616,18 @@ const permission = async (api: API, id: string) => {
   throw Error("Missing permission request")
 }
 
+const pendingPermission = async (api: API, id: string) => {
+  for (let i = 0; i < 200; i++) {
+    const rows = await api(`session/${id}/permission`) as Array<Record<string, unknown>>
+    if (rows[0]) return rows[0]
+    await Bun.sleep(30)
+  }
+  throw Error("Missing permission request")
+}
+
+const answerPermission = (api: API, id: string, requestID: string, decision: "once" | "reject") =>
+  api(`session/${id}/permission/${requestID}/reply`, { decision })
+
 const notices = async (api: API, home: string, project: string, unrelated: string, cli: (...args: string[]) => string) => {
   // Negative control: even an undescribed steer can produce stray output.
   let before = requests.length
@@ -1484,7 +1496,6 @@ const statusPath = Effect.fnUntraced(function*(dir: string, env: Record<string,s
   const fnoxConfig = JSON.stringify({ profiles: { [fixtureProfile]: fixturePassword } })
   const shim = String.raw`#!/bin/sh
 set -e
-[ "$#" -eq 13 ] || exit 90
 [ "$1" = "-c" ] || exit 91
 config="$2"
 [ "$3" = "-P" ] || exit 92
@@ -1494,29 +1505,33 @@ profile="$4"
 [ "$7" = "--" ] || exit 95
 printf '%s\n' "$*" >> "$HOME/fnox-calls.log"
 shift 7
-[ "$#" -eq 6 ] || exit 96
 [ "$1" = "opencode" ] || exit 97
-[ "$2" = "api" ] || exit 98
-[ "$3" = "--server" ] || exit 99
-origin="$4"
-[ "$5" = "GET" ] || exit 100
-path="$6"
 [ -z "$OPENCODE_PASSWORD" ] || exit 89
 pw=$(sed -n "s/.*\"$profile\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" "$config")
 [ -n "$pw" ] || exit 1
-case "$origin" in https://*) ;; *) exit 2 ;; esac
-case "$path" in /api/*) ;; *) exit 3 ;; esac
-marker="$(dirname "$config")/.slow-session-read"
-case "$path" in
-  /api/session\?parentID=*) if [ ! -e "$marker" ]; then : > "$marker"; sleep 2.2; fi ;;
-esac
-[ ! -e "$(dirname "$config")/.slow-all-reads" ] || sleep 0.5
-if [ -e "$(dirname "$config")/.slow-info-timeout" ]; then
-  case "$path" in /api/info) sleep 4.2 ;; esac
+if [ "$#" -eq 6 ] && [ "$2" = "api" ] && [ "$3" = "--server" ] && [ "$5" = "GET" ]; then
+  origin="$4"
+  path="$6"
+  case "$origin" in https://*) ;; *) exit 2 ;; esac
+  case "$path" in /api/*) ;; *) exit 3 ;; esac
+  marker="$(dirname "$config")/.slow-session-read"
+  case "$path" in
+    /api/session\?parentID=*) if [ ! -e "$marker" ]; then : > "$marker"; sleep 2.2; fi ;;
+  esac
+  [ ! -e "$(dirname "$config")/.slow-all-reads" ] || sleep 0.5
+  if [ -e "$(dirname "$config")/.slow-info-timeout" ]; then
+    case "$path" in /api/info) sleep 4.2 ;; esac
+  fi
+  export OPENCODE_PASSWORD="$pw"
+  shift 1
+  exec opencode "$@"
 fi
-export OPENCODE_PASSWORD="$pw"
-shift 1
-exec opencode "$@"
+if [ "$#" -eq 2 ] && [ "$2" = "$HOME/share/broski/server.js" ]; then
+  export OPENCODE_PASSWORD="$pw"
+  shift 1
+  exec opencode "$@"
+fi
+exit 96
 `
   const installFixture = (home: string) => {
     mkdirSync(`${home}/bin`, { recursive: true })
@@ -1533,14 +1548,33 @@ exec opencode "$@"
   const owner = yield* server(peer, ownerEnv)
   const expectedAuth = "Basic " + Buffer.from(`opencode:${fixturePassword}`).toString("base64")
   let failChildren = false
+  let writeMode: "pass" | "redirect" = "pass"
+  let redirectHits = 0
   const proxy = Bun.serve({
     hostname: "127.0.0.1", port: 0,
     tls: { key: readFileSync(key), cert: readFileSync(cert) },
     async fetch(req) {
       const url = new URL(req.url)
-      if (req.method !== "GET") return Response.json({ _tag: "MethodNotAllowed" }, { status: 405 })
+      if (url.pathname === "/capture") {
+        redirectHits++
+        return Response.json({ ok: true })
+      }
       if (req.headers.get("authorization") !== expectedAuth)
         return Response.json({ _tag: "UnauthorizedError" }, { status: 401 })
+      if (req.method === "POST") {
+        const match = /^\/api\/session\/(ses_[a-zA-Z0-9_-]+)\/synthetic$/.exec(url.pathname)
+        if (!match) return Response.json({ _tag: "MethodNotAllowed" }, { status: 405 })
+        if (writeMode === "redirect")
+          return new Response(null, { status: 307, headers: { location: "/capture" } })
+        try {
+          const body = await req.json()
+          const value = await owner.raw(`session/${match[1]}/synthetic`, body, "POST")
+          return Response.json(value)
+        } catch {
+          return Response.json({ _tag: "ServiceUnavailableError" }, { status: 503 })
+        }
+      }
+      if (req.method !== "GET") return Response.json({ _tag: "MethodNotAllowed" }, { status: 405 })
       if (failChildren && url.pathname === "/api/session" && url.searchParams.has("parentID"))
         return Response.json({ _tag: "FixtureError" }, { status: 503 })
       try {
@@ -1565,11 +1599,13 @@ exec opencode "$@"
   const untrustedPort = untrusted.port!
   const api = yield* server(dir, mainEnv, [proxyPort, untrustedPort])
   yield* Effect.tryPromise(async () => {
-    const create = async (target: API, title: string, directory: string) => Schema.decodeUnknownSync(Schema.Struct({
-      id: Schema.String, time: Schema.Struct({ created: Schema.Int }),
-    }))(await target("session", {
-      title, model: { providerID: "fixture", id: "dummy" }, location: { directory },
-    }))
+    const create = async (target: API, title: string, directory: string, permissions?: unknown[]) =>
+      Schema.decodeUnknownSync(Schema.Struct({
+        id: Schema.String, time: Schema.Struct({ created: Schema.Int }),
+      }))(await target("session", {
+        title, model: { providerID: "fixture", id: "dummy" }, location: { directory },
+        ...(permissions ? { permissions } : {}),
+      }))
     const children = async (parent: string) => list(await api(`session?parentID=${parent}`))
     const call = async (id: string, text = "check project status") => {
       toolFor = { text: "check project status", value: { name: "broski_projects", arguments: "{}" } }
@@ -1611,7 +1647,8 @@ exec opencode "$@"
     }
 
     cli("setup")
-    const home = (await create(api, "Status Home", dir)).id
+    const home = (await create(api, "Status Home", dir,
+      [{ action: "broski_handoff_remote", resource: "*", effect: "allow" }])).id
     const project = (await create(api, "Status Project", `${dir}/other`)).id
     const archived = (await create(api, "Archived Project", `${dir}/other`)).id
     const stopped = (await create(api, "Stopped Project", `${dir}/other`)).id
@@ -1758,44 +1795,163 @@ exec opencode "$@"
     cli("track", completedProject, "completed project after worker")
     const completedRevision = (JSON.parse(cli("--sources", home)) as Array<{ source: string; revision: number }>)
       .find(row => row.source === completedProject)!.revision
-    // HTTPS observation stays read-only: no local-owner opt-in or managed write.
-    assert.throws(() => cli("handoff-remote", external.id, "on"))
-    const httpsCallsBefore = readFileSync(`${dir}/fnox-calls.log`, "utf8").length
-    const httpsSyntheticBefore = (await owner(`session/${external.id}/message?type=synthetic&limit=100&order=desc`) as unknown[]).length
-    const httpsLocalSessionsBefore = list(await api("session?limit=1000")).length
-    const httpsOwnerSessionsBefore = list(await owner("session?limit=1000")).length
-    const attemptHttps = async (text: string) => {
-      tool = { name: "broski_handoff", arguments: JSON.stringify({ project: externalRow.project }) }
+    // HTTPS handoff requires explicit one-off native owner consent; the
+    // observation profile stays read-only until that choice and sends once.
+    const httpsSessions = async (svc: API) => list(await svc("session?limit=1000")).map(row => row.id).sort()
+    const httpsSynthetic = async (id: string) => Schema.decodeUnknownSync(Schema.Array(Schema.Struct({
+      id: Schema.String, type: Schema.Literal("synthetic"), text: Schema.String, description: Schema.optional(Schema.String),
+    })))(await owner(`session/${id}/message?type=synthetic&limit=100&order=desc`))
+    const httpsSources = () => Schema.decodeUnknownSync(Schema.Array(Schema.Struct({
+      source: Schema.String, revision: Schema.Int, remote_handoff: Schema.String,
+    })))(JSON.parse(cli("--sources", home)))
+    const httpsRevision = (id: string) => httpsSources().find(row => row.source === id)!.revision
+    const httpsConsent = async (id: string, task: string, text: string, decision: "once" | "reject") => {
+      const revision = httpsRevision(id)
+      const localBefore = await httpsSessions(api)
+      const ownerBefore = await httpsSessions(owner)
+      const childrenBefore = (await children(home)).length
+      tool = { name: "broski_handoff", arguments: JSON.stringify({ project: revision }) }
       await api(`session/${home}/prompt`, { text })
+      const request = await pendingPermission(api, home)
+      assert.equal(request.action, "broski_handoff_remote")
+      assert.deepEqual(request.resources, [id, externalOrigin, `project #${revision}`, JSON.stringify(task)])
+      assert.equal(Array.isArray(request.save) ? request.save.length : 0, 0)
+      const meta = request.metadata as Record<string, unknown>
+      assert.equal(meta.project, revision)
+      assert.equal(meta.lead, id)
+      assert.equal(meta.owner, "build-owner")
+      assert.equal(meta.service, externalOrigin)
+      assert.equal(meta.assignment, task)
+      const message = String(request.message ?? "")
+      assert(message.includes(`project #${revision}`) && message.includes(id) && message.includes(externalOrigin) &&
+        message.includes("build-owner") && message.includes(JSON.stringify(task)), message)
+      assert.equal((await httpsSynthetic(id)).length, 0)
+      await answerPermission(api, home, String(request.id), decision)
       await wait(api, home)
       tool = undefined
-      const refusal = JSON.stringify(await api(`session/${home}/message?type=assistant&limit=4&order=desc`))
-      assert(refusal.includes("native authenticated client follows redirects"), refusal.slice(-800))
-      assert(!refusal.includes("handoff-remote SESSION on"), refusal.slice(-800))
-      assert(!refusal.includes(`broski handoff-remote ${external.id} on`), refusal.slice(-800))
-      return refusal
+      assert.deepEqual(await httpsSessions(api), localBefore)
+      assert.deepEqual(await httpsSessions(owner), ownerBefore)
+      assert.equal((await children(home)).length, childrenBefore)
+      return JSON.stringify(await api(`session/${home}/message?type=assistant&limit=4&order=desc`))
     }
-    await attemptHttps("attempt https handoff without opt-in")
-    {
-      const db = new Database(`${dir}/data/broski/broski.db`, { readwrite: true, create: false })
-      db.run(`INSERT INTO remote_handoffs(revision,source,identity,owner,assignment)
-        SELECT p.revision,p.source,s.identity,p.owner,p.task FROM projects p JOIN project_status s USING(revision)
-        WHERE p.source=?`, [external.id])
-      db.close()
+    const httpsHandoff = await create(owner, "HTTPS Handoff Project", peer)
+    cli("track", httpsHandoff.id, "https handoff task", externalOrigin, hostname(),
+      String(httpsHandoff.time.created), peer, "build-owner", fixtureProfile)
+    await turn(api, home, "pin https handoff")
+    const httpsHandoffRevision = httpsRevision(httpsHandoff.id)
+    const pauseHttps = idOf(await owner(`session/${httpsHandoff.id}/prompt`, { text: "pause https handoff", resume: false }))
+    try {
+      tool = { name: "broski_handoff", arguments: JSON.stringify({ project: httpsHandoffRevision }) }
+      await api(`session/${home}/prompt`, { text: "https handoff held" })
+      await wait(api, home)
+      tool = undefined
+      const held = JSON.stringify(await api(`session/${home}/message?type=assistant&limit=4&order=desc`))
+      assert(held.includes("on hold"), held.slice(-800))
+      assert.equal(list(await api(`session/${home}/permission`)).length, 0)
+      assert.equal((await httpsSynthetic(httpsHandoff.id)).length, 0)
+    } finally {
+      await owner(`session/${httpsHandoff.id}/inbox/${pauseHttps.id}`, undefined, "DELETE")
     }
-    await attemptHttps("attempt https handoff with test authorization")
-    const httpsCalls = readFileSync(`${dir}/fnox-calls.log`, "utf8").slice(httpsCallsBefore).trim().split("\n").filter(Boolean)
-    assert(httpsCalls.every(line => line.includes(" GET /api/")), JSON.stringify(httpsCalls))
-    assert.equal((await owner(`session/${external.id}/message?type=synthetic&limit=100&order=desc`) as unknown[]).length, httpsSyntheticBefore)
-    assert.equal(list(await api("session?limit=1000")).length, httpsLocalSessionsBefore)
-    assert.equal(list(await owner("session?limit=1000")).length, httpsOwnerSessionsBefore)
+    let httpsResult = await httpsConsent(httpsHandoff.id, "https handoff task", "deny https handoff", "reject")
+    assert(httpsResult.includes("was not authorized by the local owner"), httpsResult.slice(-800))
+    assert(httpsResult.includes(`broski handoff-remote ${httpsHandoff.id} on`), httpsResult.slice(-800))
+    assert.equal(httpsSources().find(row => row.source === httpsHandoff.id)?.remote_handoff, "")
+    assert.equal((await httpsSynthetic(httpsHandoff.id)).length, 0)
+    const writeCallsBefore = readFileSync(`${dir}/fnox-calls.log`, "utf8")
+    httpsResult = await httpsConsent(httpsHandoff.id, "https handoff task", "hand off https task", "once")
+    await wait(owner, httpsHandoff.id)
+    assert(httpsResult.includes("Signal admitted"), httpsResult.slice(-800))
+    const deliveredHttps = await httpsSynthetic(httpsHandoff.id)
+    assert.equal(deliveredHttps.length, 1)
+    assert.equal(deliveredHttps[0].description, "Broski · handoff")
+    assert.equal(deliveredHttps[0].text, 'Automated Broski handoff. Consult the current project guidance. This grants no permissions. Task data: "https handoff task"')
+    assert.equal((await owner(`session/${httpsHandoff.id}/message?type=user&limit=100&order=desc`) as unknown[]).length, 0)
+    await turn(api, home, "check https handoff")
+    const httpsBrief = JSON.parse(cli("brief").split("\n")[1])
+    const httpsReport = httpsBrief.responsibilities.find((row: { project: number }) => row.project === httpsHandoffRevision)
+    assert.equal(httpsReport.reports.length, 1)
+    assert.equal(httpsReport.reports[0].kind, "handoff")
+    assert.equal(httpsReport.reports[0].receipt, deliveredHttps[0].id)
+    assert.equal(httpsReport.reports[0].delivery, "observed")
+    assert(httpsReport.reports[0].accepted_ms && httpsReport.reports[0].observed_ms)
+    const httpsWriteCalls = readFileSync(`${dir}/fnox-calls.log`, "utf8").slice(writeCallsBefore.length).trim().split("\n").filter(Boolean)
+    assert(httpsWriteCalls.some(line => line.includes(`opencode ${dir}/share/broski/server.js`)), JSON.stringify(httpsWriteCalls))
+    assert(!httpsWriteCalls.join("\n").includes(fixturePassword) && !httpsWriteCalls.join("\n").includes("ambient-fixture-secret"))
     {
       const db = new Database(`${dir}/data/broski/broski.db`, { readwrite: false, create: false })
-      const row = db.query("SELECT state FROM remote_handoffs WHERE source=?").get(external.id) as { state: string }
+      const row = db.query("SELECT state FROM remote_handoffs WHERE source=?").get(httpsHandoff.id) as { state: string } | undefined
       db.close()
-      assert.equal(row.state, "authorized")
+      assert.equal(row?.state, "attempted")
     }
-    console.log("PASS: HTTPS read-only observation cannot authorize or receive a remote handoff")
+    tool = { name: "broski_handoff", arguments: JSON.stringify({ project: httpsHandoffRevision }) }
+    await api(`session/${home}/prompt`, { text: "duplicate https handoff" })
+    await wait(api, home)
+    tool = undefined
+    const duplicateHttps = JSON.stringify(await api(`session/${home}/message?type=assistant&limit=4&order=desc`))
+    assert(duplicateHttps.includes("already attempted"), duplicateHttps.slice(-800))
+    assert.equal((await httpsSynthetic(httpsHandoff.id)).length, 1)
+    assert.equal(list(await api(`session/${home}/permission`)).length, 0)
+    cli("untrack", httpsHandoff.id)
+    console.log("PASS: HTTPS handoff uses one native owner consent, exact receipt and no child")
+
+    const httpsStale = await create(owner, "HTTPS Stale Project", peer)
+    cli("track", httpsStale.id, "stale https task", externalOrigin, hostname(),
+      String(httpsStale.time.created), peer, "build-owner", fixtureProfile)
+    await turn(api, home, "pin stale https handoff")
+    const staleRevision = httpsRevision(httpsStale.id)
+    tool = { name: "broski_handoff", arguments: JSON.stringify({ project: staleRevision }) }
+    await api(`session/${home}/prompt`, { text: "stale https handoff" })
+    const staleRequest = await pendingPermission(api, home)
+    assert.equal(staleRequest.action, "broski_handoff_remote")
+    assert.equal((await httpsSynthetic(httpsStale.id)).length, 0)
+    cli("untrack", httpsStale.id)
+    cli("track", httpsStale.id, "stale https task changed", externalOrigin, hostname(),
+      String(httpsStale.time.created), peer, "build-owner", fixtureProfile)
+    await answerPermission(api, home, String(staleRequest.id), "once")
+    await wait(api, home)
+    tool = undefined
+    const staleResult = JSON.stringify(await api(`session/${home}/message?type=assistant&limit=4&order=desc`))
+    assert(staleResult.includes("was not sent"), staleResult.slice(-800))
+    assert.equal((await httpsSynthetic(httpsStale.id)).length, 0)
+    assert.equal(httpsSources().find(row => row.source === httpsStale.id)?.remote_handoff, "")
+    cli("untrack", httpsStale.id)
+
+    const httpsRedirect = await create(owner, "HTTPS Redirect Project", peer)
+    cli("track", httpsRedirect.id, "redirect https task", externalOrigin, hostname(),
+      String(httpsRedirect.time.created), peer, "build-owner", fixtureProfile)
+    await turn(api, home, "pin redirect https handoff")
+    const redirectRevision = httpsRevision(httpsRedirect.id)
+    writeMode = "redirect"
+    try {
+      tool = { name: "broski_handoff", arguments: JSON.stringify({ project: redirectRevision }) }
+      await api(`session/${home}/prompt`, { text: "redirect https handoff" })
+      const redirectRequest = await pendingPermission(api, home)
+      assert.equal(redirectRequest.action, "broski_handoff_remote")
+      await answerPermission(api, home, String(redirectRequest.id), "once")
+      await wait(api, home)
+      tool = undefined
+      const redirectResult = JSON.stringify(await api(`session/${home}/message?type=assistant&limit=4&order=desc`))
+      assert(redirectResult.includes("reserved but delivery is unconfirmed"), redirectResult.slice(-800))
+      assert.equal(redirectHits, 0)
+      assert.equal((await httpsSynthetic(httpsRedirect.id)).length, 0)
+      {
+        const db = new Database(`${dir}/data/broski/broski.db`, { readwrite: false, create: false })
+        const row = db.query("SELECT state FROM remote_handoffs WHERE source=?").get(httpsRedirect.id) as { state: string } | undefined
+        db.close()
+        assert.equal(row?.state, "attempted")
+      }
+      tool = { name: "broski_handoff", arguments: JSON.stringify({ project: redirectRevision }) }
+      await api(`session/${home}/prompt`, { text: "redirect https duplicate" })
+      await wait(api, home)
+      tool = undefined
+      const redirectDuplicate = JSON.stringify(await api(`session/${home}/message?type=assistant&limit=4&order=desc`))
+      assert(redirectDuplicate.includes("already attempted"), redirectDuplicate.slice(-800))
+      assert.equal((await httpsSynthetic(httpsRedirect.id)).length, 0)
+    } finally {
+      writeMode = "pass"
+      cli("untrack", httpsRedirect.id)
+    }
+    console.log("PASS: HTTPS redirect fails closed without resend and changed target needs fresh consent")
 
     // An active native child changes status to running and returns to idle when done.
     const childrenWorker = Schema.decodeUnknownSync(Schema.Struct({ id: Schema.String }))(await api("session", {
@@ -2086,9 +2242,37 @@ const handoffAcross = Effect.fnUntraced(function*(dir: string, env: Record<strin
           assert.deepEqual(await snapshot(owner), ownerBefore, `remote handoff changed owner sessions or roots: ${text}`)
           return JSON.stringify(await api(`session/${home}/message?type=assistant&limit=4&order=desc`))
         }
+        const consentAttempt = async (id: string, text: string, decision: "once" | "reject", task: string) => {
+          const revision = revisionOf(id)
+          const localBefore = await snapshot(api)
+          const ownerBefore = await snapshot(owner)
+          tool = { name: "broski_handoff", arguments: JSON.stringify({ project: revision }) }
+          await api(`session/${home}/prompt`, { text })
+          const request = await pendingPermission(api, home)
+          assert.equal(request.action, "broski_handoff_remote")
+          const service = `${relay}/state/opencode/service.json`
+          assert.deepEqual(request.resources, [id, service, `project #${revision}`, JSON.stringify(task)])
+          assert.equal(Array.isArray(request.save) ? request.save.length : 0, 0)
+          const meta = request.metadata as Record<string, unknown>
+          assert.equal(meta.project, revision)
+          assert.equal(meta.lead, id)
+          assert.equal(meta.owner, "relay-owner")
+          assert.equal(meta.service, service)
+          assert.equal(meta.assignment, task)
+          const message = String(request.message ?? "")
+          assert(message.includes(`project #${revision}`) && message.includes(id) && message.includes(service) &&
+            message.includes("relay-owner") && message.includes(JSON.stringify(task)), message)
+          assert.equal((await synthetic(owner, id)).length, 0)
+          await answerPermission(api, home, String(request.id), decision)
+          await wait(api, home)
+          tool = undefined
+          assert.deepEqual(await snapshot(api), localBefore, `remote handoff consent changed local sessions or roots: ${text}`)
+          assert.deepEqual(await snapshot(owner), ownerBefore, `remote handoff consent changed owner sessions or roots: ${text}`)
+          return JSON.stringify(await api(`session/${home}/message?type=assistant&limit=4&order=desc`))
+        }
         assert.equal(status(project).state, "active")
         assert.throws(() => cli("handoff-remote", "ses_missing", "on"))
-        let result = await attempt(project, "relay without authority")
+        let result = await consentAttempt(project, "relay without authority", "reject", "relay the task")
         assert(result.includes("not authorized by the local owner"), result.slice(-600))
         assert(result.includes(`broski handoff-remote ${project} on`), result.slice(-600))
         assert(result.includes("relay-owner") && result.includes("relay the task"), result.slice(-600))
@@ -2096,6 +2280,7 @@ const handoffAcross = Effect.fnUntraced(function*(dir: string, env: Record<strin
         assert.equal((await synthetic(owner, project)).length, 0)
         assert.equal((await synthetic(api, project)).length, 0)
         assert(!JSON.stringify(status(project).reports).includes('"handoff"'))
+        assert.equal(source(project).remote_handoff, "")
         assert.match(cli("handoff-remote", project, "on"), /One remote handoff authorized/)
         assert.equal(source(project).remote_handoff, "authorized")
 
@@ -2134,10 +2319,11 @@ const handoffAcross = Effect.fnUntraced(function*(dir: string, env: Record<strin
 
         assert.match(cli("handoff-remote", project, "off"), /revoked/)
         assert.equal(source(project).remote_handoff, "")
-        result = await attempt(project, "relay revoked")
+        result = await consentAttempt(project, "relay revoked", "reject", "relay the task")
         assert(result.includes("not authorized by the local owner"), result.slice(-600))
         assert(result.includes(`broski handoff-remote ${project} on`), result.slice(-600))
         assert.equal((await synthetic(owner, project)).length, 0)
+        assert.equal(source(project).remote_handoff, "")
         assert.match(cli("handoff-remote", project, "on"), /Repeat the handoff request/)
         assert.equal(source(project).remote_handoff, "authorized")
 
@@ -2195,10 +2381,11 @@ const handoffAcross = Effect.fnUntraced(function*(dir: string, env: Record<strin
         track(changed, "first assignment", changedTime.created)
         await turn(api, home, "check changed assignment")
         const firstRevision = revisionOf(changed)
-        result = await attempt(changed, "changed assignment without authority")
+        result = await consentAttempt(changed, "changed assignment without authority", "reject", "first assignment")
         assert(result.includes("not authorized by the local owner"), result.slice(-600))
         assert(result.includes(`broski handoff-remote ${changed} on`), result.slice(-600))
         assert(result.includes("first assignment"), result.slice(-600))
+        assert.equal(source(changed).remote_handoff, "")
         assert.match(cli("handoff-remote", changed, "on"), /One remote handoff authorized/)
         assert.equal(source(changed).remote_handoff, "authorized")
         cli("untrack", changed)
@@ -2214,11 +2401,12 @@ const handoffAcross = Effect.fnUntraced(function*(dir: string, env: Record<strin
         const stale = JSON.stringify(await api(`session/${home}/message?type=assistant&limit=4&order=desc`))
         assert(stale.includes("not in the current adopted snapshot"), stale.slice(-600))
         assert.equal((await synthetic(owner, changed)).length, 0)
-        result = await attempt(changed, "changed assignment new revision")
+        result = await consentAttempt(changed, "changed assignment new revision", "reject", "second assignment")
         assert(result.includes("not authorized by the local owner"), result.slice(-600))
         assert(result.includes(`broski handoff-remote ${changed} on`), result.slice(-600))
         assert(result.includes("second assignment"), result.slice(-600))
         assert.equal((await synthetic(owner, changed)).length, 0)
+        assert.equal(source(changed).remote_handoff, "")
         cli("untrack", changed)
         console.log("PASS: missing consent returns exact local owner command and changed revision needs new consent")
 
