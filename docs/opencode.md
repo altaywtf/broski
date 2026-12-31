@@ -5,9 +5,10 @@ and keep using its existing agent, tools and history. You choose which
 independent project sessions it can follow. Other clients of the same
 account can still see ordinary conversation history.
 
-Run `broski` in a terminal for plugin and terminal command usage. Use
-`broski brief` for saved state; `broski doctor` and `broski status` diagnose
-the standalone terminal and daemon.
+Run `broski` in a terminal with no arguments for plugin and terminal command
+usage; `broski --help` prints only standalone usage and exits 2. Use `broski
+brief` for saved state; `broski doctor` and `broski status` diagnose the
+standalone terminal and daemon.
 
 ## Install a release
 

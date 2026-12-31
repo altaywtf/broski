@@ -2,9 +2,10 @@
 
 For the OpenCode plugin, follow [Keep an existing OpenCode conversation](opencode.md).
 
-Run `broski` in a terminal or `broski --help` for command usage. Use
-`broski doctor`, `broski status`, `broski inspect` and `broski brief` for
-current diagnostics and saved state.
+Run `broski` in a terminal with no arguments for command usage. `broski
+--help` only prints standalone usage and exits 2. Use `broski doctor`,
+`broski status`, `broski inspect` and `broski brief` for current diagnostics
+and saved state.
 
 Start in a checkout with [mise](https://mise.jdx.dev/), Clang, `ar`, `curl`,
 `unzip` and libcurl 7.80+ with HTTPS and development headers. On Ubuntu
