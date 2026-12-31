@@ -8,23 +8,17 @@ the [Wax stable track](../wax.json). They cannot sign or publish.
 
 ## Release approval
 
-For the first release, confirm immutable releases, tag protection against
-changes and deletion, an empty tag and release inventory (including drafts),
-and the owner's external `stable` push grant for `release.yml` with
-`firstRelease: true`. Wax reads the grant from the owner's `.github`
-repository. Review the targets, notices and macOS distribution decision.
+Confirm immutable releases, protection against changes to `v*` tags and
+the [owner's stable grant](https://github.com/altaywtf/.github/blob/main/release/authority.json)
+for `release.yml`. Review the targets, notices and macOS distribution decision.
 The linker supplies an ad hoc signature. Quarantined downloads can fail
 Gatekeeper assessment.
 
-Only after approval, use a signed `main` head with the exact subject
-`chore(release): v0.1.0` (a squash suffix like ` (#123)` is allowed).
-Keep `main` at that commit through publication. Wax uses `initialVersion`
-on the first release. After success, remove `initialVersion` and have the
-owner remove `firstRelease` before the next release.
-
-Ordinary pushes skip planning. For each later release, review the changes
+Ordinary pushes skip planning. For each release, review the changes
 since the previous immutable release and update `package.blood` and the
-CLI version together. Use the same subject format with the intended version.
+CLI version together. After approval, use a signed `main` head with the
+subject `chore(release): vX.Y.Z` (a squash suffix like ` (#123)` is allowed).
+Keep `main` at that commit through publication.
 Wax applies Conventional Commits with pre-1.0 breaking changes counted as
 minor bumps. The subject, plan, package and CLI must agree before signing.
 The workflow never writes a version bump back to the repository.
@@ -36,6 +30,10 @@ a checkout, attests all files and verifies each subject. Only archives and
 and plan, publishes, then inspects the immutable release. Fresh runners
 verify the downloads and compare mise and temporary Homebrew tap installs
 with the signed package. The CLI needs the adjacent plugin and licenses.
+
+After verifying the release, update the URLs and SHA-256 digests in
+[`Formula/broski.rb`](../Formula/broski.rb) in a separate pull request.
+The tap installs the same archives as mise.
 
 If publication stops, preserve the original run, artifacts, draft and tag.
 Follow [Wax recovery](https://github.com/uinaf/wax/blob/v1.2.1/docs/recovery.md)
