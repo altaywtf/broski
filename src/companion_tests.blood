@@ -1,0 +1,49 @@
+namespace broski
+
+test "a Homebrew Cellar path maps to opt when opt resolves to the same keg" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/opt/homebrew/Cellar/broski/0.1.0/bin")?
+        std.sys.write_text("/opt/homebrew/Cellar/broski/0.1.0/bin/broski", "binary")?
+        std.sys.Fs.make_dir_all("/opt/homebrew/opt")?
+        std.sys.Fs.symlink("../Cellar/broski/0.1.0", "/opt/homebrew/opt/broski")?
+        assert stable_binary("/opt/homebrew/Cellar/broski/0.1.0/bin/broski")
+            == "/opt/homebrew/opt/broski/bin/broski"
+    }
+}
+
+test "a Homebrew Cellar path stays versioned when opt points at another keg" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/opt/homebrew/Cellar/broski/0.1.0/bin")?
+        std.sys.Fs.make_dir_all("/opt/homebrew/Cellar/broski/0.1.1/bin")?
+        std.sys.Fs.make_dir_all("/opt/homebrew/opt")?
+        std.sys.Fs.symlink("../Cellar/broski/0.1.1", "/opt/homebrew/opt/broski")?
+        assert stable_binary("/opt/homebrew/Cellar/broski/0.1.0/bin/broski")
+            == "/opt/homebrew/Cellar/broski/0.1.0/bin/broski"
+    }
+}
+
+test "a Homebrew Cellar path stays versioned when opt is missing" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/opt/homebrew/Cellar/broski/0.1.0/bin")?
+        assert stable_binary("/opt/homebrew/Cellar/broski/0.1.0/bin/broski")
+            == "/opt/homebrew/Cellar/broski/0.1.0/bin/broski"
+    }
+}
+
+test "a non-brew path is unchanged" {
+    provide { std.sys.MemFs } {
+        assert stable_binary("/home/me/.local/share/mise/installs/github-altaywtf-broski/0.1.0/bin/broski")
+            == "/home/me/.local/share/mise/installs/github-altaywtf-broski/0.1.0/bin/broski"
+    }
+}
+
+test "a Homebrew prefix containing spaces maps to opt" {
+    provide { std.sys.MemFs } {
+        let prefix = "/Users/me/Homebrew Test"
+        std.sys.Fs.make_dir_all("$prefix/Cellar/broski/0.1.0/bin")?
+        std.sys.Fs.make_dir_all("$prefix/opt")?
+        std.sys.Fs.symlink("../Cellar/broski/0.1.0", "$prefix/opt/broski")?
+        assert stable_binary("$prefix/Cellar/broski/0.1.0/bin/broski")
+            == "$prefix/opt/broski/bin/broski"
+    }
+}
