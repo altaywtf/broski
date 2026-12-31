@@ -1506,6 +1506,10 @@ pw=$(sed -n "s/.*\"$profile\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" "$c
 [ -n "$pw" ] || exit 1
 case "$origin" in https://*) ;; *) exit 2 ;; esac
 case "$path" in /api/*) ;; *) exit 3 ;; esac
+marker="$(dirname "$config")/.slow-session-read"
+case "$path" in
+  /api/session\?parentID=*) if [ ! -e "$marker" ]; then : > "$marker"; sleep 2.2; fi ;;
+esac
 export OPENCODE_PASSWORD="$pw"
 shift 1
 exec opencode "$@"

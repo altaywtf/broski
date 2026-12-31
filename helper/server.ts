@@ -407,7 +407,8 @@ const refreshSnapshot = Effect.fnUntraced(function*(exe: string, id: string, gra
   const independent = yield* root(endpoint, id).pipe(Effect.catch(() => Effect.succeed(false)))
   if (!independent) return { reason: "Adopted session is not an independent OpenCode session.", hold: false }
   const updates = yield* Effect.forEach(grants, grant => inspect(endpoint, id, grant).pipe(
-    Effect.timeout("2 seconds"),
+    // External HTTPS reads invoke the native CLI for each fixed request.
+    Effect.timeout("5 seconds"),
     Effect.catch(() => Effect.succeed({
       source: grant.source, revision: grant.revision, generation: grant.generation, coverage: "unavailable",
       reason: "OpenCode service unavailable or timed out.", background: false,
@@ -892,7 +893,7 @@ export default (exe: string): Plugin.Plugin => ({
               return { unavailable: "Malformed project status snapshot." }
             }
           }).pipe(
-            Effect.timeout("5 seconds"),
+            Effect.timeout("12 seconds"),
             Effect.catch(() => Effect.succeed({ unavailable: "Project status timed out." })),
           ))
           return { content: JSON.stringify(result) }
@@ -951,7 +952,7 @@ export default (exe: string): Plugin.Plugin => ({
       const caller = await ctx.session.get({ sessionID: event.sessionID }).catch(() => undefined)
       const worker = !!caller?.parentID
       const text = worker ? undefined : await Effect.runPromise(snapshot(event.sessionID).pipe(
-        Effect.timeout("6 seconds"),
+        Effect.timeout("12 seconds"),
         Effect.catch(() => Effect.succeed(lastMatch === event.sessionID ? hold : undefined)),
       ))
       if (worker || !text) delete event.tools.broski_projects
