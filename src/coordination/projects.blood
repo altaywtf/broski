@@ -85,7 +85,7 @@ priv fn adopted(session: str) -> bool needs { Storage } {
 }
 
 priv fn track_project(source: str, task: str, owner: str) -> bool needs { Storage } {
-    terminal_text(task) && task.len() <= 512 && execute("BEGIN IMMEDIATE") && Storage.step(r#"INSERT INTO projects(slot,source,task,since)
+    valid_text(task) && task.len() <= 512 && execute("BEGIN IMMEDIATE") && Storage.step(r#"INSERT INTO projects(slot,source,task,since)
         SELECT slot,?1,?2,CAST(unixepoch('subsec')*1000 AS INTEGER) FROM companion
         WHERE session<>?1 AND (SELECT count(*) FROM projects WHERE cancelled IS NULL)<8
         ON CONFLICT DO NOTHING RETURNING 1"#,source,task) == 1 &&

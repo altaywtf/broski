@@ -24,8 +24,7 @@ file "$bin"
 test "$("$bin" --version)" = "broski $version"
 codesign --verify --strict "$bin"
 test "$(lipo -archs "$bin")" = arm64
-test "$(otool -L "$bin" | awk 'NR>1 {print $1}' | sort)" = \
-  "$(printf '%s\n' /usr/lib/libSystem.B.dylib /usr/lib/libcurl.4.dylib | sort)"
+test "$(otool -L "$bin" | awk 'NR>1 {print $1}')" = /usr/lib/libSystem.B.dylib
 PATH="$work:$PATH" bash packaging/verify-companion.sh "$archive"
 
 mkdir -p dist/release

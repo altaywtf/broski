@@ -1657,7 +1657,7 @@ printf '%s\n' "$pw"
       }
       if (req.method !== "GET" && !(req.method === "POST" && url.pathname.endsWith("/synthetic")))
         return new Response(null, { status: 405 })
-      traffic.push(`${req.method} ${url.pathname}`)
+      traffic.push(`${req.method} ${url.pathname}${url.search}`)
       if (disconnected) return new Response(null, { status: 503 })
       if (req.headers.get("authorization") !== expectedAuth)
         return Response.json({ _tag: "UnauthorizedError" }, { status: 401 })
@@ -1819,9 +1819,12 @@ printf '%s\n' "$pw"
       await wait(owner,external.id)
       assert.equal(list(await owner(`session/${external.id}/message?type=synthetic`)).length,1)
       const second = await create(owner, "Concurrent project", peer)
+      await turn(owner, second.id, "Broski: cancel")
+      await turn(owner, second.id, "previous assignment")
       cli("track",second.id,"second project",externalOrigin,hostname(),String(second.time.created),peer,"second-owner",fixtureProfile)
       const other = () => JSON.parse(cli("brief").split("\n")[1]).responsibilities.find((r: {owner:string}) => r.owner === "second-owner")
       await until(() => other()?.state === "active")
+      assert.equal(other().evidence, null, "pre-grant steering or cancellation affected a new assignment")
       assert.equal(streams,1)
       cli("handoff-remote", second.id, "on")
       pauseRead = `/api/session/${second.id}/message`
@@ -1847,19 +1850,43 @@ printf '%s\n' "$pw"
       await until(() => stored()?.state === "unavailable" && other()?.execution === "unknown")
       const latest = list(await api(`session/${home}/message?type=user&order=desc&limit=1`))[0]
       await api(`session/${home}/revert/stage`, { messageID: idOf(latest).id, files: false })
-      await turn(owner,external.id,"hold this during outage")
-      pauseRead = `/api/session/${second.id}/message`
+      const ownerPrompt = async (id: string, text: string) => {
+        const before = requests.length
+        const message = idOf(await owner(`session/${id}/prompt`, { text })).id
+        await wait(owner, id)
+        assert.equal(requests.length, before + 1)
+        return message
+      }
+      const steering = await ownerPrompt(external.id, "hold this during outage")
+      const queued = idOf(await owner(`session/${external.id}/synthetic`, {
+        text: "pending during outage", delivery: "queue", resume: false,
+      })).id
+      const history = `/api/session/${second.id}/message`
+      pauseRead = history
       events = new AbortController()
       disconnected = false
       const deadline = setTimeout(() => captured.reject(Error("No reconnect hydration")), 8000)
+      let cancellation: string
+      let beforeRelease: number
       try {
         await captured.promise
-        await turn(owner,second.id,"Broski: cancel")
+        cancellation = await ownerPrompt(second.id, "Broski: cancel")
+        beforeRelease = traffic.length
       } finally {
         clearTimeout(deadline)
         releaseRead.resolve()
       }
-      await until(() => stored()?.state === "review" && other()?.state === "cancelled")
+      await until(() => stored()?.state === "pending" && other()?.state === "cancelled")
+      assert(traffic.slice(beforeRelease).some(request => request.startsWith(`GET ${history}?`) && request.includes("type=user")),
+        "in-flight cancellation did not trigger a fresh history read")
+      assert.equal(other().evidence, cancellation)
+      assert.equal(other().outstanding, 0)
+      assert.equal(stored().execution, "idle")
+      assert.equal(stored().evidence, null)
+      assert.equal(stored().verified_outcome, null)
+      await owner(`session/${external.id}/inbox/${queued}`, undefined, "DELETE")
+      await until(() => stored()?.state === "review" && stored().evidence === steering)
+      assert.equal(other().evidence, cancellation)
       await api(`session/${home}/revert`, undefined, "DELETE")
       assert.equal(streams,3)
       assert.equal(traffic.filter(r => r.startsWith("POST")).length,1)
@@ -1867,6 +1894,15 @@ printf '%s\n' "$pw"
       const third = await create(owner, "Replacement assignment", peer)
       const track = (task: string) => cli("track", third.id, task, externalOrigin, hostname(), String(third.time.created), peer, "third-owner", fixtureProfile)
       const current = () => JSON.parse(cli("brief").split("\n")[1]).responsibilities.find((r: {owner:string}) => r.owner === "third-owner")
+      const root = `/api/session/${third.id}`
+      cli("track", third.id, "replaced session", externalOrigin, hostname(), String(third.time.created + 1), peer, "third-owner", fixtureProfile)
+      await until(() => traffic.includes(`GET ${root}`) && current()?.state === "unavailable")
+      assert.equal(current().execution, "unknown")
+      assert.equal(current().evidence, null)
+      assert.equal(current().action, null)
+      assert.deepEqual([...new Set(traffic.filter(request => request.includes(third.id)))], [`GET ${root}`],
+        "read more than identity from a replaced session")
+      cli("untrack", third.id)
       track("original task")
       await until(() => current()?.state === "active")
       const ask = async () => {

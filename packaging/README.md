@@ -49,6 +49,6 @@ replace an asset under an existing version. Use a new version for a fix.
 `notices.sha256`. Review those inputs when updating the pinned compiler,
 packages or SQLite. The archive includes Blood's upstream notices, the
 public domain SQLite library, and the licenses for the bundled JavaScript.
-The runner checks native linkage. No OpenCode runtime, compiled Bun helper
-or launcher ships here. The [standalone lab bundle](../docs/lab.md)
-remains outside this release process and on hold for redistribution.
+The runner checks native linkage. OpenCode supplies the plugin runtime.
+For [upgrade and rollback checks](../docs/opencode.md#verify-locally),
+keep the previous trusted archive alongside the candidate.

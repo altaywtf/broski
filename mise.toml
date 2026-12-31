@@ -3,27 +3,28 @@ bun = "1.5.0"
 "github:anomalyco/blood" = "0.0.27"
 
 [tasks.setup]
-description = "Build pinned SQLite and install the replay tools once per checkout"
-depends = ["setup-sqlite", "replay-setup"]
-run = "cd lab/subscriber && blood pkg fetch"
-
-[tasks.setup-sqlite]
-description = "Prepare the daemon and native lab dependencies"
+description = "Fetch Blood dependencies, build pinned SQLite and install locked plugin dependencies"
 run = """
 blood pkg fetch
 blood run lab/setup_sqlite.blood
+bun install --cwd helper --frozen-lockfile --ignore-scripts
 """
 
-[tasks.talk-build]
-description = "Build terminal chat for a signed-in local OpenCode service on Linux"
-run = """
-blood pkg fetch
-blood run lab/setup_sqlite.blood
+[tasks.verify]
+description = "Check the CLI and OpenCode plugin after setup"
+shell = "bash -euo pipefail -c"
+run = '''
+if test -e .git; then blood run lab/check_tools.blood; fi
+blood check
+blood lint
+blood test
+bun run --cwd helper check
+bun run --cwd helper test
 blood build -o broski
-cd helper
-bun install --frozen-lockfile --ignore-scripts
-bun build talk.ts --compile --outfile ../broski-talk
-"""
+version=$(sed -n 's/^    version: "\(.*\)"/\1/p' package.blood)
+test -n "$version"
+test "$(./broski --version)" = "broski $version"
+'''
 
 [tasks.companion-build]
 description = "Package the CLI and local OpenCode server plugin"
@@ -43,7 +44,7 @@ bun -e '
   for (const output of Object.values(meta.outputs)) {
     for (const name of Object.keys(output.inputs)) {
       if (!/^helper\/(projects|server|service|status)\.ts$/.test(name) && !/^helper\/node_modules\/(@opencode\/client|effect)\/dist\//.test(name))
-        throw Error(`Review bundled dependency and notices: ${name}`)
+        throw Error("Review bundled dependency and notices: " + name)
     }
   }
 ' "$stage/meta.json"
@@ -69,188 +70,10 @@ bash packaging/verify-companion.sh "dist/homebrew-broski/broski-$version.tar.gz"
 '''
 
 [tasks.verify-companion]
-description = "Verify the installed companion from source and optionally roll back to a previous archive"
+description = "Set up, check and exercise the installed OpenCode companion"
+depends = ["setup"]
 shell = "bash -euo pipefail -c"
 run = '''
-blood pkg fetch
-blood run lab/setup_sqlite.blood
-bun install --cwd helper --frozen-lockfile --ignore-scripts
 bun run --cwd helper check
 mise run companion -- "$@"
 '''
-
-[tasks.companion-direct]
-description = "Exercise isolated installed direct coordinator handoff proof on macOS with OpenCode 2.7.0"
-depends = ["companion-build"]
-run = 'BROSKI_LAB_DIRECT=1 bun helper/fixture/companion.ts'
-
-[tasks.live-cases]
-description = "Exercise installed Linux live cases against a disposable loopback service"
-depends = ["lab-build"]
-run = """
-cd helper
-bun install --frozen-lockfile --ignore-scripts
-bun build talk.ts --compile --outfile ../broski-talk
-cd ..
-lab/native/lab live
-lab/native/lab installed-live
-"""
-
-[tasks.bundle-setup]
-description = "Fetch locked helper packages and pinned notices for the offline bundle"
-dir = "helper"
-run = """
-bun install --frozen-lockfile --ignore-scripts
-(cd ../lab/package && blood build -o bundle)
-../lab/package/bundle --fetch
-"""
-
-[tasks.pair-driver]
-description = "Build the installed Linux fixture on a disposable runner"
-depends = ["bundle-setup"]
-shell = "bash -e -c"
-run = """
-cd lab/pair
-mkdir -p shared
-cp ../../helper/fixture/{linux.c,linux.blood,json.blood,provider.blood,build.blood,controls.blood} shared/
-blood check
-blood build -o /tmp/installed-pair
-"""
-
-[tasks.pair-controls]
-description = "Build the installed Linux fixture and helper controls on a disposable runner"
-depends = ["pair-driver"]
-dir = "helper"
-run = """
-bun build.ts --chosen
-/tmp/installed-pair controls
-"""
-
-[tasks.bundle]
-description = "Assemble the offline Linux x86-64 lab archive"
-run = """
-blood build -o broski
-(cd lab/package && blood test && blood build -o bundle)
-(
-  cd helper
-  bun build.ts --inventory
-  bun run launcher
-  ../lab/package/bundle > NOTICES
-)
-lab/package/bundle --archive
-"""
-
-[tasks.lab-build]
-description = "Build Broski and the native fixture driver"
-run = """
-blood build -o broski
-(cd lab/native && blood build -o lab)
-if [ "$(uname -s)" = Darwin ]; then lab/native/lab pairing-fixture; fi
-"""
-
-[tasks.lab]
-description = "Build and exercise two isolated copies of Broski"
-depends = ["lab-build"]
-run = "lab/native/lab run"
-
-[tasks.integrated]
-description = "Check native SQLite recovery and stalled workers"
-depends = ["lab-build"]
-run = "lab/native/lab integrated"
-
-[tasks.local]
-description = "Check the installed offline terminal and private daemon"
-depends = ["lab-build"]
-run = "lab/native/lab local"
-
-[tasks.cases]
-description = "Check installed case commands and retries"
-depends = ["lab-build"]
-run = "lab/native/lab cases"
-
-[tasks.coordination]
-description = "Exercise durable multi-case intake and commit failures"
-depends = ["lab-build"]
-run = "lab/native/lab coordination"
-
-[tasks.retrieval]
-description = "Check private evidence, rebuilds and installed lookup costs"
-depends = ["lab-build"]
-run = "lab/native/lab retrieval"
-
-[tasks.preferences]
-description = "Exercise private owner choices and corrections"
-depends = ["lab-build"]
-run = "lab/native/lab preferences"
-
-[tasks.recovery]
-description = "Interrupt and reconcile the installed daemon with a recording receiver"
-depends = ["lab-build"]
-run = """
-lab/native/lab recovery
-lab/native/lab workers
-lab/native/lab replies
-lab/native/lab due
-"""
-
-[tasks.deadlines]
-description = "Verify zoned deadlines and the daemon wake loop"
-depends = ["lab-build"]
-run = "lab/native/lab deadlines"
-
-[tasks.poll]
-description = "Check private intake over synthetic loopback HTTPS"
-depends = ["lab-build"]
-run = "lab/native/lab poll"
-
-[tasks.replay-setup]
-dir = "lab/replay"
-run = "bun install --frozen-lockfile --ignore-scripts"
-
-[tasks.replay]
-description = "Run receipt checks or replay a Tear token"
-usage = 'arg "[token]"'
-depends = ["lab-build"]
-run = 'blood run lab/replay/run.blood -- "$PWD" "${usage_token:-}"'
-
-[tasks.bench]
-description = "Calibrate locally or compare two Broski executables"
-usage = '''
-arg "[baseline]"
-arg "[candidate]"
-'''
-run = '''
-(cd lab/bench && blood build -o bench >&2)
-lab/bench/bench ${usage_baseline:+"$usage_baseline"} ${usage_candidate:+"$usage_candidate"}
-'''
-
-[tasks.verify]
-description = "Check the Blood package and run the offline lab"
-run = """
-mise run verify-native
-mise run verify-replay
-"""
-
-[tasks.verify-native]
-description = "Check the Blood package, native scenarios and benchmark controls"
-run = """
-if test -e .git; then blood run lab/check_tools.blood; fi
-blood check
-blood lint
-blood test
-mise run lab-build
-for scenario in run local cases integrated coordination poll resources extensions retrieval summaries preferences recovery workers incidents exploration restore replies due deadlines; do
-  lab/native/lab "$scenario"
-done
-(cd lab/subscriber && blood --frozen build -o ../native/subscriber)
-lab/native/lab subscriber lab/native/subscriber
-(cd lab/bench && blood build -o bench)
-lab/bench/bench --verify
-"""
-
-[tasks.verify-replay]
-description = "Run Tear and its negative controls against the built native lab"
-run = """
-blood run lab/replay/run.blood -- "$PWD" ""
-bun run --cwd lab/replay check
-"""

@@ -1,7 +1,5 @@
 namespace broski
 
-priv const COMPANION_USAGE: str = "Usage: broski setup | adopt SESSION | coordinator SESSION on [MEMORY_DIRECTORY] | coordinator SESSION off | model SESSION worker|coordinator MODEL | track PROJECT_SESSION TASK [REGISTRATION HOST CREATED_MS DIRECTORY LABEL | HTTPS_ORIGIN HOST CREATED_MS DIRECTORY LABEL PROFILE] | handoff-remote PROJECT_SESSION on|off | verify-outcome SESSION MESSAGE | untrack PROJECT_SESSION | brief | detach"
-
 @derive(std.Json)
 priv struct ProjectOwner {
     file: str
@@ -41,7 +39,7 @@ priv fn profile_name(value: str) -> bool {
 }
 
 priv fn model_reference(value: str) -> bool {
-    if value.len()>256 || !terminal_text(value) || value.contains(" ") || value.contains("\n") || value.contains("\t") ||
+    if value.len()>256 || !valid_text(value) || value.contains(" ") || value.contains("\n") || value.contains("\t") ||
         value.starts_with("/") || value.ends_with("#") { return false }
     let parts = value.split("#")
     parts.len()<=2 && parts[0].contains("/") && !parts[0].ends_with("/") &&
@@ -127,8 +125,8 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
         // An in-place binary upgrade can precede the next loader installation.
         if !companion_schema_current() {
             Storage.close()
-            if !owned("broski.db",0o100000,false) || Storage.exclusive(1) != 1 ||
-                reopen(250).state is .Unavailable || !companion_schema() || !execute("BEGIN") {
+            if !owned("broski.db",0o100000,false) || Storage.exclusive() != 1 ||
+                !open_store() || !companion_schema() || !execute("BEGIN") {
                 return report("Cannot upgrade store. Run broski setup.",2)?
             }
         }
@@ -154,8 +152,8 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
         std.sys.Stdio.write_out("Last saved state. Refresh in the adopted conversation.\n")?
         return show_record(companion_brief())?
     }
-    if (!setup && !owned("broski.db",0o100000,false)) || Storage.exclusive(1) != 1 ||
-        reopen(250).state is .Unavailable { return report("Private store busy or unavailable.",2)? }
+    if (!setup && !owned("broski.db",0o100000,false)) || Storage.exclusive() != 1 ||
+        !open_store() { return report("Private store busy or unavailable.",2)? }
     if setup {
         if !companion_schema() { return report("Cannot initialize store.",2)? }
         if !install_plugin(config) { return report("Store ready. Check the installed server bundle and plugin directory.",2)? }
@@ -218,7 +216,7 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
     if op == "track" && (args.len() == 3 || args.len() == 8 || args.len() == 9) {
         let owner = ""
         if args.len() == 8 || args.len() == 9 {
-            if !terminal_text(args[4]) || !terminal_text(args[5]) || !args[6].starts_with("/") ||
+            if !valid_text(args[4]) || !valid_text(args[5]) || !args[6].starts_with("/") ||
                 args[7]=="local" || args[7].contains("ses_") || args[7].len()>40 || !sdk_id("id_${args[7]}","id_") {
                 return report(COMPANION_USAGE,2)?
             }
@@ -230,7 +228,7 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
                     host: args[4].clone(), created: args[5].clone(), directory: args[6].clone(), label: args[7].clone() })
             } else {
                 let origin_parts = args[3].split("/")
-                if !args[3].starts_with("https://") || args[3].len()>512 || !terminal_text(args[3]) ||
+                if !args[3].starts_with("https://") || args[3].len()>512 || !valid_text(args[3]) ||
                     origin_parts.len() != 3 || origin_parts[2].is_empty() ||
                     args[3].contains("@") || args[3].contains("?") || args[3].contains("#") ||
                     !profile_name(args[8]) {

@@ -1,25 +1,19 @@
-# Linux acceptance fixtures
+# Installed OpenCode checks
 
-The helper and installed pair share `linux.blood`, `provider.blood`, `json.blood`
-and `linux.c`. Build the pair with those files in its package, using namespace
-`fixture` and the FFI entries in [package.blood](package.blood). Keep the helper
-scenarios separate. Provide `fixture.Linux` and `std.os.Libc` at entry.
+Run [verify-companion](../../.agents/skills/verify-companion/SKILL.md) from
+the checkout root on macOS with OpenCode 2.7.0. For two existing trusted
+archives, pass the candidate first:
 
-- `isolate()` verifies the network namespace and brings up loopback.
-- For disposable builds also include `build.blood`. Call `build(name, [Edit {
-  file, before, after }])` from `helper/`. Include `controls.blood` and call
-  `controls()` first for the six helper controls.
-- `install(root, binary)` installs the helper, libraries, directories and markers.
-  `libraries(root, binary)` installs dependencies of another executable.
-  Both need `std.sys.Process` and `std.sys.Fs`. Mount procfs after installation.
-- `spawn(root, program, arg1, arg2, "pair")` returns `Child` with `pid`, `input`,
-  `output`, `error` (all `i32`). It passes an open `fixture` file and only
-  `FIXTURE=parent-only` in the environment. `child.poll()` returns `i32`:
-  `256` while running, negative signal number or exit code after reaping.
-- `let p = provider()` starts the synthetic listener. Call `p.pump()` on each
-  iteration of pipe and database waits, including while awaiting child exit.
-  `p.wait(name, seconds)` pumps until the event or deadline and returns `bool`.
-  `p.set(name)`, `p.clear(name)`, `p.seen(name)` use the same event names as
-  the scenarios, including `hold`, `waiting` and `proceed`. `p.requests` is
-  `Vec<str>`. Protocol violations fail immediately. Needs `std.os.Libc`
-  and `std.sys.Clock`.
+```sh
+bash packaging/verify-companion.sh CANDIDATE.tar.gz PREVIOUS.tar.gz
+```
+
+[companion.ts](companion.ts) runs OpenCode in disposable homes and checks
+the first refresh against older store layouts, native tools, worker routing
+and remote handoffs. Check the lead's transcript separately from receipts:
+a lost acknowledgement must not trigger another send.
+
+With a previous archive, [test-upgrade.sh](../../packaging/test-upgrade.sh)
+switches the loader from old to new and back in one disposable home and
+checks stored state. Without one, rollback remains unverified. Check the
+candidate digest, final checksum and exit status before relying on the result.

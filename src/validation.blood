@@ -1,0 +1,24 @@
+namespace broski
+
+priv fn sdk_id(value: str, prefix: str) -> bool {
+    if !value.starts_with(prefix) || value.len() <= prefix.len() || value.len() > 128 { return false }
+    let bytes: [u8] = value
+    for b in bytes {
+        if !(b >= 65 && b <= 90) && !(b >= 97 && b <= 122) && !(b >= 48 && b <= 57) && b != 95 && b != 45 { return false }
+    }
+    true
+}
+
+priv fn valid_text(text: str) -> bool {
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if (b < 32 && b != 10 && b != 9) || b == 127 { return false }
+        if b == 194 && i+1 < text.len() && text.byte(i+1) < 160 { return false }
+    }
+    !text.trim().is_empty()
+}
+
+test "companion input rejects blank text and control sequences" {
+    assert valid_text("İyi günler\n\t🌊")
+    for text in [""," \n","a\rhidden","a\x1b[2J","hidden\x7f"] { assert !valid_text(text) }
+}

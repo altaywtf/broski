@@ -29,6 +29,8 @@ install_pair() {
 snapshot() {
   sqlite3 -readonly "$db" <<'SQL'
 SELECT * FROM companion;
+SELECT * FROM receipt;
+SELECT * FROM work;
 SELECT revision,slot,source,task,since,checked,coverage,latest,cancelled,generation FROM projects ORDER BY revision;
 SQL
   if test "$full" = yes; then
@@ -49,6 +51,12 @@ models() {
   cli model ses_home coordinator fixture/lead
 }
 install_pair old
+sqlite3 "$db" <<'SQL'
+BEGIN IMMEDIATE;
+UPDATE receipt SET id=7 WHERE slot=1;
+UPDATE work SET id=7,phase=2,revoked=1 WHERE slot=1;
+COMMIT;
+SQL
 cli adopt ses_home
 cli track ses_active "Check the build"
 cli track ses_held "Hold for review"
@@ -83,7 +91,8 @@ for pair in new old; do
   for state in active review cancelled pending unavailable; do
     grep -Fq "\"state\":\"$state\"" "$work/brief"
   done
-  cli --sources ses_home | grep -q ses_held
+  cli --sources ses_home > "$work/sources"
+  grep -q ses_held "$work/sources"
   if test "$pair" = new && test "$full" = no; then models; fi
   test "$(sqlite3 -readonly "$db" 'SELECT count(*) FROM model_routes')" = 2
   test "$(sqlite3 -readonly "$db" 'PRAGMA integrity_check')" = ok

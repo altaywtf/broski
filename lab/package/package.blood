@@ -1,5 +1,0 @@
-Package {
-    name: "bundle"
-    entry: "bundle.main"
-    caps: [.Stdio, .Fs, .Env, .Process, .Clock]
-}
