@@ -29,9 +29,12 @@ mise use -g github:altaywtf/broski@0.1.0
 broski --version
 ```
 
-Or use Homebrew on Apple silicon with macOS 15 or later:
+Or use Homebrew 7 on Apple silicon with macOS 15 or later. Trust only the
+Broski formula, not the whole tap:
 
 ```sh
+brew tap altaywtf/tap
+brew trust --formula altaywtf/tap/broski
 brew install altaywtf/tap/broski
 broski --version
 ```
@@ -43,6 +46,7 @@ unchanged:
 ```sh
 brew update
 brew tap altaywtf/tap
+brew trust --formula altaywtf/tap/broski
 brew reinstall altaywtf/tap/broski
 ```
 
@@ -125,15 +129,17 @@ mise use -g "github:altaywtf/broski@$version"
 
 ### Homebrew
 
-Copy the generated tap and archive together into a vacant local tap path;
-the formula checks the archive digest before installing. This local tap is
-`altaywtf/broski/broski`; the published shared tap is `altaywtf/tap/broski`.
+Copy the generated formula and archive together into a vacant disposable
+local tap path; the formula checks the archive digest before installing.
+This local tap is `altaywtf/broski-local/broski`, separate from the retired
+`altaywtf/broski` tap and the published `altaywtf/tap/broski` formula.
 
 ```sh
-tap="$(brew --repository)/Library/Taps/altaywtf/homebrew-broski"
+tap="$(brew --repository)/Library/Taps/altaywtf/homebrew-broski-local"
 mkdir -p "$(dirname "$tap")"
 mkdir "$tap" && cp -R dist/homebrew-broski/. "$tap/"
-brew install --formula altaywtf/broski/broski
+brew trust --formula altaywtf/broski-local/broski
+brew install --formula altaywtf/broski-local/broski
 ```
 
 ## Adopt and follow

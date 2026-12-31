@@ -16,8 +16,9 @@ examples say `broski`.
 
 ## Live text chat (Linux)
 
-Live chat requires OpenCode 2.6.7 signed in to OpenAI with access to
-`gpt-6.3-astra`. From the checkout:
+Live chat uses the pinned OpenCode SDK 2.6.7 and a signed-in local OpenCode
+service with access to `gpt-6.3-astra`; it does not check the service version
+at runtime. From the checkout:
 
 ```sh
 mise trust
