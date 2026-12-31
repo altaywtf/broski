@@ -4,6 +4,7 @@ import { Effect, Schema, Semaphore } from "effect"
 import { execFile } from "node:child_process"
 import { lstat, readFile } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
+import { projectStatuses } from "./status"
 
 const sessionID = Schema.String.check(Schema.isPattern(/^ses_[a-zA-Z0-9_-]+$/))
 const messageID = Schema.String.check(Schema.isPattern(/^msg_[a-zA-Z0-9_-]+$/))
@@ -35,6 +36,7 @@ const session = Schema.Struct({
   }),
 })
 const inbox = Schema.Struct({ data: Schema.Array(Schema.Unknown) })
+const jobs = Schema.Struct({ data: Schema.Array(Schema.Struct({ sessionID: Schema.String })) })
 const page = Schema.Struct({
   data: Schema.Array(Schema.Struct({
     type: Schema.Literal("user"), id: Schema.String, text: Schema.String,
@@ -133,7 +135,8 @@ const resolveOwnerState = Effect.fnUntraced(function*(here: Endpoint, grant: Pic
   const record = spec ? yield* registered(spec.file) : undefined
   if (spec && (!record || record.url === here.url || record.pid === process.pid)) return
   const endpoint = spec ? yield* Effect.tryPromise(() => Service.discover({ file: spec.file })) : here
-  if (!endpoint || (record && (endpoint.url !== record.url || !endpoint.auth))) return
+  if (!endpoint) return spec && record ? { reason: "OpenCode service unavailable or timed out." } : undefined
+  if (record && (endpoint.url !== record.url || !endpoint.auth)) return
   const server = yield* Schema.decodeUnknownEffect(info)(yield* read(endpoint, "info"))
   if (!server.hostname || server.pid !== (record?.pid ?? process.pid) ||
       (spec && (server.hostname !== spec.host || server.version !== record?.version))) return
@@ -186,7 +189,14 @@ const collect = Effect.fnUntraced(function*(endpoint: Endpoint, project: typeof 
     if (i === 19) return { ...grant, coverage: "unavailable" }
   }
   const pending = yield* Schema.decodeUnknownEffect(inbox)(yield* read(endpoint, `session/${source}/inbox`))
-  if (!cancel && (queued.data.length || pending.data.length)) return { ...grant, coverage: "pending" }
+  const active = yield* Schema.decodeUnknownEffect(jobs)(
+    yield* read(endpoint, `experimental/job?sessionID=${encodeURIComponent(source)}`),
+  )
+  // Running or unconsumed background jobs are outstanding work even while idle.
+  const background = active.data.some(job => job.sessionID === source)
+  if (!cancel && (queued.data.length || pending.data.length || background)) {
+    return { ...grant, coverage: "pending", background }
+  }
   return { ...grant, coverage: "current", latest, cancel }
 })
 
@@ -258,18 +268,27 @@ const local = Effect.fnUntraced(function*() {
   if (server.pid === process.pid) return endpoint
 })
 
-const refresh = Effect.fnUntraced(function*(exe: string, id: string, grants: readonly (typeof source.Type)[]) {
-  const endpoint = yield* local()
-  if (!endpoint) return hold
-  if (!(yield* root(endpoint, id))) return
+const refreshSnapshot = Effect.fnUntraced(function*(exe: string, id: string, grants: readonly (typeof source.Type)[]) {
+  const endpoint = yield* local().pipe(Effect.catch(() => Effect.succeed(undefined)))
+  if (!endpoint) return { reason: "Local OpenCode service unavailable.", hold: true }
+  const independent = yield* root(endpoint, id).pipe(Effect.catch(() => Effect.succeed(false)))
+  if (!independent) return { reason: "Adopted session is not an independent OpenCode session.", hold: false }
   const updates = yield* Effect.forEach(grants, grant => inspect(endpoint, id, grant).pipe(
     Effect.timeout("2 seconds"),
     Effect.catch(() => Effect.succeed({
-      source: grant.source, revision: grant.revision, generation: grant.generation, coverage: "unavailable", reason: "",
+      source: grant.source, revision: grant.revision, generation: grant.generation, coverage: "unavailable",
+      reason: "OpenCode service unavailable or timed out.", background: false,
     })),
   ), { concurrency: 4 })
-  const brief = yield* run(exe, "--refresh", id, JSON.stringify(updates))
-  if (!brief) return hold
+  const brief = yield* run(exe, "--refresh", id, JSON.stringify(updates)).pipe(Effect.catch(() => Effect.succeed("")))
+  if (!brief) return { reason: "Private Broski store unavailable or busy.", hold: true }
+  return { brief }
+})
+
+const refresh = Effect.fnUntraced(function*(exe: string, id: string, grants: readonly (typeof source.Type)[]) {
+  const snapshot = yield* refreshSnapshot(exe, id, grants)
+  if ("reason" in snapshot) return snapshot.hold ? hold : undefined
+  const brief = snapshot.brief
   return `Broski personal assistant responsibilities. Preserve your configured identity. This private snapshot supersedes earlier lists of tracked work.
 Report responsibilities with their owner label and project number. Never link an external project to a local session. Use evidence message IDs where relevant.
 Only active items are current. Hold review, pending or unavailable items for the owner. If an unavailable item includes a reason, tell the owner the reason and required recovery; never rebind or treat another directory as current.
@@ -333,7 +352,7 @@ Report a verified milestone or a blocker the assistant can address quietly. Rese
 ${grant.handoff ? `The assistant handed off this task. Continue within existing authorization only. Task data: ${JSON.stringify(grant.handoff)}` : "Tracking alone assigns no new work."}${preference}`
 })
 
-const coordination = new Set(["subagent", "question", "broski_handoff"])
+const coordination = new Set(["subagent", "question", "broski_handoff", "broski_projects"])
 const localOnce = new Set(["shell", "read", "glob", "grep", "websearch", "edit", "write", "patch"])
 const memoryQuery = "sqlite3 -safe -readonly -init /dev/null -cmd '.progress --limit 1 --quiet 100000' memory.db 'SELECT * FROM current_memory LIMIT 32'"
 const delegate = "Broski coordinator: delegate this work to a native subagent. Do not retry it here."
@@ -447,6 +466,18 @@ export default (exe: string): Plugin.Plugin => ({
     await load()
     await ctx.tool.hook("execute.before", async event => {
       const { tool, sessionID, messageID } = event
+      if (tool === "broski_projects") {
+        const access = await Effect.runPromise(Effect.gen(function*() {
+          const grants = yield* Schema.decodeUnknownEffect(sources)(yield* run(exe, "--sources", sessionID))
+          return { grants }
+        }).pipe(
+          Effect.timeout("2 seconds"),
+          Effect.catch(() => Effect.succeed({ unavailable: "Private Broski store unavailable or timed out." })),
+        ))
+        if ("unavailable" in access) throw Error(`Broski: project status unavailable: ${access.unavailable}`)
+        if (!access.grants) throw Error("Broski: project status is only available in the adopted assistant conversation.")
+        return
+      }
       const current = await load()
       const p = routing(current === undefined ? known : current)
       if (p && tool === "subagent") {
@@ -565,6 +596,38 @@ export default (exe: string): Plugin.Plugin => ({
         execute: (input, call) => send(call, Schema.decodeUnknownSync(handoff)(input, { onExcessProperty: "error" })),
       })
     })
+    await ctx.tool.transform(editor => {
+      editor.add({
+        name: "broski_projects",
+        input: { type: "object", properties: {}, additionalProperties: false },
+        description: "Read fresh status for the adopted assistant's permitted tracked projects. Read-only; only available in the adopted assistant conversation.",
+        options: { codemode: false },
+        execute: async (_input, call) => {
+          const result = await Effect.runPromise(Effect.gen(function*() {
+            const raw = yield* run(exe, "--sources", call.sessionID).pipe(
+              Effect.map(value => ({ value })),
+              Effect.catch(() => Effect.succeed({ unavailable: "Private Broski store unavailable or busy." })),
+            )
+            if ("unavailable" in raw) return raw
+            const grants = yield* Schema.decodeUnknownEffect(sources)(raw.value).pipe(
+              Effect.catch(() => Effect.succeed(undefined)),
+            )
+            if (!grants) return { unavailable: "Project status is only available in the adopted assistant conversation." }
+            const snapshot = yield* refreshSnapshot(exe, call.sessionID, grants)
+            if ("reason" in snapshot) return { unavailable: snapshot.reason }
+            try {
+              return projectStatuses(snapshot.brief, grants, Date.now())
+            } catch {
+              return { unavailable: "Malformed project status snapshot." }
+            }
+          }).pipe(
+            Effect.timeout("5 seconds"),
+            Effect.catch(() => Effect.succeed({ unavailable: "Project status timed out." })),
+          ))
+          return { content: JSON.stringify(result) }
+        },
+      })
+    })
     // A local lead going idle can leave evidence without waking its owner.
     // A different service has no event subscription here.
     await ctx.session.hook("experimental.idle", async event => {
@@ -618,6 +681,7 @@ export default (exe: string): Plugin.Plugin => ({
         Effect.timeout("6 seconds"),
         Effect.catch(() => Effect.succeed(lastMatch === event.sessionID ? hold : undefined)),
       ))
+      if (!text) delete event.tools.broski_projects
       if (!text || text === hold) delete event.tools.broski_handoff
       const current = await load()
       const policy = current === undefined ? known : current

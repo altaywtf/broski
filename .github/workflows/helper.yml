@@ -24,6 +24,7 @@ jobs:
         working-directory: helper/fixture
       - run: bun install --frozen-lockfile --ignore-scripts
       - run: bun run check
+      - run: bun run test
       - name: Check terminal chat without a local service
         run: |
           bun build talk.ts --compile --outfile /tmp/broski-talk

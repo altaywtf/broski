@@ -45,9 +45,19 @@ fn invocation() needs { Harness } {
     let root = temp_root()
     defer cleanup(root)
     timeout_ms(3000)
+    let companion_usage = "Usage: broski setup | adopt SESSION | coordinator SESSION on [MEMORY_DIRECTORY] | coordinator SESSION off | model SESSION worker|coordinator MODEL | track PROJECT_SESSION TASK [REGISTRATION HOST CREATED_MS DIRECTORY LABEL] | verify-outcome SESSION MESSAGE | untrack PROJECT_SESSION | brief | detach"
+    let terminal_usage = "Usage: broski talk | init | doctor | daemon [--live | --synthetic | --setup-synthetic | --synthetic-private] | pair (--synthetic | --loopback PORT) | follow (latest | [before] REFERENCE) | recent | inspect CASE | status [CASE REV] | chat CASE EVENT [--think] | correct CASE REV EVENT [--think] | stop CASE REV"
+    let expected_usage = "$companion_usage\n$terminal_usage\n"
     let tty = Native.spawn(root, "./broski", "", "", 4 + 8 + 32)
-    check(finish(tty, false, 0).contains("Usage:"), "interactive usage")
+    check(finish(tty, false, 0) == expected_usage, "interactive usage")
     clean_exit(Native.spawn(root, "./broski", "", "", 4 + 32))
+    for help in ["--help", "help"] {
+        let app = Native.spawn(root, "./broski", help, "", 4 + 32)
+        check(finish(app, false, 0) == expected_usage, "$help: expected current companion and terminal usage")
+        let invalid = Native.spawn(root, "./broski", help, "extra", 4 + 32)
+        close_input(invalid)
+        check(finish(invalid, false, 2) == "$terminal_usage\n", "$help accepted an argument")
+    }
     let typo = Native.spawn(root, "./broski", "typo", "", 4 + 32)
     check(finish(typo, false, 2).contains("Usage:"), "unknown command")
     for op in ["init", "doctor", "recent", "daemon"] {
