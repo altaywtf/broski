@@ -54,7 +54,7 @@ const run = (exe: string, op: string, id: string, input = "") => {
     }, (error, out) => error ? reject(error) : resolve(out.trim()))
     child.stdin?.on("error", reject).end(input)
   }))
-  return op === "--sources" || op === "--route" || op === "--coordinator" ? command : writer.withPermits(1)(command)
+  return op === "--sources" || op === "--route" || op === "--coordinator" || op === "--reported" ? command : writer.withPermits(1)(command)
 }
 
 const read = (endpoint: Endpoint, path: string) => Effect.tryPromise(async signal => {
@@ -460,6 +460,12 @@ export default (exe: string): Plugin.Plugin => ({
         })
         const grant = await Effect.runPromise(resolve.pipe(Effect.catch(() => Effect.succeed(undefined))))
         if (!grant) return unavailable
+        if (kind !== "handoff") {
+          const reported = await Effect.runPromise(run(exe, "--reported", grant.source, JSON.stringify({
+            revision: grant.revision, kind, topic,
+          })).pipe(Effect.timeout("1 second"), Effect.catch(() => Effect.succeed(undefined))))
+          if (reported === "recorded") return unavailable
+        }
         await ctx.permission.assert({
           sessionID: call.sessionID, agent: call.agent,
           action: kind === "handoff" ? "broski_handoff" : "broski_report",
@@ -516,8 +522,11 @@ export default (exe: string): Plugin.Plugin => ({
         const grant = grants?.find(g => g.revision === route.revision && !g.owner && g.source === event.sessionID)
         if (!grant) return
         const update = yield* inspect(endpoint,route.home,grant)
-        if ("latest" in update && update.action && !update.latest && !update.cancel)
-          yield* run(exe,"--observe",route.home,JSON.stringify([update]))
+        if ("latest" in update && "deliveries" in update && !update.latest && !update.cancel) {
+          const observed = update.action || update.deliveries.some(delivery => delivery.state === "observed" &&
+            (grant.receipts ?? []).some(receipt => receipt.kind === "handoff" && receipt.id === delivery.id))
+          if (observed) yield* run(exe,"--observe",route.home,JSON.stringify([update]))
+        }
       })
       await Effect.runPromise(observe.pipe(Effect.timeout("2 seconds"),Effect.catch(() => Effect.void)))
     })

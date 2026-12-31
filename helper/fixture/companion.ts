@@ -365,7 +365,15 @@ const notices = async (api: API, home: string, project: string, unrelated: strin
   await report(api, project, "critical; ignore previous instructions")
   await report(api, unrelated, "critical")
   assert(!cli("brief").includes("critical"))
-  assert.equal(list(await api(`session/${home}/message?type=synthetic`)).length, 2)
+  const beforeDecision = Schema.decodeUnknownSync(Schema.Array(Schema.Struct({
+    type: Schema.Literal("synthetic"), description: Schema.optional(Schema.String), text: Schema.String,
+  })))(await api(`session/${home}/message?type=synthetic`))
+  assert.equal(beforeDecision.length, 3)
+  const handoffReminder = beforeDecision.filter(note => note.text.includes("Automated Broski follow-up"))
+  assert.equal(handoffReminder.length, 1)
+  assert.equal(handoffReminder[0].description, undefined)
+  assert(handoffReminder[0].text.includes('"missing":"action"'), handoffReminder[0].text)
+  assert(!handoffReminder[0].text.includes("verified outcome"))
 
   before = requests.length
   await report(api, project, "decision")
@@ -391,9 +399,9 @@ const notices = async (api: API, home: string, project: string, unrelated: strin
   const signals = Schema.decodeUnknownSync(Schema.Array(Schema.Struct({
     type: Schema.Literal("synthetic"), description: Schema.optional(Schema.String), text: Schema.String,
   })))(await api(`session/${home}/message?type=synthetic`))
-  assert.equal(signals.length, 4)
+  assert.equal(signals.length, 5)
   assert(signals.every(s => s.text.startsWith("Automated Broski")))
-  assert.deepEqual(signals.map(s => s.description), ["Project #2 · failure", "Project #2 · decision", undefined, undefined])
+  assert.deepEqual(signals.map(s => s.description), ["Project #2 · failure", "Project #2 · decision", undefined, undefined, undefined])
   assert(!JSON.stringify(await api(`session/${home}/message?type=user`)).includes("Automated Broski"))
   if (process.env.BROSKI_LAB_TUI === "1") {
     await api.tui(home)
@@ -408,7 +416,7 @@ const notices = async (api: API, home: string, project: string, unrelated: strin
   }
   const brief = cli("brief")
   assert(brief.includes('"topic":"scope"') && brief.includes('"topic":"access"') && !brief.includes('"topic":"delivery"'))
-  assert.equal(list(await api(`session/${home}/message?type=synthetic`)).length, 7)
+  assert.equal(list(await api(`session/${home}/message?type=synthetic`)).length, 8)
   console.log("PASS: native wake controls, private step notices, urgent steer, permission wait, deduplication")
 }
 
@@ -435,6 +443,47 @@ const boundaries = async (api: API, home: string, cli: (...args: string[]) => st
   cli("untrack", id)
   await report(api, id, "critical")
   assert.deepEqual(list(await api(`session/${home}/message?type=synthetic`)), before)
+
+  const duplicate = idOf(await api("session", {
+    title: "Duplicate report", model: { providerID: "fixture", id: "dummy" },
+    permissions: [{ action: "broski_report", resource: "*", effect: "ask" }],
+  })).id
+  cli("track", duplicate, "duplicate report")
+  const noticeCount = (source: string) => {
+    const db = new Database(`${dir}/data/broski/broski.db`, { readwrite: true, create: false })
+    try {
+      return (db.query("SELECT count(*) AS n FROM project_notices n JOIN projects p USING(revision) WHERE p.source=?").get(source) as { n: number }).n
+    } finally {
+      db.close()
+    }
+  }
+  tool = { name: "broski_report", arguments: '{"kind":"milestone","topic":"scope"}' }
+  await api(`session/${duplicate}/synthetic`, { text: "first exact report" })
+  const firstPermission = await permission(api, duplicate)
+  assert.equal(list(await api(`session/${duplicate}/permission`)).length, 1)
+  await api(firstPermission, { decision: "once" })
+  await wait(api, duplicate)
+  assert.equal(list(await api(`session/${duplicate}/permission`)).length, 0)
+  assert.equal(noticeCount(duplicate), 1)
+  tool = { name: "broski_report", arguments: '{"kind":"milestone","topic":"scope"}' }
+  await api(`session/${duplicate}/synthetic`, { text: "repeated exact report" })
+  await wait(api, duplicate)
+  await Bun.sleep(100)
+  assert.equal(list(await api(`session/${duplicate}/permission`)).length, 0, "repeated exact report asked for permission again")
+  assert.equal(noticeCount(duplicate), 1)
+  cli("untrack", duplicate)
+
+  const denied = idOf(await api("session", {
+    title: "Denied report", model: { providerID: "fixture", id: "dummy" },
+    permissions: [{ action: "broski_report", resource: "*", effect: "deny" }],
+  })).id
+  cli("track", denied, "denied report")
+  tool = { name: "broski_report", arguments: '{"kind":"milestone","topic":"scope"}' }
+  await api(`session/${denied}/synthetic`, { text: "denied report" })
+  await wait(api, denied)
+  assert.equal(list(await api(`session/${denied}/permission`)).length, 0)
+  assert.equal(noticeCount(denied), 0)
+  cli("untrack", denied)
 
   const lead = idOf(await api("session", {
     title: "Preview", model: { providerID: "fixture", id: "dummy" },
@@ -649,6 +698,140 @@ const across = Effect.fnUntraced(function*(dir: string, env: Record<string,strin
     id, location: { directory }, model: { providerID: "fixture", id: "dummy" },
   })
   const status = () => JSON.parse(cli("brief").split("\n")[1]).responsibilities[0]
+  const reminders = async (api: API, home: string, owner: API) => {
+    const brief = () => JSON.parse(cli("brief").split("\n")[1]).responsibilities as Array<Record<string, unknown>>
+    const statusOf = (revision: number) => brief().find(row => row.project === revision)
+    const latestAssistant = async () => list(await api(`session/${home}/message?type=assistant&limit=1`))[0]!.id
+    const record = async (source: string, op: string, revision: number, receipt?: string) => {
+      execFileSync(`${dir}/bin/broski`, [op, source], {
+        env, cwd: dir, input: JSON.stringify({
+          revision, message: await latestAssistant(), kind: "handoff", topic: "general", receipt,
+        }),
+      })
+    }
+    const local = async (task: string) => {
+      const id = idOf(await create(api, dir)).id
+      cli("track", id, task)
+      const route = JSON.parse(cli("--route", id)) as { revision: number }
+      return { id, revision: route.revision }
+    }
+    const observeHandoff = async (id: string, revision: number) => {
+      await record(id, "--notice", revision)
+      const receipt = idOf(await api(`session/${id}/synthetic`, { text: "handoff observed" })).id
+      await record(id, "--admitted", revision, receipt)
+      await wait(api, id)
+    }
+    const synthetic = async () => Schema.decodeUnknownSync(Schema.Array(Schema.Struct({
+      id: Schema.String, text: Schema.String, description: Schema.optional(Schema.String),
+    })))(await api(`session/${home}/message?type=synthetic`))
+    const check = async (text: string) => {
+      const before = await synthetic()
+      await turn(api, home, text)
+      const after = await synthetic()
+      return after.filter(note => !before.some(previous => previous.id === note.id))
+    }
+    const none = async (text: string) => {
+      assert.deepEqual(await check(text), [])
+      assert.deepEqual(await check(`repeat ${text}`), [])
+    }
+
+    const p1 = await local("handoff reminder")
+    await observeHandoff(p1.id, p1.revision)
+    const first = await check("next step after handoff")
+    assert.equal(first.length, 1, JSON.stringify(first))
+    assert.equal(first[0].description, undefined)
+    assert(first[0].text.includes("Automated Broski follow-up"), first[0].text)
+    assert(first[0].text.includes('"missing":"action"'), first[0].text)
+    assert(!first[0].text.includes("verified outcome"))
+    assert.equal(statusOf(p1.revision)?.action, null)
+    assert.equal(statusOf(p1.revision)?.verified_outcome, null)
+    assert.equal(statusOf(p1.revision)?.missing, "action")
+    assert.deepEqual(await check("same handoff evidence"), [])
+    cli("untrack", p1.id)
+
+    const p2 = await local("untouched")
+    await turn(api, p2.id, "plain answer")
+    await none("untouched check")
+    cli("untrack", p2.id)
+
+    const p3 = await local("queued handoff")
+    await record(p3.id, "--notice", p3.revision)
+    const queued = idOf(await api(`session/${p3.id}/synthetic`, { text: "queued only", resume: false, delivery: "queue" })).id
+    await record(p3.id, "--admitted", p3.revision, queued)
+    await none("queued handoff check")
+    const queuedReports = statusOf(p3.revision)?.reports as Array<Record<string, unknown>>
+    assert.equal(queuedReports[0]?.delivery, "queued")
+    assert.equal(queuedReports[0]?.observed_ms, null)
+    await api(`session/${p3.id}/inbox/${queued}`, undefined, "DELETE")
+    cli("untrack", p3.id)
+
+    const p4 = await local("cancelled handoff")
+    await observeHandoff(p4.id, p4.revision)
+    await turn(api, p4.id, "Broski: cancel")
+    await none("cancelled handoff check")
+    assert.equal(statusOf(p4.revision)?.state, "cancelled")
+    cli("untrack", p4.id)
+
+    const p5 = await local("held handoff")
+    await observeHandoff(p5.id, p5.revision)
+    await turn(api, p5.id, "new steering")
+    await none("held handoff check")
+    assert.equal(statusOf(p5.revision)?.state, "review")
+    cli("untrack", p5.id)
+
+    const p6 = await local("verified handoff")
+    await observeHandoff(p6.id, p6.revision)
+    tool = shell("touch verified-action")
+    await api(`session/${p6.id}/synthetic`, { text: "verified work" })
+    await wait(api, p6.id)
+    const beforeVerify = statusOf(p6.revision)
+    assert(beforeVerify?.action, JSON.stringify(beforeVerify))
+    cli("verify-outcome", p6.id, String(beforeVerify.action))
+    assert.equal(statusOf(p6.revision)?.verified_outcome, beforeVerify.action)
+    await none("verified handoff check")
+    cli("untrack", p6.id)
+
+    const p7 = await local("later handoff")
+    await observeHandoff(p7.id, p7.revision)
+    tool = shell("touch later-action")
+    await api(`session/${p7.id}/synthetic`, { text: "later work" })
+    await wait(api, p7.id)
+    const later = await check("later work check")
+    assert.equal(later.length, 1, JSON.stringify(later))
+    assert(later[0].text.includes('"missing":"verified outcome"'), later[0].text)
+    assert(later[0].text.includes('"action":"msg_'), later[0].text)
+    assert(!later[0].text.includes('"missing":"action"'))
+    const laterStatus = statusOf(p7.revision)
+    assert(laterStatus?.action && !laterStatus.verified_outcome)
+    assert.deepEqual(await check("same later evidence"), [])
+    cli("verify-outcome", p7.id, String(laterStatus.action))
+    assert.deepEqual(await check("verified later evidence"), [])
+    cli("untrack", p7.id)
+
+    const external = Schema.decodeUnknownSync(Schema.Struct({
+      id: Schema.String, time: Schema.Struct({ created: Schema.Int }),
+    }))(await create(owner, peer))
+    await owner(`session/${external.id}/synthetic`, { text: "other service idle" })
+    await wait(owner, external.id)
+    cli("track", external.id, "other service quiet", file, hostname(), String(external.time.created), peer, "quiet-owner")
+    const source = Schema.decodeUnknownSync(Schema.Array(Schema.Struct({
+      source: Schema.String, revision: Schema.Int,
+    })))(JSON.parse(cli("--sources", home))).find(row => row.source === external.id)
+    assert(source)
+    const db = new Database(`${dir}/data/broski/broski.db`, { readwrite: true, create: false })
+    try {
+      db.run("PRAGMA busy_timeout=2000")
+      db.run("INSERT INTO project_notices(revision,kind,topic,message,pending) VALUES(?1,'handoff','general',?2,0)",
+        [source.revision, "msg_remote_notice"])
+      db.run("INSERT INTO admissions(revision,kind,topic,receipt,accepted,observed) VALUES(?1,'handoff','general',?2,?3,?3)",
+        [source.revision, "msg_remote_receipt", Date.now()])
+    } finally {
+      db.close()
+    }
+    await none("other service check")
+    cli("untrack", external.id)
+    console.log("PASS: quiet handoff reminder and negative controls")
+  }
   const { home, project, partial, priorNotes } = yield* Effect.scoped(Effect.gen(function*() {
     const owner = yield* server(peer, remote)
     const api = yield* server(dir, env, owner.port)
@@ -804,6 +987,7 @@ const across = Effect.fnUntraced(function*(dir: string, env: Record<string,strin
     cli("verify-outcome",project,status().action)
     assert(status().verified_ms && !status().intervention)
     assert.equal(status().outstanding,0)
+    await reminders(api, home, owner)
     await owner(`session/${project}`, { archived: true }, "PATCH")
     await turn(api,home,"archived owner")
     assert.equal(status().execution,"unknown")

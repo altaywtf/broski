@@ -20,6 +20,13 @@ priv struct Admission {
     receipt: str
 }
 
+@derive(std.Json)
+priv struct ReportedQuery {
+    revision: i64
+    kind: str
+    topic: str
+}
+
 priv fn model_reference(value: str) -> bool {
     if value.len()>256 || !terminal_text(value) || value.contains(" ") || value.contains("\n") || value.contains("\t") ||
         value.starts_with("/") || value.ends_with("#") { return false }
@@ -30,7 +37,7 @@ priv fn model_reference(value: str) -> bool {
 
 priv fn companion_command(name: str) -> bool {
     match name {
-        "setup" | "adopt" | "coordinator" | "model" | "track" | "verify-outcome" | "untrack" | "brief" | "detach" | "--coordinator" | "--claim-here" | "--sources" | "--refresh" | "--observe" | "--route" | "--notice" | "--admitted" | "--take" | "--follow" | "--version" => true
+        "setup" | "adopt" | "coordinator" | "model" | "track" | "verify-outcome" | "untrack" | "brief" | "detach" | "--coordinator" | "--claim-here" | "--sources" | "--refresh" | "--observe" | "--route" | "--notice" | "--admitted" | "--reported" | "--take" | "--follow" | "--version" => true
         _ => false
     }
 }
@@ -90,7 +97,7 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
     if !setup && op != "brief" && op != "detach" && op != "--coordinator" && !sdk_id(session,"ses_") {
         return report(COMPANION_USAGE,2)?
     }
-    let batch = if op == "--refresh" || op == "--observe" || op == "--notice" || op == "--admitted" || op == "--claim-here" { std.sys.Stdio.read_all_bytes(65536)? } else { std.bytes.Bytes.new() }
+    let batch = if op == "--refresh" || op == "--observe" || op == "--notice" || op == "--admitted" || op == "--reported" || op == "--claim-here" { std.sys.Stdio.read_all_bytes(65536)? } else { std.bytes.Bytes.new() }
     defer Storage.close()
     if op == "--coordinator" {
         if Storage.reader() != 1 { return report("Cannot read store.",2)? }
@@ -101,7 +108,7 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
                 FROM projects LEFT JOIN project_status USING(revision) WHERE owner='' AND cancelled IS NULL)))
             FROM companion JOIN coordinator USING(slot) WHERE ?1=?2),'null')"#,0,0))?
     }
-    if op == "--sources" || op == "--route" || op == "brief" {
+    if op == "--sources" || op == "--route" || op == "--reported" || op == "brief" {
         if Storage.reader() != 1 || !execute("BEGIN") { return report("Cannot read store.",2)? }
         if op == "--sources" {
             let matches = Storage.step("SELECT count(*) FROM companion WHERE session=?1",session,"")
@@ -120,6 +127,17 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
         }
         if op == "--route" { return show_record(notice_route(session))? }
         if op == "--sources" { return show_record(project_sources())? }
+        if op == "--reported" {
+            let query = std.json.decode_bytes<ReportedQuery>(batch.view_of()) catch {
+                std.json.Bad { .. } => return report("Invalid report.",2)?
+            }
+            if query.revision < 1 || query.kind == "handoff" { return report("Invalid report.",2)? }
+            let found = Storage.step(r#"SELECT count(*) FROM project_notices n JOIN projects p USING(revision)
+                WHERE p.source=?1 AND n.revision=CAST(?2->>'revision' AS INTEGER)
+                  AND n.kind=?2->>'kind' AND n.topic=?2->>'topic'"#,session,std.json.encode(query))
+            if found < 0 { return report("Cannot read store.",2)? }
+            return report(if found == 1 { "recorded" } else { "none" },0)?
+        }
         if !has_companion() { return report("No conversation adopted.",2)? }
         std.sys.Stdio.write_out("Last saved state. Refresh in the adopted conversation.\n")?
         return show_record(companion_brief())?
@@ -244,12 +262,22 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
     }
     if op == "--follow" && args.len()==2 && adopted(session) && execute("BEGIN IMMEDIATE") {
         let .Some(notes) = read_record(r#"SELECT json_group_array(json_object(
-            'project',revision,'missing',missing,'receipt',receipt,'action',action))
-            FROM follow_up WHERE marker IS NOT shown AND action IS NOT NULL AND ?1=?2"#,0,0)
+            'project',f.revision,'missing',f.missing,'receipt',f.receipt,'action',f.action))
+            FROM follow_up f JOIN projects p USING(revision)
+            WHERE f.marker IS NOT f.shown AND (
+                f.action IS NOT NULL OR (p.owner='' AND EXISTS(
+                    SELECT 1 FROM project_notices n JOIN admissions a USING(revision,kind,topic)
+                    WHERE n.revision=f.revision AND n.kind='handoff'
+                      AND a.receipt IS NOT NULL AND a.observed IS NOT NULL)))
+            AND ?1=?2"#,0,0)
             else { return report("Unavailable.",2)? }
         if notes!="[]" && execute(r#"UPDATE project_status SET shown=f.marker FROM follow_up f
-            WHERE project_status.revision=f.revision AND f.marker IS NOT f.shown
-            AND f.action IS NOT NULL"#) && execute("COMMIT") {
+            JOIN projects p USING(revision)
+            WHERE project_status.revision=f.revision AND f.marker IS NOT f.shown AND (
+                f.action IS NOT NULL OR (p.owner='' AND EXISTS(
+                    SELECT 1 FROM project_notices n JOIN admissions a USING(revision,kind,topic)
+                    WHERE n.revision=f.revision AND n.kind='handoff'
+                      AND a.receipt IS NOT NULL AND a.observed IS NOT NULL)))"#) && execute("COMMIT") {
             return report(notes,0)?
         }
         return report("No new follow-up.",2)?
