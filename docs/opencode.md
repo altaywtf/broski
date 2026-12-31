@@ -232,6 +232,8 @@ The adopted assistant can call the read-only `broski_projects` tool to refresh i
 Tracking grants observation only. Ask the assistant to hand off the tracked
 assignment with `requestApproval: true`. Check the service, directory, lead
 and assignment in the native permission prompt before approving once.
+Only use trusted clients: the native reply identifies the permission
+request but does not attest who answered it.
 Alternatively, preauthorize one handoff as the local owner:
 
 ```sh
@@ -350,13 +352,9 @@ detach also clears them.
 
 ## Verify locally
 
-After building, run `mise run companion` on macOS. It installs the archive in
-a temporary home, runs OpenCode with only loopback ports and restarts it
-between turns to check recovery. Use
-`bun helper/fixture/companion.ts /path/to/archive.tar.gz` for a modified
-archive. Run `BROSKI_LAB_SLICE=1 bun helper/fixture/companion.ts` for
-the HTTPS handoff and reconnect test. Run
-`bash packaging/test-upgrade.sh OLD.tar.gz NEW.tar.gz` to compare both
-loaders and the same store across upgrade and rollback. Model
-comprehension, power loss and remote cancellation remain
-untested.
+On macOS with OpenCode 2.7.0, run `mise run verify-companion` from the
+checkout root. It builds and installs the package in temporary homes, then
+exercises native tools, worker follow-ups and HTTPS handoffs across restarts
+and disconnects. Pass `-- /path/to/previous.tar.gz` to include upgrade and
+rollback. For an existing artifact, failure controls and limits see
+[verify-companion](../.agents/skills/verify-companion/SKILL.md).

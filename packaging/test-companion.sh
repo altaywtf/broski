@@ -26,8 +26,7 @@ codesign --verify --strict "$bin"
 test "$(lipo -archs "$bin")" = arm64
 test "$(otool -L "$bin" | awk 'NR>1 {print $1}' | sort)" = \
   "$(printf '%s\n' /usr/lib/libSystem.B.dylib /usr/lib/libcurl.4.dylib | sort)"
-PATH="$work:$PATH" bun helper/fixture/companion.ts "$archive"
-BROSKI_LAB_SLICE=1 PATH="$work:$PATH" bun helper/fixture/companion.ts "$archive"
+PATH="$work:$PATH" bash packaging/verify-companion.sh "$archive"
 
 mkdir -p dist/release
 cp "$archive" "dist/release/broski-$version-macos-arm64.tar.gz"
