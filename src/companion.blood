@@ -124,7 +124,7 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
         std.sys.Fs.make_dir_all(data)?
     }
     if Storage.enter("$data/broski",if setup { 1 } else { 0 }) != 1 || !local_files() {
-        return report("Missing or unsafe private store. Run broski setup and check ownership and mode 0700.",2)?
+        return report_reason("Missing or unsafe private store. Run broski setup and check ownership and mode 0700.", "store-unreadable", 2)?
     }
     let session = if args.len() > 1 { args[1].clone() } else { "" }
     if !setup && op != "brief" && op != "detach" && op != "--coordinator" && !sdk_id(session,"ses_") {
@@ -133,7 +133,7 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
     let batch = if op == "--refresh" || op == "--sync" || op == "--observe" || op == "--notice" || op == "--admitted" || op == "--handoff-remote" || op == "--reported" { std.sys.Stdio.read_all_bytes(65536)? } else { std.bytes.Bytes.new() }
     defer Storage.close()
     if op == "--coordinator" {
-        if Storage.reader() != 1 { return report("Cannot read store.",2)? }
+        if Storage.reader() != 1 { return report_reason(STORE_UNREADABLE, "store-unreadable", 2)? }
         return show_record(read_record(r#"SELECT coalesce((SELECT json_object('id',session,'memory',coalesce(memory,''),
             'active',json(CASE WHEN coordinator.slot IS NULL THEN 'false' ELSE 'true' END),
             'worker',(SELECT model FROM model_routes WHERE role='worker'),
@@ -143,19 +143,21 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
             FROM companion LEFT JOIN coordinator USING(slot) WHERE ?1=?2),'null')"#,0,0))?
     }
     if op == "--sources" || op == "--route" || op == "--reported" || op == "brief" {
-        if Storage.reader() != 1 || !execute("BEGIN") { return report("Cannot read store.",2)? }
+        if Storage.reader() != 1 || !execute("BEGIN") { return report_reason(STORE_UNREADABLE, "store-unreadable", 2)? }
         // An in-place binary upgrade can precede the next loader installation.
         if !companion_schema_current() {
             Storage.close()
-            if !owned("broski.db",0o100000,false) || Storage.exclusive() != 1 ||
-                !open_store() || !companion_schema() || !execute("BEGIN") {
-                return report("Cannot upgrade store. Run broski setup.",2)?
+            if !owned("broski.db",0o100000,false) { return report_reason(STORE_UNREADABLE, "store-unreadable", 2)? }
+            let locked = Storage.exclusive(0)
+            if locked == 0 { return report_reason(STORE_BUSY, "busy", 2)? }
+            if locked != 1 || !open_store() || !companion_schema() || !execute("BEGIN") {
+                return report_reason(STORE_UNREADABLE, "store-unreadable", 2)?
             }
         }
         if op == "--sources" {
             let matches = Storage.step("SELECT count(*) FROM companion WHERE session=?1",session,"")
             if matches == 0 { return report("null",0)? }
-            if matches != 1 { return report("Cannot read adoption.",2)? }
+            if matches != 1 { return report_reason(STORE_UNREADABLE, "store-unreadable", 2)? }
         }
         if op == "--route" { return show_record(notice_route(session))? }
         if op == "--sources" { return show_record(project_sources())? }
@@ -167,15 +169,19 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
             let found = Storage.step(r#"SELECT count(*) FROM project_notices n JOIN projects p USING(revision)
                 WHERE p.source=?1 AND n.revision=CAST(?2->>'revision' AS INTEGER)
                   AND n.kind=?2->>'kind' AND n.topic=?2->>'topic'"#,session,std.json.encode(query))
-            if found < 0 { return report("Cannot read store.",2)? }
+            if found < 0 { return report_reason(STORE_UNREADABLE, "store-unreadable", 2)? }
             return report(if found == 1 { "recorded" } else { "none" },0)?
         }
         if !has_companion() { return report("No conversation adopted.",2)? }
         std.sys.Stdio.write_out("Last saved state. Refresh in the adopted conversation.\n")?
         return show_record(companion_brief(false))?
     }
-    if (!setup && !owned("broski.db",0o100000,false)) || Storage.exclusive() != 1 ||
-        !open_store() { return report("Private store busy or unavailable.",2)? }
+    if !setup && !owned("broski.db",0o100000,false) {
+        return report_reason(STORE_UNREADABLE, "store-unreadable", 2)?
+    }
+    let locked = Storage.exclusive(1)
+    if locked == 0 { return report_reason(STORE_BUSY, "busy", 2)? }
+    if locked != 1 || !open_store() { return report_reason(STORE_UNREADABLE, "store-unreadable", 2)? }
     if setup {
         if !companion_schema() { return report("Cannot initialize store.",2)? }
         if !install_plugin(config) { return report("Store ready. Check the installed server bundle and plugin directory.",2)? }
@@ -364,15 +370,20 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
         return report("No new follow-up.",2)?
     }
     if (op == "--refresh" || op=="--observe" || op=="--sync") && args.len() == 2 && adopted(session) {
-        if !companion_schema_current() && !companion_schema() { return report("Cannot upgrade store. Run broski setup.",2)? }
+        if !companion_schema_current() && !companion_schema() { return report_reason(STORE_UNREADABLE, "store-unreadable", 2)? }
         let updates = std.json.decode_bytes<Vec<ProjectUpdate>>(batch.view_of()) catch {
-            std.json.Bad { .. } => return report("Invalid project updates.",2)?
+            std.json.Bad { .. } => return report_reason(INVALID_DATA, "invalid-data", 2)?
         }
         if op=="--observe" && (updates.len()!=1 || Storage.step("SELECT count(*) FROM projects WHERE source=?1 AND owner='' AND latest IS NULL AND cancelled IS NULL",updates[0].source,"")!=1) {
             return report("Project not eligible.",2)?
         }
-        if reconcile_projects(updates,op!="--refresh") { return show_record(companion_brief(true))? }
-        return report("Project list changed or unavailable. Refresh again.",2)?
+        let result = reconcile_projects(updates,op!="--refresh")
+        if result is .Committed { return show_record(companion_brief(true))? }
+        if result is .Busy { return report_reason(STORE_BUSY, "busy", 2)? }
+        if result is .ListChanged { return report_reason(PROJECT_LIST_CHANGED, "project-list-changed", 2)? }
+        if result is .ProjectChanged { return report_reason(PROJECT_CHANGED, "project-changed", 2)? }
+        if result is .Unreadable { return report_reason(STORE_UNREADABLE, "store-unreadable", 2)? }
+        return report_reason(INVALID_DATA, "invalid-data", 2)?
     }
     report(COMPANION_USAGE,2)?
 }

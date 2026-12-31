@@ -85,7 +85,39 @@ const childPage = Schema.Struct({
   cursor: Schema.Struct({ next: Schema.optional(Schema.NullOr(Schema.String)) }),
 })
 
-// The CLI takes a nonblocking exclusive writer lock. Concurrent tools can
+export type StoreProblem = "busy" | "project-list-changed" | "project-changed" | "store-unreadable" | "invalid-data"
+const storeProblems = new Set<StoreProblem>([
+  "busy", "project-list-changed", "project-changed", "store-unreadable", "invalid-data",
+])
+const storeProblemText: Record<StoreProblem, string> = {
+  busy: "Another Broski process is using the store. Try again.",
+  "project-list-changed": "The list of tracked conversations changed during the check. Try again.",
+  "project-changed": "A tracked conversation changed during the check. Try again.",
+  "store-unreadable": "The private Broski store cannot be opened or read. Run broski setup.",
+  "invalid-data": "The request or private Broski store contains invalid data.",
+}
+const genericStoreProblem = "Broski could not complete the private store request."
+class CliFailure extends Error {
+  constructor(readonly problem: StoreProblem | undefined) {
+    super("Broski CLI failed")
+  }
+}
+const parseProblem = (stderr: string): StoreProblem | undefined => {
+  const match = /^broski-reason: ([a-z-]+)$/m.exec(stderr)
+  return match && storeProblems.has(match[1] as StoreProblem) ? match[1] as StoreProblem : undefined
+}
+const cliProblem = (error: unknown) => error instanceof CliFailure ? error.problem : undefined
+export const storeFailureMessage = (error: unknown) => {
+  const problem = cliProblem(error)
+  if (problem) return storeProblemText[problem]
+  if (error instanceof CliFailure) return genericStoreProblem
+  if (typeof error === "object" && error !== null && "_tag" in error && (error as { _tag?: unknown })._tag === "TimeoutError")
+    return "The private Broski store did not answer in time."
+  if (error instanceof Error) return storeProblemText["invalid-data"]
+  return genericStoreProblem
+}
+
+// The CLI waits briefly for an exclusive writer lock. Concurrent tools can
 // share an assistant message and must not contend with each other or refresh.
 const runtimeKey = Symbol.for("broski.coordination.v1")
 type Runtime = { writer: Semaphore.Semaphore, users: number, stop?: () => void }
@@ -93,14 +125,17 @@ const host = globalThis as typeof globalThis & { [runtimeKey]?: Runtime }
 const runtime: Runtime = host[runtimeKey] ??= { writer: Semaphore.makeUnsafe(1), users: 0 }
 const writer = runtime.writer
 export const run = (exe: string, op: string, id: string, input = "", ready?: () => boolean) => {
-  const command = Effect.tryPromise(signal => new Promise<string>((resolve, reject) => {
-    if (ready && !ready()) return reject(Error("Reservation precondition changed"))
-    const { HOME, XDG_DATA_HOME, XDG_CONFIG_HOME } = process.env
-    const child = execFile(exe, [op, id], {
-      env: { HOME, XDG_DATA_HOME, XDG_CONFIG_HOME }, cwd: "/", signal, timeout: 1500, maxBuffer: 256 * 1024,
-    }, (error, out) => error ? reject(error) : resolve(out.trim()))
-    child.stdin?.on("error", reject).end(input)
-  }))
+  const command = Effect.tryPromise({
+    try: signal => new Promise<string>((resolve, reject) => {
+      if (ready && !ready()) return reject(Error("Reservation precondition changed"))
+      const { HOME, XDG_DATA_HOME, XDG_CONFIG_HOME } = process.env
+      const child = execFile(exe, [op, id], {
+        env: { HOME, XDG_DATA_HOME, XDG_CONFIG_HOME }, cwd: "/", signal, timeout: 1500, maxBuffer: 256 * 1024,
+      }, (error, out, err) => error ? reject(new CliFailure(parseProblem(err))) : resolve(out.trim()))
+      child.stdin?.on("error", reject).end(input)
+    }),
+    catch: error => error instanceof Error ? error : new Error("Broski CLI failed"),
+  })
   return op === "--sources" || op === "--route" || op === "--coordinator" || op === "--reported" ? command : writer.withPermits(1)(command)
 }
 
@@ -516,37 +551,85 @@ export const local = Effect.fnUntraced(function*() {
   if (server.pid === process.pid) return endpoint
 })
 
+const observationKey = (grant: typeof source.Type) => JSON.stringify([
+  grant.source, grant.revision, grant.generation, grant.since, grant.identity,
+  grant.owner ?? "", grant.task ?? "", grant.title ?? "", grant.acknowledged ?? "",
+  grant.attempt ?? "", grant.receipts ?? [],
+])
+type Observation = Effect.Success<ReturnType<typeof inspect>>
+const observe = Effect.fnUntraced(function*(endpoint: Target, id: string, grant: typeof source.Type, exe: string) {
+  const spec = grant.owner
+    ? yield* Schema.decodeUnknownEffect(ownerSpec)(grant.owner).pipe(Effect.catch(() => Effect.succeed(undefined)))
+    : undefined
+  const timeout = spec?.endpoint && spec.profile && !spec.file ? "15 seconds" : "5 seconds"
+  const started = Date.now()
+  const trace: ReadTrace = { operation: "service info", started }
+  const unavailable = (category: string) => ({
+    source: grant.source, revision: grant.revision, generation: grant.generation, coverage: "unavailable",
+    reason: `OpenCode service unavailable or timed out (${trace.operation}, ${category}, ${Date.now() - started}ms).`,
+    background: false,
+  })
+  return yield* inspect(endpoint, id, grant, trace, exe).pipe(
+    Effect.timeoutOption(timeout),
+    Effect.map(option => Option.isSome(option) ? option.value : unavailable("timeout")),
+    Effect.catch(error => Effect.succeed(unavailable(error instanceof RemoteReadError ? error.category : "identity/decoding"))),
+  )
+})
+
 export const refreshSnapshot = Effect.fnUntraced(function*(exe: string, id: string, grants: readonly (typeof source.Type)[], partial = false,
-  superseded?: (source: string) => boolean) {
+  superseded?: (source: string) => boolean, select?: (grant: typeof source.Type) => boolean) {
   const endpoint = yield* local().pipe(Effect.catch(() => Effect.succeed(undefined)))
   if (!endpoint) return { reason: "Local OpenCode service unavailable.", hold: true }
   // A staged revert in the assistant must not hide remote cancellations.
   // Only the background observer can proceed; turns and writes still require root().
   const home = yield* independent(endpoint, id, undefined, !!superseded).pipe(Effect.catch(() => Effect.succeed(undefined)))
   if (!home) return { reason: "Adopted session is not an independent OpenCode session.", hold: false }
-  const updates = yield* Effect.forEach(grants, grant => Effect.gen(function*() {
-    const spec = grant.owner
-      ? yield* Schema.decodeUnknownEffect(ownerSpec)(grant.owner).pipe(Effect.catch(() => Effect.succeed(undefined)))
-      : undefined
-    const timeout = spec?.endpoint && spec.profile && !spec.file ? "15 seconds" : "5 seconds"
-    const started = Date.now()
-    const trace: ReadTrace = { operation: "service info", started }
-    const unavailable = (category: string) => ({
-      source: grant.source, revision: grant.revision, generation: grant.generation, coverage: "unavailable",
-      reason: `OpenCode service unavailable or timed out (${trace.operation}, ${category}, ${Date.now() - started}ms).`,
-      background: false,
-    })
-    return yield* inspect(endpoint, id, grant, trace, exe).pipe(
-      Effect.timeoutOption(timeout),
-      Effect.map(option => Option.isSome(option) ? option.value : unavailable("timeout")),
-      Effect.catch(error => Effect.succeed(unavailable(error instanceof RemoteReadError ? error.category : "identity/decoding"))),
+  const initialSources = new Set(grants.map(grant => grant.source))
+  const wanted = select ?? (partial
+    ? (grant: typeof source.Type) => initialSources.has(grant.source)
+    : (_grant: typeof source.Type) => true)
+  const cache = new Map<string, Observation>()
+  let currentGrants: readonly (typeof source.Type)[] = grants
+  let latestGrants: readonly (typeof source.Type)[] | undefined
+  let retries = 0
+  for (;;) {
+    const updates = yield* Effect.forEach(currentGrants, grant => Effect.gen(function*() {
+      const key = observationKey(grant)
+      const cached = cache.get(key)
+      if (cached) return cached
+      const observation = yield* observe(endpoint, id, grant, exe)
+      cache.set(key, observation)
+      return observation
+    }), { concurrency: 8 })
+    const current = superseded ? updates.filter(update => !superseded(update.source)) : updates
+    if (superseded && !current.length) return { reason: "Newer evidence pending.", hold: false }
+    const outcome = yield* run(exe, partial ? "--sync" : "--refresh", id, JSON.stringify(current)).pipe(
+      Effect.map(brief => ({ brief })),
+      Effect.catch(error => Effect.succeed({ problem: cliProblem(error) })),
     )
-  }), { concurrency: 8 })
-  const current = superseded ? updates.filter(update => !superseded(update.source)) : updates
-  if (superseded && !current.length) return { reason: "Newer evidence pending.", hold: false }
-  const brief = yield* run(exe, partial ? "--sync" : "--refresh", id, JSON.stringify(current)).pipe(Effect.catch(() => Effect.succeed("")))
-  if (!brief) return { reason: "Private Broski store unavailable or busy.", hold: true }
-  return { brief, observations: current }
+    if ("brief" in outcome) {
+      if (!outcome.brief) return { reason: genericStoreProblem, hold: true }
+      return { brief: outcome.brief, observations: current, latestGrants }
+    }
+    const problem = outcome.problem
+    if ((problem === "project-list-changed" || problem === "project-changed") && retries < 2) {
+      if (superseded && current.every(update => superseded(update.source)))
+        return { reason: "Newer evidence pending.", hold: false }
+      retries++
+      const latest = yield* run(exe, "--sources", id).pipe(
+        Effect.flatMap(Schema.decodeUnknownEffect(sources)),
+        Effect.map(list => ({ list })),
+        Effect.catch(error => Effect.succeed({ failure: error })),
+      )
+      if ("failure" in latest) return { reason: storeFailureMessage(latest.failure), hold: true }
+      if (!latest.list) return { reason: storeProblemText["project-list-changed"], hold: true }
+      latestGrants = latest.list
+      currentGrants = latest.list.filter(wanted)
+      if (superseded && !currentGrants.length) return { reason: "Newer evidence pending.", hold: false }
+      continue
+    }
+    return { reason: problem ? storeProblemText[problem] : genericStoreProblem, hold: true }
+  }
 })
 
 const privateRows = Schema.fromJsonString(Schema.Struct({
@@ -571,9 +654,9 @@ const assistantSnapshot = (brief: string, grants: readonly (typeof source.Type)[
 }
 
 export const refresh = Effect.fnUntraced(function*(exe: string, id: string, grants: readonly (typeof source.Type)[]) {
-  const snapshot = yield* refreshSnapshot(exe, id, grants.filter(g => !g.owner), true)
+  const snapshot = yield* refreshSnapshot(exe, id, grants.filter(g => !g.owner), true, undefined, grant => !grant.owner)
   if ("reason" in snapshot) return snapshot.hold ? hold : undefined
-  const brief = yield* Effect.try(() => assistantSnapshot(snapshot.brief, withObserved(grants, snapshot.observations))).pipe(
+  const brief = yield* Effect.try(() => assistantSnapshot(snapshot.brief, withObserved(snapshot.latestGrants ?? grants, snapshot.observations))).pipe(
     Effect.catch(() => Effect.succeed(undefined)),
   )
   if (brief === undefined) return hold

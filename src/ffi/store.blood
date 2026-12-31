@@ -11,7 +11,7 @@ priv struct Snapshot {
 priv extern service Storage {
     fn enter(path: [u8], create: i32) -> i32 = "store_enter"
     fn binary(mut bytes: [u8]) -> i32 = "broski_binary"
-    fn exclusive() -> i32 = "store_exclusive"
+    fn exclusive(wait: i32) -> i32 = "store_exclusive"
     fn reader() -> i32 = "store_reader"
     fn read(sql: [u8], key: i64, after: i64, mut bytes: [u8]) -> i32 = "store_read"
     fn step(sql: [u8], binding: [u8], payload: [u8]) -> i64 = "store_step"

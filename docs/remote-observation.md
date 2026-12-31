@@ -17,8 +17,14 @@ background work, the expected result and the latest evidence with its age.
 Links contain only the session ID, creation time and a host tag. A link is
 shown only when the pinned identity has been verified; otherwise the escaped
 conversation name stands alone.
-If a background update changes the snapshot during a check, the tool can
-refresh once more within its deadline. A failed check returns a reason.
+If the tracked project list or a project changes during a check, Broski
+re-reads the list and retries at most twice within the tool's deadline. It
+reuses observations that are still valid and reads only what changed. Ordinary
+turns still use saved observations and read no remote services. A failed check
+returns a plain reason: another Broski process is using the store, the project
+list changed, a project changed during the check, the store cannot be opened
+or read, or the data is invalid. Older Broski versions without a machine
+reason fall back to a generic message.
 
 `handoff_state` records the last durable handoff evidence independently of
 activity and service availability. It is `null` before a handoff, `paused`

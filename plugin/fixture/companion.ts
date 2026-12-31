@@ -2624,7 +2624,7 @@ printf '%s\n' "$pw"
     chmodSync(`${dir}/data/broski`, 0o755)
     const failure = await call(home)
     chmodSync(`${dir}/data/broski`, 0o700)
-    assert(failure.raw.includes("Private Broski store unavailable"), failure.raw)
+    assert(failure.raw.includes("The private Broski store cannot be opened or read."), failure.raw)
     assert.equal(requests.length, failureStart + 2, "status failure retried or delegated")
     assert.equal((await children(home)).length, fallbackBefore)
     console.log("PASS: status failure returns actual reason without retry or worker fallback")

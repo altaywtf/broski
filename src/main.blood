@@ -20,9 +20,20 @@ Usage: broski COMMAND
   detach                        Remove adoption and project access
   --version"#
 
+priv const STORE_BUSY: str = "Another Broski process is using the store. Try again."
+priv const STORE_UNREADABLE: str = "The private Broski store cannot be opened or read. Run broski setup."
+priv const PROJECT_LIST_CHANGED: str = "The list of tracked conversations changed during the check. Try again."
+priv const PROJECT_CHANGED: str = "A tracked conversation changed during the check. Try again."
+priv const INVALID_DATA: str = "The request or private Broski store contains invalid data."
+
 priv fn report(message: str, code: u8) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.Stdio.write_out("$message\n")?
     code
+}
+
+priv fn report_reason(message: str, reason: str, code: u8) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.eprintln("broski-reason: $reason")
+    report(message, code)?
 }
 
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
