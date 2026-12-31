@@ -2403,7 +2403,16 @@ const handoffAcross = Effect.fnUntraced(function*(dir: string, env: Record<strin
   mkdirSync(`${relay}/config/opencode/plugins/stub`, { recursive: true })
   writeFileSync(`${relay}/config/opencode/plugins/stub/index.js`, fixture)
   writeFileSync(`${relay}/config/opencode/opencode.json`, JSON.stringify({ model: "fixture/dummy" }))
-  const file = `${relay}/state/opencode/service.json`
+  // Change only the observer's view of the route. OpenCode owns the
+  // registration of the running service, including across restarts.
+  const ownerFile = `${relay}/state/opencode/service.json`
+  const observer = `${dir}/relay-observer`
+  mkdirSync(observer, { mode: 0o700 })
+  const file = `${observer}/service.json`
+  const registration = (value: string) => {
+    writeFileSync(`${file}.next`, value, { mode: 0o600 })
+    renameSync(`${file}.next`, file)
+  }
   const create = (api: API, directory: string, id?: string) => api("session", {
     id, location: { directory }, model: { providerID: "fixture", id: "dummy" },
   })
@@ -2445,15 +2454,11 @@ const handoffAcross = Effect.fnUntraced(function*(dir: string, env: Record<strin
     const state: RelayMode = { mode: "pass", dropPath: "" }
     const proxy = yield* Effect.acquireRelease(
       Effect.sync(() => serveRelay(owner.port!, state)), server => Effect.promise(() => server.stop(true)))
-    const actualRegistration = readFileSync(file, "utf8")
+    const actualRegistration = readFileSync(ownerFile, "utf8")
+    registration(actualRegistration)
     const proxyRegistration = JSON.stringify({
       ...(JSON.parse(actualRegistration) as Record<string, unknown>), url: `http://127.0.0.1:${proxy.port}`,
     })
-    const registration = (value: string) => {
-      // Publish only complete registrations to the running directory watcher.
-      writeFileSync(`${file}.next`, value, { mode: 0o600 })
-      renameSync(`${file}.next`, file)
-    }
     yield* Effect.scoped(Effect.gen(function*() {
       const api = yield* server(dir, env, [owner.port!, proxy.port!])
       const localRegistration = readFileSync(`${dir}/state/opencode/service.json`, "utf8")
@@ -2655,6 +2660,7 @@ const handoffAcross = Effect.fnUntraced(function*(dir: string, env: Record<strin
   }))
   yield* Effect.scoped(Effect.gen(function*() {
     const owner = yield* server(relay, remote)
+    registration(readFileSync(ownerFile, "utf8"))
     yield* Effect.scoped(Effect.gen(function*() {
       const api = yield* server(dir, env, owner.port)
       yield* Effect.tryPromise(async () => {
