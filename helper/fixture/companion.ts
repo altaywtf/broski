@@ -66,22 +66,24 @@ const fixture = `export default {
       },
     }))
     await ctx.provider.transform(p => {
-      p.update("fixture", v => {
-        v.name = "fixture"
-        v.activation = "enabled"
-        v.package = "@opencode/ai/providers/openai-compatible"
-        v.settings = { baseURL: "http://127.0.0.1:" + process.env.STUB + "/v1" }
-      })
-      p.models.update("fixture", "dummy", m => {
-        m.name = "dummy"
-        m.variants = ["captain","lead","craft","other","override"].map(id => ({ id }))
-      })
+      for (const id of ["fixture", "alternate"]) {
+        p.update(id, v => {
+          v.name = id
+          v.activation = "enabled"
+          v.package = "@opencode/ai/providers/openai-compatible"
+          v.settings = { baseURL: "http://127.0.0.1:" + process.env.STUB + "/v1" }
+        })
+        p.models.update(id, "dummy", m => {
+          m.name = "dummy"
+          m.variants = ["captain","lead","craft","other","override"].map(id => ({ id }))
+        })
+      }
     })
     await ctx.session.hook("title", e => { e.result = "Test" })
     await ctx.session.hook("compaction", e => { e.result = { summary: "checkpoint-stub" } })
     await ctx.session.hook("retry", e => { e.decision = { retry: false } })
     await ctx.session.hook("context", e => {
-      if (e.model.providerID !== "fixture") throw Error("Unexpected provider")
+      if (e.model.providerID !== "fixture" && e.model.providerID !== "alternate") throw Error("Unexpected provider")
     })
   },
 }`
@@ -498,9 +500,26 @@ const routes = async (api: API, cli: (...args:string[]) => string) => {
   const lead = await create()
   const unrelated = await create()
   const completed = async (id: string) => Schema.decodeUnknownSync(Schema.Array(Schema.Struct({
-    id: Schema.String, model: Schema.Struct({ variant: Schema.optional(Schema.String) }),
+    id: Schema.String,
+    model: Schema.Struct({ providerID: Schema.String, id: Schema.String, variant: Schema.optional(Schema.String) }),
     time: Schema.Struct({ completed: Schema.Number }),
   })))(await api(`session/${id}/message?type=assistant&order=desc&limit=1`))[0]
+  const pick = (id: string, model: { providerID: string, id: string, variant?: string }) =>
+    api(`session/${id}/model`, { model })
+  const ask = async (id: string, text: string) => {
+    const before = await completed(id)
+    const body = await turn(api, id, text)
+    const after = await completed(id)
+    assert.notEqual(after.id, before.id)
+    return { body, model: after.model }
+  }
+  const wake = async (id: string, text: string) => {
+    const before = requests.length
+    await api(`session/${id}/synthetic`, { text })
+    await wait(api, id)
+    assert.equal(requests.length, before + 1)
+    return requests.at(-1)!
+  }
   const delegate = async (parent: string, agent: string, sessionID?: string, model?: string) => {
     const callback = Promise.withResolvers<void>()
     callbackArrived = callback.resolve
@@ -526,7 +545,7 @@ const routes = async (api: API, cli: (...args:string[]) => string) => {
     assert(child && (!sessionID || child === sessionID))
     const result = await completed(child)
     assert.notEqual(before,result.id)
-    return { child, variant:result.model.variant }
+    return { child, variant:result.model.variant, model:result.model }
   }
   cli("adopt",home)
   cli("coordinator",home,"on")
@@ -535,22 +554,49 @@ const routes = async (api: API, cli: (...args:string[]) => string) => {
   assert.equal(prior.variant,"captain")
   cli("model",home,"worker","fixture/dummy#craft")
   cli("model",home,"coordinator","fixture/dummy#lead")
+  assert.equal(JSON.parse(cli("--coordinator")).worker,"fixture/dummy#craft")
+  assert.equal(JSON.parse(cli("--coordinator")).coordinator,"fixture/dummy#lead")
   for (const invalid of ["fixture/dummy#","/dummy","fixture/","fixture/dummy#a#b","fixture#/dummy","fixture/dummy\t"]) {
     assert.throws(()=>cli("model",home,"worker",invalid))
   }
+  // The adopted assistant still applies its configured worker preference and explicit overrides.
   assert.equal((await delegate(home,"general")).variant,"craft")
   assert.equal((await completed(home)).model.variant,"captain")
+  assert.equal((await delegate(home,"general",undefined,"fixture/dummy#override")).variant,"override")
   assert.equal((await delegate(home,"general",prior.child)).variant,"craft")
-  assert.equal((await delegate(lead,"explore")).variant,"craft")
-  assert.equal((await completed(lead)).model.variant,"lead")
-  assert.equal((await delegate(lead,"general",undefined,"fixture/dummy#override")).variant,"override")
-  assert.equal((await delegate(unrelated,"general")).variant,"captain")
-  cli("model",home,"coordinator","fixture/dummy#other")
-  assert.equal((await delegate(lead,"general")).variant,"craft")
-  assert.equal((await completed(lead)).model.variant,"other")
+  // An independent project lead keeps its saved selection and receives worker guidance only.
+  await wake(lead,"lead baseline")
+  assert.equal((await completed(lead)).model.variant,"captain")
+  const guidance = await wake(lead,"lead guidance")
+  assert(guidance.includes("Worker model preference for native subagents") && guidance.includes("fixture/dummy#craft"))
+  // Independent leads receive the updated worker preference as guidance, not enforcement.
   cli("model",home,"worker","fixture/dummy#lead")
-  assert.equal((await delegate(lead,"general")).variant,"lead")
+  const updated = await wake(lead,"updated guidance")
+  assert(updated.includes("Worker model preference for native subagents") && updated.includes("fixture/dummy#lead"))
+  assert.equal((await completed(lead)).model.variant,"captain")
+  assert.equal((await delegate(home,"general")).variant,"lead")
+  assert.equal((await delegate(lead,"explore")).variant,"captain")
+  assert.equal((await completed(lead)).model.variant,"captain")
+  assert.equal((await delegate(lead,"general",undefined,"fixture/dummy#override")).variant,"override")
+  assert.equal((await completed(lead)).model.variant,"captain")
+  assert.equal((await delegate(unrelated,"general")).variant,"captain")
+  // Manual same-provider picks persist while the coordinator preference points elsewhere.
+  await pick(lead,{ providerID:"fixture", id:"dummy", variant:"other" })
+  assert.equal((await ask(lead,"same-provider selection")).model.variant,"other")
+  cli("model",home,"coordinator","fixture/dummy#lead")
   assert.equal((await completed(lead)).model.variant,"other")
+  // Manual cross-provider picks persist and unavailable coordinator lookups do not rewrite them.
+  await pick(lead,{ providerID:"alternate", id:"dummy", variant:"craft" })
+  assert.deepEqual((await ask(lead,"cross-provider selection")).model,
+    { providerID:"alternate", id:"dummy", variant:"craft" })
+  cli("model",home,"coordinator","other/absent")
+  const unavailable = await ask(lead,"unavailable coordinator lookup")
+  assert(!unavailable.body.includes("broski-unavailable"))
+  assert.deepEqual(unavailable.model,{ providerID:"alternate", id:"dummy", variant:"craft" })
+  await pick(lead,{ providerID:"fixture", id:"dummy", variant:"captain" })
+  cli("model",home,"coordinator","fixture/dummy#absent")
+  assert.deepEqual((await ask(lead,"unavailable same-provider lookup")).model,
+    { providerID:"fixture", id:"dummy", variant:"captain" })
   cli("model",home,"worker","fixture/dummy#absent")
   const children = async () => list(await api(`session?parentID=${home}`))
   const count = (await children()).length
@@ -558,8 +604,9 @@ const routes = async (api: API, cli: (...args:string[]) => string) => {
   await api(`session/${home}/prompt`, {text:"unavailable worker route"})
   await wait(api,home)
   assert.equal((await children()).length,count)
+  assert.equal((await delegate(home,"general",undefined,"fixture/dummy#override")).variant,"override")
   cli("detach")
-  console.log("PASS: completed native models, independent roles, general/explore, resume, override, unavailable and unrelated")
+  console.log("PASS: completed native models, independent selection, guidance, override, unavailable and unrelated")
 }
 
 const across = Effect.fnUntraced(function*(dir: string, env: Record<string,string>, cli: (...args:string[]) => string) {
