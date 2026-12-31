@@ -27,12 +27,15 @@ jobs:
           gh run download 53019760489 --repo "$GITHUB_REPOSITORY" --name tested-companion --dir "$RUNNER_TEMP/downloads/2bb028a"
           gh run download 53026628497 --repo "$GITHUB_REPOSITORY" --name tested-companion --dir "$RUNNER_TEMP/downloads/779a3ad"
           gh run download 53033336346 --repo "$GITHUB_REPOSITORY" --name tested-companion --dir "$RUNNER_TEMP/downloads/f3f4a8b"
+          gh run download 53045531048 --repo "$GITHUB_REPOSITORY" --name tested-companion --dir "$RUNNER_TEMP/downloads/new"
           archive=broski-0.1.0-macos-arm64.tar.gz
           shasum -a 256 -c - <<EOF
           b3d9de47b0c15e6eea8a35d8e24d70ff8bfa316928d9a11c651601ad64a9af14  $RUNNER_TEMP/downloads/2bb028a/$archive
           ca74d63d1668a3d45e0e2c12db474c5a6b5a3e5e104a92508fe1afd93d91fda3  $RUNNER_TEMP/downloads/779a3ad/$archive
           7f1d36418756b09ddd99044a11da23018ccd9a2ab78152ef89e3019f2caf94a7  $RUNNER_TEMP/downloads/f3f4a8b/$archive
+          7fa1e7495f6ab2fe71ada84b6baae28f1d053411a0830ffbe8607351292ca79f  $RUNNER_TEMP/downloads/new/$archive
           EOF
+          cp "$RUNNER_TEMP/downloads/new/$archive" "$RUNNER_TEMP/proof-packages/new.tar.gz"
           cp "$RUNNER_TEMP/downloads/2bb028a/$archive" "$RUNNER_TEMP/proof-packages/2bb028a.tar.gz"
           cp "$RUNNER_TEMP/downloads/779a3ad/$archive" "$RUNNER_TEMP/proof-packages/779a3ad.tar.gz"
           cp "$RUNNER_TEMP/downloads/f3f4a8b/$archive" "$RUNNER_TEMP/proof-packages/f3f4a8b.tar.gz"
@@ -60,10 +63,14 @@ jobs:
             COPYFILE_DISABLE=1 tar -C "$stage" -czf "$RUNNER_TEMP/proof-packages/5a7dd2e.tar.gz" bin share
             rm -rf "$stage"
           )
-      - name: Build new and broken packages
+      - name: Match main's package to its source and build the broken one
         run: |
-          mise run companion-build
-          cp dist/homebrew-broski/broski-0.1.0.tar.gz "$RUNNER_TEMP/proof-packages/new.tar.gz"
+          git diff --exit-code 23e9aa83d1b1876b72a351517a13f7d39094d084 -- plugin/{links,projects,server,service,status}.ts plugin/bun.lock src packaging
+          expected=$(shasum -a 256 plugin/{links,projects,server,service,status}.ts plugin/bun.lock | shasum -a 256 | cut -d' ' -f1)
+          mkdir "$RUNNER_TEMP/new-check"
+          tar -xzf "$RUNNER_TEMP/proof-packages/new.tar.gz" -C "$RUNNER_TEMP/new-check"
+          grep -qF "$expected" "$RUNNER_TEMP/new-check/share/broski/server.js"
+          echo "PASS: main's package was built from this plugin source ($expected)"
           mkdir -p "$RUNNER_TEMP/broken-src/plugin"
           cp plugin/{links,projects,server,service,status}.ts plugin/bun.lock plugin/package.json "$RUNNER_TEMP/broken-src/plugin/"
           ln -s "$PWD/plugin/node_modules" "$RUNNER_TEMP/broken-src/plugin/node_modules"
