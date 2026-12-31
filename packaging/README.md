@@ -1,7 +1,8 @@
 # OpenCode companion releases
 
 The [companion workflow](../.github/workflows/release.yml) builds the
-[local package](../docs/opencode.md#build-the-local-package) on each target.
+[local package](../docs/opencode.md#build-the-local-package) on Apple Silicon
+using `macos-latest`. Wax runs its policy and publication checks on Linux.
 Pull requests exercise the CLI and plugin against an isolated OpenCode
 service, install the archive through Homebrew and compare the files with
 the [Wax stable track](../wax.json). They cannot sign or publish.
@@ -23,9 +24,9 @@ Wax applies Conventional Commits with pre-1.0 breaking changes counted as
 minor bumps. The subject, plan, package and CLI must agree before signing.
 The workflow never writes a version bump back to the repository.
 
-The read-only jobs assemble the exact archives, extracted executables
-and `SHA256SUMS`. A separate job downloads both artifacts by ID without
-a checkout, attests all files and verifies each subject. Only archives and
+The build uploads the tested archive and `SHA256SUMS` together. A separate
+job downloads that artifact by ID without a checkout, extracts the CLI,
+attests all three files and verifies each subject. Only the archive and
 `SHA256SUMS` go to the pinned Wax publisher. It checks the owner policy
 and plan, publishes, then inspects the immutable release. Fresh runners
 verify the downloads and compare mise and temporary Homebrew tap installs

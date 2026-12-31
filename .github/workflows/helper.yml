@@ -35,21 +35,12 @@ jobs:
           grep -Fx 'broski-talk: check the local OpenCode service' "$home/err"
       - run: bun run build
       - run: /tmp/helper-test controls
-        id: controls
-      - run: sudo unshare -mn /tmp/helper-test startup
-      - run: sudo unshare -mn /tmp/helper-test turns
-        if: "!cancelled() && steps.controls.outcome == 'success'"
-      - run: sudo unshare -mn /tmp/helper-test providers
-        if: "!cancelled() && steps.controls.outcome == 'success'"
-      - run: sudo unshare -mn /tmp/helper-test markers
-        if: "!cancelled() && steps.controls.outcome == 'success'"
-      - run: sudo unshare -mn /tmp/helper-test missing
-        if: "!cancelled() && steps.controls.outcome == 'success'"
-      - run: sudo unshare -mn /tmp/helper-test drift
-        if: "!cancelled() && steps.controls.outcome == 'success'"
-      - run: sudo unshare -mn /tmp/helper-test misroute
-        if: "!cancelled() && steps.controls.outcome == 'success'"
-      - run: sudo unshare -mn /tmp/helper-test journal
-        if: "!cancelled() && steps.controls.outcome == 'success'"
-      - run: sudo unshare -mn /tmp/helper-test auxiliary
-        if: "!cancelled() && steps.controls.outcome == 'success'"
+      - name: Exercise each helper scenario in a fresh namespace
+        run: |
+          failed=0
+          for suite in startup turns providers markers missing drift misroute journal auxiliary; do
+            echo "::group::$suite"
+            sudo unshare -mn /tmp/helper-test "$suite" || failed=1
+            echo "::endgroup::"
+          done
+          exit "$failed"

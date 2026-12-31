@@ -11,9 +11,9 @@ account can still see ordinary conversation history.
 Gatekeeper can reject direct downloads. Use mise or Homebrew for the CLI.
 GitHub signs build provenance with Sigstore.
 
-The [release](https://github.com/altaywtf/broski/releases/latest) supports
-Linux x64 and arm64 with glibc 2.34+ and `libcurl.so.4`
-(tested on Ubuntu 24.04), and Apple Silicon on macOS 15. Windows is unsupported.
+Releases target Apple Silicon on the latest macOS runner.
+[v0.1.0](https://github.com/altaywtf/broski/releases/tag/v0.1.0) also
+includes Linux x64 and arm64 archives tested on Ubuntu 24.04.
 
 With [mise](https://mise.jdx.dev/) activated in your shell:
 
@@ -36,14 +36,13 @@ see [Build the local package](#build-the-local-package).
 
 ### Verify a download
 
-Use a recent authenticated GitHub CLI in an empty directory. Choose
-`linux-x64`, `linux-arm64` or `macos-arm64` to match the published asset.
+Use a recent authenticated GitHub CLI in an empty directory.
 Compare the tag's commit with the reviewed release commit before proceeding.
 
 ```sh
 repo=altaywtf/broski
 tag=v0.1.0
-archive=broski-0.1.0-linux-x64.tar.gz
+archive=broski-0.1.0-macos-arm64.tar.gz
 commit=$(gh api "repos/$repo/git/ref/tags/$tag" --jq .object.sha)
 echo "$commit"
 ```

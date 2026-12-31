@@ -7,7 +7,7 @@ user messages and restores the task list in the same conversation.
 
 ## Quickstart
 
-[Install Broski](docs/opencode.md) for one local OpenCode 2.7.0 service.
+[Install Broski](docs/opencode.md) on Apple Silicon for one local OpenCode 2.7.0 service.
 On macOS, Gatekeeper can reject direct downloads because the CLI lacks
 an Apple Developer ID signature and notarization.
 
