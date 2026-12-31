@@ -2664,10 +2664,11 @@ const localInterruptions = async (api: API, home: string, dir: string, env: Reco
     const paged = scenario !== "lost"
     if (paged) {
       if (scenario === "paged-admitted") record("--admitted", id)
-      // OpenCode runs each queued input separately. Keep the plugin offline
-      // until the first inspection must look beyond the last 50 messages.
-      const registration = `${dir}/state/opencode/service.json`
-      renameSync(registration, `${registration}.saved`)
+      // OpenCode runs each queued input separately. Keep the plugin's store
+      // offline until the first inspection must look beyond the last 50 messages.
+      // Hiding service.json instead makes OpenCode shut down within five seconds.
+      const bin = `${dir}/bin/broski`
+      renameSync(bin, `${bin}.saved`)
       try {
         assert.equal(idOf(await api(`session/${lead}/synthetic`, signal)).id, id)
         await wait(api, lead)
@@ -2676,7 +2677,7 @@ const localInterruptions = async (api: API, home: string, dir: string, env: Reco
           await wait(api, lead)
         }
       } finally {
-        renameSync(`${registration}.saved`, registration)
+        renameSync(`${bin}.saved`, bin)
       }
       assert.equal(status().reports[0].delivery, scenario === "paged-admitted" ? "accepted" : "reserved")
     } else {
