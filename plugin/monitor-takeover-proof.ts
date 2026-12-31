@@ -218,10 +218,13 @@ async function startService(label: string, dir: string, env: Record<string, stri
   const spawned = spawnOpencode(label, dir, env, port)
   cleanups.push(() => stopChild(spawned.child))
   const registration = await waitRegistration(dir, spawned.child, port)
-  return {
+  const service: Service = {
     label, dir, url: registration.url.replace(/\/$/, ""), password: registration.password,
     pid: registration.pid, child: spawned.child, output: spawned.output, env,
   }
+  // OpenCode registers before it is ready and answers 503 until then.
+  await waitFor(`${label} service to be ready`, 30000, () => request(service, "info").then(() => true, () => false))
+  return service
 }
 
 async function stopChild(child: ChildProcess) {
