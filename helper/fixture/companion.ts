@@ -2,8 +2,8 @@ import { Service } from "@opencode/client/service"
 import { Effect, Schema } from "effect"
 import { strict as assert } from "node:assert"
 import { execFileSync } from "node:child_process"
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs"
-import { homedir, networkInterfaces, tmpdir } from "node:os"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { homedir, hostname, networkInterfaces, tmpdir } from "node:os"
 import { join } from "node:path"
 import { Database } from "bun:sqlite"
 
@@ -18,6 +18,7 @@ if (!opencode || !(darwin || isolatedLinux)) {
 
 const requests: string[] = []
 let hold: (() => Promise<void>) | undefined
+let callbackArrived: (() => void) | undefined
 type Tool = { name: string, arguments: string }
 let tool: Tool | Tool[] | undefined
 const offered: boolean[] = []
@@ -34,6 +35,7 @@ const startProvider = () => Bun.serve({
     dispatch.push(!!body.tools?.some(t => t.function.name === "broski_handoff"))
     menus.push(body.tools?.map(t => t.function.name) ?? [])
     const last = JSON.stringify(body.messages.at(-1))
+    if (last.includes("</background-result>") && last.includes('"role":"user"')) callbackArrived?.()
     const args = last.includes("worker-build-probe") && last.includes('"role":"user"') && !last.includes("background-result")
       ? blocked("worker") : tool
     tool = undefined
@@ -70,7 +72,10 @@ const fixture = `export default {
         v.package = "@opencode/ai/providers/openai-compatible"
         v.settings = { baseURL: "http://127.0.0.1:" + process.env.STUB + "/v1" }
       })
-      p.models.update("fixture", "dummy", m => { m.name = "dummy" })
+      p.models.update("fixture", "dummy", m => {
+        m.name = "dummy"
+        m.variants = ["captain","lead","craft","other","override"].map(id => ({ id }))
+      })
     })
     await ctx.session.hook("title", e => { e.result = "Test" })
     await ctx.session.hook("compaction", e => { e.result = { summary: "checkpoint-stub" } })
@@ -81,13 +86,14 @@ const fixture = `export default {
   },
 }`
 
-const server = Effect.fnUntraced(function*(dir: string, env: Record<string, string>) {
+const server = Effect.fnUntraced(function*(dir: string, env: Record<string, string>, peer?: number) {
   const socket = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() })
   const port = socket.port
   yield* Effect.promise(() => socket.stop(true))
   const policy = `(version 1)(allow default)(deny network*)
     (allow network-inbound network-bind (local ip "localhost:${port}"))
     (allow network-outbound (remote ip "localhost:${port}") (remote ip "localhost:${env.STUB}"))
+    ${peer ? `(allow network-outbound (remote ip "localhost:${peer}"))` : ""}
     (deny file-read* (subpath (param "USER_HOME")))
     (deny file-write*)(allow file-write* (subpath (param "LAB")) (literal "/dev/null"))`
   const sandbox = darwin ? [
@@ -142,7 +148,7 @@ const server = Effect.fnUntraced(function*(dir: string, env: Record<string, stri
     })
     assert(response.ok, `${method} ${path}: ${response.status}`)
     if (response.status !== 204) return Schema.decodeUnknownSync(Schema.Struct({ data: Schema.Unknown }))(await response.json()).data
-  }, { tui })
+  }, { tui, port })
 })
 
 type API = Effect.Success<ReturnType<typeof server>>
@@ -336,6 +342,7 @@ const notices = async (api: API, home: string, project: string, unrelated: strin
   assert.equal((await handoff()).length, 2)
 
   const next = await turn(api, home, "real steering")
+  assert(cli("brief").includes('"delivery":"observed"'), "handoff receipt missing from project history")
   assert(next.includes("Automated Broski update") && next.includes("real steering") && next.includes('\\"milestone\\"'))
   assert(!next.includes("private-project-input"))
   assert.equal(offered.at(-1), false)
@@ -403,7 +410,7 @@ const notices = async (api: API, home: string, project: string, unrelated: strin
   console.log("PASS: native wake controls, private step notices, urgent steer, permission wait, deduplication")
 }
 
-const boundaries = async (api: API, home: string, cli: (...args: string[]) => string) => {
+const boundaries = async (api: API, home: string, cli: (...args: string[]) => string, dir: string) => {
   const id = idOf(await api("session", {
     title: "Permission check", model: { providerID: "fixture", id: "dummy" },
     permissions: [{ action: "broski_report", resource: "*", effect: "ask" }],
@@ -427,6 +434,49 @@ const boundaries = async (api: API, home: string, cli: (...args: string[]) => st
   await report(api, id, "critical")
   assert.deepEqual(list(await api(`session/${home}/message?type=synthetic`)), before)
 
+  const lead = idOf(await api("session", {
+    title: "Preview", model: { providerID: "fixture", id: "dummy" },
+    permissions: [{ action: "shell", resource: "touch apply", effect: "deny" }],
+  })).id
+  cli("track", lead, "preview only")
+  const project = JSON.parse(cli("--route", lead)).revision
+  const status = () => JSON.parse(cli("brief").split("\n")[1]).responsibilities.find(
+    (r: { project: number }) => r.project === project)
+  await report(api, lead, "decision", "approval")
+  await wait(api, home)
+  const alerted = list(await api(`session/${home}/message?type=synthetic`))
+  assert.equal(alerted.length, before.length + 1)
+  tool = { name: "broski_handoff", arguments: JSON.stringify({ project }) }
+  await api(`session/${home}/prompt`, { text: "hand off the preview" })
+  await wait(api, home)
+  await wait(api, lead)
+  assert.equal(JSON.parse(cli("--route", lead)).handoff, "preview only")
+  await report(api, lead, "decision", "approval")
+  await wait(api, home)
+  assert.deepEqual(list(await api(`session/${home}/message?type=synthetic`)), alerted)
+  assert.deepEqual(await api(`session/${lead}/message?type=user`), [])
+  for (const step of ["apply", "preview"]) {
+    tool = shell(`touch ${step}`)
+    await api(`session/${lead}/synthetic`, { text: "continue" })
+    await wait(api, lead)
+    assert.equal(existsSync(`${dir}/${step}`), step === "preview")
+  }
+  await turn(api, home, "check preview")
+  const { action } = status()
+  assert(action)
+  await report(api, lead, "milestone")
+  const pending = () => JSON.parse(cli("--sources", home)).find((r: { source: string }) => r.source === lead).pending
+  assert.equal(pending(), 1)
+  cli("verify-outcome", lead, action)
+  assert.equal(cli("--route", lead).trim(), "null")
+  assert.equal(pending(), 0)
+  await api(`session/${lead}/synthetic`, { text: "late update" })
+  await wait(api, lead)
+  assert.equal(offered.at(-1), false)
+  assert.equal(status().reports, null)
+  cli("untrack", lead)
+  console.log("PASS: one decision wake, restricted handoff, verified project closed")
+
   tool = { name: "subagent", arguments: JSON.stringify({
     agent: "general", description: "Check native callback", prompt: "fixture child",
   }) }
@@ -439,6 +489,253 @@ const boundaries = async (api: API, home: string, cli: (...args: string[]) => st
   assert(child >= 0 && !offered[child] && !dispatch[child] && !requests[child].includes("private test"))
   console.log("PASS: rejected and revoked reports, native child callback")
 }
+
+const routes = async (api: API, cli: (...args:string[]) => string) => {
+  const create = async () => idOf(await api("session", {
+    model: { providerID:"fixture", id:"dummy", variant:"captain" },
+  })).id
+  const home = await create()
+  const lead = await create()
+  const unrelated = await create()
+  const completed = async (id: string) => Schema.decodeUnknownSync(Schema.Array(Schema.Struct({
+    id: Schema.String, model: Schema.Struct({ variant: Schema.optional(Schema.String) }),
+    time: Schema.Struct({ completed: Schema.Number }),
+  })))(await api(`session/${id}/message?type=assistant&order=desc&limit=1`))[0]
+  const delegate = async (parent: string, agent: string, sessionID?: string, model?: string) => {
+    const callback = Promise.withResolvers<void>()
+    callbackArrived = callback.resolve
+    const before = sessionID && (await completed(sessionID)).id
+    tool = { name:"subagent", arguments:JSON.stringify({agent,sessionID,model,description:"Check route",prompt:"fixture reply"}) }
+    const timeout = setTimeout(() => callback.reject(Error("Missing native callback")), 8000)
+    try {
+      await api(`session/${parent}/prompt`, {text:"delegate a check"})
+      await callback.promise
+      await wait(api,parent)
+    } finally {
+      clearTimeout(timeout)
+      callbackArrived = undefined
+    }
+    const turns = Schema.decodeUnknownSync(Schema.Array(Schema.Struct({ content: Schema.Array(Schema.Unknown) })))(
+      await api(`session/${parent}/message?type=assistant&order=desc&limit=5`),
+    )
+    const native = Schema.Struct({
+      type: Schema.Literal("tool"), name: Schema.Literal("subagent"),
+      state: Schema.Struct({ status: Schema.Literal("completed"), metadata: Schema.Struct({sessionID:Schema.String}) }),
+    })
+    const child = turns.flatMap(t => t.content).find(Schema.is(native))?.state.metadata.sessionID
+    assert(child && (!sessionID || child === sessionID))
+    const result = await completed(child)
+    assert.notEqual(before,result.id)
+    return { child, variant:result.model.variant }
+  }
+  cli("adopt",home)
+  cli("coordinator",home,"on")
+  cli("track",lead,"fixture project")
+  const prior = await delegate(home,"general")
+  assert.equal(prior.variant,"captain")
+  cli("model",home,"worker","fixture/dummy#craft")
+  cli("model",home,"coordinator","fixture/dummy#lead")
+  for (const invalid of ["fixture/dummy#","/dummy","fixture/","fixture/dummy#a#b","fixture#/dummy","fixture/dummy\t"]) {
+    assert.throws(()=>cli("model",home,"worker",invalid))
+  }
+  assert.equal((await delegate(home,"general")).variant,"craft")
+  assert.equal((await completed(home)).model.variant,"captain")
+  assert.equal((await delegate(home,"general",prior.child)).variant,"craft")
+  assert.equal((await delegate(lead,"explore")).variant,"craft")
+  assert.equal((await completed(lead)).model.variant,"lead")
+  assert.equal((await delegate(lead,"general",undefined,"fixture/dummy#override")).variant,"override")
+  assert.equal((await delegate(unrelated,"general")).variant,"captain")
+  cli("model",home,"coordinator","fixture/dummy#other")
+  assert.equal((await delegate(lead,"general")).variant,"craft")
+  assert.equal((await completed(lead)).model.variant,"other")
+  cli("model",home,"worker","fixture/dummy#lead")
+  assert.equal((await delegate(lead,"general")).variant,"lead")
+  assert.equal((await completed(lead)).model.variant,"other")
+  cli("model",home,"worker","fixture/dummy#absent")
+  const children = async () => list(await api(`session?parentID=${home}`))
+  const count = (await children()).length
+  tool = { name:"subagent", arguments:JSON.stringify({agent:"general",description:"Fail closed",prompt:"fixture reply"}) }
+  await api(`session/${home}/prompt`, {text:"unavailable worker route"})
+  await wait(api,home)
+  assert.equal((await children()).length,count)
+  cli("detach")
+  console.log("PASS: completed native models, independent roles, general/explore, resume, override, unavailable and unrelated")
+}
+
+const across = Effect.fnUntraced(function*(dir: string, env: Record<string,string>, cli: (...args:string[]) => string) {
+  const peer = `${dir}/peer`
+  const remote = Object.fromEntries(Object.entries(env).map(([key,value]) => [key,value.replace(dir, peer)]))
+  mkdirSync(`${peer}/config/opencode/plugins/stub`, { recursive: true })
+  writeFileSync(`${peer}/config/opencode/plugins/stub/index.js`, fixture)
+  writeFileSync(`${peer}/config/opencode/opencode.json`, JSON.stringify({ model: "fixture/dummy" }))
+  const file = `${peer}/state/opencode/service.json`
+  const create = (api: API, directory: string, id?: string) => api("session", {
+    id, location: { directory }, model: { providerID: "fixture", id: "dummy" },
+  })
+  const status = () => JSON.parse(cli("brief").split("\n")[1]).responsibilities[0]
+  const { home, project, partial, priorNotes } = yield* Effect.scoped(Effect.gen(function*() {
+    const owner = yield* server(peer, remote)
+    const api = yield* server(dir, env, owner.port)
+    return yield* Effect.tryPromise(async () => {
+      await routes(api,cli)
+      const home = idOf(await create(api,dir)).id
+      cli("adopt", home)
+      const recipient = idOf(await create(api,dir)).id
+      cli("track",recipient,"local receipt")
+      tool = shell("touch unrelated-action")
+      await api(`session/${recipient}/synthetic`, {text:"independent work"})
+      await wait(api,recipient)
+      await turn(api,home,"prepare receipt test")
+      const unrelated = status().action
+      assert(unrelated && existsSync(`${dir}/unrelated-action`))
+      const revision = status().project
+      const message = list(await api(`session/${home}/message?type=assistant&limit=1`))[0].id
+      const record = (op: string, receipt?: string) => execFileSync(`${dir}/bin/broski`, [op, recipient], {
+        env, cwd: dir, input: JSON.stringify({ revision, message, kind: "handoff", topic: "general", receipt }),
+      })
+      record("--notice")
+      const queued = idOf(await api(`session/${recipient}/synthetic`, { text: "queued work", resume: false, delivery: "queue" }))
+      record("--admitted",queued.id)
+      assert.throws(() => record("--admitted",queued.id))
+      const admission = () => status().reports[0]
+      assert.equal(admission().delivery,"accepted")
+      assert.equal(status().action,null)
+      assert(admission().accepted_ms && !admission().queued_ms && !admission().observed_ms && !admission().action)
+      await turn(api,home,"inbox only")
+      assert.equal(admission().delivery,"queued")
+      assert.equal(admission().receipt,queued.id)
+      assert(admission().queued_ms && !admission().observed_ms && !admission().action)
+      assert.equal(status().action,null)
+      assert(!list(await api(`session/${recipient}/message?type=synthetic`)).some(m => m.id===queued.id))
+      await api(`session/${recipient}/synthetic`,{text:"continue"})
+      await wait(api,recipient)
+      await turn(api,home,"message delivered")
+      assert.equal(admission().delivery,"observed")
+      assert(admission().queued_ms && admission().observed_ms)
+      assert.equal(admission().action,null)
+      assert.equal(status().action,null)
+      assert.throws(() => cli("verify-outcome",recipient,unrelated))
+      tool = shell("touch action")
+      await api(`session/${recipient}/synthetic`,{text:"partial work"})
+      await wait(api,recipient)
+      assert(status().action,"local idle event did not retain partial activity")
+      const silent = async () => Schema.decodeUnknownSync(Schema.Array(Schema.Struct({
+        id: Schema.String, text: Schema.String, description: Schema.optional(Schema.String),
+      })))(await api(`session/${home}/message?type=synthetic`))
+      const previous = await silent()
+      await api(`session/${home}/synthetic`,{text:"fixture callback"})
+      await wait(api,home)
+      assert.equal(admission().delivery,"observed")
+      assert(admission().action && admission().action_seen_ms && !status().verified_outcome)
+      assert.equal(status().action,admission().action)
+      assert.equal(status().missing,"verified outcome")
+      const afterCallback = await silent()
+      assert.equal(afterCallback.length,previous.length+2)
+      assert(afterCallback.some(n=>n.text.includes(admission().action) && n.text.includes("verified outcome")))
+      const oldAction = status().action
+      for (let i=0;i<51;i++) await api(`session/${recipient}/synthetic`,{text:`fixture ${i}`,resume:false})
+      tool = shell("touch later-action")
+      await api(`session/${recipient}/synthetic`,{text:"later work"})
+      await wait(api,recipient)
+      assert(!list(await api(`session/${recipient}/message?limit=50&order=desc`)).some(m=>m.id===queued.id))
+      await turn(api,home,"later activity")
+      assert(status().action && status().action!==oldAction && status().action===admission().action)
+      cli("verify-outcome",recipient,status().action)
+      const prior = await silent()
+      cli("untrack",recipient)
+      console.log("PASS: reserved, admitted, queued, observed message, later action without inferred completion")
+      const { id: project, time } = Schema.decodeUnknownSync(Schema.Struct({
+        id: Schema.String, time: Schema.Struct({ created: Schema.Int }),
+      }))(await create(owner, peer))
+      await create(api,dir,project)
+      await api(`session/${project}`, { archived: true }, "PATCH")
+      const track = (host = hostname(), created = time.created, directory = peer) =>
+        cli("track", project, "external build", file, host, String(created), directory, "build-owner")
+      for (const bind of [() => track("wrong.invalid"), () => track(hostname(), time.created + 1),
+        () => track(hostname(),time.created,dir)]) {
+        bind()
+        await turn(api, home, "wrong owner")
+        assert.equal(status().execution,"unknown")
+        assert.equal(status().state,"unavailable")
+        cli("untrack",project)
+      }
+      track()
+      assert.throws(() => cli("track", project, "duplicate"))
+      assert.equal(cli("--route",project).trim(),"null")
+      tool = blocked("partial")
+      await owner(`session/${project}/synthetic`, { text: "work on first part" })
+      try {
+        await started(peer,"partial")
+        const snapshot = await turn(api,home,"execution?")
+        assert(!snapshot.includes(file) && !snapshot.includes("work on first part"))
+        assert(snapshot.includes("build-owner") && !snapshot.includes(project))
+        assert.equal(status().owner,"build-owner")
+        assert(!cli("brief").includes(project))
+        assert.equal(status().execution,"running", JSON.stringify(status()))
+      } finally {
+        writeFileSync(`${peer}/partial.release`,"")
+      }
+      await wait(owner,project)
+      await turn(api,home,"what remains?")
+      const idle = status()
+      assert.equal(idle.execution,"idle")
+      assert(idle.observed_ms && idle.action && idle.action_seen_ms && idle.intervention && !idle.verified_outcome)
+      assert.equal(idle.intervention,"follow-up")
+      assert.deepEqual(idle.reports,[])
+      assert.throws(() => cli("verify-outcome",project,"msg_unknown"))
+      assert.deepEqual(await silent(),prior)
+      assert((await silent()).every(s => !s.description))
+      renameSync(file,`${file}.saved`)
+      try {
+        writeFileSync(file, JSON.stringify({ id:"stale",pid:1,version:"2.7.0",url:`http://127.0.0.1:${owner.port}` }), { mode:0o600 })
+        await turn(api,home,"stale registration")
+        assert.equal(status().execution,"unknown")
+        assert.equal(status().state,"unavailable")
+      } finally {
+        renameSync(`${file}.saved`,file)
+      }
+      return { home, project, partial: idle.action, priorNotes:(await silent()).length }
+    })
+  }))
+  yield* Effect.scoped(Effect.gen(function*() {
+    const api = yield* server(dir,env)
+    yield* Effect.tryPromise(async () => {
+      await turn(api,home,"owner offline")
+      assert.equal(status().execution,"unknown")
+      assert.equal(status().observed_ms,null)
+    })
+  }))
+  const owner = yield* server(peer, remote)
+  const api = yield* server(dir,env,owner.port)
+  yield* Effect.tryPromise(async () => {
+    await turn(api,home,"recover after restart")
+    assert.equal(status().execution,"idle")
+    assert.equal(status().intervention,"follow-up")
+    assert.equal(status().action,partial)
+    assert.equal(status().verified_outcome,null)
+    await turn(api,home,"repeat snapshot")
+    assert.equal(status().intervention,"follow-up")
+    assert.deepEqual(status().reports,[])
+    const notes = Schema.decodeUnknownSync(Schema.Array(Schema.Struct({
+      text:Schema.String, description:Schema.optional(Schema.String),
+    })))(await api(`session/${home}/message?type=synthetic`))
+    assert.equal(notes.length,priorNotes+1)
+    assert(notes.every(n=>!n.description))
+    assert(notes[0].text.includes(partial) && notes[0].text.includes("verified outcome") && !notes[0].text.includes("external build"))
+    await turn(api,home,"same evidence")
+    assert.equal(list(await api(`session/${home}/message?type=synthetic`)).length,notes.length)
+    assert.deepEqual(await api(`session/${home}/inbox`),[])
+    cli("verify-outcome",project,status().action)
+    assert(status().verified_ms && !status().intervention)
+    assert.equal(status().outstanding,0)
+    await owner(`session/${project}`, { archived: true }, "PATCH")
+    await turn(api,home,"archived owner")
+    assert.equal(status().execution,"unknown")
+    assert.equal(status().state,"unavailable")
+    cli("detach")
+    console.log("PASS: two owners, archived duplicate, wrong identity, activity, partial idle, outage, recovery and owner verification")
+  })
+})
 
 const lab = Effect.gen(function*() {
   const dir = yield* Effect.acquireRelease(
@@ -487,7 +784,14 @@ const lab = Effect.gen(function*() {
       cli("setup")
       // Simulate the schema in the previous release after an in-place upgrade.
       using old = new Database(`${dir}/data/broski/broski.db`, { readwrite: true, create: false })
+      old.run("DROP VIEW follow_up")
       old.run("DROP TABLE project_notices")
+      old.run("DROP TABLE admissions")
+      old.run("DROP TABLE project_status")
+      old.run("ALTER TABLE projects DROP COLUMN owner")
+      assert(cli("brief").includes(marker))
+      old.run("DROP VIEW follow_up")
+      assert(cli("--sources",home).includes(project))
       assert(cli("brief").includes(marker))
       return { home, project, ongoing, original, unrelated }
     })
@@ -497,7 +801,7 @@ const lab = Effect.gen(function*() {
     return yield* Effect.tryPromise(async () => {
       const first = await turn(api, home, "first check")
       await notices(api, home, ongoing, unrelated, cli)
-      await boundaries(api, home, cli)
+      await boundaries(api, home, cli, dir)
       await baseline(api, home, dir)
       cli("coordinator", home, "on")
       const activated = await turn(api, home, "enable without restart")
@@ -544,6 +848,7 @@ const lab = Effect.gen(function*() {
   cli("coordinator", home, "on", `${dir}/`)
   assert.equal(JSON.parse(cli("--coordinator")).memory, dir)
   cli("setup")
+  yield* Effect.scoped(Effect.gen(function*() {
   const api = yield* server(dir, env)
   yield* Effect.tryPromise(async () => {
     const back = await turn(api, home, "what changed?")
@@ -638,6 +943,8 @@ const lab = Effect.gen(function*() {
     assert(!(await turn(api, home, "detached")).includes("Broski, personal assistant"))
     console.log("PASS: installed CLI, two compacted sessions, restart, cancellation, replay, fork, withdrawal")
   })
+  }))
+  yield* across(dir,env,cli)
 })
 
 await Effect.runPromise(Effect.scoped(lab))

@@ -5,6 +5,10 @@ namespace broski
 priv fn companion_schema() -> bool needs { Storage } {
     execute("CREATE TABLE IF NOT EXISTS companion(slot INTEGER PRIMARY KEY CHECK(slot=1), session TEXT UNIQUE NOT NULL) STRICT") &&
     execute("CREATE TABLE IF NOT EXISTS coordinator(slot INTEGER PRIMARY KEY REFERENCES companion ON DELETE CASCADE, memory TEXT NOT NULL, claimed TEXT) STRICT") &&
+    execute(r#"CREATE TABLE IF NOT EXISTS model_routes(
+        slot INTEGER NOT NULL REFERENCES coordinator ON DELETE CASCADE,
+        role TEXT PRIMARY KEY CHECK(role IN ('coordinator','worker')), model TEXT NOT NULL
+    ) STRICT"#) &&
     execute(r#"CREATE TABLE IF NOT EXISTS projects(
         revision INTEGER PRIMARY KEY AUTOINCREMENT, slot INTEGER NOT NULL REFERENCES companion ON DELETE CASCADE,
         source TEXT UNIQUE NOT NULL, task TEXT NOT NULL, since INTEGER NOT NULL,
@@ -19,8 +23,34 @@ priv fn companion_schema() -> bool needs { Storage } {
         CHECK(kind<>'handoff' OR topic='general'),
         PRIMARY KEY(revision,kind,topic)
     ) STRICT"#) &&
+    execute(r#"CREATE TABLE IF NOT EXISTS project_status(
+        revision INTEGER PRIMARY KEY REFERENCES projects ON DELETE CASCADE,
+        identity TEXT NOT NULL DEFAULT '',
+        execution TEXT NOT NULL DEFAULT 'unknown', observed INTEGER,
+        action TEXT, action_seen INTEGER, verified TEXT, verified_at INTEGER, shown TEXT
+    ) STRICT"#) &&
+    execute(r#"CREATE TABLE IF NOT EXISTS admissions(
+        revision INTEGER NOT NULL, kind TEXT NOT NULL, topic TEXT NOT NULL,
+        receipt TEXT UNIQUE NOT NULL, accepted INTEGER NOT NULL,
+        queued INTEGER, observed INTEGER, action TEXT, action_seen INTEGER,
+        PRIMARY KEY(revision,kind,topic),
+        FOREIGN KEY(revision,kind,topic) REFERENCES project_notices ON DELETE CASCADE
+    ) STRICT"#) &&
+    (Storage.step("SELECT count(*) FROM pragma_table_info('projects') WHERE name='owner'","","") == 1 ||
+        execute("ALTER TABLE projects ADD COLUMN owner TEXT NOT NULL DEFAULT ''")) &&
     (Storage.step("SELECT count(*) FROM pragma_table_info('projects') WHERE name='generation'","","") == 1 ||
-        execute("ALTER TABLE projects ADD COLUMN generation INTEGER NOT NULL DEFAULT 0"))
+        execute("ALTER TABLE projects ADD COLUMN generation INTEGER NOT NULL DEFAULT 0")) &&
+    execute(r#"CREATE VIEW IF NOT EXISTS follow_up AS
+        SELECT p.revision, s.action, a.receipt, s.shown,
+            CASE WHEN n.message IS NOT NULL AND a.receipt IS NULL THEN 'admission'
+                WHEN a.receipt IS NOT NULL AND a.observed IS NULL THEN 'delivery'
+                WHEN s.action IS NULL THEN 'action' ELSE 'verified outcome' END AS missing,
+            json_array(n.message,a.receipt,a.observed,s.action) AS marker
+        FROM projects p JOIN project_status s USING(revision)
+        LEFT JOIN project_notices n ON n.revision=p.revision AND n.kind='handoff'
+        LEFT JOIN admissions a ON a.revision=p.revision AND a.kind='handoff'
+        WHERE p.cancelled IS NULL AND p.latest IS NULL AND p.coverage='current'
+            AND s.execution='idle' AND s.verified IS NULL"#)
 }
 
 priv fn has_companion() -> bool needs { Storage } {
@@ -31,25 +61,34 @@ priv fn adopted(session: str) -> bool needs { Storage } {
     Storage.step("SELECT count(*) FROM companion WHERE session=?1",session,"") == 1
 }
 
-priv fn track_project(source: str, task: str) -> bool needs { Storage } {
-    terminal_text(task) && task.len() <= 512 && Storage.step(r#"INSERT INTO projects(slot,source,task,since)
+priv fn track_project(source: str, task: str, owner: str) -> bool needs { Storage } {
+    terminal_text(task) && task.len() <= 512 && execute("BEGIN IMMEDIATE") && Storage.step(r#"INSERT INTO projects(slot,source,task,since)
         SELECT slot,?1,?2,CAST(unixepoch('subsec')*1000 AS INTEGER) FROM companion
         WHERE session<>?1 AND (SELECT count(*) FROM projects WHERE cancelled IS NULL)<8
-        ON CONFLICT DO NOTHING RETURNING 1"#,source,task) == 1
+        ON CONFLICT DO NOTHING RETURNING 1"#,source,task) == 1 &&
+    Storage.step("UPDATE projects SET owner=?2 WHERE source=?1 RETURNING 1",source,owner) == 1 &&
+    execute("COMMIT")
 }
 
 priv fn project_sources() -> Option<str> needs { Storage } {
     read_record(r#"SELECT json_group_array(json_object('source',source,'revision',revision,'since',since,'generation',generation,
-        'pending',EXISTS(SELECT 1 FROM project_notices n WHERE n.revision=projects.revision AND pending=1)))
-        FROM projects WHERE ?1=?2 AND cancelled IS NULL"#,0,0)
+        'owner',owner,'identity',coalesce(identity,''),
+        'receipts',json((SELECT json_group_array(json_object('id',receipt,'kind',kind,'observed',a.observed)) FROM admissions a WHERE a.revision=projects.revision)),
+        'pending',verified IS NULL AND EXISTS(SELECT 1 FROM project_notices n WHERE n.revision=projects.revision AND pending=1),
+        'follow',EXISTS(SELECT 1 FROM follow_up f WHERE f.revision=projects.revision AND f.marker IS NOT f.shown
+            AND f.action IS NOT NULL) OR (coalesce(execution,'unknown')='running' AND action IS NOT NULL AND verified IS NULL AND latest IS NULL)))
+        FROM projects LEFT JOIN project_status USING(revision) WHERE ?1=?2 AND cancelled IS NULL"#,0,0)
 }
 
 priv fn notice_route(source: str) -> Option<str> needs { Storage } {
-    let revision = Storage.step("SELECT revision FROM projects WHERE source=?1 AND cancelled IS NULL AND latest IS NULL",source,"")
+    let revision = Storage.step(r#"SELECT revision FROM projects LEFT JOIN project_status USING(revision)
+        WHERE source=?1 AND cancelled IS NULL AND latest IS NULL AND owner='' AND verified IS NULL"#,source,"")
     if revision < 1 { return .Some("null") }
     read_record(r#"SELECT json_object('home',session,'source',source,'revision',revision,'since',since,'generation',generation,
+        'identity',coalesce(identity,''),
         'handoff',CASE WHEN EXISTS(SELECT 1 FROM project_notices n WHERE n.revision=projects.revision AND kind='handoff') THEN task END)
-        FROM companion JOIN projects USING(slot) WHERE revision=?1 AND ?2=0"#,revision,0)
+        FROM companion JOIN projects USING(slot) LEFT JOIN project_status USING(revision)
+        WHERE revision=?1 AND ?2=0 AND verified IS NULL"#,revision,0)
 }
 
 @derive(std.Json)
@@ -61,27 +100,50 @@ priv struct ProjectNotice {
 }
 
 priv fn record_notice(source: str, notice: ProjectNotice) -> bool needs { Storage } {
-    sdk_id(notice.message,"msg_") && Storage.step(r#"INSERT INTO project_notices
+    sdk_id(notice.message,"msg_") && execute("BEGIN IMMEDIATE") && Storage.step(r#"INSERT INTO project_notices
         SELECT revision,?2->>'kind',?2->>'topic',?2->>'message',(?2->>'kind') IN ('milestone','blocker')
         FROM projects WHERE source=?1 AND revision=(?2->>'revision') AND cancelled IS NULL AND latest IS NULL
+        AND owner=''
+        AND NOT EXISTS(SELECT 1 FROM project_status s WHERE s.revision=projects.revision AND verified IS NOT NULL)
         AND ((?2->>'kind') NOT IN ('decision','critical') OR
             (SELECT count(*) FROM project_notices n WHERE n.revision=projects.revision AND kind IN ('decision','critical'))<4)
-        ON CONFLICT DO NOTHING RETURNING 1"#,source,std.json.encode(notice)) == 1
+        ON CONFLICT DO NOTHING RETURNING 1"#,source,std.json.encode(notice)) == 1 &&
+    (notice.kind!="handoff" || Storage.step(r#"UPDATE project_status SET action=NULL,action_seen=NULL
+        WHERE revision=(SELECT revision FROM projects WHERE source=?1)"#,source,"")==0) && execute("COMMIT")
 }
 
 priv fn companion_brief() -> Option<str> needs { Storage } {
     read_record(r#"SELECT json_object('identity','Broski, personal assistant','responsibilities',
-        json_group_array(json_object('source',source,'project',revision,'task',task,'checked_ms',checked,
+        json_group_array(json_object('source',CASE WHEN owner='' THEN source END,'project',revision,'task',task,'checked_ms',checked,
+        'owner',CASE WHEN owner='' THEN 'local' ELSE owner->>'label' END,
+        'service',CASE WHEN owner='' THEN 'local' ELSE 'external' END,
+        'execution',coalesce(execution,'unknown'),'observed_ms',observed,
+        'action',action,'action_seen_ms',action_seen,'verified_outcome',verified,'verified_ms',verified_at,
+        'outstanding',cancelled IS NULL AND verified IS NULL,
+        'intervention',CASE WHEN EXISTS(SELECT 1 FROM follow_up f WHERE f.revision=projects.revision) THEN 'follow-up' END,
+        'missing',(SELECT missing FROM follow_up f WHERE f.revision=projects.revision),
         'state',CASE WHEN cancelled IS NOT NULL THEN 'cancelled'
                      WHEN coverage<>'current' THEN coverage
                      WHEN latest IS NOT NULL THEN 'review' ELSE 'active' END,
         'evidence',CASE WHEN coverage='current' THEN coalesce(cancelled,latest) END,
-        'reports',json(CASE WHEN coverage='current' AND cancelled IS NULL AND latest IS NULL THEN
-            (SELECT json_group_array(json_object('kind',kind,'topic',topic,'message',message))
-                FROM project_notices n WHERE n.revision=projects.revision) END)) ORDER BY revision))
-        FROM projects WHERE ?1=?2 AND (cancelled IS NULL OR revision IN (
+        'reports',json(CASE WHEN coverage IN ('current','pending') AND cancelled IS NULL AND latest IS NULL AND verified IS NULL THEN
+            (SELECT json_group_array(json_object('kind',kind,'topic',topic,'message',message,
+                'delivery',CASE WHEN a.observed IS NOT NULL THEN 'observed' WHEN queued IS NOT NULL THEN 'queued'
+                    WHEN accepted IS NOT NULL THEN 'accepted' WHEN kind IN ('milestone','blocker') THEN 'quiet' ELSE 'reserved' END,
+                'receipt',receipt,'accepted_ms',accepted,'queued_ms',queued,'observed_ms',a.observed,
+                'action',a.action,'action_seen_ms',a.action_seen))
+                FROM project_notices n LEFT JOIN admissions a USING(revision,kind,topic)
+                WHERE n.revision=projects.revision AND (coverage='current' OR receipt IS NOT NULL)) END)) ORDER BY revision))
+        FROM projects LEFT JOIN project_status USING(revision) WHERE ?1=?2 AND (cancelled IS NULL OR revision IN (
             SELECT revision FROM projects WHERE cancelled IS NOT NULL ORDER BY checked DESC,revision DESC LIMIT 16
         ))"#,0,0)
+}
+
+@derive(std.Json)
+priv struct NoticeDelivery {
+    id: str
+    state: str
+    action: str = ""
 }
 
 @derive(std.Json)
@@ -92,10 +154,17 @@ priv struct ProjectUpdate {
     coverage: str
     latest: str = ""
     cancel: str = ""
+    identity: str = ""
+    execution: str = "unknown"
+    action: str = ""
+    deliveries: Vec<NoticeDelivery> = []
 }
 
 priv fn valid_update(update: ProjectUpdate) -> bool {
     if !sdk_id(update.source,"ses_") || update.revision < 1 || update.generation < 0 { return false }
+    if update.execution != "unknown" && (update.identity.is_empty() ||
+        (update.execution != "running" && update.execution != "idle")) { return false }
+    if !update.action.is_empty() && !sdk_id(update.action,"msg_") { return false }
     match update.coverage {
         "current" => (update.latest.is_empty() || sdk_id(update.latest,"msg_")) &&
             (update.cancel.is_empty() || (sdk_id(update.cancel,"msg_") && !update.latest.is_empty()))
@@ -104,15 +173,41 @@ priv fn valid_update(update: ProjectUpdate) -> bool {
     }
 }
 
-priv fn reconcile_projects(updates: Vec<ProjectUpdate>) -> bool needs { Storage } {
+priv fn reconcile_projects(updates: Vec<ProjectUpdate>, partial: bool) -> bool needs { Storage } {
     if updates.len() > 8 || !execute("BEGIN IMMEDIATE") { return false }
     // Closing the exclusive writer rolls back any partial refresh.
     let count = Storage.step("SELECT count(*) FROM projects WHERE cancelled IS NULL","","")
-    if count < 0 || updates.len() != count.to_u64() { return false }
+    if count < 0 || (!partial && updates.len() != count.to_u64()) { return false }
     let seen: Vec<i64> = []
     for update in updates {
         if !valid_update(update) || seen.contains(update.revision) { return false }
         seen.push(update.revision)
+        if Storage.step(r#"INSERT INTO project_status(revision,identity,execution,observed,action,action_seen)
+            VALUES(?1->>'revision',?1->>'identity',?1->>'execution',
+                CASE WHEN ?1->>'execution'<>'unknown' THEN CAST(unixepoch('subsec')*1000 AS INTEGER) END,
+                nullif(?1->>'action',''),CASE WHEN ?1->>'action'<>'' THEN CAST(unixepoch('subsec')*1000 AS INTEGER) END)
+            ON CONFLICT(revision) DO UPDATE SET
+                identity=coalesce(nullif(excluded.identity,''),identity),
+                execution=excluded.execution,observed=excluded.observed,
+                action=coalesce(excluded.action,action),action_seen=coalesce(excluded.action_seen,action_seen)
+            WHERE identity='' OR excluded.identity='' OR identity=excluded.identity RETURNING 1"#,std.json.encode(update),"") != 1 { return false }
+        for delivery in update.deliveries {
+            if !sdk_id(delivery.id,"msg_") || (delivery.state!="queued" && delivery.state!="observed") ||
+                (!delivery.action.is_empty() && (delivery.state!="observed" || !sdk_id(delivery.action,"msg_"))) { return false }
+            if Storage.step(r#"UPDATE admissions SET
+                queued=coalesce(queued,CASE WHEN ?1->>'state'='queued' THEN CAST(unixepoch('subsec')*1000 AS INTEGER) END),
+                observed=coalesce(observed,CASE WHEN ?1->>'state'='observed' THEN CAST(unixepoch('subsec')*1000 AS INTEGER) END),
+                action=coalesce(nullif(?1->>'action',''),action),
+                action_seen=CASE WHEN ?1->>'action'<>'' THEN CAST(unixepoch('subsec')*1000 AS INTEGER) ELSE action_seen END
+                WHERE receipt=?1->>'id' AND revision=CAST(?2 AS INTEGER)
+                AND (observed IS NULL OR ?1->>'state'='observed')"#,std.json.encode(delivery),"${update.revision}") != 0 { return false }
+        }
+        // A reservation changes the evidence boundary. Pre-delivery activity
+        // cannot become proof of action on this handoff, even across refreshes.
+        if Storage.step(r#"UPDATE project_status AS s SET (action,action_seen)=(
+            SELECT action,action_seen FROM admissions a WHERE a.revision=s.revision AND kind='handoff')
+            WHERE revision=CAST(?1 AS INTEGER) AND EXISTS(
+                SELECT 1 FROM project_notices n WHERE n.revision=s.revision AND kind='handoff')"#,"${update.revision}","")!=0 { return false }
         if Storage.step(r#"UPDATE projects SET checked=CAST(unixepoch('subsec')*1000 AS INTEGER),
             coverage=?1->>'coverage', latest=coalesce(nullif(?1->>'latest',''),latest),
             cancelled=nullif(?1->>'cancel',''), generation=generation+1

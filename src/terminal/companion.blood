@@ -1,10 +1,36 @@
 namespace broski
 
-priv const COMPANION_USAGE: str = "Usage: broski setup | adopt SESSION | coordinator SESSION on [MEMORY_DIRECTORY] | coordinator SESSION off | track PROJECT_SESSION TASK | untrack PROJECT_SESSION | brief | detach"
+priv const COMPANION_USAGE: str = "Usage: broski setup | adopt SESSION | coordinator SESSION on [MEMORY_DIRECTORY] | coordinator SESSION off | model SESSION worker|coordinator MODEL | track PROJECT_SESSION TASK [REGISTRATION HOST CREATED_MS DIRECTORY LABEL] | verify-outcome SESSION MESSAGE | untrack PROJECT_SESSION | brief | detach"
+
+@derive(std.Json)
+priv struct ProjectOwner {
+    file: str
+    host: str
+    created: str
+    directory: str
+    label: str
+}
+
+@derive(std.Json)
+priv struct Admission {
+    revision: i64
+    message: str
+    kind: str
+    topic: str
+    receipt: str
+}
+
+priv fn model_reference(value: str) -> bool {
+    if value.len()>256 || !terminal_text(value) || value.contains(" ") || value.contains("\n") || value.contains("\t") ||
+        value.starts_with("/") || value.ends_with("#") { return false }
+    let parts = value.split("#")
+    parts.len()<=2 && parts[0].contains("/") && !parts[0].ends_with("/") &&
+        (parts.len()==1 || (!parts[1].is_empty() && !parts[1].contains("/")))
+}
 
 priv fn companion_command(name: str) -> bool {
     match name {
-        "setup" | "adopt" | "coordinator" | "track" | "untrack" | "brief" | "detach" | "--coordinator" | "--claim-here" | "--sources" | "--refresh" | "--route" | "--notice" | "--take" | "--version" => true
+        "setup" | "adopt" | "coordinator" | "model" | "track" | "verify-outcome" | "untrack" | "brief" | "detach" | "--coordinator" | "--claim-here" | "--sources" | "--refresh" | "--observe" | "--route" | "--notice" | "--admitted" | "--take" | "--follow" | "--version" => true
         _ => false
     }
 }
@@ -64,11 +90,15 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
     if !setup && op != "brief" && op != "detach" && op != "--coordinator" && !sdk_id(session,"ses_") {
         return report(COMPANION_USAGE,2)?
     }
-    let batch = if op == "--refresh" || op == "--notice" || op == "--claim-here" { std.sys.Stdio.read_all_bytes(65536)? } else { std.bytes.Bytes.new() }
+    let batch = if op == "--refresh" || op == "--observe" || op == "--notice" || op == "--admitted" || op == "--claim-here" { std.sys.Stdio.read_all_bytes(65536)? } else { std.bytes.Bytes.new() }
     defer Storage.close()
     if op == "--coordinator" {
         if Storage.reader() != 1 { return report("Cannot read store.",2)? }
-        return show_record(read_record(r#"SELECT coalesce((SELECT json_object('id',session,'memory',memory)
+        return show_record(read_record(r#"SELECT coalesce((SELECT json_object('id',session,'memory',memory,
+            'worker',(SELECT model FROM model_routes WHERE role='worker'),
+            'coordinator',(SELECT model FROM model_routes WHERE role='coordinator'),
+            'projects',json((SELECT json_group_array(json_object('source',source,'identity',coalesce(identity,'')))
+                FROM projects LEFT JOIN project_status USING(revision) WHERE owner='' AND cancelled IS NULL)))
             FROM companion JOIN coordinator USING(slot) WHERE ?1=?2),'null')"#,0,0))?
     }
     if op == "--sources" || op == "--route" || op == "brief" {
@@ -79,7 +109,8 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
             if matches != 1 { return report("Cannot read adoption.",2)? }
         }
         // An in-place binary upgrade can precede the next loader installation.
-        if op != "--route" && Storage.step("SELECT count(*) FROM sqlite_schema WHERE name='project_notices'","","") == 0 {
+        if Storage.step("SELECT count(*) FROM sqlite_schema WHERE name IN ('project_notices','project_status','admissions','model_routes','follow_up')","","") != 5 ||
+            Storage.step("SELECT count(*) FROM pragma_table_info('projects') WHERE name='owner'","","") != 1 {
             Storage.close()
             if !owned("broski.db",0o100000,false) || Storage.exclusive(1) != 1 ||
                 reopen(250).state is .Unavailable || !companion_schema() || !execute("BEGIN") {
@@ -99,6 +130,18 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
         if !companion_schema() { return report("Cannot initialize store.",2)? }
         if !install_plugin(config) { return report("Store ready. Check the installed server bundle and plugin directory.",2)? }
         return report("Ready. Run broski adopt SESSION for your private OpenCode conversation.",0)?
+    }
+    if op == "model" && adopted(session) {
+        if !companion_schema() { return report("Cannot read model settings.",2)? }
+        if args.len()==3 && args[2]=="off" && execute("DELETE FROM model_routes") {
+            return report("Model routing off.",0)?
+        }
+        if args.len()==4 && (args[2]=="worker" || args[2]=="coordinator") && model_reference(args[3]) &&
+            Storage.step(r#"INSERT INTO model_routes SELECT slot,?1,?2 FROM coordinator WHERE slot=1
+                ON CONFLICT(role) DO UPDATE SET model=excluded.model RETURNING 1"#,args[2],args[3])==1 {
+            return report("Model preference saved. Check availability in OpenCode.",0)?
+        }
+        return report("Enable coordinator mode, then use broski model SESSION worker|coordinator PROVIDER/MODEL[#VARIANT] or broski model SESSION off.",2)?
     }
     if op == "coordinator" && args.len() >= 3 && adopted(session) {
         if !companion_schema() { return report("Cannot read coordinator settings.",2)? }
@@ -151,9 +194,41 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
         }
         return report("Project access removed.",0)?
     }
-    if op == "track" && args.len() == 3 {
-        if !track_project(session,args[2]) { return report("Check adoption, independent source and task (1–512 bytes, up to eight projects). Untrack before changing a task.",2)? }
+    if op == "track" && (args.len() == 3 || args.len() == 8) {
+        let owner = ""
+        if args.len() == 8 {
+            if !args[3].starts_with("/") || !args[3].ends_with("/service.json") || !owned(args[3],0o100000,false) ||
+                !terminal_text(args[4]) || !terminal_text(args[5]) || !args[6].starts_with("/") ||
+                args[7]=="local" || args[7].contains("ses_") || args[7].len()>40 || !sdk_id("id_${args[7]}","id_") {
+                return report(COMPANION_USAGE,2)?
+            }
+            owner = std.json.encode(ProjectOwner { file: args[3].clone(), host: args[4].clone(), created: args[5].clone(), directory: args[6].clone(), label: args[7].clone() })
+            if owner.len() > 2048 { return report(COMPANION_USAGE,2)? }
+        }
+        if !companion_schema() || !track_project(session,args[2],owner) { return report("Check adoption, independent source and task (1–512 bytes, up to eight projects). Untrack before changing a task.",2)? }
         return report("Tracking. Send “Broski: cancel” in that project to cancel this responsibility.",0)?
+    }
+    if op == "verify-outcome" && args.len() == 3 && sdk_id(args[2],"msg_") {
+        if execute("BEGIN IMMEDIATE") && Storage.step(r#"UPDATE project_status SET verified=?2,verified_at=CAST(unixepoch('subsec')*1000 AS INTEGER)
+            WHERE action=?2 AND verified IS NULL AND revision IN
+            (SELECT revision FROM projects WHERE source=?1 AND latest IS NULL AND cancelled IS NULL AND coverage='current')
+            RETURNING 1"#,session,args[2]) == 1 &&
+            Storage.step("UPDATE project_notices SET pending=0 WHERE revision=(SELECT revision FROM projects WHERE source=?1)",session,"")==0 &&
+            execute("COMMIT") { return report("Owner verification recorded.",0)? }
+        return report("Expected the current project's observed action message.",2)?
+    }
+    if op == "--admitted" && args.len() == 2 {
+        let a = std.json.decode_bytes<Admission>(batch.view_of()) catch {
+            std.json.Bad { .. } => return report("Invalid admission.",2)?
+        }
+        if sdk_id(a.receipt,"msg_") && Storage.step(r#"INSERT INTO admissions(revision,kind,topic,receipt,accepted)
+            SELECT revision,kind,topic,?2->>'receipt',CAST(unixepoch('subsec')*1000 AS INTEGER)
+            FROM project_notices JOIN projects USING(revision) WHERE source=?1 AND revision=?2->>'revision'
+            AND message=?2->>'message' AND kind=?2->>'kind' AND topic=?2->>'topic'
+            AND kind IN ('handoff','decision','critical') AND cancelled IS NULL AND latest IS NULL
+            AND NOT EXISTS(SELECT 1 FROM project_status s WHERE s.revision=projects.revision AND verified IS NOT NULL)
+            RETURNING 1"#,session,std.json.encode(a)) == 1 { return report("accepted",0)? }
+        return report("Admission unavailable.",2)?
     }
     if op == "--notice" && args.len() == 2 {
         let notice = std.json.decode_bytes<ProjectNotice>(batch.view_of()) catch {
@@ -163,15 +238,30 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
         return report("Duplicate, stale or unavailable.",2)?
     }
     if op == "--take" && args.len() == 2 && adopted(session) {
-        if Storage.step("UPDATE project_notices SET pending=0 WHERE pending=1 AND revision IN (SELECT revision FROM projects WHERE cancelled IS NULL AND latest IS NULL)","","") == 0 &&
+        if Storage.step("UPDATE project_notices SET pending=0 WHERE pending=1 AND revision IN (SELECT revision FROM projects LEFT JOIN project_status USING(revision) WHERE cancelled IS NULL AND latest IS NULL AND verified IS NULL)","","") == 0 &&
             Storage.step("SELECT changes()","","") > 0 { return report("changed",0)? }
         return report("No pending changes.",2)?
     }
-    if op == "--refresh" && args.len() == 2 && adopted(session) {
+    if op == "--follow" && args.len()==2 && adopted(session) && execute("BEGIN IMMEDIATE") {
+        let .Some(notes) = read_record(r#"SELECT json_group_array(json_object(
+            'project',revision,'missing',missing,'receipt',receipt,'action',action))
+            FROM follow_up WHERE marker IS NOT shown AND action IS NOT NULL AND ?1=?2"#,0,0)
+            else { return report("Unavailable.",2)? }
+        if notes!="[]" && execute(r#"UPDATE project_status SET shown=f.marker FROM follow_up f
+            WHERE project_status.revision=f.revision AND f.marker IS NOT f.shown
+            AND f.action IS NOT NULL"#) && execute("COMMIT") {
+            return report(notes,0)?
+        }
+        return report("No new follow-up.",2)?
+    }
+    if (op == "--refresh" || op=="--observe") && args.len() == 2 && adopted(session) {
         let updates = std.json.decode_bytes<Vec<ProjectUpdate>>(batch.view_of()) catch {
             std.json.Bad { .. } => return report("Invalid project updates.",2)?
         }
-        if reconcile_projects(updates) { return show_record(companion_brief())? }
+        if op=="--observe" && (updates.len()!=1 || Storage.step("SELECT count(*) FROM projects WHERE source=?1 AND owner='' AND latest IS NULL AND cancelled IS NULL",updates[0].source,"")!=1) {
+            return report("Project not eligible.",2)?
+        }
+        if reconcile_projects(updates,op=="--observe") { return show_record(companion_brief())? }
         return report("Project list changed or unavailable. Refresh again.",2)?
     }
     report(COMPANION_USAGE,2)?
