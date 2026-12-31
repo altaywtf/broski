@@ -1,0 +1,41 @@
+# Temporary: prove one published pair, then close without merging.
+name: Rollback proof
+on:
+  pull_request:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  pair:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
+        with:
+          version: 2026.12.22
+          cache: false
+      - run: mise run setup
+      - name: Fetch both published packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download 53026628497 --repo "$GITHUB_REPOSITORY" --name tested-companion --dir "$RUNNER_TEMP/candidate"
+          gh run download 53019760489 --repo "$GITHUB_REPOSITORY" --name tested-companion --dir "$RUNNER_TEMP/previous"
+          archive=broski-0.1.0-macos-arm64.tar.gz
+          shasum -a 256 -c - <<EOF
+          ca74d63d1668a3d45e0e2c12db474c5a6b5a3e5e104a92508fe1afd93d91fda3  $RUNNER_TEMP/candidate/$archive
+          b3d9de47b0c15e6eea8a35d8e24d70ff8bfa316928d9a11c651601ad64a9af14  $RUNNER_TEMP/previous/$archive
+          EOF
+      - name: Upgrade, restart and roll back
+        run: |
+          mkdir "$RUNNER_TEMP/opencode"
+          curl -qfsSL --max-time 180 --retry 2 -o "$RUNNER_TEMP/opencode.zip" \
+            https://github.com/anomalyco/opencode/releases/download/v2.7.0/opencode-darwin-arm64.zip
+          echo "241b846a3008c6b5ca091f50d9cedcfcebd21b298d51e9b83c451bb2821a055c  $RUNNER_TEMP/opencode.zip" | shasum -a 256 -c -
+          tar -xf "$RUNNER_TEMP/opencode.zip" -C "$RUNNER_TEMP/opencode"
+          export PATH="$RUNNER_TEMP/opencode:$PATH"
+          archive=broski-0.1.0-macos-arm64.tar.gz
+          bash packaging/verify-companion.sh "$RUNNER_TEMP/candidate/$archive" "$RUNNER_TEMP/previous/$archive"
