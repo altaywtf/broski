@@ -1321,10 +1321,13 @@ const across = Effect.fnUntraced(function*(dir: string, env: Record<string,strin
     await owner(`session/${external.id}/synthetic`, { text: "other service idle" })
     await wait(owner, external.id)
     cli("track", external.id, "other service quiet", file, hostname(), String(external.time.created), peer, "quiet-owner")
-    const source = Schema.decodeUnknownSync(Schema.Array(Schema.Struct({
-      source: Schema.String, revision: Schema.Int,
+    const externalSource = () => Schema.decodeUnknownSync(Schema.Array(Schema.Struct({
+      source: Schema.String, revision: Schema.Int, generation: Schema.Int,
     })))(JSON.parse(cli("--sources", home))).find(row => row.source === external.id)
+    const source = externalSource()
     assert(source)
+    await eventually(() => statusOf(source.revision)?.execution === "idle", "quiet owner initial observation")
+    const generation = externalSource()!.generation
     const db = new Database(`${dir}/data/broski/broski.db`, { readwrite: true, create: false })
     try {
       db.run("PRAGMA busy_timeout=2000")
@@ -1335,6 +1338,10 @@ const across = Effect.fnUntraced(function*(dir: string, env: Record<string,strin
     } finally {
       db.close()
     }
+    // Changing the receipt set schedules a background sync. Check the
+    // negative control against that committed snapshot before untracking.
+    await eventually(() => externalSource()!.generation > generation &&
+      statusOf(source.revision)?.execution === "idle", "quiet owner receipt reconciliation")
     await none("other service check")
     cli("untrack", external.id)
     console.log("PASS: quiet handoff reminder and negative controls")
