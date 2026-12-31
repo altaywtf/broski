@@ -66,8 +66,9 @@ type Runtime = { writer: Semaphore.Semaphore, users: number, stop?: () => void }
 const host = globalThis as typeof globalThis & { [runtimeKey]?: Runtime }
 const runtime: Runtime = host[runtimeKey] ??= { writer: Semaphore.makeUnsafe(1), users: 0 }
 const writer = runtime.writer
-export const run = (exe: string, op: string, id: string, input = "") => {
+export const run = (exe: string, op: string, id: string, input = "", ready?: () => boolean) => {
   const command = Effect.tryPromise(signal => new Promise<string>((resolve, reject) => {
+    if (ready && !ready()) return reject(Error("Reservation precondition changed"))
     const { HOME, XDG_DATA_HOME, XDG_CONFIG_HOME } = process.env
     const child = execFile(exe, [op, id], {
       env: { HOME, XDG_DATA_HOME, XDG_CONFIG_HOME }, cwd: "/", signal, timeout: 1500, maxBuffer: 65536,
@@ -133,9 +134,9 @@ const read = (endpoint: Target, path: string, trace?: ReadTrace) => Effect.tryPr
   catch: error => error instanceof RemoteReadError ? error : error instanceof Error ? error : Error("OpenCode read failed"),
 })
 
-const independent = Effect.fnUntraced(function*(endpoint: Target, id: string, trace?: ReadTrace) {
+const independent = Effect.fnUntraced(function*(endpoint: Target, id: string, trace?: ReadTrace, observing = false) {
   const { data } = yield* Schema.decodeUnknownEffect(session)(yield* read(endpoint, `session/${id}`, trace))
-  if (data.id === id && data.fork === undefined && data.parentID === undefined && data.revert === undefined &&
+  if (data.id === id && data.fork === undefined && data.parentID === undefined && (observing || data.revert === undefined) &&
       data.time.archived === undefined && data.time.created > 0 && data.projectID && data.location.directory.startsWith("/")) return data
 })
 export const root = Effect.fnUntraced(function*(endpoint: Target, id: string, trace?: ReadTrace) {
@@ -445,8 +446,10 @@ export const refreshSnapshot = Effect.fnUntraced(function*(exe: string, id: stri
   superseded?: (source: string) => boolean) {
   const endpoint = yield* local().pipe(Effect.catch(() => Effect.succeed(undefined)))
   if (!endpoint) return { reason: "Local OpenCode service unavailable.", hold: true }
-  const independent = yield* root(endpoint, id).pipe(Effect.catch(() => Effect.succeed(false)))
-  if (!independent) return { reason: "Adopted session is not an independent OpenCode session.", hold: false }
+  // A staged revert in the assistant must not hide remote cancellations.
+  // Only the background observer can proceed; turns and writes still require root().
+  const home = yield* independent(endpoint, id, undefined, !!superseded).pipe(Effect.catch(() => Effect.succeed(undefined)))
+  if (!home) return { reason: "Adopted session is not an independent OpenCode session.", hold: false }
   const updates = yield* Effect.forEach(grants, grant => Effect.gen(function*() {
     const spec = grant.owner
       ? yield* Schema.decodeUnknownEffect(ownerSpec)(grant.owner).pipe(Effect.catch(() => Effect.succeed(undefined)))
@@ -785,10 +788,11 @@ export const send = async (exe: string, ctx: Plugin.Context, call: Call, action:
     const endpoint = prepared?.endpoint
     if (!endpoint || call.signal.aborted)
       return { content: `Broski: remote handoff for project #${target.revision} could not verify the target service or session. No message was sent; do not retry or dispatch a worker.` }
+    const ready = () => !call.signal.aborted && !!endpoint.remote && clientFor(endpoint.remote) === prepared.client
     const consumed = await Effect.runPromise(run(exe, "--handoff-remote", target.source, JSON.stringify({
       revision: target.revision, message: call.messageID,
       ...(confirmRemote ? { home: call.sessionID, identity: target.identity, owner: target.owner, assignment: target.task } : {}),
-    })).pipe(Effect.timeout("5 seconds"), Effect.catch(() => Effect.succeed(undefined))))
+    }), ready).pipe(Effect.timeout("5 seconds"), Effect.catch(() => Effect.succeed(undefined))))
     if (!consumed)
       return { content: `Broski: remote handoff for project #${target.revision} was not sent because the owner permission was withdrawn, already used or the project changed. Check broski brief; do not retry or dispatch a worker.` }
     let assignment = ""
@@ -798,7 +802,7 @@ export const send = async (exe: string, ctx: Plugin.Context, call: Call, action:
     const text = handoffText(assignment)
     const id = handoffID(call.messageID,target.revision)
     try {
-      if (!endpoint.remote || clientFor(endpoint.remote) !== prepared.client) throw Error("Service changed")
+      if (!ready()) throw Error("Service changed")
       const receipt = await prepared.client.session.synthetic({
         sessionID: target.source, id, text, description: "Broski · handoff", delivery: "steer",
       }, { signal: call.signal })

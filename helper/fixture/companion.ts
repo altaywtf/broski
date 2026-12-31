@@ -1639,8 +1639,8 @@ printf '%s\n' "$pw"
   let streams = 0
   let disconnected = false
   let pauseRead = ""
-  const captured = Promise.withResolvers<void>()
-  const releaseRead = Promise.withResolvers<void>()
+  let captured = Promise.withResolvers<void>()
+  let releaseRead = Promise.withResolvers<void>()
   const traffic: string[] = []
   const proxy = Bun.serve({
     hostname: "127.0.0.1", port: 0,
@@ -1805,9 +1805,30 @@ printf '%s\n' "$pw"
       const other = () => JSON.parse(cli("brief").split("\n")[1]).responsibilities.find((r: {owner:string}) => r.owner === "second-owner")
       await until(() => other()?.state === "active")
       assert.equal(streams,1)
+      cli("handoff-remote", second.id, "on")
+      pauseRead = `/api/session/${second.id}/message`
+      tool = { name: "broski_handoff", arguments: JSON.stringify({ project: other().project }) }
+      await api(`session/${home}/prompt`, { text: "send the second assignment" })
+      const captureTimeout = setTimeout(() => captured.reject(Error("No preflight read")), 8000)
+      try {
+        await captured.promise
+        events.abort()
+        events = new AbortController()
+        await until(() => streams === 2 && other()?.state === "active")
+      } finally {
+        clearTimeout(captureTimeout)
+        releaseRead.resolve()
+      }
+      await wait(api,home)
+      assert.equal(JSON.parse(cli("--sources",home)).find((s: {source:string}) => s.source === second.id).remote_handoff, "authorized")
+      assert.equal(traffic.filter(r => r.startsWith("POST")).length,1)
+      captured = Promise.withResolvers<void>()
+      releaseRead = Promise.withResolvers<void>()
       disconnected = true
       events.abort()
       await until(() => stored()?.state === "unavailable" && other()?.execution === "unknown")
+      const latest = list(await api(`session/${home}/message?type=user&order=desc&limit=1`))[0]
+      await api(`session/${home}/revert/stage`, { messageID: idOf(latest).id, files: false })
       await turn(owner,external.id,"hold this during outage")
       pauseRead = `/api/session/${second.id}/message`
       events = new AbortController()
@@ -1821,7 +1842,8 @@ printf '%s\n' "$pw"
         releaseRead.resolve()
       }
       await until(() => stored()?.state === "review" && other()?.state === "cancelled")
-      assert.equal(streams,2)
+      await api(`session/${home}/revert`, undefined, "DELETE")
+      assert.equal(streams,3)
       assert.equal(traffic.filter(r => r.startsWith("POST")).length,1)
       console.log("PASS: HTTPS two roots, one stream, zero ordinary reads, one POST, native replay, receipt, action, reconnect hold and cancellation during hydration")
       cli("detach")

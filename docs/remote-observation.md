@@ -17,8 +17,9 @@ metadata is unavailable or incomplete; counts are then `unknown`, not `0`.
 
 It distinguishes stopped, idle, waiting (including queued input and meaningful
 background work), running (including active children), offline, unknown and
-owner-verified outcomes. A failed refresh returns the bounded reason without
-retrying or delegating to a worker. The tool adds no grants, permissions,
+owner-verified outcomes. If background evidence changes during a status check,
+the tool can refresh the same grants once more within its deadline. Failures
+return a bounded reason without delegating. The tool adds no grants, permissions,
 endpoints, credentials, wake authority or access to untracked sessions. Workers
 and nested descendants are not offered the tool and are denied if they call it.
 

@@ -145,11 +145,23 @@ export default (exe: string): Plugin.Plugin => ({
               Effect.catch(() => Effect.succeed({ unavailable: "Private Broski store unavailable or busy." })),
             )
             if ("unavailable" in raw) return raw
-            const grants = yield* Schema.decodeUnknownEffect(sources)(raw.value).pipe(
+            let grants = yield* Schema.decodeUnknownEffect(sources)(raw.value).pipe(
               Effect.catch(() => Effect.succeed(undefined)),
             )
             if (!grants) return { unavailable: "Project status is only available in the adopted assistant conversation." }
-            const snapshot = yield* refreshSnapshot(exe, call.sessionID, grants)
+            let snapshot = yield* refreshSnapshot(exe, call.sessionID, grants)
+            // A background observation can win the generation check while
+            // this tool reads the service. Re-read once for the same grants.
+            if ("reason" in snapshot && snapshot.hold) {
+              const latest = yield* Schema.decodeUnknownEffect(sources)(yield* run(exe, "--sources", call.sessionID))
+              const prior = grants
+              if (latest && latest.length === prior.length &&
+                  latest.every((g,i) => g.revision === prior[i].revision && g.source === prior[i].source) &&
+                  latest.some((g,i) => g.generation !== prior[i].generation)) {
+                grants = latest
+                snapshot = yield* refreshSnapshot(exe, call.sessionID, latest)
+              }
+            }
             if ("reason" in snapshot) return { unavailable: snapshot.reason }
             try {
               return projectStatuses(snapshot.brief, grants, Date.now())
