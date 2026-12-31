@@ -5,6 +5,7 @@ import { execFile } from "node:child_process"
 import { lstat, readFile } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
 import { watch } from "node:fs"
+import { setTimeout as delay } from "node:timers/promises"
 import {
   build, clientFor, installPool, poolBuild, readService, reconcileServices, rememberChildren, ServiceClock, settled, type Binding,
 } from "./service"
@@ -363,7 +364,9 @@ const worktreeMoved = Effect.fnUntraced(function*(endpoint: Target, old: string,
 const settleOwner = Effect.fnUntraced(function*(grant: Pick<typeof source.Type, "owner">) {
   if (!grant.owner) return
   const spec = yield* Schema.decodeUnknownEffect(ownerSpec)(grant.owner)
-  const origin = spec.file ? (yield* registered(spec.file))?.url : spec.endpoint && remoteOrigin(spec.endpoint)
+  // The monitor opens no connection to a local service that isn't running.
+  const origin = spec.file ? (yield* Effect.tryPromise(() => Service.discover({ file: spec.file })))?.url
+    : spec.endpoint && remoteOrigin(spec.endpoint)
   if (origin) yield* Effect.tryPromise(signal => settled({ origin, profile: spec.file ? "" : spec.profile ?? "" }, signal))
 }, Effect.catch(() => Effect.void))
 const ownerFailure = (refusal: RefusalReason, reason = "") => ({ reason, refusal })
@@ -1056,6 +1059,21 @@ function monitor(exe: string) {
           const targets = new Map<string, { profile: string, roots: Set<string>, endpoint?: Endpoint }>()
           bindings.clear()
           const watched = new Set<string>()
+          // OpenCode registers before it is ready and doesn't write the file
+          // again, so the watch alone would miss a service that is starting.
+          const awaited = new Set<string>()
+          const awaitReady = async (file: string) => {
+            if (awaited.has(file)) return
+            awaited.add(file)
+            while (!observing.aborted) {
+              await delay(1000, undefined, { signal: observing }).catch(() => {})
+              if (observing.aborted || !await Service.discover({ file }).catch(() => undefined)) continue
+              if (observing.aborted) return
+              invalidated = true
+              schedule()
+              return
+            }
+          }
           const observeFile = (file: string) => {
             if (watched.has(file)) return
             watched.add(file)
@@ -1079,6 +1097,7 @@ function monitor(exe: string) {
               const record = await Effect.runPromise(registered(file), { signal }).catch(() => undefined)
               if (!record || record.pid === process.pid) continue
               endpoint = await Service.discover({ file }).catch(() => undefined)
+              if (!endpoint) void awaitReady(file)
               if (!endpoint?.auth || endpoint.url !== record.url) continue
               binding = { origin: endpoint.url, profile: "" }
             }

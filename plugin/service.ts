@@ -100,6 +100,7 @@ type Connection = Target & {
   client?: Client
   children: Map<string, Set<string>>
   connected: boolean
+  attempts: number
   // Set only between attempts. Ends the pause and tries again now.
   retry?: () => void
 }
@@ -146,13 +147,14 @@ function pool(id: string) {
   // attempts, so "offline" means that an attempt failed.
   async function settled(binding: Binding, signal: AbortSignal) {
     const deadline = performance.now() + 2000
-    let retried: Connection | undefined
+    let seen: { service: Connection, attempts: number } | undefined
     while (!signal.aborted && performance.now() < deadline) {
       const service = services.get(binding.origin)
       if (service && (service.profile !== binding.profile || (service.client && service.connected))) return
+      if (service && seen?.service !== service) seen = { service, attempts: service.attempts }
       if (service?.retry) {
-        if (retried === service) return
-        retried = service
+        // Concurrent requests share the attempt that one of them started.
+        if (seen && service.attempts > seen.attempts) return
         service.retry()
       }
       await delay(25, undefined, { signal }).catch(() => {})
@@ -180,13 +182,14 @@ function pool(id: string) {
     }
     for (const [origin, target] of targets) {
       if (services.has(origin)) continue
-      const service: Connection = { ...target, stop: new AbortController(), connected: false, children: new Map() }
+      const service: Connection = { ...target, stop: new AbortController(), connected: false, attempts: 0, children: new Map() }
       services.set(origin, service)
       changed(origin)
       const { signal } = service.stop
       const listen = async () => {
         let backoff = 250
         while (!signal.aborted) {
+          service.attempts++
           const attempt = new AbortController()
           const scope = AbortSignal.any([signal, attempt.signal])
           let connectedAt = 0

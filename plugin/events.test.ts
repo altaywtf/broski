@@ -32,7 +32,7 @@ const session = (id: string, projectID: string, directory: string) => ({
 // Bun can time out a test without unwinding its pending async function.
 let cleanup: (() => void) | undefined
 afterEach(() => { cleanup?.(); cleanup = undefined })
-function harness() {
+function harness(starting = false) {
   const root = mkdtempSync(join(tmpdir(), "broski-events-"))
   const previous = Object.fromEntries(ENV.map(key => [key, process.env[key]])) as Record<typeof ENV[number], string | undefined>
   const originalFetch = globalThis.fetch
@@ -57,7 +57,7 @@ function harness() {
     const frame = (event: Json) => encoder.encode(`data: ${JSON.stringify(event)}\n\n`)
     const state = {
       active: {} as Record<string, { type: "running" }>, streams: new Set<ReadableStreamDefaultController<Uint8Array>>(),
-      activeGate: undefined as Gate | undefined, activeReads: 0,
+      activeGate: undefined as Gate | undefined, activeReads: 0, starting, startingReads: 0,
     }
     // Acknowledge an SSE chunk after a turn that lets queued production handlers run.
     globalThis.fetch = (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
@@ -78,10 +78,13 @@ function harness() {
     const handler = (local: boolean) => async (req: Request) => {
       const url = new URL(req.url)
       if (req.headers.get("authorization") !== (local ? LOCAL_AUTH : REMOTE_AUTH)) return json({ _tag: "Unauthorized" }, 401)
+      const starting = !local && state.starting
+      if (starting) state.startingReads++
+      if (starting && url.pathname !== "/api/info") return json({ _tag: "ServiceUnavailable" }, 503)
       if (url.pathname === "/api/info") return json({
         version: "2.7.0", pid: local ? process.pid : remotePid, hostname: local ? "fixture-local" : "fixture-owner",
         urls: [`http://127.0.0.1:${local ? localPort : remotePort}`], paths: { tmp: "/tmp" },
-      })
+      }, starting ? 503 : 200)
       if (local) return url.pathname === `/api/session/${HOME}`
         ? json(session(HOME, "prj_fixture_home", "/synthetic/home")) : json({ _tag: "NotFound" }, 404)
       if (req.method !== "GET") return json({ _tag: "MethodNotAllowed" }, 405)
@@ -181,6 +184,18 @@ const holdRefresh = async (h: Harness, id: string) => {
   return busy
 }
 describe("production monitor event hints", () => {
+  test("a service that registers before it is ready is connected once it is", async () => {
+    const h = harness(true)
+    await waitFor(() => h.state.startingReads > 0, "a check of the starting service")
+    await Bun.sleep(200)
+    expect(h.state.streams.size).toBe(0)
+    h.state.starting = false
+    await h.ready()
+    expect(h.state.streams.size).toBe(1)
+    const reads = h.state.activeReads
+    await Bun.sleep(1500)
+    expect(h.state.activeReads).toBe(reads)
+  }, 15000)
   monitorTest("hints while a refresh is busy coalesce into one follow-up refresh", async h => {
     const before = h.syncs().length
     const busy = await holdRefresh(h, "evt_busy_start")

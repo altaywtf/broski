@@ -232,6 +232,7 @@ async function harness(options: {
     return {
       exe, home, grants, calls,
       reconnect,
+      stopRemote: () => { remoteServer?.stop(true); remoteServer = undefined },
       reads: () => remoteReads,
       sourceReads: (id: string) => counts.get(id) ?? 0,
       resetReads: () => { remoteReads = 0; counts.clear() },
@@ -434,4 +435,14 @@ test("a status check waits for a reconnection, but the monitor does not", async 
   drop()
   expect(await coverage(() => false)).toBe("unavailable")
   await Bun.sleep(400)
+})
+
+test("a status check doesn't wait for a local service that has stopped", async () => {
+  const h = await harness({ sources: owner => [remoteGrant(owner, A)], scenario: {} })
+  h.stopRemote()
+  const started = performance.now()
+  const result = await Effect.runPromise(refreshSnapshot(h.exe, HOME, h.grants))
+  if (!("brief" in result)) throw Error(`Expected brief, got ${JSON.stringify(result)}`)
+  expect(result.observations?.[0]?.coverage).toBe("unavailable")
+  expect(performance.now() - started).toBeLessThan(1000)
 })

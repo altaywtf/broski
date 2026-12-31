@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test"
+import { execFileSync } from "node:child_process"
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -19,6 +20,8 @@ beforeEach(() => {
   config = join(root, ".config/fnox/config.toml")
   writeFileSync(config, "first", { mode: 0o600 })
   writeFileSync(join(root, "bin/fnox"), "#!/bin/sh\nsleep 0.1\necho fixture-password\n", { mode: 0o755 })
+  // macOS checks a new script on its first launch, which can outlast the wait.
+  execFileSync(join(root, "bin/fnox"))
   previous = { HOME: process.env.HOME, PATH: process.env.PATH }
   process.env.HOME = root
   process.env.PATH = `${root}/bin:${process.env.PATH}`
@@ -87,6 +90,15 @@ test("a service that is really offline costs one new attempt, not the full wait"
   await Bun.sleep(50)
   expect(await wait()).toBeLessThan(700)
   expect(online()).toBe(false)
+  expect(attempts).toBe(4)
+})
+
+test("requests at the same time share one new attempt", async () => {
+  up = false
+  connect()
+  await waitFor(() => attempts === 3, "three failed attempts")
+  await Bun.sleep(50)
+  await Promise.all([wait(), wait(), wait(), wait()])
   expect(attempts).toBe(4)
 })
 
