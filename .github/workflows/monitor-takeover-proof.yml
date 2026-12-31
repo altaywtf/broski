@@ -63,7 +63,7 @@ jobs:
       - name: Build new and broken packages
         run: |
           mise run companion-build
-          cp dist/homebrew-broski/broski-0.1.0-macos-arm64.tar.gz "$RUNNER_TEMP/proof-packages/new.tar.gz"
+          cp dist/homebrew-broski/broski-0.1.0.tar.gz "$RUNNER_TEMP/proof-packages/new.tar.gz"
           mkdir -p "$RUNNER_TEMP/broken-src/plugin"
           cp plugin/{links,projects,server,service,status}.ts plugin/bun.lock plugin/package.json "$RUNNER_TEMP/broken-src/plugin/"
           ln -s "$PWD/plugin/node_modules" "$RUNNER_TEMP/broken-src/plugin/node_modules"
