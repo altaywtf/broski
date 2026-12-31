@@ -236,8 +236,10 @@ receiver evidence.
 
 In the isolated Linux lab, after `broski init`, run
 `broski pair --loopback PORT` and send the displayed phrase in the intended
-private conversation. If an attempt failed, send the new phrase and confirm
-progress sharing in the terminal.
+private conversation; it must appear once in the first 100 pending updates,
+and pairing does not acknowledge them. If an attempt failed, send the new
+phrase and confirm progress sharing in the terminal; a phrase behind an
+already full batch cannot be verified.
 
 Run `broski daemon --synthetic-private` to poll; `broski status` reports when
 it exits or reasoning stops. Three consecutive polling failures pause the
@@ -315,8 +317,10 @@ echo finish | /broski chat 8 103 --think
 ```
 
 Read `turn` and `answer` through status; only a current eligible answer is
-visible and `no_helper` leaves no new event. Submit a fresh `--think`
-correction to authorize another turn; a duplicate never renews authority.
+visible and `no_helper` leaves no new event. A `--think` correction can
+return `queued` while `turn` is `waiting`; a restart expires waiting
+corrections, so submit a fresh `--think` correction to authorize another
+turn. A duplicate never renews authority.
 
 ### Recover a blocked case
 

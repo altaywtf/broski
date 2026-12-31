@@ -201,16 +201,17 @@ transport, copies no credentials and never searches other services for a
 session. It refuses a second grant for the same ID. Only local projects can
 send reports or receive handoffs.
 
-Tracking goes on hold if the registration, process, session or history
-changes or becomes inaccessible, removing Broski's snapshot and managed
-tools while native turns remain. The trusted registration directory is part
-of identity and must not point at another installation or clone. Moving a
-session into a native worktree of the same repository changes its directory
-and puts tracking on hold: `broski brief` reports the reason and Broski does
-not re-bind. Confirm with `broski untrack SESSION` and track again; moving
-back restores tracking without a new grant. External services have no event
-subscription; idle alone never wakes the assistant, and no delivery is
-retried. Offline observations can be stale.
+The service may restart in place. Tracking goes on hold if its registration
+or identity changes, or the service or session becomes moved, archived,
+inaccessible or its history is incomplete, removing Broski's snapshot and
+managed tools while native turns remain. The trusted registration directory
+is part of identity and must not point at another installation or clone.
+Moving a session into a native worktree of the same repository changes its
+directory and puts tracking on hold: `broski brief` reports the reason and
+Broski does not re-bind. Confirm with `broski untrack SESSION` and track
+again; moving back restores tracking without a new grant. External services
+have no event subscription; idle alone never wakes the assistant, and no
+delivery is retried. Offline observations can be stale.
 
 After independently checking the result, the owner can record that judgment
 with `broski verify-outcome ses_project msg_action` using the observed action
