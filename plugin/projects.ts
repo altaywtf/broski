@@ -5,7 +5,9 @@ import { execFile } from "node:child_process"
 import { lstat, readFile } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
 import { watch } from "node:fs"
-import { clientFor, readService, reconcileServices, rememberChildren, ServiceClock, type Binding } from "./service"
+import {
+  build, clientFor, installPool, poolBuild, readService, reconcileServices, rememberChildren, ServiceClock, type Binding,
+} from "./service"
 import {
   capTitle, conversationMarkdown, conversationName, grantLink, matchConversation, parseIdentity, withObserved,
 } from "./links"
@@ -88,7 +90,10 @@ const childPage = Schema.Struct({
 // The CLI takes a nonblocking exclusive writer lock. Concurrent tools can
 // share an assistant message and must not contend with each other or refresh.
 const runtimeKey = Symbol.for("broski.coordination.v1")
-type Runtime = { writer: Semaphore.Semaphore, users: number, stop?: () => void }
+type Runtime = {
+  writer: Semaphore.Semaphore, users: number, stop?: () => void
+  monitor?: { build: string, exe: string, stop: () => void }
+}
 const host = globalThis as typeof globalThis & { [runtimeKey]?: Runtime }
 const runtime: Runtime = host[runtimeKey] ??= { writer: Semaphore.makeUnsafe(1), users: 0 }
 const writer = runtime.writer
@@ -1053,9 +1058,21 @@ export const send = async (exe: string, ctx: Plugin.Context, call: Call, action:
 }
 
 export function subscribe(exe: string) {
-  runtime.stop ??= monitor(exe)
+  // Older builds only know `stop`, so a monitor they started won't match the
+  // recorded one. Another CLI path also needs a new monitor: an upgrade can
+  // delete the path that the running monitor calls.
+  const running = runtime.monitor
+  if (!runtime.stop || running?.stop !== runtime.stop || running.build !== build || running.exe !== exe) {
+    runtime.stop?.()
+    if (poolBuild() !== build) installPool()
+    runtime.stop = monitor(exe)
+    runtime.monitor = { build, exe, stop: runtime.stop }
+  }
   runtime.users++
+  let active = true
   return () => {
+    if (!active) return
+    active = false
     if (--runtime.users === 0) {
       runtime.stop?.()
       runtime.stop = undefined

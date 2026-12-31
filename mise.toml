@@ -40,7 +40,9 @@ trap 'rm -rf "$stage"' EXIT
 mkdir -p "$stage/bin" "$stage/share/broski/blood" "$stage/share/broski/desktop"
 BLOOD_CPU=generic blood build --release -o "$stage/bin/broski"
 test "$("$stage/bin/broski" --version)" = "broski $version"
-bun build plugin/server.ts --target=node --minify --outfile "$stage/share/broski/server.js" --metafile="$stage/meta.json"
+build=$(shasum -a 256 plugin/{links,projects,server,service,status}.ts plugin/bun.lock | shasum -a 256 | cut -d' ' -f1)
+bun build plugin/server.ts --target=node --minify --define "__BROSKI_BUILD__=\"$build\"" --outfile "$stage/share/broski/server.js" --metafile="$stage/meta.json"
+grep -qF "$build" "$stage/share/broski/server.js"
 bun -e '
   const meta = await Bun.file(process.argv[1]).json()
   for (const output of Object.values(meta.outputs)) {

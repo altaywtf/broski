@@ -136,8 +136,10 @@ Older versions do not recognize these pauses.
 
 Run `broski setup` from the new installation as the same owner with the
 same data and config paths. Setup upgrades the existing store and points
-the loader at that package's CLI and plugin. Restart OpenCode and compare
-`broski brief` with your saved assignments, holds and cancellations.
+the loader at that package's CLI and plugin. When OpenCode loads the new
+plugin, it replaces the old version's monitor and connections. Restart
+OpenCode to replace everything else, then compare `broski brief` with your
+saved assignments, holds and cancellations.
 Do not detach or re-enroll to upgrade.
 
 To switch back to a tested previous package, stop OpenCode, run that
