@@ -160,8 +160,7 @@ and inaccessible sources hold the task; idle sessions never prove completion.
 
 Ask “Who are you, what are you following and what changed?” in the adopted
 conversation. The plugin reads authorized history, including before
-compaction, and starts no turns while you are away; observation alone does
-not wake OpenCode and waits for the next turn. `broski brief` works offline
+compaction. Observation never starts a turn. `broski brief` works offline
 and shows the last saved check, which may be stale. Check `broski brief` and
 store permissions before relying on old answers.
 
@@ -190,23 +189,19 @@ not wake the root, change its assignment or create a worker. For HTTPS,
 `HTTPS_ORIGIN` is an exact `https://host:port` origin without path, query or
 credentials. `PROFILE` is a
 non-secret name in the trusted operator's `$HOME/.config/fnox/config.toml`;
-its scoped `OPENCODE_PASSWORD` is resolved only by the native OpenCode CLI
-for fixed read-only requests. No credential is stored in Broski or copied to
-`service.json`. The selected profile is re-read on each refresh, so an
-already-running assistant service picks up credential updates without
-restart; its environment needs `fnox` and `opencode` on `PATH` and the same
-`$HOME`. TLS verification and authentication stay with the native client,
-and model input never supplies an endpoint or route. Only local projects can
-send reports. External tracking stays read-only until the local owner grants
-one loopback remote handoff below.
+the plugin resolves `OPENCODE_PASSWORD` through `fnox` on connection and
+reconnect. Use one profile per origin. Keep `fnox` on the service's `PATH`
+and use the same `$HOME`. The authenticated client keeps credentials in
+memory, verifies TLS and refuses redirects. Model input never supplies an
+endpoint or route.
 
 For loopback, the owner must be accessible through an authenticated native
 registration (`service.json`, owner only). Use a trusted registration
 directory. Keep one private store per assistant service. Broski stores no
 credentials, adds no proxy or credential store and never searches other
 services for a session. It refuses a second grant for the same ID. Only local
-projects can send reports; an external loopback project can receive one
-owner-authorized handoff below. HTTPS projects remain read-only.
+projects can send reports. Both external transports support the
+owner-authorized handoff below.
 
 The service may restart in place. Tracking goes on hold if its registration,
 HTTPS origin or identity changes, or the service or session becomes moved,
@@ -217,9 +212,10 @@ installation or clone; native TLS authenticates an HTTPS origin. Moving a
 session into a native worktree of the same repository changes its directory
 and puts tracking on hold: `broski brief` reports the reason and Broski does
 not re-bind. Confirm with `broski untrack SESSION` and track again; moving
-back restores tracking without a new grant. External services have no event
-subscription; idle alone never wakes the assistant, and no delivery is
-retried. Offline observations can be stale.
+back restores tracking without a new grant. Each external service shares
+one event stream. On reconnect Broski reads current state and reconciles
+missed input before reporting activity. Ordinary turns use saved external
+observations. Check their timestamps: offline observations can be stale.
 
 After independently checking the result, the owner can record that judgment
 with `broski verify-outcome ses_project ACTION_ID`, replacing `ACTION_ID`
@@ -233,8 +229,10 @@ The adopted assistant can call the read-only `broski_projects` tool to refresh i
 
 ### One remote handoff
 
-Tracking an external project stays read-only. To allow one handoff to that
-project's existing lead, run as the local owner after the project is current:
+Tracking grants observation only. Ask the assistant to hand off the tracked
+assignment with `requestApproval: true`. Check the service, directory, lead
+and assignment in the native permission prompt before approving once.
+Alternatively, preauthorize one handoff as the local owner:
 
 ```sh
 broski handoff-remote ses_project on
@@ -245,19 +243,19 @@ assignment. `off` withdraws it; `untrack` and `detach` also remove it. A new
 task or root needs a new opt-in. Chat, synthetic signals and tasks cannot
 grant it.
 
-From the adopted conversation, `broski_handoff` still requires an ordinary
-prompt, the `broski_handoff` permission and the current assignment. The
+From the adopted conversation, `broski_handoff` requires the
+`broski_handoff` permission and the current assignment. The
 remote side is standard OpenCode and needs no Broski plugin; the handoff
 uses its synthetic steer, labelled **Broski · handoff**, with the task data.
-A same-ID session on another service is never selected. This handoff uses
-an authenticated native loopback registration on the same host. HTTPS
-tracking and status observation use the operator's fnox profile for fixed
-read-only native requests; this build refuses HTTPS handoff before sending
-because the shared native transport is read-only.
+A same-ID session on another service is never selected. The owner can
+steer the lead directly in OpenCode. New owner input puts tracking on
+review hold. Native skill attachments belong on prompts; the stock
+synthetic API accepts no skill attachments.
 
 Offline, wrong-owner, moved, archived, held or revoked projects are refused
 before sending. After reservation, a lost or ambiguous response leaves one
-attempt and is never retried automatically or on duplicate calls or restart.
+attempt. Broski checks the stable message ID and assignment against the
+lead's transcript without resending on a duplicate call or restart.
 Recover with `broski brief`: `reserved` is attempted, `accepted` is admitted,
 `observed` is seen in remote history, and `verified_outcome` follows
 `broski verify-outcome`. Reports from external leads remain local-only.
@@ -284,8 +282,10 @@ message ID.
   gives a short alert; check the project for details.
 
 **Enforced:** the plugin checks calling session, same-service roots, current
-grant, project input and native tool permissions. A handoff needs an
-ordinary prompt as latest input. Each task allows one handoff, one report per
+grant, project input and native tool permissions. A native child callback
+can continue a brief when the parent transcript shows the delegation and
+the child belongs to that parent. A callback grants no authority.
+Each task allows one handoff, one report per
 category and topic and up to four urgent reports. A crash or ambiguous
 failure can lose a wake; check `broski brief` and both sessions before
 reassigning. A saved report proves neither delivery nor completion, and
@@ -315,20 +315,15 @@ replace `ses_home` with the adopted session ID and enable it:
 broski coordinator ses_home on
 ```
 
-Coordinator mode survives `setup` and clears on `detach`. To return to
-ordinary tool use, run `broski coordinator ses_home off`. The assistant
-handles conversation, questions, native subagents and tracked handoffs; ask
+Coordinator mode survives `setup` and clears on `detach`. OpenCode controls
+tools and permissions. The assistant can work directly or delegate; ask
 it to delegate a build, then send a follow-up while the worker runs. The
 worker has its own session and permissions and the assistant can answer
 before it finishes.
 
-For optional read-only memory, pass the absolute path of the adopted
-workspace as the final argument to `on`. This enables one fixed native shell
-command there reading up to 32 rows of `current_memory` with SQLite safe
-mode and a VM instruction limit. Use a trusted owner-only directory with
-private `memory.db` of at most 1 MiB and a compatible `sqlite3` on PATH;
-returned rows enter the conversation. Omit the directory to disable this
-exception.
+Existing memory directory settings are preserved. The plugin no longer
+restricts the shell to a single memory query. Review native permissions
+before upgrading. A long foreground command can delay replies.
 
 ### Choose models for delegation
 
@@ -345,40 +340,13 @@ broski model ses_home coordinator provider/coordinator-model
 Broski does not change a session's selected model. Choose models in
 OpenCode's picker or pass one when creating a session; the saved coordinator
 preference is not applied automatically. Native `subagent` calls from the
-adopted assistant use the worker preference unless an explicit model argument
-overrides it. Missing or unavailable worker models and busy-worker switches
+adopted assistant use the worker preference for new workers. Follow-ups keep
+the worker's saved model. An explicit model overrides either choice.
+Unavailable worker models and busy-worker switches
 fail instead of falling back. Local project leads receive the worker
 preference as optional guidance, and external services keep their own models.
 `broski model ses_home off` clears both preferences; coordinator off or
 detach also clears them.
-
-### Do one thing here
-
-Name one tool on the first line of a new message, for example:
-
-```text
-Broski: here shell
-Run git status --short here.
-```
-
-Review exact arguments in the confirmation form. The first matching call in
-the immediate response can ask once; confirm within 60 seconds. A new queued
-input, dismissal or expiry invalidates the request. Native permissions still
-apply and a confirmed operation can delay further replies. Supported names
-are `shell`, `read`, `glob`, `grep`, `websearch`, `edit`, `write` and `patch`
-where available; shell background and persistent options are excluded. Use
-trusted clients: other authorized clients can submit prompts and answer
-forms.
-
-### Limits
-
-OpenCode 2.7.0's tool guard rejects other model tool calls before execution,
-including parallel calls and outer Code Mode `execute` programs. Direct
-session shell/API actions, provider-side execution, plugin internals and
-previously started work fall outside it. A missing plugin or unavailable
-store at startup can prevent the opt-in; other plugins must be trusted. The
-guard cannot guarantee a response time or interrupt a generation, permission
-wait or confirmation.
 
 ## Verify locally
 
@@ -386,5 +354,9 @@ After building, run `mise run companion` on macOS. It installs the archive in
 a temporary home, runs OpenCode with only loopback ports and restarts it
 between turns to check recovery. Use
 `bun helper/fixture/companion.ts /path/to/archive.tar.gz` for a modified
-archive. Model comprehension, power loss and remote cancellation remain
+archive. Run `BROSKI_LAB_SLICE=1 bun helper/fixture/companion.ts` for
+the HTTPS handoff and reconnect test. Run
+`bash packaging/test-upgrade.sh OLD.tar.gz NEW.tar.gz` to compare both
+loaders and the same store across upgrade and rollback. Model
+comprehension, power loss and remote cancellation remain
 untested.

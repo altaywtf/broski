@@ -70,6 +70,12 @@ priv fn companion_schema() -> bool needs { Storage } {
             AND s.execution='idle' AND s.verified IS NULL"#)
 }
 
+priv fn companion_schema_current() -> bool needs { Storage } {
+    Storage.step("SELECT count(*) FROM sqlite_schema WHERE name IN ('companion','coordinator','model_routes','projects','project_notices','project_status','admissions','remote_handoffs','follow_up')","","") == 9 &&
+    Storage.step("SELECT count(*) FROM pragma_table_info('projects') WHERE name IN ('owner','generation')","","") == 2 &&
+    Storage.step("SELECT count(*) FROM pragma_table_info('project_status') WHERE name IN ('reason','background','active_children','total_children')","","") == 4
+}
+
 priv fn has_companion() -> bool needs { Storage } {
     Storage.step("SELECT count(*) FROM companion","","") == 1
 }
@@ -89,7 +95,9 @@ priv fn track_project(source: str, task: str, owner: str) -> bool needs { Storag
 
 priv fn project_sources() -> Option<str> needs { Storage } {
     read_record(r#"SELECT json_group_array(json_object('source',source,'revision',revision,'since',since,'generation',generation,
-        'owner',owner,'identity',coalesce(identity,''),
+        'owner',owner,'identity',coalesce(identity,''),'task',task,
+        'attempt',(SELECT message FROM remote_handoffs r WHERE r.revision=projects.revision AND r.state='attempted'
+            AND NOT EXISTS(SELECT 1 FROM admissions a WHERE a.revision=r.revision AND kind='handoff')),
         'remote_handoff',coalesce((SELECT state FROM remote_handoffs r WHERE r.revision=projects.revision
             AND r.source=projects.source AND r.identity=coalesce(project_status.identity,'')
             AND r.owner=projects.owner AND r.assignment=projects.task),''),
@@ -146,6 +154,10 @@ priv fn record_notice(source: str, notice: ProjectNotice) -> bool needs { Storag
 priv struct RemoteAttempt {
     revision: i64
     message: str
+    owner: str = ""
+    identity: str = ""
+    assignment: str = ""
+    home: str = ""
 }
 
 priv fn enable_remote_handoff(source: str) -> i64 needs { Storage } {
@@ -154,7 +166,6 @@ priv fn enable_remote_handoff(source: str) -> i64 needs { Storage } {
         FROM projects p JOIN project_status s USING(revision)
         WHERE p.source=?1 AND p.owner<>'' AND p.cancelled IS NULL AND p.latest IS NULL
           AND p.coverage='current' AND s.verified IS NULL AND s.identity<>''
-          AND json_extract(p.owner,'$.file') IS NOT NULL AND json_extract(p.owner,'$.file')<>''
         ON CONFLICT(revision) DO NOTHING RETURNING 1"#,source,"")
     if inserted == 1 { return 1 }
     if inserted != 0 { return -1 }
@@ -162,13 +173,12 @@ priv fn enable_remote_handoff(source: str) -> i64 needs { Storage } {
         AND r.identity=s.identity AND r.owner=p.owner AND r.assignment=p.task THEN 1 ELSE 2 END
         FROM remote_handoffs r JOIN projects p USING(revision) JOIN project_status s USING(revision)
         WHERE p.source=?1 AND p.cancelled IS NULL AND p.latest IS NULL AND p.coverage='current'
-          AND p.owner<>'' AND s.verified IS NULL
-          AND json_extract(p.owner,'$.file') IS NOT NULL AND json_extract(p.owner,'$.file')<>''"#,source,"")
+          AND p.owner<>'' AND s.verified IS NULL"#,source,"")
     if existing == 1 { 0 } else { -1 }
 }
 
 priv fn revoke_remote_handoff(source: str) -> bool needs { Storage } {
-    Storage.step(r#"DELETE FROM remote_handoffs WHERE revision IN
+    Storage.step(r#"DELETE FROM remote_handoffs WHERE state='authorized' AND revision IN
         (SELECT revision FROM projects WHERE source=?1) RETURNING 1"#,source,"") == 1
 }
 
@@ -177,6 +187,15 @@ priv fn revoke_remote_handoff(source: str) -> bool needs { Storage } {
 priv fn attempt_remote_handoff(source: str, attempt: RemoteAttempt) -> Option<str> needs { Storage } {
     let payload = std.json.encode(attempt)
     if !sdk_id(attempt.message,"msg_") || attempt.revision < 1 || !execute("BEGIN IMMEDIATE") { return .None }
+    if !attempt.home.is_empty() && (!adopted(attempt.home) ||
+        Storage.step(r#"INSERT INTO remote_handoffs(revision,source,identity,owner,assignment)
+            SELECT p.revision,p.source,s.identity,p.owner,p.task FROM projects p JOIN project_status s USING(revision)
+            WHERE p.source=?1 AND p.revision=?2->>'revision' AND p.owner=?2->>'owner'
+              AND s.identity<>'' AND s.identity=?2->>'identity' AND p.task=?2->>'assignment'
+            ON CONFLICT DO NOTHING RETURNING 1"#,source,payload) != 1) {
+        let _ = execute("ROLLBACK")
+        return .None
+    }
     let consumed = Storage.step(r#"UPDATE remote_handoffs SET state='attempted', message=?2->>'message',
         attempted=CAST(unixepoch('subsec')*1000 AS INTEGER)
         WHERE source=?1 AND revision=(?2->>'revision') AND state='authorized'
@@ -185,8 +204,7 @@ priv fn attempt_remote_handoff(source: str, attempt: RemoteAttempt) -> Option<st
             AND p.source=?1 AND p.owner=remote_handoffs.owner AND p.owner<>''
             AND p.task=remote_handoffs.assignment AND s.identity=remote_handoffs.identity
             AND p.cancelled IS NULL AND p.latest IS NULL AND p.coverage='current'
-            AND s.verified IS NULL
-            AND json_extract(p.owner,'$.file') IS NOT NULL AND json_extract(p.owner,'$.file')<>'')
+            AND s.verified IS NULL)
         RETURNING 1"#,source,payload)
     if consumed != 1 {
         let _ = execute("ROLLBACK")

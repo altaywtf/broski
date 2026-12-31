@@ -17,8 +17,9 @@ metadata is unavailable or incomplete; counts are then `unknown`, not `0`.
 
 It distinguishes stopped, idle, waiting (including queued input and meaningful
 background work), running (including active children), offline, unknown and
-owner-verified outcomes. A failed refresh returns the bounded reason without
-retrying or delegating to a worker. The tool adds no grants, permissions,
+owner-verified outcomes. If background evidence changes during a status check,
+the tool can refresh the same grants once more within its deadline. Failures
+return a bounded reason without delegating. The tool adds no grants, permissions,
 endpoints, credentials, wake authority or access to untracked sessions. Workers
 and nested descendants are not offered the tool and are denied if they call it.
 
@@ -29,21 +30,16 @@ For another host, the trusted operator enrolls a fixed HTTPS origin and a
 non-secret fnox profile name; the origin must be an exact `https://` origin
 without path, query or credentials. The profile lives in
 `$HOME/.config/fnox/config.toml`, scopes `OPENCODE_PASSWORD` to that profile and
-is resolved only for the native OpenCode CLI under the plugin service account.
+is resolved under the plugin service account.
 
 ```sh
 broski track PROJECT_SESSION TASK HTTPS_ORIGIN HOST CREATED_MS DIRECTORY LABEL PROFILE
 ```
 
-The plugin calls `fnox -c "$HOME/.config/fnox/config.toml" -P PROFILE
---no-defaults exec -- opencode api --server HTTPS_ORIGIN GET /api/...` only for
-fixed read-only routes derived from the existing grant. It does not accept an
-endpoint or route from model input, does not store credentials, does not copy
-credentials into `service.json`, and relies on the native client for
-authentication and TLS verification. The profile is resolved on each refresh,
-so an already-running OpenCode service consumes credential updates without
-restart; its environment needs `fnox` and `opencode` on `PATH` and the same
-`$HOME`. A missing profile, rejected authentication, untrusted TLS certificate
+One authenticated `@opencode/client` per service handles reads, events and
+[authorized handoffs](opencode.md#one-remote-handoff). The plugin reads the
+profile through `fnox` when connecting, watches its config for changes and
+refuses redirects. A missing profile, rejected authentication, untrusted TLS certificate
 or unreachable service fails closed with a bounded reason and no secret.
 
 ## Enrollment and limits
@@ -62,10 +58,10 @@ profile form above with the owner's `/api/info` hostname and session
 service account. Enrollment records observation only; it does not wake the
 root, change its assignment, create a worker or grant model write authority.
 
-Observation is read-only and on demand. `broski_projects` takes no arguments;
+Observation is read-only. `broski_projects` takes no arguments;
 it refreshes only existing permitted grants and exposes bounded identity,
-activity, worker counts, evidence age and failure reason. Event subscriptions,
-automatic background listeners, synthetic wakes and automatic notification
-delivery are not enabled. Credential provisioning, encrypted references and
+activity, worker counts, evidence age and failure reason. A shared event
+subscription reconciles tracked activity and reconnect gaps without waking
+sessions. Ordinary turns read saved external observations. Credential provisioning, encrypted references and
 owner `/api/info` checks remain operator work; no new proxies, public servers or
 credential stores are added.

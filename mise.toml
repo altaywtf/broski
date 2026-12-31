@@ -39,7 +39,7 @@ bun -e '
   const meta = await Bun.file(process.argv[1]).json()
   for (const output of Object.values(meta.outputs)) {
     for (const name of Object.keys(output.inputs)) {
-      if (name !== "helper/server.ts" && name !== "helper/status.ts" && !/^helper\/node_modules\/(@opencode\/client|effect)\/dist\//.test(name))
+      if (!/^helper\/(projects|server|service|status)\.ts$/.test(name) && !/^helper\/node_modules\/(@opencode\/client|effect)\/dist\//.test(name))
         throw Error(`Review bundled dependency and notices: ${name}`)
     }
   }

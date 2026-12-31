@@ -83,6 +83,10 @@ const fixture = `export default {
         return { content: "allowed" }
       },
     }))
+    await ctx.skill.transform(skills => skills.add({
+      id: "fixture-skill", name: "fixture-skill", description: "Fixture skill",
+      path: "skill://fixture-skill", content: "Fixture skill attachment text",
+    }))
     await ctx.provider.transform(p => {
       for (const id of ["fixture", "alternate"]) {
         p.update(id, v => {
@@ -174,8 +178,9 @@ const server = Effect.fnUntraced(function*(dir: string, env: Record<string, stri
     if (child.exitCode === null) child.kill("SIGKILL")
     await child.exited
   }
-  const backend = (path: string) => fetch(`${endpoint.url}${path}`, {
-    headers: Service.headers(endpoint), redirect: "error", signal: AbortSignal.timeout(8000),
+  const backend = (path: string, body?: string, signal?: AbortSignal) => fetch(`${endpoint.url}${path}`, {
+    method: body ? "POST" : "GET", body,
+    headers: { ...Service.headers(endpoint), "Content-Type": "application/json" }, redirect: "error", signal: signal ?? AbortSignal.timeout(8000),
   })
   return Object.assign(async (path: string, body?: object, method = body ? "POST" : "GET") => {
     const value = await request(path, body, method)
@@ -205,6 +210,24 @@ const pauseTurn = async (api: API, id: string, text: string) => {
 }
 
 const wait = (api: API, id: string) => api(`experimental/session/${id}/wait`, {})
+const eventually = async (ready: () => boolean, label: string) => {
+  for (let i = 0; i < 160; i++) {
+    if (ready()) return
+    await Bun.sleep(50)
+  }
+  assert.fail(`Missing ${label}`)
+}
+const forwardEvents = (response: Response) => {
+  const reader = response.body!.getReader()
+  return new Response(new ReadableStream({
+    async pull(controller) {
+      const next = await reader.read().catch(() => ({ done: true } as const))
+      if (next.done) controller.close()
+      else controller.enqueue(next.value)
+    },
+    cancel: () => reader.cancel().catch(() => {}),
+  }), { headers: { "content-type": "text/event-stream" } })
+}
 const shell = (command: string): Tool => ({ name: "shell", arguments: JSON.stringify({ command }) })
 const blocked = (name: string) => shell(`touch ${name}.started; i=0; while test ! -f ${name}.release && test $i -lt 240; do sleep 0.05; i=$((i+1)); done; touch ${name}.done`)
 const started = async (dir: string, name: string) => {
@@ -258,30 +281,34 @@ const guard = async (api: API, home: string, dir: string, unrelated: string) => 
     await wait(api, id)
     return JSON.stringify(await api(`session/${id}/message?type=assistant&limit=2`))
   }
-  const result = await attempt(home, blocked("protected"), "Investigate the build")
-  assert(result.includes("Broski coordinator:"), result.slice(-600))
-  assert(!existsSync(`${dir}/protected.started`))
-  assert.deepEqual(menus.at(-1)?.slice().sort(), ["broski_handoff", "broski_projects", "question", "shell", "subagent"])
-  const indirect = await attempt(home, [
-    { name: "execute", arguments: JSON.stringify({ code: 'return await tools.shell({ command:"touch indirect" })' }) },
-    shell("touch parallel"),
-    { name: "websearch", arguments: '{"query":"fixture"}' },
-  ], "Do research in parallel")
-  assert(!existsSync(`${dir}/indirect`) && !existsSync(`${dir}/parallel`))
-  assert.equal(indirect.match(/Broski coordinator:/g)?.length, 3, indirect.slice(-1000))
+  const direct = await attempt(home, shell("touch direct"), "Use native shell directly")
+  assert(existsSync(`${dir}/direct`), direct.slice(-600))
+  assert(!direct.includes("Broski coordinator:"))
+  const menu = menus.at(-1) ?? []
+  assert(menu.includes("shell") && menu.includes("execute") && menu.includes("subagent") &&
+    menu.includes("question") && menu.some(name => !["broski_handoff", "broski_projects", "question", "shell", "subagent"].includes(name)),
+    JSON.stringify(menu))
+  const code = await attempt(home, { name: "execute", arguments: JSON.stringify({ code: "return 6 * 7" }) }, "Run code here")
+  assert(code.includes("42") || requests.at(-1)?.includes("42"), code.slice(-600))
+  tool = { name: "fixture_wait", arguments: "{}" }
+  await api(`session/${home}/prompt`, { text: "native permission check" })
+  const reply = await permission(api, home)
+  await api(reply, { decision: "once" })
+  await wait(api, home)
+  const waited = JSON.stringify(await api(`session/${home}/message?type=assistant&limit=3&order=desc`))
+  assert(waited.includes("fixture_wait") && waited.includes('"status":"completed"'), waited.slice(-600))
+  const attached = requests.length
+  await api(`session/${home}/prompt`, { text: "attached skill check", skills: [{ id: "fixture-skill" }] })
+  await wait(api, home)
+  assert(requests.length === attached + 1 && requests.at(-1)?.includes("Fixture skill attachment text"),
+    requests.at(-1)?.slice(-600))
+  const here = await attempt(home, shell("touch direct-here"), "Broski: here shell\nRun this check here")
+  assert(existsSync(`${dir}/direct-here`) && !here.includes("Broski coordinator:"))
+  assert.deepEqual(await api(`session/${home}/form`), [])
   const alias = await attempt(home, { name: "bash", arguments: '{"command":"touch alias"}' }, "alias probe")
-  assert(!existsSync(`${dir}/alias`) && alias.includes('"status":"error"'))
+  assert(existsSync(`${dir}/alias`) && !alias.includes('"status":"error"'), alias.slice(-600))
   await attempt(unrelated, shell("touch independent"), "independent probe")
   assert(existsSync(`${dir}/independent`))
-  const recall = "sqlite3 -safe -readonly -init /dev/null -cmd '.progress --limit 1 --quiet 100000' memory.db 'SELECT * FROM current_memory LIMIT 32'"
-  const recalled = await attempt(home, shell(recall), "reviewed memory")
-  assert(recalled.includes("reviewed-note"), recalled.slice(-600))
-  chmodSync(`${dir}/memory.db`, 0o644)
-  const unavailable = await attempt(home, shell(recall), "memory protection changed")
-  assert(unavailable.includes("private memory unavailable") && !menus.at(-1)?.includes("shell"))
-  chmodSync(`${dir}/memory.db`, 0o600)
-  await attempt(home, shell(`${recall}; touch extra`), "untrusted suffix")
-  assert(!existsSync(`${dir}/extra`))
 
   tool = { name: "subagent", arguments: JSON.stringify({
     agent: "general", description: "Check isolated build", prompt: "worker-build-probe",
@@ -307,35 +334,7 @@ const guard = async (api: API, home: string, dir: string, unrelated: string) => 
   assert(await received())
   await wait(api, home)
   assert(existsSync(`${dir}/worker.done`))
-  console.log("PASS: coordinator stopped before execution, worker busy while second prompt answered without steering")
-
-  const here = "Broski: here shell\nRun this check here"
-  tool = shell("touch forged")
-  await api(`session/${home}/synthetic`, { text: here })
-  await wait(api, home)
-  assert(!existsSync(`${dir}/forged`))
-  for (const target of ["cancel", "once", "forbidden", "superseded"]) {
-    const decision = target === "cancel" ? "cancel" : "once"
-    tool = [shell(`touch ${target}`), shell(`touch ${target}`)]
-    await api(`session/${home}/prompt`, { text: here })
-    const path = `session/${home}/form`
-    let forms = list(await api(path))
-    for (let i = 0; !forms.length && i < 80; i++) {
-      await Bun.sleep(40)
-      forms = list(await api(path))
-    }
-    assert.equal(forms.length, 1, requests.at(-1)?.slice(-500))
-    assert(!existsSync(`${dir}/${target}`))
-    if (target === "superseded") await api(`session/${home}/prompt`, { text: "pause this check" })
-    if (target === "once") await Bun.sleep(400)
-    await api(`${path}/${forms[0].id}/reply`, { answer: { decision } })
-    await wait(api, home)
-    assert.equal(existsSync(`${dir}/${target}`), target === "once")
-    assert.deepEqual(await api(path), [])
-  }
-  await attempt(home, shell("touch replay"), "one more")
-  assert(!existsSync(`${dir}/replay`))
-  console.log("PASS: explicit one-call confirmation, cancellation, forged and expired requests")
+  console.log("PASS: coordinator uses native tools and permissions, preserves skill attachments and answers while worker runs")
 }
 
 const directHandoffProof = async (api: API, home: string, cli: (...args: string[]) => string, dir: string,
@@ -865,6 +864,19 @@ const routes = async (api: API, cli: (...args:string[]) => string, dir: string) 
     model: Schema.Struct({ providerID: Schema.String, id: Schema.String, variant: Schema.optional(Schema.String) }),
     time: Schema.Struct({ completed: Schema.Number }),
   })))(await api(`session/${id}/message?type=assistant&order=desc&limit=1`))[0]
+  const userTexts = async (id: string) => Schema.decodeUnknownSync(Schema.Array(Schema.Struct({
+    id: Schema.String, text: Schema.String,
+  })))(await api(`session/${id}/message?type=user&limit=100&order=desc`))
+  const modelOf = async (id: string) => Schema.decodeUnknownSync(Schema.Struct({
+    model: Schema.Struct({ providerID: Schema.String, id: Schema.String, variant: Schema.optional(Schema.String) }),
+  }))(await api(`session/${id}`)).model
+  const childRows = async (parent: string) => list(await api(`session?parentID=${parent}`))
+  const latestAssistant = async (id: string) => JSON.stringify(
+    await api(`session/${id}/message?type=assistant&order=desc&limit=2`),
+  )
+  const callbackCount = async (id: string) => JSON.stringify(
+    await api(`session/${id}/message?type=synthetic&limit=30&order=desc`),
+  ).split("<background-result").length - 1
   const pick = (id: string, model: { providerID: string, id: string, variant?: string }) =>
     api(`session/${id}/model`, { model })
   const ask = async (id: string, text: string) => {
@@ -920,11 +932,103 @@ const routes = async (api: API, cli: (...args:string[]) => string, dir: string) 
   for (const invalid of ["fixture/dummy#","/dummy","fixture/","fixture/dummy#a#b","fixture#/dummy","fixture/dummy\t"]) {
     assert.throws(()=>cli("model",home,"worker",invalid))
   }
+  // OpenCode 2.7.0 native subagent keeps an existing child's saved model when no model argument is sent.
+  const nativePrior = await delegate(unrelated,"general",undefined,"alternate/dummy#other")
+  assert.deepEqual(nativePrior.model,{ providerID:"alternate", id:"dummy", variant:"other" })
+  const nativeResume = await delegate(unrelated,"general",nativePrior.child)
+  assert.equal(nativeResume.child,nativePrior.child)
+  assert.deepEqual(nativeResume.model,{ providerID:"alternate", id:"dummy", variant:"other" })
+
+  const follow = async (sessionID: string, prompt: string, model?: string) => {
+    tool = { name:"subagent", arguments: JSON.stringify({ agent:"general", sessionID, description:"Follow up", prompt, model }) }
+    try {
+      await api(`session/${home}/prompt`, { text:`follow up ${prompt}` })
+      await wait(api,home)
+    } finally { tool = undefined }
+  }
+  const spawnBusy = async (marker: string, release: string) => {
+    workerScripts[marker] = blocked(release)
+    const before = new Set((await childRows(home)).map(row => row.id))
+    tool = { name:"subagent", arguments: JSON.stringify({ agent:"general", description:"Busy worker", prompt:marker }) }
+    try {
+      await api(`session/${home}/prompt`, { text:"start busy followup worker" })
+      let child = ""
+      for (let i = 0; i < 200 && !child; i++) {
+        child = (await childRows(home)).find(row => !before.has(row.id))?.id ?? ""
+        if (!child) await Bun.sleep(50)
+      }
+      assert(child, `No busy worker for ${marker}`)
+      await started(dir, release)
+      await wait(api,home)
+      return child
+    } finally {
+      delete workerScripts[marker]
+      tool = undefined
+    }
+  }
+  const oldDefault = "alternate/dummy#other"
+  const newDefault = "fixture/dummy#craft"
+  // Busy worker under the old default: one ordinary follow-up without a model keeps its worker and model.
+  cli("model",home,"worker",oldDefault)
+  const normalWorker = await spawnBusy("followup-normal-busy","followup-normal")
+  assert.deepEqual(await modelOf(normalWorker),{ providerID:"alternate", id:"dummy", variant:"other" })
+  cli("model",home,"worker",newDefault)
+  const beforeNormal = (await childRows(home)).length
+  await follow(normalWorker,"normal-followup-instruction")
+  assert(!(await latestAssistant(home)).includes("cannot switch a running or mismatched worker"))
+  const normalCallbacks = await callbackCount(home)
+  writeFileSync(`${dir}/followup-normal.release`, "")
+  await wait(api,normalWorker)
+  for (let i = 0; i < 200 && await callbackCount(home) === normalCallbacks; i++) await Bun.sleep(50)
+  assert((await callbackCount(home)) > normalCallbacks)
+  await wait(api,home)
+  assert.equal((await userTexts(normalWorker)).filter(row => row.text === "normal-followup-instruction").length,1)
+  assert.deepEqual(await modelOf(normalWorker),{ providerID:"alternate", id:"dummy", variant:"other" })
+  assert.deepEqual((await completed(normalWorker)).model,{ providerID:"alternate", id:"dummy", variant:"other" })
+  assert.equal((await childRows(home)).length,beforeNormal)
+  // A new worker still gets the changed default.
+  assert.equal((await delegate(home,"general")).variant,"craft")
+  // Busy worker explicit changing model is refused; explicit matching model is delivered.
+  cli("model",home,"worker",oldDefault)
+  const explicitWorker = await spawnBusy("followup-explicit-busy","followup-explicit")
+  assert.deepEqual(await modelOf(explicitWorker),{ providerID:"alternate", id:"dummy", variant:"other" })
+  cli("model",home,"worker",newDefault)
+  const beforeExplicit = (await childRows(home)).length
+  await follow(explicitWorker,"explicit-change-instruction",newDefault)
+  assert((await latestAssistant(home)).includes("cannot switch a running or mismatched worker"))
+  await follow(explicitWorker,"explicit-match-instruction",oldDefault)
+  assert(!(await latestAssistant(home)).includes("cannot switch a running or mismatched worker"))
+  const explicitCallbacks = await callbackCount(home)
+  writeFileSync(`${dir}/followup-explicit.release`, "")
+  await wait(api,explicitWorker)
+  for (let i = 0; i < 200 && await callbackCount(home) === explicitCallbacks; i++) await Bun.sleep(50)
+  assert((await callbackCount(home)) > explicitCallbacks)
+  await wait(api,home)
+  assert.equal((await userTexts(explicitWorker)).filter(row => row.text === "explicit-change-instruction").length,0)
+  assert.equal((await userTexts(explicitWorker)).filter(row => row.text === "explicit-match-instruction").length,1)
+  assert.deepEqual((await completed(explicitWorker)).model,{ providerID:"alternate", id:"dummy", variant:"other" })
+  assert.equal((await childRows(home)).length,beforeExplicit)
+  // Foreign, archived and forked children are refused even when no model is requested.
+  const foreign = await delegate(unrelated,"general")
+  await follow(foreign.child,"foreign-followup-instruction")
+  assert((await latestAssistant(home)).includes("cannot switch a running or mismatched worker"))
+  assert.equal((await userTexts(foreign.child)).filter(row => row.text === "foreign-followup-instruction").length,0)
+  const archived = await delegate(home,"general")
+  await api(`session/${archived.child}`, { archived: true }, "PATCH")
+  await follow(archived.child,"archived-followup-instruction")
+  assert((await latestAssistant(home)).includes("cannot switch a running or mismatched worker"))
+  assert.equal((await userTexts(archived.child)).filter(row => row.text === "archived-followup-instruction").length,0)
+  const forked = idOf(await api(`session/${explicitWorker}/fork`, {})).id
+  await follow(forked,"fork-followup-instruction")
+  assert((await latestAssistant(home)).includes("cannot switch a running or mismatched worker"))
+  assert.equal((await userTexts(forked)).filter(row => row.text === "fork-followup-instruction").length,0)
   // The adopted assistant still applies its configured worker preference and explicit overrides.
   assert.equal((await delegate(home,"general")).variant,"craft")
   assert.equal((await completed(home)).model.variant,"captain")
   assert.equal((await delegate(home,"general",undefined,"fixture/dummy#override")).variant,"override")
-  assert.equal((await delegate(home,"general",prior.child)).variant,"craft")
+  // Follow-up without a model keeps the existing worker's saved model; an explicit model still switches it when idle.
+  assert.equal((await delegate(home,"general",prior.child)).variant,"captain")
+  assert.equal((await delegate(home,"general",prior.child,"fixture/dummy#craft")).variant,"craft")
   // An independent project lead keeps its saved selection and receives worker guidance only.
   await wake(lead,"lead baseline")
   assert.equal((await completed(lead)).model.variant,"captain")
@@ -1316,6 +1420,7 @@ const across = Effect.fnUntraced(function*(dir: string, env: Record<string,strin
         () => track(hostname(),time.created,dir)]) {
         bind()
         await turn(api, home, "wrong owner")
+        await eventually(() => status().state === "unavailable", "wrong owner hold")
         assert.equal(status().execution,"unknown")
         assert.equal(status().state,"unavailable")
         assert.equal(status().reason,"")
@@ -1328,6 +1433,7 @@ const across = Effect.fnUntraced(function*(dir: string, env: Record<string,strin
       await owner(`session/${project}/synthetic`, { text: "work on first part" })
       try {
         await started(peer,"partial")
+        await eventually(() => status().execution === "running", "external lead running")
         const snapshot = await turn(api,home,"execution?")
         assert(!snapshot.includes(file) && !snapshot.includes("work on first part"))
         assert(snapshot.includes("build-owner") && !snapshot.includes(project))
@@ -1338,6 +1444,7 @@ const across = Effect.fnUntraced(function*(dir: string, env: Record<string,strin
         writeFileSync(`${peer}/partial.release`,"")
       }
       await wait(owner,project)
+      await eventually(() => status().execution === "idle" && !!status().action, "external idle action")
       await turn(api,home,"what remains?")
       const idle = status()
       assert.equal(idle.execution,"idle")
@@ -1345,12 +1452,16 @@ const across = Effect.fnUntraced(function*(dir: string, env: Record<string,strin
       assert.equal(idle.intervention,"follow-up")
       assert.deepEqual(idle.reports,[])
       assert.throws(() => cli("verify-outcome",project,"msg_unknown"))
-      assert.deepEqual(await silent(),prior)
+      const next = await silent()
+      assert.equal(next.length,prior.length+1)
+      assert.deepEqual(next.slice(1),prior)
+      assert(next[0].text.includes(idle.action) && next[0].text.includes("verified outcome"))
       assert((await silent()).every(s => !s.description))
       renameSync(file,`${file}.saved`)
       try {
         writeFileSync(file, JSON.stringify({ id:"stale",pid:1,version:"2.7.0",url:`http://127.0.0.1:${owner.port}` }), { mode:0o600 })
         await turn(api,home,"stale registration")
+        await eventually(() => status().state === "unavailable", "stale registration hold")
         assert.equal(status().execution,"unknown")
         assert.equal(status().state,"unavailable")
       } finally {
@@ -1363,6 +1474,7 @@ const across = Effect.fnUntraced(function*(dir: string, env: Record<string,strin
     const api = yield* server(dir,env)
     yield* Effect.tryPromise(async () => {
       await turn(api,home,"owner offline")
+      await eventually(() => status().execution === "unknown", "offline owner")
       assert.equal(status().execution,"unknown")
       assert.equal(status().observed_ms,null)
     })
@@ -1371,6 +1483,7 @@ const across = Effect.fnUntraced(function*(dir: string, env: Record<string,strin
   const api = yield* server(dir,env,owner.port)
   yield* Effect.tryPromise(async () => {
     await turn(api,home,"recover after restart")
+    await eventually(() => status().execution === "idle", "recovered owner")
     assert.equal(status().execution,"idle")
     assert.equal(status().intervention,"follow-up")
     assert.equal(status().action,partial)
@@ -1381,7 +1494,7 @@ const across = Effect.fnUntraced(function*(dir: string, env: Record<string,strin
     const notes = Schema.decodeUnknownSync(Schema.Array(Schema.Struct({
       text:Schema.String, description:Schema.optional(Schema.String),
     })))(await api(`session/${home}/message?type=synthetic`))
-    assert.equal(notes.length,priorNotes+1)
+    assert.equal(notes.length,priorNotes)
     assert(notes.every(n=>!n.description))
     assert(notes[0].text.includes(partial) && notes[0].text.includes("verified outcome") && !notes[0].text.includes("external build"))
     await turn(api,home,"same evidence")
@@ -1393,6 +1506,7 @@ const across = Effect.fnUntraced(function*(dir: string, env: Record<string,strin
     await reminders(api, home, owner)
     await owner(`session/${project}`, { archived: true }, "PATCH")
     await turn(api,home,"archived owner")
+    await eventually(() => status().state === "unavailable", "archive hold")
     assert.equal(status().execution,"unknown")
     assert.equal(status().state,"unavailable")
     assert.equal(status().reason,"")
@@ -1404,6 +1518,7 @@ const across = Effect.fnUntraced(function*(dir: string, env: Record<string,strin
     }))(await create(owner, wtRepo))
     cli("track", wtProject, "external worktree", file, hostname(), String(wtTime.created), wtRepo, "build-owner")
     await turn(api, home, "external worktree pin")
+    await eventually(() => status().state === "active", "external pin")
     assert.equal(status().state, "active")
     const wtIdentity = () => JSON.parse(cli("--sources", home)).find((row: { source: string }) => row.source === wtProject).identity
     const wtPinned = wtIdentity()
@@ -1413,6 +1528,7 @@ const across = Effect.fnUntraced(function*(dir: string, env: Record<string,strin
     const first = await makeWorktree(owner, wtProjectID, "external-first")
     await owner(`session/${wtProject}/move`, { directory: first.directory })
     await turn(api, home, "external worktree hold")
+    await eventually(() => status().reason.includes("worktree"), "worktree hold")
     assert.equal(status().state, "unavailable")
     assert(status().reason.includes("worktree"), status().reason)
     assert.equal(wtIdentity(), wtPinned)
@@ -1420,13 +1536,16 @@ const across = Effect.fnUntraced(function*(dir: string, env: Record<string,strin
     git(peer, "clone", "-q", wtRepo, wtClone)
     await owner(`session/${wtProject}/move`, { directory: wtClone })
     await turn(api, home, "external wrong repository")
+    await eventually(() => status().state === "unavailable" && !status().reason, "wrong repository hold")
     assert.equal(status().state, "unavailable")
     assert.equal(status().reason, "")
     await owner(`session/${wtProject}/move`, { directory: wtRepo })
     await turn(api, home, "external restore repository")
+    await eventually(() => status().state === "active", "restored owner")
     assert.equal(status().state, "active")
     await owner(`session/${wtProject}/move`, { directory: first.directory })
     await turn(api, home, "external worktree again")
+    await eventually(() => status().reason.includes("worktree"), "second worktree hold")
     assert(status().reason.includes("worktree"))
     const stateDir = `${peer}/state/opencode`
     const savedDir = `${peer}/state/opencode-saved`
@@ -1436,6 +1555,7 @@ const across = Effect.fnUntraced(function*(dir: string, env: Record<string,strin
     writeFileSync(`${stateDir}/service.json`, savedFile, { mode: 0o600 })
     try {
       await turn(api, home, "external wrong service same session")
+      await eventually(() => status().state === "unavailable" && !status().reason, "wrong service hold")
       assert.equal(status().state, "unavailable")
       assert.equal(status().reason, "")
     } finally {
@@ -1443,10 +1563,12 @@ const across = Effect.fnUntraced(function*(dir: string, env: Record<string,strin
       renameSync(savedDir, stateDir)
     }
     await turn(api, home, "external worktree service restored")
+    await eventually(() => status().reason.includes("worktree"), "restored worktree hold")
     assert.equal(status().state, "unavailable")
     assert(status().reason.includes("worktree"))
     await owner(`session/${wtProject}/move`, { directory: wtRepo })
     await turn(api, home, "external worktree switch back")
+    await eventually(() => status().state === "active", "switched back")
     assert.equal(status().state, "active")
     assert.equal(wtIdentity(), wtPinned)
     cli("detach")
@@ -1484,39 +1606,19 @@ const statusPath = Effect.fnUntraced(function*(dir: string, env: Record<string,s
   const fnoxConfig = JSON.stringify({ profiles: { [fixtureProfile]: fixturePassword } })
   const shim = String.raw`#!/bin/sh
 set -e
-[ "$#" -eq 13 ] || exit 90
+[ "$#" -eq 7 ] || exit 90
 [ "$1" = "-c" ] || exit 91
 config="$2"
 [ "$3" = "-P" ] || exit 92
 profile="$4"
 [ "$5" = "--no-defaults" ] || exit 93
-[ "$6" = "exec" ] || exit 94
-[ "$7" = "--" ] || exit 95
+[ "$6" = "get" ] || exit 94
+[ "$7" = "OPENCODE_PASSWORD" ] || exit 95
 printf '%s\n' "$*" >> "$HOME/fnox-calls.log"
-shift 7
-[ "$#" -eq 6 ] || exit 96
-[ "$1" = "opencode" ] || exit 97
-[ "$2" = "api" ] || exit 98
-[ "$3" = "--server" ] || exit 99
-origin="$4"
-[ "$5" = "GET" ] || exit 100
-path="$6"
 [ -z "$OPENCODE_PASSWORD" ] || exit 89
 pw=$(sed -n "s/.*\"$profile\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" "$config")
 [ -n "$pw" ] || exit 1
-case "$origin" in https://*) ;; *) exit 2 ;; esac
-case "$path" in /api/*) ;; *) exit 3 ;; esac
-marker="$(dirname "$config")/.slow-session-read"
-case "$path" in
-  /api/session\?parentID=*) if [ ! -e "$marker" ]; then : > "$marker"; sleep 2.2; fi ;;
-esac
-[ ! -e "$(dirname "$config")/.slow-all-reads" ] || sleep 0.5
-if [ -e "$(dirname "$config")/.slow-info-timeout" ]; then
-  case "$path" in /api/info) sleep 4.2 ;; esac
-fi
-export OPENCODE_PASSWORD="$pw"
-shift 1
-exec opencode "$@"
+printf '%s\n' "$pw"
 `
   const installFixture = (home: string) => {
     mkdirSync(`${home}/bin`, { recursive: true })
@@ -1533,18 +1635,41 @@ exec opencode "$@"
   const owner = yield* server(peer, ownerEnv)
   const expectedAuth = "Basic " + Buffer.from(`opencode:${fixturePassword}`).toString("base64")
   let failChildren = false
+  let events = new AbortController()
+  let streams = 0
+  let disconnected = false
+  let pauseRead = ""
+  let captured = Promise.withResolvers<void>()
+  let releaseRead = Promise.withResolvers<void>()
+  const traffic: string[] = []
   const proxy = Bun.serve({
     hostname: "127.0.0.1", port: 0,
+    idleTimeout: 60,
     tls: { key: readFileSync(key), cert: readFileSync(cert) },
     async fetch(req) {
       const url = new URL(req.url)
-      if (req.method !== "GET") return Response.json({ _tag: "MethodNotAllowed" }, { status: 405 })
+      if (req.method !== "GET" && !(req.method === "POST" && url.pathname.endsWith("/synthetic")))
+        return new Response(null, { status: 405 })
+      traffic.push(`${req.method} ${url.pathname}`)
+      if (disconnected) return new Response(null, { status: 503 })
       if (req.headers.get("authorization") !== expectedAuth)
         return Response.json({ _tag: "UnauthorizedError" }, { status: 401 })
       if (failChildren && url.pathname === "/api/session" && url.searchParams.has("parentID"))
         return Response.json({ _tag: "FixtureError" }, { status: 503 })
       try {
-        const response = await owner.backend(url.pathname + url.search)
+        if (url.pathname === "/api/event") {
+          streams++
+          const response = await owner.backend(url.pathname, undefined, AbortSignal.any([events.signal,req.signal]))
+          return forwardEvents(response)
+        }
+        if (existsSync(`${dir}/.config/fnox/.slow-all-reads`)) await Bun.sleep(500)
+        if (url.pathname === "/api/info" && existsSync(`${dir}/.config/fnox/.slow-info-timeout`)) await Bun.sleep(4200)
+        const response = await owner.backend(url.pathname + url.search, req.method === "POST" ? await req.text() : undefined)
+        if (url.pathname === pauseRead && url.searchParams.get("type") === "user") {
+          pauseRead = ""
+          captured.resolve()
+          await releaseRead.promise
+        }
         const headers = new Headers(response.headers)
         headers.delete("content-encoding"); headers.delete("content-length"); headers.delete("transfer-encoding")
         return new Response(await response.arrayBuffer(), { status: response.status, headers })
@@ -1635,6 +1760,95 @@ exec opencode "$@"
     await api(`session/${archived}`, { archived: true }, "PATCH")
     const grants = JSON.parse(cli("--sources", home)) as Array<{ source: string; revision: number }>
     const revision = (source: string) => grants.find(row => row.source === source)!.revision
+    const number = revision(external.id)
+    const stored = () => JSON.parse(cli("brief").split("\n")[1]).responsibilities.find((r: {project:number}) => r.project === number)
+    const until = async (test: () => boolean) => {
+      for (let i=0;i<120;i++) {
+        if (test()) return
+        await Bun.sleep(75)
+      }
+      assert.fail(JSON.stringify({ row: stored(), delivered: existsSync(`${peer}/delivered`), streams, requests: traffic.length }))
+    }
+    await turn(api,home,"load the coordinator")
+    await until(() => stored()?.state === "active")
+    if (process.env.BROSKI_LAB_SLICE === "1") {
+      const before = traffic.length
+      await turn(api,home,"ordinary turn")
+      assert.equal(traffic.length,before)
+      assert.equal(streams,1)
+      const authorize = { name: "broski_handoff", arguments: JSON.stringify({ project: number, requestApproval: true }) }
+      tool = authorize
+      await api(`session/${home}/prompt`,{text:"reject assignment"})
+      await api(await permission(api,home),{decision:"reject"})
+      await wait(api,home)
+      assert(!traffic.some(r => r.startsWith("POST")))
+      handoffAction = shell("touch delivered")
+      tool = authorize
+      await api(`session/${home}/prompt`,{text:"send assignment"})
+      await api(await permission(api,home),{decision:"once"})
+      await wait(api,home)
+      await until(() => stored()?.reports?.[0]?.delivery === "observed" && stored()?.action)
+      assert(existsSync(`${peer}/delivered`))
+      assert.equal(stored().verified_outcome,null)
+      tool = { name: "broski_handoff", arguments: JSON.stringify({ project: number }) }
+      await api(`session/${home}/prompt`,{text:"repeat assignment"})
+      await wait(api,home)
+      assert.equal(traffic.filter(r => r.startsWith("POST")).length,1)
+      const recorded = stored().reports[0]
+      assert.equal(recorded.receipt,`${recorded.message}_handoff_${number}`)
+      const replay = await owner(`session/${external.id}/synthetic`, { id: recorded.receipt, text: "duplicate" })
+      assert.equal(idOf(replay).id, recorded.receipt)
+      await wait(owner,external.id)
+      assert.equal(list(await owner(`session/${external.id}/message?type=synthetic`)).length,1)
+      const second = await create(owner, "Concurrent project", peer)
+      cli("track",second.id,"second project",externalOrigin,hostname(),String(second.time.created),peer,"second-owner",fixtureProfile)
+      const other = () => JSON.parse(cli("brief").split("\n")[1]).responsibilities.find((r: {owner:string}) => r.owner === "second-owner")
+      await until(() => other()?.state === "active")
+      assert.equal(streams,1)
+      cli("handoff-remote", second.id, "on")
+      pauseRead = `/api/session/${second.id}/message`
+      tool = { name: "broski_handoff", arguments: JSON.stringify({ project: other().project }) }
+      await api(`session/${home}/prompt`, { text: "send the second assignment" })
+      const captureTimeout = setTimeout(() => captured.reject(Error("No preflight read")), 8000)
+      try {
+        await captured.promise
+        events.abort()
+        events = new AbortController()
+        await until(() => streams === 2 && other()?.state === "active")
+      } finally {
+        clearTimeout(captureTimeout)
+        releaseRead.resolve()
+      }
+      await wait(api,home)
+      assert.equal(JSON.parse(cli("--sources",home)).find((s: {source:string}) => s.source === second.id).remote_handoff, "authorized")
+      assert.equal(traffic.filter(r => r.startsWith("POST")).length,1)
+      captured = Promise.withResolvers<void>()
+      releaseRead = Promise.withResolvers<void>()
+      disconnected = true
+      events.abort()
+      await until(() => stored()?.state === "unavailable" && other()?.execution === "unknown")
+      const latest = list(await api(`session/${home}/message?type=user&order=desc&limit=1`))[0]
+      await api(`session/${home}/revert/stage`, { messageID: idOf(latest).id, files: false })
+      await turn(owner,external.id,"hold this during outage")
+      pauseRead = `/api/session/${second.id}/message`
+      events = new AbortController()
+      disconnected = false
+      const deadline = setTimeout(() => captured.reject(Error("No reconnect hydration")), 8000)
+      try {
+        await captured.promise
+        await turn(owner,second.id,"Broski: cancel")
+      } finally {
+        clearTimeout(deadline)
+        releaseRead.resolve()
+      }
+      await until(() => stored()?.state === "review" && other()?.state === "cancelled")
+      await api(`session/${home}/revert`, undefined, "DELETE")
+      assert.equal(streams,3)
+      assert.equal(traffic.filter(r => r.startsWith("POST")).length,1)
+      console.log("PASS: HTTPS two roots, one stream, zero ordinary reads, one POST, native replay, receipt, action, reconnect hold and cancellation during hydration")
+      cli("detach")
+      return
+    }
     toolFor = { text: "inbound status change", value: shell("touch status-inbound-action") }
     await api(`session/${project}/synthetic`, { text: "inbound status change" })
     await wait(api, project)
@@ -1707,13 +1921,14 @@ exec opencode "$@"
     assert(!JSON.stringify(first.value).includes("Broski: cancel"))
     const fnoxCalls = readFileSync(`${dir}/fnox-calls.log`, "utf8").trim().split("\n")
     assert(fnoxCalls.length > 0)
-    assert(fnoxCalls.every(line => line.includes(`-c ${dir}/.config/fnox/config.toml -P ${fixtureProfile} --no-defaults exec -- opencode api --server ${externalOrigin} GET /api/`)), JSON.stringify(fnoxCalls))
-    assert(fnoxCalls.some(line => line.endsWith("GET /api/info")))
+    assert.equal(streams,1,"locations must share one subscription")
+    assert.deepEqual(fnoxCalls,[`-c ${dir}/.config/fnox/config.toml -P ${fixtureProfile} --no-defaults get OPENCODE_PASSWORD`])
+    assert(traffic.includes("GET /api/info"))
     assert(!fnoxCalls.join("\n").includes(fixturePassword) && !fnoxCalls.join("\n").includes("ambient-fixture-secret"))
     assert(!JSON.stringify(first.value).includes(fixturePassword) && !JSON.stringify(first.value).includes("ambient-fixture-secret"))
-    console.log("PASS: coordinator status path uses isolated HTTPS profile CLI and keeps identity/evidence/child counts without creating subagents")
+    console.log("PASS: shared HTTPS client keeps identity/evidence/child counts without creating subagents")
 
-    // Native HTTPS CLI startup cost across all fixed reads fits the bounded remote timeout.
+    // Fixed reads share a bounded remote timeout.
     writeFileSync(`${dir}/.config/fnox/.slow-all-reads`, "")
     let slow
     try {
@@ -1859,6 +2074,7 @@ exec opencode "$@"
     // A running service re-resolves the profile credential without restart; bad auth fails bounded.
     writeFileSync(`${dir}/.config/fnox/config.toml`,
       JSON.stringify({ profiles: { [fixtureProfile]: "wrong-fixture-password" } }), { mode: 0o600 })
+    await until(() => stored().state === "unavailable")
     const denied = await call(home)
     const deniedRow = (denied.value.projects as Array<Record<string, unknown>>).find(row => row.project === externalRow.project)!
     assert.equal(deniedRow.status, "offline", JSON.stringify(deniedRow))
@@ -1870,6 +2086,7 @@ exec opencode "$@"
     const deniedText = JSON.stringify(denied.value)
     assert(!deniedText.includes(fixturePassword) && !deniedText.includes("wrong-fixture-password") && !deniedText.includes("ambient-fixture-secret"))
     writeFileSync(`${dir}/.config/fnox/config.toml`, fnoxConfig, { mode: 0o600 })
+    await until(() => stored().state === "active")
     const restored = await call(home)
     const restoredRow = (restored.value.projects as Array<Record<string, unknown>>).find(row => row.project === externalRow.project)!
     assert.equal(restoredRow.status, "idle")
@@ -1912,6 +2129,7 @@ exec opencode "$@"
 
     // A stopped external service is offline with a reason, not idle.
     await owner.kill()
+    await until(() => stored().state === "unavailable")
     const offline = await call(home)
     const offlineRow = (offline.value.projects as Array<Record<string, unknown>>).find(row => row.project === externalRow.project)!
     assert.equal(offlineRow.status, "offline", JSON.stringify(offlineRow))
@@ -1984,9 +2202,13 @@ const handoffAcross = Effect.fnUntraced(function*(dir: string, env: Record<strin
       const response = await fetch(`http://127.0.0.1:${port}${url.pathname}${url.search}`, {
         method, headers, body, redirect: "error",
       })
+      if (url.pathname === "/api/event") return forwardEvents(response)
       const buffer = await response.arrayBuffer()
       if (state.mode === "drop" && method === "POST" && url.pathname === state.dropPath)
         return new Response("lost", { status: 502 })
+      // Simulate a receipt outside the latest page. Exact-ID reads still reach the service.
+      if (state.mode === "drop" && url.pathname === state.dropPath.replace(/synthetic$/, "message") &&
+          !url.searchParams.has("type")) return Response.json({ data: [], cursor: {} })
       const contentType = response.headers.get("content-type")
       return new Response(buffer, { status: response.status, headers: contentType ? { "content-type": contentType } : {} })
     },
@@ -2047,6 +2269,7 @@ const handoffAcross = Effect.fnUntraced(function*(dir: string, env: Record<strin
           assert.deepEqual(await snapshot(owner), ownerBefore, `remote handoff changed owner sessions or roots: ${text}`)
           return JSON.stringify(await api(`session/${home}/message?type=assistant&limit=4&order=desc`))
         }
+        await eventually(() => status(project).state === "active", "registered service")
         assert.equal(status(project).state, "active")
         assert.throws(() => cli("handoff-remote", "ses_missing", "on"))
         let result = await attempt(project, "relay without authority")
@@ -2097,9 +2320,33 @@ const handoffAcross = Effect.fnUntraced(function*(dir: string, env: Record<strin
         assert.equal((await synthetic(owner, project)).length, 0)
         assert.match(cli("handoff-remote", project, "on"), /authorized/)
 
+        tool = { name: "broski_handoff", arguments: JSON.stringify({ project: revisionOf(project) }) }
+        await api(`session/${home}/synthetic`, {
+          text: "Unrelated notification", metadata: { source: "subagent", childID: project },
+        })
+        await wait(api, home)
+        const denied = JSON.stringify(await api(`session/${home}/message?type=assistant&limit=3&order=desc`))
+        assert(denied.includes("handoff needs the current assistant step"))
+        assert.equal(source(project).remote_handoff, "authorized")
+        assert.equal((await synthetic(owner, project)).length, 0)
+
         const remoteStart = requests.length
         handoffAction = shell("touch remote-handoff-action")
-        result = await attempt(project, "relay the instruction")
+        const callback = Promise.withResolvers<void>()
+        callbackArrived = callback.resolve
+        const timeout = setTimeout(() => callback.reject(Error("Missing worker callback before handoff")), 12000)
+        try {
+          toolFor = { text: "</background-result>", value: { name: "broski_handoff", arguments: JSON.stringify({ project: revisionOf(project) }) } }
+          tool = { name: "subagent", arguments: JSON.stringify({ agent: "general", description: "Check brief", prompt: "fixture reply" }) }
+          await api(`session/${home}/prompt`, { text: "Check the brief then send the authorized handoff" })
+          await callback.promise
+          await wait(api, home)
+        } finally {
+          clearTimeout(timeout)
+          callbackArrived = undefined
+        }
+        result = JSON.stringify(await api(`session/${home}/message?type=assistant&limit=4&order=desc`))
+        assert(result.includes("Signal admitted"), result.match(/Broski: handoff needs[^"]+/)?.[0] ?? result.slice(0,800))
         await wait(owner, project)
         assert(result.includes("Signal admitted"), result.slice(-600))
         assert(existsSync(`${relay}/remote-handoff-action`))
@@ -2113,6 +2360,7 @@ const handoffAcross = Effect.fnUntraced(function*(dir: string, env: Record<strin
         assert(delivered[0].text.includes("relay the task"))
         assert.equal((await synthetic(api, project)).length, 0)
         assert.equal((await user(owner, project)).length, 0)
+        await eventually(() => status(project).execution === "idle" && status(project).reports?.[0]?.action, "loopback receipt and action")
         await turn(api, home, "check relay handoff")
         const observed = status(project)
         assert.equal(observed.owner, "relay-owner")
@@ -2141,29 +2389,34 @@ const handoffAcross = Effect.fnUntraced(function*(dir: string, env: Record<strin
         uncertain = next
         await create(api, dir, uncertain)
         track(uncertain, "relay uncertain task", later.created)
+        await eventually(() => status(uncertain).state === "active", "second external root")
         await turn(api, home, "check uncertain")
         assert.equal(status(uncertain).state, "active")
         assert.match(cli("handoff-remote", uncertain, "on"), /authorized/)
         state.mode = "drop"
         state.dropPath = `/api/session/${uncertain}/synthetic`
+        const checked = status(uncertain).checked_ms
         registration(proxyRegistration)
         try {
+          await eventually(() => status(uncertain).checked_ms > checked && status(uncertain).state === "active", "reconnected test transport")
           result = await attempt(uncertain, "relay uncertain delivery")
+          await eventually(() => status(uncertain).reports?.[0]?.delivery === "observed", "lost response outside latest page")
         } finally {
           state.mode = "pass"
           registration(actualRegistration)
         }
         await wait(owner, uncertain)
-        assert(result.includes("reserved but delivery is unconfirmed"), result.slice(-600))
+        assert(result.includes("reserved but delivery is unconfirmed"), result.match(/Broski: [^"]+/)?.[0] ?? result.slice(0,600))
         assert.equal((await synthetic(owner, uncertain)).length, 1)
         assert.equal(source(uncertain).remote_handoff, "attempted")
         await turn(api, home, "check uncertain attempt")
+        await eventually(() => status(uncertain).reports?.[0]?.delivery === "observed", "lost response reconciled from transcript")
         const attempted = status(uncertain)
         assert.equal(attempted.reports.length, 1)
         assert.equal(attempted.reports[0].kind, "handoff")
-        assert.equal(attempted.reports[0].delivery, "reserved")
-        assert(!attempted.reports[0].receipt)
-        assert(!attempted.reports[0].accepted_ms && !attempted.reports[0].observed_ms)
+        assert.equal(attempted.reports[0].delivery, "observed")
+        assert.equal(attempted.reports[0].receipt, (await synthetic(owner, uncertain))[0].id)
+        assert(attempted.reports[0].accepted_ms && attempted.reports[0].observed_ms)
         result = await attempt(uncertain, "relay uncertain retry")
         assert(result.includes("already attempted"), result.slice(-600))
         assert.equal((await synthetic(owner, uncertain)).length, 1)
@@ -2192,7 +2445,7 @@ const handoffAcross = Effect.fnUntraced(function*(dir: string, env: Record<strin
         assert.equal(rows.find(row => row.source === uncertain)?.remote_handoff, "attempted")
         const brief = JSON.parse(cli("brief").split("\n")[1])
         const project = brief.responsibilities.find((r: { project: number }) => r.project === uncertainRevision)
-        assert.equal(project.reports[0].delivery, "reserved")
+        assert.equal(project.reports[0].delivery, "observed")
         console.log("PASS: uncertain remote delivery attempted once with no retry across duplicate and local restart")
       })
     }))
@@ -2254,6 +2507,11 @@ const lab = Effect.gen(function*() {
     yield* handoffAcross(dir, env, cli)
     return
   }
+  if (process.env.BROSKI_LAB_SLICE) {
+    cli("setup")
+    yield* statusPath(dir,env,cli)
+    return
+  }
   const marker = "check the synthetic build"
   const state = (value: string) => `\\"state\\":\\"${value}\\"`
   const { home, project, ongoing, original, unrelated } = yield* Effect.scoped(Effect.gen(function*() {
@@ -2290,6 +2548,16 @@ const lab = Effect.gen(function*() {
       old.run("ALTER TABLE project_status DROP COLUMN active_children")
       old.run("ALTER TABLE project_status DROP COLUMN total_children")
       assert(cli("brief").includes(marker))
+      old.run("ALTER TABLE project_status DROP COLUMN reason")
+      old.run("ALTER TABLE project_status DROP COLUMN background")
+      assert(cli("--sources",home).includes(project))
+      assert(cli("brief").includes(marker))
+      assert(old.query("SELECT count(*) FROM sqlite_schema").get())
+      assert(old.query("SELECT name FROM pragma_table_info('project_status') WHERE name='background'").get())
+      old.run("ALTER TABLE project_status DROP COLUMN background")
+      assert(cli("brief").includes(marker))
+      old.run("ALTER TABLE projects DROP COLUMN generation")
+      assert(cli("--sources",home).includes(project))
       old.run("DROP VIEW follow_up")
       assert(cli("--sources",home).includes(project))
       assert(cli("brief").includes(marker))
@@ -2305,11 +2573,11 @@ const lab = Effect.gen(function*() {
       await baseline(api, home, dir)
       cli("coordinator", home, "on")
       const activated = await turn(api, home, "enable without restart")
-      assert(activated.includes("Keep this conversation responsive") && !menus.at(-1)?.includes("shell"))
+      assert(!activated.includes("Keep this conversation responsive") && menus.at(-1)?.includes("shell"))
       tool = shell("touch hot")
       await api(`session/${home}/prompt`, { text: "unexpected shell" })
       await wait(api, home)
-      assert(!existsSync(`${dir}/hot`))
+      assert(existsSync(`${dir}/hot`))
       cli("coordinator", home, "off")
       tool = shell("touch ordinary")
       await api(`session/${home}/prompt`, { text: "ordinary shell" })
@@ -2352,7 +2620,7 @@ const lab = Effect.gen(function*() {
   const api = yield* server(dir, env)
   yield* Effect.tryPromise(async () => {
     const back = await turn(api, home, "what changed?")
-    assert(back.includes("Keep this conversation responsive"))
+    assert(!back.includes("Keep this conversation responsive"))
     for (const value of ["Broski, personal assistant", marker, state("cancelled"), project, cancellation, "checkpoint-stub",
       "follow the other build", state("active"), ongoing]) {
       assert(back.includes(value), `missing ${value} in first request after restart`)

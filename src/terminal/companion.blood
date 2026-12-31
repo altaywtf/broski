@@ -50,7 +50,7 @@ priv fn model_reference(value: str) -> bool {
 
 priv fn companion_command(name: str) -> bool {
     match name {
-        "setup" | "adopt" | "coordinator" | "model" | "track" | "handoff-remote" | "verify-outcome" | "untrack" | "brief" | "detach" | "--coordinator" | "--claim-here" | "--sources" | "--refresh" | "--observe" | "--route" | "--notice" | "--admitted" | "--handoff-remote" | "--reported" | "--take" | "--follow" | "--version" => true
+        "setup" | "adopt" | "coordinator" | "model" | "track" | "handoff-remote" | "verify-outcome" | "untrack" | "brief" | "detach" | "--coordinator" | "--sources" | "--refresh" | "--sync" | "--observe" | "--route" | "--notice" | "--admitted" | "--handoff-remote" | "--reported" | "--take" | "--follow" | "--version" => true
         _ => false
     }
 }
@@ -110,7 +110,7 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
     if !setup && op != "brief" && op != "detach" && op != "--coordinator" && !sdk_id(session,"ses_") {
         return report(COMPANION_USAGE,2)?
     }
-    let batch = if op == "--refresh" || op == "--observe" || op == "--notice" || op == "--admitted" || op == "--handoff-remote" || op == "--reported" || op == "--claim-here" { std.sys.Stdio.read_all_bytes(65536)? } else { std.bytes.Bytes.new() }
+    let batch = if op == "--refresh" || op == "--sync" || op == "--observe" || op == "--notice" || op == "--admitted" || op == "--handoff-remote" || op == "--reported" { std.sys.Stdio.read_all_bytes(65536)? } else { std.bytes.Bytes.new() }
     defer Storage.close()
     if op == "--coordinator" {
         if Storage.reader() != 1 { return report("Cannot read store.",2)? }
@@ -124,22 +124,18 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
     }
     if op == "--sources" || op == "--route" || op == "--reported" || op == "brief" {
         if Storage.reader() != 1 || !execute("BEGIN") { return report("Cannot read store.",2)? }
-        if op == "--sources" {
-            let matches = Storage.step("SELECT count(*) FROM companion WHERE session=?1",session,"")
-            if matches == 0 { return report("null",0)? }
-            if matches != 1 { return report("Cannot read adoption.",2)? }
-        }
         // An in-place binary upgrade can precede the next loader installation.
-        if Storage.step("SELECT count(*) FROM sqlite_schema WHERE name IN ('project_notices','project_status','admissions','remote_handoffs','model_routes','follow_up')","","") != 6 ||
-            Storage.step("SELECT count(*) FROM pragma_table_info('projects') WHERE name='owner'","","") != 1 ||
-            Storage.step("SELECT count(*) FROM pragma_table_info('project_status') WHERE name='active_children'","","") != 1 ||
-            Storage.step("SELECT count(*) FROM pragma_table_info('project_status') WHERE name='total_children'","","") != 1 {
+        if !companion_schema_current() {
             Storage.close()
             if !owned("broski.db",0o100000,false) || Storage.exclusive(1) != 1 ||
                 reopen(250).state is .Unavailable || !companion_schema() || !execute("BEGIN") {
                 return report("Cannot upgrade store. Run broski setup.",2)?
             }
-            if op == "--sources" && !adopted(session) { return report("null",0)? }
+        }
+        if op == "--sources" {
+            let matches = Storage.step("SELECT count(*) FROM companion WHERE session=?1",session,"")
+            if matches == 0 { return report("null",0)? }
+            if matches != 1 { return report("Cannot read adoption.",2)? }
         }
         if op == "--route" { return show_record(notice_route(session))? }
         if op == "--sources" { return show_record(project_sources())? }
@@ -203,15 +199,6 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
         }
         return report("Coordinator on. Verify the loaded plugin.",0)?
     }
-    if op == "--claim-here" && adopted(session) {
-        let message = std.json.decode_bytes<str>(batch.view_of()) catch {
-            std.json.Bad { .. } => return report("Invalid request.",2)?
-        }
-        if sdk_id(message,"msg_") && Storage.step("UPDATE coordinator SET claimed=?1 WHERE claimed IS NOT ?1 RETURNING 1",message,"") == 1 {
-            return report("claimed",0)?
-        }
-        return report("Request no longer available.",2)?
-    }
     if op == "adopt" && args.len() == 2 {
         if Storage.step("INSERT INTO companion VALUES(1,?1) ON CONFLICT DO NOTHING",session,"") == 0 && adopted(session) {
             return report("Adopted. Use broski track PROJECT_SESSION TASK to share project updates here.",0)?
@@ -266,7 +253,7 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
         let enabled = enable_remote_handoff(session)
         if enabled == 1 { return report("One remote handoff authorized for this task. It stays bound to the current service, project and assignment.",0)? }
         if enabled == 0 { return report("Remote handoff already authorized for this task.",0)? }
-        return report("Expected a current external loopback project with a verified service and root. HTTPS projects remain read-only; refresh it in the adopted conversation first.",2)?
+        return report("Expected a current external project with a verified service and root. Refresh it in the adopted conversation first.",2)?
     }
     if op == "verify-outcome" && args.len() == 3 && sdk_id(args[2],"msg_") {
         if execute("BEGIN IMMEDIATE") && Storage.step(r#"UPDATE project_status SET verified=?2,verified_at=CAST(unixepoch('subsec')*1000 AS INTEGER)
@@ -287,6 +274,9 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
             AND message=?2->>'message' AND kind=?2->>'kind' AND topic=?2->>'topic'
             AND kind IN ('handoff','decision','critical') AND cancelled IS NULL AND latest IS NULL
             AND NOT EXISTS(SELECT 1 FROM project_status s WHERE s.revision=projects.revision AND verified IS NOT NULL)
+            ON CONFLICT(revision,kind,topic) DO UPDATE SET receipt=excluded.receipt WHERE admissions.receipt=excluded.receipt
+              AND admissions.kind='handoff' AND EXISTS(SELECT 1 FROM remote_handoffs r
+                  WHERE r.revision=admissions.revision AND r.state='attempted')
             RETURNING 1"#,session,std.json.encode(a)) == 1 { return report("accepted",0)? }
         return report("Admission unavailable.",2)?
     }
@@ -332,15 +322,15 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
         }
         return report("No new follow-up.",2)?
     }
-    if (op == "--refresh" || op=="--observe") && args.len() == 2 && adopted(session) {
-        if !companion_schema() { return report("Cannot upgrade store. Run broski setup.",2)? }
+    if (op == "--refresh" || op=="--observe" || op=="--sync") && args.len() == 2 && adopted(session) {
+        if !companion_schema_current() && !companion_schema() { return report("Cannot upgrade store. Run broski setup.",2)? }
         let updates = std.json.decode_bytes<Vec<ProjectUpdate>>(batch.view_of()) catch {
             std.json.Bad { .. } => return report("Invalid project updates.",2)?
         }
         if op=="--observe" && (updates.len()!=1 || Storage.step("SELECT count(*) FROM projects WHERE source=?1 AND owner='' AND latest IS NULL AND cancelled IS NULL",updates[0].source,"")!=1) {
             return report("Project not eligible.",2)?
         }
-        if reconcile_projects(updates,op=="--observe") { return show_record(companion_brief())? }
+        if reconcile_projects(updates,op!="--refresh") { return show_record(companion_brief())? }
         return report("Project list changed or unavailable. Refresh again.",2)?
     }
     report(COMPANION_USAGE,2)?
