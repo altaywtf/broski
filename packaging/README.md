@@ -32,9 +32,11 @@ and plan, publishes, then inspects the immutable release. Fresh runners
 verify the downloads and compare mise and temporary Homebrew tap installs
 with the signed package. The CLI needs the adjacent plugin and licenses.
 
-After verifying the release, update the URLs and SHA-256 digests in
-[`Formula/broski.rb`](../Formula/broski.rb) in a separate pull request.
-The tap installs the same archives as mise.
+A scheduled workflow in the shared tap verifies the latest stable Wax
+release and opens a pull request to update the Broski formula when needed.
+To run the check again manually, use the
+[tap’s Actions page](https://github.com/altaywtf/homebrew-tap/actions).
+The tap installs the same macOS archive as mise.
 
 If publication stops, preserve the original run, artifacts, draft and tag.
 Follow [Wax recovery](https://github.com/uinaf/wax/blob/v1.2.1/docs/recovery.md)

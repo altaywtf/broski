@@ -4,6 +4,7 @@ on:
   pull_request:
     paths: &paths
       - Formula/broski.rb
+      - tap_migrations.json
       - .github/workflows/formula.yml
   push:
     branches: [main]
@@ -24,7 +25,7 @@ jobs:
         with:
           stable: true
           brew-gh-api-token: ""
-      - name: Install and test the tap
+      - name: Verify the legacy tap installs Broski from the shared tap
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
         run: |
@@ -33,6 +34,11 @@ jobs:
             url="https://github.com/$GITHUB_REPOSITORY.git"
           fi
           brew tap altaywtf/broski "$url"
-          cmp Formula/broski.rb "$(brew --repository altaywtf/broski)/Formula/broski.rb"
+          legacy="$(brew --repository altaywtf/broski)"
+          cmp tap_migrations.json "$legacy/tap_migrations.json"
+          test ! -e "$legacy/Formula/broski.rb"
+          brew tap altaywtf/tap
+          brew trust --formula altaywtf/tap/broski
           brew install altaywtf/broski/broski
-          brew test altaywtf/broski/broski
+          brew info --json=v2 --installed | jq -e '.formulae | any(.full_name == "altaywtf/tap/broski")'
+          brew test altaywtf/tap/broski
