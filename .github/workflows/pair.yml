@@ -32,16 +32,14 @@ jobs:
       - run: blood build -o lab
         id: ready
         working-directory: lab/native
-      - name: Run isolated terminal and service suites in parallel
+      - name: Run installed pair suites in sequence
         shell: bash
         run: |
-          sudo /tmp/installed-pair terminal &
-          terminal=$!
+          # The terminal workload must reach stop before the provider's header timeout.
           failed=0
-          for suite in storage run due answers; do
+          for suite in storage run due answers terminal; do
             sudo /tmp/installed-pair "$suite" || failed=1
           done
-          wait "$terminal" || failed=1
           exit "$failed"
       - run: sudo /tmp/installed-pair complete
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
