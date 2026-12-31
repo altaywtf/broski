@@ -2273,8 +2273,9 @@ const handoffAcross = Effect.fnUntraced(function*(dir: string, env: Record<strin
       ...(JSON.parse(actualRegistration) as Record<string, unknown>), url: `http://127.0.0.1:${proxy.port}`,
     })
     const registration = (value: string) => {
-      writeFileSync(file, value)
-      chmodSync(file, 0o600)
+      // Publish only complete registrations to the running directory watcher.
+      writeFileSync(`${file}.next`, value, { mode: 0o600 })
+      renameSync(`${file}.next`, file)
     }
     yield* Effect.scoped(Effect.gen(function*() {
       const api = yield* server(dir, env, [owner.port!, proxy.port!])
@@ -2578,6 +2579,9 @@ const lab = Effect.gen(function*() {
       const unrelated = await create("Unrelated", dir)
       await turn(api, home, "original-history")
       const original = list(await api(`session/${home}/message?type=user`))[0].id
+      // Model an offline upgrade: no plugin reader can repair the deliberately
+      // incomplete schema or take the writer lock before the first CLI call.
+      await api.kill()
       cli("setup")
       assert.equal(statSync(`${dir}/data/broski`).mode & 0o777, 0o700)
       assert.equal(statSync(`${dir}/data/broski/broski.db`).mode & 0o777, 0o600)
