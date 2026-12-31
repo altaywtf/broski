@@ -150,7 +150,7 @@ Ask “Who are you, what are you following and what changed?” in the adopted
 conversation. Before a model step, the plugin reads authorized history,
 including messages before compaction. It checks up to 1,000 user messages
 per project back to enrollment. It saves cancellation once per grant in
-SQLite. It starts no turns while you're away. `broski brief` works offline
+SQLite. Checking the snapshot starts no turns. `broski brief` works offline
 and shows the last saved check, which may be stale. Cancelled tasks free
 slots. The snapshot includes the 16 most recent cancellations.
 
@@ -161,8 +161,52 @@ Check `broski brief` and the store permissions before relying on old answers.
 To change a task, run `broski untrack ses_project` and track it again.
 To remove all grants and the adoption, run `broski detach`. Neither command
 edits OpenCode history or retracts information already delivered. The hook
-adds context only to the adopted root session. Replies already in history
-can still be copied when someone forks it.
+adds the full snapshot only to the adopted root session. Messages already
+in history can still be copied when someone forks it.
+
+## Handoffs and reports
+
+These tools ship in the [source build](#build-the-local-package) after
+v0.1.0. Run `broski setup` from that build and restart OpenCode. Existing
+grants carry over. The plugin supplies both roles' guidance automatically.
+No instruction files or UI plugins are required.
+
+Choose task text you can share with that project's model. In the adopted
+conversation, ask “Hand off the nightly build check to its project lead.”
+`broski_handoff` takes the project number from the private snapshot. It
+wakes the tracked project with **Broski · handoff** and shares that one
+task through the lead's model context. Tracking alone starts no work.
+If you need to change the task or
+resume after a correction, review the project, untrack it and track it again.
+
+The lead keeps details in the project. `broski_report` accepts a category
+and an optional topic such as access or verification. The assistant gets
+these labels, the project reference and an evidence message ID.
+
+- **Milestone or addressable blocker:** the next normal model step picks
+  up a quiet synthetic update. This starts no assistant turn.
+- **Owner decision or serious failure:** a synthetic steer such as
+  **Project #2 · decision** or **Project #2 · failure** can start a paid
+  turn. It waits for the next eligible step, including any pending approval.
+  The assistant is asked to give a short alert. Check the project for details.
+
+**Enforced:** the plugin checks the calling session, same-service roots,
+current grant, project input and native tool permissions. A handoff requires
+an ordinary prompt as the latest input in the current execution. Each task
+allows one handoff, one report per category and topic, and up to four
+urgent reports in total. Broski reserves each before delivery.
+After a crash or ambiguous failure a wake can be lost. Check `broski brief`
+and both sessions before reassigning work. A saved report proves neither
+delivery nor completion. Withdrawal cannot recall a wake already in flight.
+
+**Guided:** the models choose when to hand off, classify progress, call
+the tools and write replies. Set OpenCode permissions for `broski_handoff`
+and `broski_report` if you want explicit approval. Synthetic inputs persist
+as synthetic history; OpenCode presents their text to models in the user
+role. Broski marks them as automated. It cannot distinguish a direct
+`session.prompt` callback from real user input, so it leaves ordinary
+prompts and native child-agent callbacks alone. Use the managed tools
+for this route. Only one local service is supported.
 
 ## Verify locally
 
@@ -172,6 +216,8 @@ under `sandbox-exec` with only its own loopback ports available, and kills
 that isolated service between turns. It checks the outgoing model request,
 the saved brief and the reopened database. To exercise a modified archive,
 run `bun helper/fixture/companion.ts /path/to/archive.tar.gz`.
+Set `BROSKI_LAB_TUI=1` to also open a disposable stock TUI in a private
+terminal and check the notice labels and a scripted assistant reply.
 
 The cancellation sits beyond the first page of a compacted project's
 history. Reading only the first page fails the restart check. The lab

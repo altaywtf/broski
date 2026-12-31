@@ -35,6 +35,10 @@ and ask **“What are you responsible for and what changed?”**
 Broski checks up to eight projects on each turn. It runs no background
 checks. `broski brief` shows the last saved result without refreshing it.
 
+The [source build also supports handoffs and reports](docs/opencode.md#handoffs-and-reports).
+Project leads can flag decisions and serious failures in the private
+conversation. Milestones wait for its next model step.
+
 Send `Broski: cancel` as the entire message in a project session to cancel
 its tracked task. Check separately whether any remote work stopped.
 Other new user messages flag the task for review.
