@@ -1,11 +1,12 @@
 import { Service, type Endpoint } from "@opencode/client/service"
+import { Database } from "bun:sqlite"
 import { strict as assert } from "node:assert"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { homedir, hostname, networkInterfaces, tmpdir } from "node:os"
 import { join } from "node:path"
 import {
   createReadOnlyClient, observeRemote, RemoteReconciler, subscribeRemoteEvents,
-  type RemoteBinding, type RemoteGrant, type RemoteObservation, type RemoteTransport,
+  type RemoteBinding, type RemoteGrant, type RemoteObservation, type RemoteSignal, type RemoteTransport,
 } from "../remote"
 
 const opencode = Bun.which("opencode")
@@ -23,6 +24,18 @@ const T = Date.now()
 const blocked = (name: string) =>
   `touch ${name}.started; i=0; while test ! -f ${name}.release && test $i -lt 600; do sleep 0.05; i=$((i+1)); done; touch ${name}.done`
 
+let finishHold: { wait: Promise<void>; release: () => void; started: () => void } | undefined
+const armFinishHold = () => {
+  let markStarted!: () => void
+  const started = new Promise<void>(resolve => { markStarted = resolve })
+  let release!: () => void
+  const wait = new Promise<void>(resolve => { release = resolve })
+  finishHold = { wait, release, started: markStarted }
+  return { started, release: () => release() }
+}
+let callSerial = 0
+let finishStage = 0
+
 const provider = Bun.serve({
   hostname: "127.0.0.1", port: 0,
   async fetch(req) {
@@ -31,11 +44,28 @@ const provider = Bun.serve({
     const messages = body.messages ?? []
     const hasTool = messages.some(message => message.role === "tool")
     const last = JSON.stringify(messages.at(-1))
-    const args = !hasTool && last.includes("start-background-shell")
-      ? { name: "shell", arguments: JSON.stringify({ command: blocked("remote-shell"), background: true }) }
-      : undefined
+    const finish = !hasTool && last.includes("finish-independent-turn")
+    if (finish) finishStage = 0
+    if (finish && finishHold) {
+      const held = finishHold
+      finishHold = undefined
+      held.started()
+      await held.wait
+    }
+    let args: { name: string; arguments: string } | undefined
+    if (!hasTool && last.includes("start-background-shell")) {
+      args = { name: "shell", arguments: JSON.stringify({ command: blocked("remote-shell"), background: true }) }
+    } else if (finish) {
+      finishStage = 1
+      args = { name: "shell", arguments: JSON.stringify({ command: "true" }) }
+    } else if (finishStage === 1 && hasTool) {
+      finishStage = 2
+      args = { name: "shell", arguments: JSON.stringify({ command: "touch independent-finished" }) }
+    } else {
+      finishStage = 0
+    }
     const delta = args
-      ? { role: "assistant", tool_calls: [{ index: 0, id: "call_fixture_shell", type: "function", function: args }] }
+      ? { role: "assistant", tool_calls: [{ index: 0, id: `call_fixture_${++callSerial}`, type: "function", function: args }] }
       : { role: "assistant", content: "ok" }
     const reply = {
       id: "chatcmpl-remote-fixture", object: "chat.completion.chunk", created: 123, model: "dummy",
@@ -72,7 +102,7 @@ const plugin = `export default {
 }`
 
 const waitFor = async (condition: () => boolean | Promise<boolean>, label: string) => {
-  for (let i = 0; i < 200; i++) {
+  for (let i = 0; i < 240; i++) {
     if (await condition()) return
     await Bun.sleep(25)
   }
@@ -153,14 +183,25 @@ const credentialFree = (endpoint: Endpoint): RemoteTransport => async (input, in
   return fetch(input, { ...init, headers })
 }
 
+const recording = (endpoint: Endpoint, requests: string[]): RemoteTransport => {
+  const base = credentialFree(endpoint)
+  return async (input, init) => {
+    const raw = typeof input === "string" ? input : input instanceof URL ? input.href : input.url
+    const url = new URL(raw)
+    requests.push(`${url.pathname}${url.search}`)
+    return base(input, init)
+  }
+}
+
 const turn = async (service: Running, id: string, text: string) => {
   await service.api(`session/${id}/prompt`, { text })
   await service.api(`experimental/session/${id}/wait`, {})
 }
 
-const createSession = async (service: Running, title: string) => {
+const createSession = async (service: Running, title: string, options?: { id?: string; directory?: string }) => {
   const created = await service.api("session", {
-    title, model: { providerID: "fixture", id: "dummy" }, location: { directory: service.dir },
+    ...(options?.id ? { id: options.id } : {}),
+    title, model: { providerID: "fixture", id: "dummy" }, location: { directory: options?.directory ?? service.dir },
   }) as { id: string; projectID: string; time: { created: number }; location: { directory: string } }
   return created
 }
@@ -177,10 +218,91 @@ const grant = (source: string, since: number, identity?: string): RemoteGrant =>
   source, revision: 1, generation: 0, since, ...(identity ? { identity } : {}),
 })
 
+type EvidenceRow = {
+  action: string
+  source: string
+  revision: number
+  generation: number
+  identity: string
+  coverage: string
+  execution: string
+  recorded: number
+  receipt: string | null
+}
+
+const openEvidence = (file: string) => {
+  const db = new Database(file)
+  db.run("PRAGMA busy_timeout=2000")
+  db.run(`CREATE TABLE IF NOT EXISTS remote_evidence(
+    action TEXT PRIMARY KEY,
+    source TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    generation INTEGER NOT NULL,
+    identity TEXT NOT NULL,
+    coverage TEXT NOT NULL,
+    execution TEXT NOT NULL,
+    recorded INTEGER NOT NULL,
+    receipt TEXT
+  ) STRICT`)
+  return db
+}
+
+const evidenceRows = (db: Database) =>
+  db.query("SELECT action,source,revision,generation,identity,coverage,execution,recorded,receipt FROM remote_evidence ORDER BY action").all() as EvidenceRow[]
+
+const fakePermission = (allowed: ReadonlySet<string>) => ({
+  assert: async (request: { sessionID: string; action: string; resources: string[] }) => {
+    assert.equal(request.action, "fixture_remote_observation")
+    assert(allowed.has(request.sessionID), "fixture recipient is not allowed")
+    assert.equal(request.resources.length, 1)
+    assert(/^msg_[a-zA-Z0-9_-]+$/.test(request.resources[0]!))
+  },
+})
+
+// Fixture-only durable evidence and fake recipient. No production permission,
+// notification policy, credential or plugin path is exercised here.
+const deliverEvidence = async (input: {
+  observation: RemoteObservation
+  db: Database
+  assistant: Running
+  assistantSession: string
+  permission: ReturnType<typeof fakePermission>
+}) => {
+  const { observation, db, assistant, assistantSession, permission } = input
+  if (observation.coverage !== "current" || observation.execution !== "idle" || !observation.action ||
+      observation.latest || observation.cancel || !observation.identity) return false
+  const recorded = db.query(`INSERT INTO remote_evidence(action,source,revision,generation,identity,coverage,execution,recorded)
+    VALUES(?,?,?,?,?,?,?,?)
+    ON CONFLICT(action) DO NOTHING RETURNING action`).get(
+    observation.action, observation.source, observation.revision, observation.generation,
+    observation.identity, observation.coverage, observation.execution, Date.now(),
+  ) as { action?: string } | null
+  if (!recorded?.action) return false
+  await permission.assert({
+    sessionID: assistantSession, action: "fixture_remote_observation", resources: [observation.action],
+  })
+  const receipt = await assistant.api(`session/${assistantSession}/synthetic`, {
+    text: `Automated Broski remote observation: project #${observation.revision} · action ${observation.action}. Check the active snapshot. This is not owner input.`,
+    description: `Project #${observation.revision} · observation`,
+    delivery: "queue", resume: false,
+  }) as { id?: string }
+  assert(receipt?.id && receipt.id.startsWith("msg_"), "fixture synthetic receipt missing")
+  db.query("UPDATE remote_evidence SET receipt=? WHERE action=?").run(receipt.id, observation.action)
+  return true
+}
+
+const assertAssistantIdle = async (assistant: Running, sessionID: string) => {
+  const active = await assistant.api("session/active") as Record<string, unknown>
+  assert(!Object.hasOwn(active, sessionID), "foreground turn active in test assistant")
+  const users = await assistant.api(`session/${sessionID}/message?type=user`) as unknown[]
+  assert.equal(users.length, 0, "unexpected user prompt in test assistant")
+}
+
 const main = async () => {
   const env = { HOME: "", XDG_CONFIG_HOME: "", XDG_DATA_HOME: "", XDG_STATE_HOME: "", XDG_CACHE_HOME: "", TMPDIR: "" }
   const a = await startService("a", env)
   const b = await startService("b", env)
+  const assistant = await startService("assistant", env)
   const infoA = await a.api("info") as { version: string; pid: number; hostname: string }
   const infoB = await b.api("info") as { version: string; pid: number; hostname: string }
   assert.equal(infoA.version, "2.7.0")
@@ -301,12 +423,229 @@ const main = async () => {
 
   assert(observedA.identity !== observedB.identity)
   assert(observedA.deliveries.length === 0 && observedB.deliveries.length === 0)
+
+  // Isolated complete journey: independent service finishes while the test
+  // assistant has no foreground turn; evidence is recorded and queued once.
+  const home = await createSession(assistant, "Test assistant")
+  await assertAssistantIdle(assistant, home.id)
+  const sessionMain = await createSession(a, "Independent completion")
+  const bindingMain = bind(a, infoA, sessionMain)
+  const requestsMain: string[] = []
+  const clientMain = createReadOnlyClient({
+    origin: a.endpoint.url, sessions: [sessionMain.id], transport: recording(a.endpoint, requestsMain),
+  })
+  const heldMain = armFinishHold()
+  await a.api(`session/${sessionMain.id}/prompt`, { text: "finish-independent-turn" })
+  await Promise.race([
+    heldMain.started,
+    Bun.sleep(8000).then(() => { throw Error("independent turn did not reach provider") }),
+  ])
+  const sinceMain = Date.now()
+  const preMain = await observeRemote({
+    binding: bindingMain, grant: grant(sessionMain.id, sinceMain), client: clientMain,
+  })
+  assert.equal(preMain.execution, "running")
+  assert(preMain.identity.length > 0)
+  const identityMain = preMain.identity
+  const grantMain = grant(sessionMain.id, sinceMain, identityMain)
+
+  const labDir = realpathSync(mkdtempSync(join(tmpdir(), "remote-fixture-evidence-")))
+  directories.push(labDir)
+  const evidenceFile = `${labDir}/evidence.db`
+  let evidence = openEvidence(evidenceFile)
+  const delivered: string[] = []
+  let latestMain: RemoteObservation | undefined
+  const mainReconciler = new RemoteReconciler(async () => {
+    const update = await observeRemote({ binding: bindingMain, grant: grantMain, client: clientMain })
+
+    latestMain = update
+    if (await deliverEvidence({
+      observation: update, db: evidence, assistant, assistantSession: home.id,
+      permission: fakePermission(new Set([home.id])),
+    })) delivered.push(update.action)
+  }, [sessionMain.id])
+  const mainAbort = new AbortController()
+  const mainEvents: RemoteSignal[] = []
+  let mainEventError: unknown
+  const consume = (async () => {
+    try {
+      for await (const event of subscribeRemoteEvents(clientMain, mainAbort.signal)) {
+        if (event.sessionID !== sessionMain.id) continue
+        mainEvents.push(event)
+        await mainReconciler.signal(event)
+      }
+    } catch (error) {
+      if (!mainAbort.signal.aborted) mainEventError = error
+    }
+  })()
+  try {
+    await waitFor(() => requestsMain.some(path => path.startsWith("/api/event")), "assistant-side event stream")
+    await assertAssistantIdle(assistant, home.id)
+    heldMain.release()
+    await waitFor(() => delivered.length === 1, "event-driven evidence delivery")
+    await waitFor(() => mainEvents.some(event => event.sessionID === sessionMain.id), "assistant-side event hint")
+    await waitFor(() => evidenceRows(evidence).some(row => row.receipt), "durable fixture evidence")
+    assert.equal(mainEventError, undefined)
+    assert(mainEvents.every(event => Object.keys(event).every(key => ["id", "type", "sessionID"].includes(key))))
+    assert(mainEvents.every(event => !JSON.stringify(event).includes("finish-independent-turn")))
+    mainAbort.abort()
+    await consume
+    await mainReconciler.reconnect()
+
+    const update = latestMain!
+    assert.equal(update.execution, "idle")
+    assert.equal(update.coverage, "current")
+    assert.equal(update.latest, "")
+    assert.equal(update.cancel, "")
+    assert(update.action.startsWith("msg_"))
+    assert(!JSON.stringify(update).includes("complete"))
+
+    const rows = evidenceRows(evidence)
+    assert.equal(rows.length, 1)
+    assert.deepEqual(Object.keys(rows[0]!).sort(), [
+      "action", "coverage", "execution", "generation", "identity", "receipt", "recorded", "revision", "source",
+    ])
+    assert.equal(rows[0]!.action, update.action)
+    assert.equal(rows[0]!.identity, identityMain)
+    assert.equal(rows[0]!.source, sessionMain.id)
+    assert.equal(rows[0]!.coverage, "current")
+    assert.equal(rows[0]!.execution, "idle")
+    const firstReceipt = rows[0]!.receipt!
+    const inbox = await assistant.api(`session/${home.id}/inbox`) as Array<{
+      id: string; type?: string; sessionID?: string
+    }>
+    assert.equal(inbox.length, 1)
+    assert.equal(inbox[0]!.id, firstReceipt)
+    assert.equal(inbox[0]!.type, "synthetic")
+    assert.equal(inbox[0]!.sessionID, home.id)
+    const inboxText = JSON.stringify(inbox)
+    assert(inboxText.includes(`project #${update.revision}`))
+    assert(inboxText.includes(update.action))
+    assert(inboxText.includes("This is not owner input."))
+    assert(!inboxText.includes("finish-independent-turn"))
+    assert.equal((await assistant.api(`session/${home.id}/message?type=synthetic`) as unknown[]).length, 0)
+    await assertAssistantIdle(assistant, home.id)
+
+    // Reopen the SQLite file to verify the evidence is durable.
+    evidence.close()
+    evidence = openEvidence(evidenceFile)
+    assert.deepEqual(evidenceRows(evidence), rows)
+
+    // Duplicate event and repeated reconnect do not record or deliver again.
+    const firstEvent = mainEvents.find(event => event.sessionID === sessionMain.id)!
+    await mainReconciler.signal(firstEvent)
+    await mainReconciler.reconnect()
+    await mainReconciler.reconnect()
+    assert.equal(evidenceRows(evidence).length, 1)
+    assert.equal(delivered.length, 1)
+    assert.equal((await assistant.api(`session/${home.id}/inbox`) as unknown[]).length, 1)
+
+    // A pending mutation seen only through reconnect remains pending and silent.
+    const gapPending = await a.api(`session/${sessionMain.id}/synthetic`, {
+      text: "gap pending", resume: false, delivery: "queue",
+    }) as { id: string }
+    await mainReconciler.reconnect()
+    assert.equal(latestMain?.coverage, "pending")
+    assert.equal(latestMain?.execution, "idle")
+    assert.equal(evidenceRows(evidence).length, 1)
+    assert.equal((await assistant.api(`session/${home.id}/inbox`) as unknown[]).length, 1)
+    await a.api(`session/${sessionMain.id}/inbox/${gapPending.id}`, undefined, "DELETE")
+    await mainReconciler.reconnect()
+    assert.equal(latestMain?.coverage, "current")
+    assert.equal(evidenceRows(evidence).length, 1)
+    assert.equal((await assistant.api(`session/${home.id}/inbox`) as unknown[]).length, 1)
+    console.log("PASS: stock 2.7.0 independent finish reached idle assistant; evidence and native inbox exactly once across duplicate/reconnect/pending negatives")
+  } finally {
+    mainAbort.abort()
+    await consume.catch(() => {})
+  }
+
+  // Reconnect after a missed completion: no event stream was open when it finished.
+  const gapHome = await createSession(assistant, "Gap assistant")
+  await assertAssistantIdle(assistant, gapHome.id)
+  const sessionGap = await createSession(a, "Missed completion")
+  const bindingGap = bind(a, infoA, sessionGap)
+  const requestsGap: string[] = []
+  const clientGap = createReadOnlyClient({
+    origin: a.endpoint.url, sessions: [sessionGap.id], transport: recording(a.endpoint, requestsGap),
+  })
+  const heldGap = armFinishHold()
+  await a.api(`session/${sessionGap.id}/prompt`, { text: "finish-independent-turn" })
+  await Promise.race([
+    heldGap.started,
+    Bun.sleep(8000).then(() => { throw Error("gap turn did not reach provider") }),
+  ])
+  const sinceGap = Date.now()
+  const preGap = await observeRemote({
+    binding: bindingGap, grant: grant(sessionGap.id, sinceGap), client: clientGap,
+  })
+  assert.equal(preGap.execution, "running")
+  assert(preGap.identity.length > 0)
+  const grantGap = grant(sessionGap.id, sinceGap, preGap.identity)
+  let latestGap: RemoteObservation | undefined
+  const gapReconciler = new RemoteReconciler(async () => {
+    const update = await observeRemote({ binding: bindingGap, grant: grantGap, client: clientGap })
+    latestGap = update
+    await deliverEvidence({
+      observation: update, db: evidence, assistant, assistantSession: gapHome.id,
+      permission: fakePermission(new Set([gapHome.id])),
+    })
+  }, [sessionGap.id])
+  heldGap.release()
+  await a.api(`experimental/session/${sessionGap.id}/wait`, {})
+  assert(!requestsGap.some(path => path.startsWith("/api/event")))
+  await gapReconciler.reconnect()
+  const gapUpdate = latestGap!
+  assert.equal(gapUpdate.execution, "idle")
+  assert.equal(gapUpdate.coverage, "current")
+  assert.equal(gapUpdate.latest, "")
+  assert(gapUpdate.action.startsWith("msg_"))
+  assert.notEqual(gapUpdate.action, latestMain?.action)
+  await gapReconciler.reconnect()
+  assert.equal(evidenceRows(evidence).length, 2)
+  assert.equal((await assistant.api(`session/${gapHome.id}/inbox`) as unknown[]).length, 1)
+  assert.equal((await assistant.api(`session/${home.id}/inbox`) as unknown[]).length, 1)
+  await assertAssistantIdle(assistant, gapHome.id)
+  const gapInbox = await assistant.api(`session/${gapHome.id}/inbox`) as Array<{ id: string }>
+  const gapRows = evidenceRows(evidence)
+  assert.equal(gapRows.find(row => row.action === gapUpdate.action)?.receipt, gapInbox[0]!.id)
+  console.log("PASS: stock 2.7.0 missed completion event reconciled on reconnect and reached native inbox once")
+
+  // A same-ID copy on another service fails closed before evidence or inbox.
+  const copy = await createSession(b, "Wrong service copy", { id: sessionMain.id, directory: a.dir })
+  assert.equal(copy.id, sessionMain.id)
+  const copyBinding = bind(b, infoB, copy)
+  const copyRequests: string[] = []
+  const copyClient = createReadOnlyClient({
+    origin: b.endpoint.url, sessions: [sessionMain.id], transport: recording(b.endpoint, copyRequests),
+  })
+  const copyObserved = await observeRemote({
+    binding: copyBinding, grant: { ...grantMain, identity: identityMain }, client: copyClient,
+  })
+  assert.equal(copyObserved.coverage, "unavailable")
+  assert.equal(copyObserved.execution, "unknown")
+  assert.equal(copyObserved.identity, "")
+  assert.equal(copyObserved.action, "")
+  assert(copyRequests.length > 0 && copyRequests.every(path =>
+    path === "/api/info" || path === `/api/session/${sessionMain.id}`))
+  assert.equal(evidenceRows(evidence).length, 2)
+  assert.equal((await assistant.api(`session/${home.id}/inbox`) as unknown[]).length, 1)
+  assert.equal((await assistant.api(`session/${gapHome.id}/inbox`) as unknown[]).length, 1)
+  console.log("PASS: stock 2.7.0 same-ID copy on another service failed closed before evidence or inbox")
+
+  // Reopen once more to verify both durable records survived.
+  evidence.close()
+  evidence = openEvidence(evidenceFile)
+  assert.equal(evidenceRows(evidence).length, 2)
+  evidence.close()
+
   console.log(`PASS: remote observation fixture (${version})`)
 }
 
 try {
   await main()
 } finally {
+  finishHold?.release()
   for (const service of services) {
     writeFileSync(`${service.dir}/remote-shell.release`, "")
     if (service.child.exitCode === null) service.child.kill("SIGKILL")

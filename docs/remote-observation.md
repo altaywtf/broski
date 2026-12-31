@@ -1,59 +1,41 @@
-# Native remote observation (isolated)
+# Remote project status and observation
 
-This is a read-only assistant-side adapter, not a live remote integration.
-It does not read or store credentials and is not wired into the plugin yet.
+## Direct assistant status path
 
-## What exists
+The installed plugin offers the adopted assistant a native, read-only
+`broski_projects` tool. It refreshes the assistant's existing tracked projects
+through their existing native local or registered-service bindings and returns
+only permitted project data: project and service identity, state, execution,
+background work, outstanding expected result, and latest allowed evidence with
+its age.
 
-`helper/remote.ts` uses the normal `@opencode/client` SDK with an injected
-transport. The caller supplies an already-authenticated fetch scoped to one
-service; no credential API, environment lookup, registration file or storage
-is implemented here. A fixed GET allowlist admits only:
+It distinguishes stopped, idle, waiting (including queued input and meaningful
+background work), running, offline, unknown and owner-verified outcomes. A
+failed refresh returns the bounded reason without retrying or delegating to a
+worker. The tool grants no permissions, wake authority, endpoints, credentials
+or access to untracked sessions. Workers and nested descendants are not offered
+the tool and are denied if they call it.
 
-- `/api/info`
-- `/api/session/:sessionID`
-- `/api/session/:sessionID/inbox`
-- `/api/session/:sessionID/message` with fixed `user`/`50`/`desc` queries
-- `/api/session/active`
-- `/api/experimental/job?sessionID=...`
-- `/api/event` with allowed event types
+## Fixture-only observation boundary
 
-Only explicitly listed session IDs can be addressed. Other origins, write
-methods, bodies, other paths and non-allowlisted sessions fail before reaching
-the injected transport; redirects are refused by the fetch request.
+`helper/remote.ts` is a separate read-only SDK adapter for the native HTTP API.
+It is not imported by the plugin. It accepts only an injected authenticated
+transport, fixed GET endpoints and an explicit session allowlist; it pins the
+service and session identity and never reads, stores or returns credentials.
 
-An observation pins the service origin, `/api/info` hostname/PID/version and
-the independent session's creation time, project and directory, plus the
-existing grant identity. The returned object has the same fields as the
-plugin's existing `ProjectUpdate` (`coverage`, `latest`, `cancel`, `identity`,
-`execution`, `action`, `deliveries`). Any failed, unauthorized or changed
-source returns `coverage: "unavailable"` and `execution: "unknown"`.
+Its event handling is a hint-only boundary: `/api/event` keeps no payload,
+duplicate event IDs coalesce and reconnect always reconciles current metadata.
+The isolated stock 2.7.0 fixture uses a test-only local permission, durable
+SQLite evidence store and fake recipient to queue minimal evidence in a test
+assistant's native inbox exactly once, including missed-event reconnect,
+duplicate and wrong-service negatives. Those fixture pieces are not a
+production notification, credential or enrollment path.
 
-`/api/event` is only a wake hint. `remoteSignal` keeps only the event ID,
-type and session ID; `RemoteReconciler` coalesces duplicate hints into one
-bounded reconciliation, and `reconnect()` always reconciles current metadata
-because events during a gap are not replayed.
+## Narrowest remaining decision
 
-## Verified
-
-- `bun test remote.test.ts` in `helper/`: synthetic two-service HTTP fixture
-  covering pending inbox, idle with an active shell job, wrong-service
-  same-ID copies, remapped identity, HTTP errors/denial, duplicate events and
-  reconnects with a missed mutation.
-- `bun fixture/remote.ts` in `helper/`: two isolated stock OpenCode 2.7.0
-  services with synthetic sessions. It confirms the real API behavior for
-  pending inbox, idle execution with a running background shell job,
-  `/api/event` hints and gaps, denied authentication and changed service
-  identity.
-
-## Smallest missing decision before production wiring
-
-Production needs an owner-approved authenticated transport and binding source:
-who supplies the service-scoped authenticated fetch, whether/how its
-credential is stored or delegated and revoked, which service/session fields
-(`origin`, `hostname`, `pid`, `version`, `created`, `projectID`, `directory`)
-are enrolled, and whether a changed process identity or service restart should
-hold the grant for owner re-approval. It also needs a decision on using the
-experimental background-job endpoint for outstanding-work detection. Until
-then the existing local-only plugin path remains unchanged and remote
-observation is inert.
+Production remains on-demand status only. Before connecting event-driven remote
+observation to an adopted assistant, the owner must decide whether the plugin
+may hold a scoped remote event subscription and deliver resulting evidence to
+its native inbox, and which existing grant/recipient authority covers that
+notification. Until then no background remote listener, synthetic wake or
+automatic delivery is enabled.
