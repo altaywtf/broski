@@ -693,7 +693,7 @@ const worktrees = Effect.fnUntraced(function*(dir: string, env: Record<string,st
     assert(held.reason.includes("worktree") && held.reason.includes("untrack") && held.reason.includes("track"), held.reason)
     assert.equal(held.evidence, null)
     assert.equal(identity(), pinned)
-    const evidence = idOf(await api(`session/${project}/prompt`, { text: "worktree evidence" }))
+    const evidence = idOf(await api(`session/${project}/prompt`, { text: "worktree evidence" })).id
     await wait(api, project)
     assert.equal(offered.at(-1), false)
     assert(!menus.at(-1)?.includes("broski_report"))
@@ -735,7 +735,7 @@ const worktrees = Effect.fnUntraced(function*(dir: string, env: Record<string,st
     await move(second.directory)
     await turn(api, home, "worktree before cancellation")
     assert(status().reason.includes("worktree"))
-    const cancel = idOf(await api(`session/${project}/prompt`, { text: "Broski: cancel" }))
+    const cancel = idOf(await api(`session/${project}/prompt`, { text: "Broski: cancel" })).id
     await wait(api, project)
     await turn(api, home, "held cancellation")
     assert.equal(status().state, "unavailable")
