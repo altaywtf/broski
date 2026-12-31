@@ -410,7 +410,7 @@ const notices = async (api: API, home: string, project: string, unrelated: strin
   console.log("PASS: native wake controls, private step notices, urgent steer, permission wait, deduplication")
 }
 
-const boundaries = async (api: API, home: string, cli: (...args: string[]) => string) => {
+const boundaries = async (api: API, home: string, cli: (...args: string[]) => string, dir: string) => {
   const id = idOf(await api("session", {
     title: "Permission check", model: { providerID: "fixture", id: "dummy" },
     permissions: [{ action: "broski_report", resource: "*", effect: "ask" }],
@@ -433,6 +433,49 @@ const boundaries = async (api: API, home: string, cli: (...args: string[]) => st
   cli("untrack", id)
   await report(api, id, "critical")
   assert.deepEqual(list(await api(`session/${home}/message?type=synthetic`)), before)
+
+  const lead = idOf(await api("session", {
+    title: "Preview", model: { providerID: "fixture", id: "dummy" },
+    permissions: [{ action: "shell", resource: "touch apply", effect: "deny" }],
+  })).id
+  cli("track", lead, "preview only")
+  const project = JSON.parse(cli("--route", lead)).revision
+  const status = () => JSON.parse(cli("brief").split("\n")[1]).responsibilities.find(
+    (r: { project: number }) => r.project === project)
+  await report(api, lead, "decision", "approval")
+  await wait(api, home)
+  const alerted = list(await api(`session/${home}/message?type=synthetic`))
+  assert.equal(alerted.length, before.length + 1)
+  tool = { name: "broski_handoff", arguments: JSON.stringify({ project }) }
+  await api(`session/${home}/prompt`, { text: "hand off the preview" })
+  await wait(api, home)
+  await wait(api, lead)
+  assert.equal(JSON.parse(cli("--route", lead)).handoff, "preview only")
+  await report(api, lead, "decision", "approval")
+  await wait(api, home)
+  assert.deepEqual(list(await api(`session/${home}/message?type=synthetic`)), alerted)
+  assert.deepEqual(await api(`session/${lead}/message?type=user`), [])
+  for (const step of ["apply", "preview"]) {
+    tool = shell(`touch ${step}`)
+    await api(`session/${lead}/synthetic`, { text: "continue" })
+    await wait(api, lead)
+    assert.equal(existsSync(`${dir}/${step}`), step === "preview")
+  }
+  await turn(api, home, "check preview")
+  const { action } = status()
+  assert(action)
+  await report(api, lead, "milestone")
+  const pending = () => JSON.parse(cli("--sources", home)).find((r: { source: string }) => r.source === lead).pending
+  assert.equal(pending(), 1)
+  cli("verify-outcome", lead, action)
+  assert.equal(cli("--route", lead).trim(), "null")
+  assert.equal(pending(), 0)
+  await api(`session/${lead}/synthetic`, { text: "late update" })
+  await wait(api, lead)
+  assert.equal(offered.at(-1), false)
+  assert.equal(status().reports, null)
+  cli("untrack", lead)
+  console.log("PASS: one decision wake, restricted handoff, verified project closed")
 
   tool = { name: "subagent", arguments: JSON.stringify({
     agent: "general", description: "Check native callback", prompt: "fixture child",
@@ -527,7 +570,7 @@ const across = Effect.fnUntraced(function*(dir: string, env: Record<string,strin
     id, location: { directory }, model: { providerID: "fixture", id: "dummy" },
   })
   const status = () => JSON.parse(cli("brief").split("\n")[1]).responsibilities[0]
-  const { home, project } = yield* Effect.scoped(Effect.gen(function*() {
+  const { home, project, partial, priorNotes } = yield* Effect.scoped(Effect.gen(function*() {
     const owner = yield* server(peer, remote)
     const api = yield* server(dir, env, owner.port)
     return yield* Effect.tryPromise(async () => {
@@ -536,7 +579,12 @@ const across = Effect.fnUntraced(function*(dir: string, env: Record<string,strin
       cli("adopt", home)
       const recipient = idOf(await create(api,dir)).id
       cli("track",recipient,"local receipt")
+      tool = shell("touch unrelated-action")
+      await api(`session/${recipient}/synthetic`, {text:"independent work"})
+      await wait(api,recipient)
       await turn(api,home,"prepare receipt test")
+      const unrelated = status().action
+      assert(unrelated && existsSync(`${dir}/unrelated-action`))
       const revision = status().project
       const message = list(await api(`session/${home}/message?type=assistant&limit=1`))[0].id
       const record = (op: string, receipt?: string) => execFileSync(`${dir}/bin/broski`, [op, recipient], {
@@ -548,24 +596,39 @@ const across = Effect.fnUntraced(function*(dir: string, env: Record<string,strin
       assert.throws(() => record("--admitted",queued.id))
       const admission = () => status().reports[0]
       assert.equal(admission().delivery,"accepted")
+      assert.equal(status().action,null)
       assert(admission().accepted_ms && !admission().queued_ms && !admission().observed_ms && !admission().action)
       await turn(api,home,"inbox only")
       assert.equal(admission().delivery,"queued")
       assert.equal(admission().receipt,queued.id)
       assert(admission().queued_ms && !admission().observed_ms && !admission().action)
-      assert.deepEqual(await api(`session/${recipient}/message?type=synthetic`),[])
+      assert.equal(status().action,null)
+      assert(!list(await api(`session/${recipient}/message?type=synthetic`)).some(m => m.id===queued.id))
       await api(`session/${recipient}/synthetic`,{text:"continue"})
       await wait(api,recipient)
       await turn(api,home,"message delivered")
       assert.equal(admission().delivery,"observed")
       assert(admission().queued_ms && admission().observed_ms)
       assert.equal(admission().action,null)
+      assert.equal(status().action,null)
+      assert.throws(() => cli("verify-outcome",recipient,unrelated))
       tool = shell("touch action")
       await api(`session/${recipient}/synthetic`,{text:"partial work"})
       await wait(api,recipient)
-      await turn(api,home,"observed activity")
+      assert(status().action,"local idle event did not retain partial activity")
+      const silent = async () => Schema.decodeUnknownSync(Schema.Array(Schema.Struct({
+        id: Schema.String, text: Schema.String, description: Schema.optional(Schema.String),
+      })))(await api(`session/${home}/message?type=synthetic`))
+      const previous = await silent()
+      await api(`session/${home}/synthetic`,{text:"fixture callback"})
+      await wait(api,home)
       assert.equal(admission().delivery,"observed")
       assert(admission().action && admission().action_seen_ms && !status().verified_outcome)
+      assert.equal(status().action,admission().action)
+      assert.equal(status().missing,"verified outcome")
+      const afterCallback = await silent()
+      assert.equal(afterCallback.length,previous.length+2)
+      assert(afterCallback.some(n=>n.text.includes(admission().action) && n.text.includes("verified outcome")))
       cli("untrack",recipient)
       console.log("PASS: reserved, admitted, queued, observed message, later action without inferred completion")
       const { id: project, time } = Schema.decodeUnknownSync(Schema.Struct({
@@ -574,7 +637,7 @@ const across = Effect.fnUntraced(function*(dir: string, env: Record<string,strin
       await create(api,dir,project)
       await api(`session/${project}`, { archived: true }, "PATCH")
       const track = (host = hostname(), created = time.created, directory = peer) =>
-        cli("track", project, "external build", file, host, String(created), directory)
+        cli("track", project, "external build", file, host, String(created), directory, "build-owner")
       for (const bind of [() => track("wrong.invalid"), () => track(hostname(), time.created + 1),
         () => track(hostname(),time.created,dir)]) {
         bind()
@@ -592,6 +655,9 @@ const across = Effect.fnUntraced(function*(dir: string, env: Record<string,strin
         await started(peer,"partial")
         const snapshot = await turn(api,home,"execution?")
         assert(!snapshot.includes(file) && !snapshot.includes("work on first part"))
+        assert(snapshot.includes("build-owner") && !snapshot.includes(project))
+        assert.equal(status().owner,"build-owner")
+        assert(!cli("brief").includes(project))
         assert.equal(status().execution,"running", JSON.stringify(status()))
       } finally {
         writeFileSync(`${peer}/partial.release`,"")
@@ -601,8 +667,11 @@ const across = Effect.fnUntraced(function*(dir: string, env: Record<string,strin
       const idle = status()
       assert.equal(idle.execution,"idle")
       assert(idle.observed_ms && idle.action && idle.action_seen_ms && idle.intervention && !idle.verified_outcome)
+      assert.equal(idle.intervention,"follow-up")
+      assert.deepEqual(idle.reports,[])
       assert.throws(() => cli("verify-outcome",project,"msg_unknown"))
-      assert.deepEqual(await api(`session/${home}/message?type=synthetic`), [])
+      assert.deepEqual(await silent(),afterCallback)
+      assert((await silent()).every(s => !s.description))
       renameSync(file,`${file}.saved`)
       try {
         writeFileSync(file, JSON.stringify({ id:"stale",pid:1,version:"2.7.0",url:`http://127.0.0.1:${owner.port}` }), { mode:0o600 })
@@ -612,7 +681,7 @@ const across = Effect.fnUntraced(function*(dir: string, env: Record<string,strin
       } finally {
         renameSync(`${file}.saved`,file)
       }
-      return { home, project }
+      return { home, project, partial: idle.action, priorNotes:(await silent()).length }
     })
   }))
   yield* Effect.scoped(Effect.gen(function*() {
@@ -628,8 +697,24 @@ const across = Effect.fnUntraced(function*(dir: string, env: Record<string,strin
   yield* Effect.tryPromise(async () => {
     await turn(api,home,"recover after restart")
     assert.equal(status().execution,"idle")
+    assert.equal(status().intervention,"follow-up")
+    assert.equal(status().action,partial)
+    assert.equal(status().verified_outcome,null)
+    await turn(api,home,"repeat snapshot")
+    assert.equal(status().intervention,"follow-up")
+    assert.deepEqual(status().reports,[])
+    const notes = Schema.decodeUnknownSync(Schema.Array(Schema.Struct({
+      text:Schema.String, description:Schema.optional(Schema.String),
+    })))(await api(`session/${home}/message?type=synthetic`))
+    assert.equal(notes.length,priorNotes+1)
+    assert(notes.every(n=>!n.description))
+    assert(notes[0].text.includes(partial) && notes[0].text.includes("verified outcome") && !notes[0].text.includes("external build"))
+    await turn(api,home,"same evidence")
+    assert.equal(list(await api(`session/${home}/message?type=synthetic`)).length,notes.length)
+    assert.deepEqual(await api(`session/${home}/inbox`),[])
     cli("verify-outcome",project,status().action)
     assert(status().verified_ms && !status().intervention)
+    assert.equal(status().outstanding,0)
     await owner(`session/${project}`, { archived: true }, "PATCH")
     await turn(api,home,"archived owner")
     assert.equal(status().execution,"unknown")
@@ -686,6 +771,7 @@ const lab = Effect.gen(function*() {
       cli("setup")
       // Simulate the schema in the previous release after an in-place upgrade.
       using old = new Database(`${dir}/data/broski/broski.db`, { readwrite: true, create: false })
+      old.run("DROP VIEW follow_up")
       old.run("DROP TABLE project_notices")
       old.run("DROP TABLE admissions")
       old.run("DROP TABLE project_status")
@@ -699,7 +785,7 @@ const lab = Effect.gen(function*() {
     return yield* Effect.tryPromise(async () => {
       const first = await turn(api, home, "first check")
       await notices(api, home, ongoing, unrelated, cli)
-      await boundaries(api, home, cli)
+      await boundaries(api, home, cli, dir)
       await baseline(api, home, dir)
       cli("coordinator", home, "on")
       const activated = await turn(api, home, "enable without restart")

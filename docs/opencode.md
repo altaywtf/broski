@@ -189,11 +189,15 @@ For a read-only project on a different service, supply its existing private
 OpenCode registration and the expected values from the owner:
 
 ```sh
-broski track ses_project "Check the build" "$registration" "$hostname" "$created_ms" "$directory"
+broski track ses_project "Check the build" "$registration" "$hostname" "$created_ms" "$directory" build-owner
 ```
 
 Use the owner's `/api/info` hostname and session `time.created` and
-`location.directory`. The owner must already be accessible through an
+`location.directory`. Choose a short owner label such as `build-owner`.
+The snapshot uses the label and project number for external projects and
+omits their session ID to avoid pointing at a local copy. A model still
+controls its own wording and can recall IDs from earlier conversations.
+The owner must already be accessible through an
 authenticated native loopback registration (`service.json`, owner only).
 Use a trusted registration directory. Keep one private store per assistant
 service. Broski creates no transport, copies no credentials and never
@@ -212,8 +216,17 @@ the identity. Do not point it at a different installation or clone.
 `state: active` describes responsibility. `execution` records a separate
 observation of the owner's `/api/session/active`: running, idle or unknown.
 Only a successful read can establish idle. The next assistant snapshot
-flags unfinished idle work for quiet inspection. No monitor wakes a
-session or retries a delivery. Offline observations can be stale.
+flags unfinished idle work for quiet inspection. Outstanding work retains
+its project number and missing evidence across restarts. Review and pending
+input suspend follow-up. After partial progress, the next eligible assistant
+step can carry one hidden reminder per change in evidence. It names the
+project, receipt, action and missing evidence without copying task text.
+A local lead's idle hook can save activity before the next assistant step.
+The service may still report running during that hook. A later check must
+confirm idle. External services have no event subscription here. A native
+callback or other input can start a step without a foreground prompt;
+idle alone never wakes the assistant. No delivery is retried. Offline
+observations can be stale.
 
 For a managed wake, `reserved` means an attempt, `accepted` includes the
 returned receipt, `queued` records an inbox sighting, and `observed` means
@@ -224,7 +237,9 @@ can leave an earlier observation in place. A subsequent tool call shows
 activity; it cannot prove what caused it or whether the task succeeded.
 After independently checking the result, the owner can record that judgment
 with `broski verify-outcome ses_project msg_action` using the observed
-action ID. Verification leaves the grant in place.
+action ID. Verification closes follow-up, handoff and reporting for this
+task. It leaves the grant in place. Explicit withdrawal still removes
+the project and its evidence.
 
 ## Handoffs and reports
 
