@@ -71,7 +71,8 @@ A different external action needs its own authority and receiver contract.
 
 On a disposable Ubuntu 24.04 runner, follow the build and archive checks in
 [Installed pair](../.github/workflows/pair.yml). After the `pair-controls`
-build, run `bash .github/run-suites.sh pair` from the checkout and
+build, run `bash .github/run-suites.sh coordination` and
+`bash .github/run-suites.sh conversations` from the checkout. Run
 `sudo /tmp/installed-pair complete` separately for the memory measurement.
 To reproduce one failure, use the suite name from the log prefix, for
 example `sudo /tmp/installed-pair answers`.

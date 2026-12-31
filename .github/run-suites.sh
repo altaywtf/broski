@@ -1,20 +1,27 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Each suite owns a namespace and temporary root. Start the longest ones first.
+# Each suite owns a namespace and temporary root. Only helper waits can overlap
+# without competing with the installed clients' provider deadlines.
+jobs=1
 case "$1" in
-  pair)
+  coordination)
     command=(sudo /tmp/installed-pair)
-    suites=(run answers clients storage due)
+    suites=(run storage due)
+    ;;
+  conversations)
+    command=(sudo /tmp/installed-pair)
+    suites=(clients answers)
     ;;
   helper)
+    jobs=3
     command=(sudo unshare -mn /tmp/helper-test)
     suites=(auxiliary-quota auxiliary-drift turns startup journal providers markers missing drift misroute)
     ;;
   *) exit 2 ;;
 esac
 
-printf '%s\n' "${suites[@]}" | xargs -P 3 -n 1 bash -c '
+printf '%s\n' "${suites[@]}" | xargs -P "$jobs" -n 1 bash -c '
   set -o pipefail
   suite=${!#}
   echo "Starting $suite"
