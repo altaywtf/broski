@@ -28,8 +28,9 @@ refresh once more within its deadline. A failed check returns a reason.
 
 Only workers whose native parent is the project session count toward its
 active and total workers. `worker_state` is `active` if any are running,
-`inactive` if all have stopped, or `never` if none were found. Missing or
-incomplete child metadata makes both counts and the state `unknown`.
+`inactive` if none are running but some exist, or `never` if none were found.
+If either count is `unknown`, `worker_state` is also `unknown`. The other
+count stays visible when available.
 
 ## External projects over HTTPS
 
