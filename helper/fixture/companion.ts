@@ -23,6 +23,7 @@ type Tool = { name: string, arguments: string }
 let tool: Tool | Tool[] | undefined
 let toolFor: { text: string; value: Tool | Tool[] } | undefined
 let handoffAction: Tool | undefined
+const workerScripts: Record<string, Tool | Tool[]> = {}
 const offered: boolean[] = []
 const dispatch: boolean[] = []
 const menus: string[][] = []
@@ -41,9 +42,11 @@ const startProvider = () => Bun.serve({
     const targeted = toolFor && last.includes(toolFor.text) ? toolFor.value : undefined
     if (targeted !== undefined) toolFor = undefined
     const handoff = last.includes("Automated Broski handoff. Consult") && last.includes('"role":"user"')
+    const scripted = last.includes('"role":"user"') && !last.includes("background-result")
+      ? Object.entries(workerScripts).find(([key]) => last.includes(key))?.[1] : undefined
     const args = handoff && handoffAction ? handoffAction
-      : last.includes("worker-build-probe") && last.includes('"role":"user"') && !last.includes("background-result")
-      ? blocked("worker") : targeted ?? tool
+      : scripted ?? (last.includes("worker-build-probe") && last.includes('"role":"user"') && !last.includes("background-result")
+      ? blocked("worker") : targeted ?? tool)
     if (handoff && handoffAction && args === handoffAction) handoffAction = undefined
     tool = undefined
     const pause = hold
@@ -325,6 +328,233 @@ const guard = async (api: API, home: string, dir: string, unrelated: string) => 
   await attempt(home, shell("touch replay"), "one more")
   assert(!existsSync(`${dir}/replay`))
   console.log("PASS: explicit one-call confirmation, cancellation, forged and expired requests")
+}
+
+const workerRoles = async (api: API, home: string, cli: (...args: string[]) => string, dir: string,
+  trackedProject: string, unrelated: string) => {
+  const create = async (directory = dir) => idOf(await api("session", {
+    model: { providerID: "fixture", id: "dummy" }, location: { directory },
+  })).id
+  const allSessions = async (svc: API) => Schema.decodeUnknownSync(Schema.Array(Schema.Struct({
+    id: Schema.String, projectID: Schema.String, location: Schema.Struct({ directory: Schema.String }),
+  })))(await svc("session?limit=1000"))
+  const roots = (rows: readonly { projectID: string, location: { directory: string } }[]) =>
+    [...new Set(rows.map(row => `${row.projectID}:${row.location.directory}`))].sort()
+  const children = async (id: string) => list(await api(`session?parentID=${id}`))
+  const transcript = async (id: string) => JSON.stringify(await api(`session/${id}/message?limit=80`))
+  const userMessages = async (id: string) => Schema.decodeUnknownSync(Schema.Array(Schema.Struct({
+    id: Schema.String, text: Schema.String,
+  })))(await api(`session/${id}/message?type=user&limit=100&order=desc`))
+  const syntheticMessages = async (svc: API, id: string) => Schema.decodeUnknownSync(Schema.Array(Schema.Struct({
+    id: Schema.String, text: Schema.String, description: Schema.optional(Schema.String),
+  })))(await svc(`session/${id}/message?type=synthetic&limit=100&order=desc`))
+  const brief = () => JSON.parse(cli("brief").split("\n")[1])
+  const statusOf = (revision: number) => brief().responsibilities.find(
+    (row: { project: number }) => row.project === revision)
+  const revisionOf = (source: string) => Schema.decodeUnknownSync(Schema.Array(Schema.Struct({
+    source: Schema.String, revision: Schema.Int,
+  })))(JSON.parse(cli("--sources", home))).find(row => row.source === source)!.revision
+  const settleChild = async (id: string) => {
+    for (let i = 0; i < 200; i++) {
+      const rows = Schema.decodeUnknownSync(Schema.Array(Schema.Struct({
+        id: Schema.String, time: Schema.Struct({ completed: Schema.optional(Schema.Number) }),
+      })))(await api(`session/${id}/message?type=assistant&order=desc&limit=1`))
+      if (rows[0]?.time.completed !== undefined) {
+        await wait(api, id)
+        return
+      }
+      await Bun.sleep(50)
+    }
+    throw Error(`Worker ${id} never completed`)
+  }
+  const callbacks = async (id: string) =>
+    JSON.stringify(await api(`session/${id}/message?type=synthetic&limit=30&order=desc`)).split("<background-result").length - 1
+  const spawn = async (parent: string, marker: string, description: string, prompt: string,
+    childTool: Tool | Tool[], synthetic = false) => {
+    const before = new Set((await children(parent)).map(row => row.id))
+    const index = requests.length
+    workerScripts[marker] = { name: "subagent", arguments: JSON.stringify({ agent: "general", description, prompt }) }
+    workerScripts[prompt] = childTool
+    if (synthetic) await api(`session/${parent}/synthetic`, { text: marker })
+    else await api(`session/${parent}/prompt`, { text: marker })
+    let child = ""
+    for (let i = 0; i < 200 && !child; i++) {
+      const rows = await children(parent)
+      child = rows.find(row => !before.has(row.id))?.id ?? ""
+      if (!child) await Bun.sleep(50)
+    }
+    assert(child, `No worker created for ${marker}`)
+    let settled = false
+    for (let i = 0; i < 200 && !settled; i++) {
+      const notes = JSON.stringify(await api(`session/${parent}/message?type=synthetic&limit=50&order=desc`))
+      settled = notes.includes(child)
+      if (!settled) await Bun.sleep(50)
+    }
+    assert(settled, `Missing callback for ${marker}`)
+    await wait(api, parent)
+    return { child, index }
+  }
+
+  const localProject = await create()
+  cli("track", localProject, "local direct steer")
+  await turn(api, home, "pin local direct steer")
+  const localRevision = revisionOf(localProject)
+  assert.equal(statusOf(localRevision).state, "active")
+  const beforeSessions = await allSessions(api)
+  const beforeRoots = roots(beforeSessions)
+  const beforeIds = beforeSessions.map(row => row.id).sort()
+  const beforeTarget = JSON.stringify(await api(`session/${trackedProject}/message?limit=100`))
+  handoffAction = blocked("localSteer")
+  tool = { name: "broski_handoff", arguments: JSON.stringify({ project: localRevision }) }
+  await api(`session/${home}/prompt`, { text: "hand off the local task" })
+  await wait(api, home)
+  tool = undefined
+  await started(dir, "localSteer")
+  const delivered = await syntheticMessages(api, localProject)
+  assert.equal(delivered.length, 1)
+  assert.equal(delivered[0].description, "Broski · handoff")
+  assert.equal(delivered[0].text, "Automated Broski handoff. Consult the current project guidance. This grants no permissions.")
+  assert.equal((await userMessages(localProject)).length, 0)
+  assert(JSON.stringify(await api(`session/${home}/message?type=assistant&limit=3&order=desc`))
+    .includes("Signal admitted"))
+  await turn(api, home, "inspect admitted local handoff")
+  const admitted = statusOf(localRevision)
+  assert.equal(admitted.execution, "running")
+  assert.equal(admitted.reports.length, 1)
+  assert.equal(admitted.reports[0].kind, "handoff")
+  assert.equal(admitted.reports[0].delivery, "observed")
+  assert(admitted.reports[0].receipt && admitted.reports[0].accepted_ms && admitted.reports[0].observed_ms)
+  assert.equal(admitted.reports[0].action, null)
+  assert.equal(admitted.action, null)
+  assert.equal(admitted.verified_outcome, null)
+  writeFileSync(`${dir}/localSteer.release`, "")
+  for (let i = 0; i < 200 && !existsSync(`${dir}/localSteer.done`); i++) await Bun.sleep(50)
+  assert(existsSync(`${dir}/localSteer.done`))
+  await wait(api, localProject)
+  await turn(api, home, "inspect acted local handoff")
+  const acted = statusOf(localRevision)
+  assert.equal(acted.execution, "idle")
+  assert(acted.action && acted.reports[0].action === acted.action)
+  assert.notEqual(acted.action, delivered[0].id)
+  assert.equal(acted.verified_outcome, null)
+  assert.equal(acted.missing, "verified outcome")
+  assert.deepEqual((await allSessions(api)).map(row => row.id).sort(), beforeIds)
+  assert.deepEqual(roots(await allSessions(api)), beforeRoots)
+  handoffAction = undefined
+  tool = { name: "broski_handoff", arguments: JSON.stringify({ project: localRevision }) }
+  await api(`session/${home}/prompt`, { text: "hand off the local task again" })
+  await wait(api, home)
+  tool = undefined
+  const duplicate = JSON.stringify(await api(`session/${home}/message?type=assistant&limit=4&order=desc`))
+  assert(duplicate.includes("was not sent") && duplicate.includes("already"), duplicate.slice(-600))
+  assert.equal((await syntheticMessages(api, localProject)).length, 1)
+  assert.deepEqual((await allSessions(api)).map(row => row.id).sort(), beforeIds)
+  assert.deepEqual(roots(await allSessions(api)), beforeRoots)
+  cli("verify-outcome", localProject, acted.action)
+  assert.equal(statusOf(localRevision).verified_outcome, acted.action)
+  assert(!statusOf(localRevision).outstanding)
+  assert(JSON.stringify(await api(`session/${home}/message?type=assistant&limit=6&order=desc`))
+    .includes("Signal admitted"))
+  cli("untrack", localProject)
+  assert.equal(JSON.stringify(await api(`session/${trackedProject}/message?limit=100`)), beforeTarget)
+  console.log("PASS: direct local steer distinguishes admitted, observed, acted, verified with zero workers and no new roots")
+
+  const targetRevision = revisionOf(trackedProject)
+  const targetBefore = JSON.stringify(await api(`session/${home}/message?limit=200`))
+  const targetUser = await userMessages(trackedProject)
+  const targetSynthetic = await syntheticMessages(api, trackedProject)
+  const relay = (sessionID: string, text: string): Tool => ({
+    name: "execute", arguments: JSON.stringify({
+      code: `return await tools.opencode.session.prompt({ sessionID: ${JSON.stringify(sessionID)}, text: ${JSON.stringify(text)} })`,
+    }),
+  })
+  const managedRootsBefore = roots(await allSessions(api))
+  const adminDenied = await spawn(home, "managed-spawn-admin", "managed admin probe", "managed-child-admin",
+    relay(trackedProject, "denied worker relay"))
+  await settleChild(adminDenied.child)
+  const adminError = "Broski: management and cross-session tools are unavailable to worker descendants"
+  assert((await transcript(adminDenied.child)).includes(adminError) ||
+    requests.slice(adminDenied.index).some(row => row.includes(adminError)), "worker admin call was not denied")
+  assert.deepEqual(await userMessages(trackedProject), targetUser)
+  assert.deepEqual(await syntheticMessages(api, trackedProject), targetSynthetic)
+  const childMenus = menus[requests.findIndex((row, i) => i >= adminDenied.index && row.includes("managed-child-admin"))]
+  assert(childMenus && !childMenus.includes("broski_handoff") && !childMenus.includes("broski_report"))
+
+  const code = await spawn(home, "managed-spawn-code", "managed code task", "managed-child-code", [
+    shell("touch worker-code && printf worker-ok > worker-code.txt"),
+    { name: "execute", arguments: JSON.stringify({ code: "return 6 * 7" }) },
+  ])
+  await settleChild(code.child)
+  assert(existsSync(`${dir}/worker-code`) && readFileSync(`${dir}/worker-code.txt`, "utf8") === "worker-ok")
+  assert((await transcript(code.child)).includes("42") ||
+    requests.slice(code.index).some(row => row.includes("42") || row.includes("worker-ok")))
+  assert(!(await transcript(code.child)).includes(adminError) &&
+    !requests.slice(code.index).some(row => row.includes(adminError)))
+
+  workerScripts["nested-grandchild-admin"] = [
+    relay(trackedProject, "denied nested relay"),
+    shell("touch nested-worker-code"),
+  ]
+  const nested = await spawn(home, "managed-spawn-nested", "managed nested worker", "managed-child-nested", {
+    name: "subagent", arguments: JSON.stringify({ agent: "general", description: "nested admin probe", prompt: "nested-grandchild-admin" }),
+  })
+  let grandchild = ""
+  for (let i = 0; i < 200 && !grandchild; i++) {
+    grandchild = (await children(nested.child))[0]?.id ?? ""
+    if (!grandchild) await Bun.sleep(50)
+  }
+  assert(grandchild, "nested worker was not created")
+  await settleChild(grandchild)
+  await settleChild(nested.child)
+  assert(existsSync(`${dir}/nested-worker-code`))
+  assert((await transcript(grandchild)).includes(adminError) ||
+    requests.slice(nested.index).some(row => row.includes(adminError)), "nested worker admin call was not denied")
+  assert.deepEqual(await userMessages(trackedProject), targetUser)
+  assert.deepEqual(await syntheticMessages(api, trackedProject), targetSynthetic)
+  assert(roots(await allSessions(api)).every(root => managedRootsBefore.includes(root)))
+
+  const target = await create()
+  workerScripts["unrelated-spawn"] = { name: "subagent", arguments: JSON.stringify({
+    agent: "general", description: "independent worker", prompt: "unrelated-child-relay",
+  }) }
+  workerScripts["unrelated-child-relay"] = relay(target, "allowed unrelated relay")
+  const unrelatedCallbacks = await callbacks(unrelated)
+  await api(`session/${unrelated}/prompt`, { text: "unrelated-spawn" })
+  for (let i = 0; i < 200 && await callbacks(unrelated) === unrelatedCallbacks; i++) await Bun.sleep(50)
+  assert((await callbacks(unrelated)) > unrelatedCallbacks)
+  await wait(api, unrelated)
+  const unrelatedChild = (await children(unrelated)).at(-1)?.id
+  assert(unrelatedChild)
+  await settleChild(unrelatedChild)
+  await wait(api, target)
+  assert((await userMessages(target)).some(message => message.text.includes("allowed unrelated relay")))
+  assert(!(await transcript(unrelatedChild)).includes(adminError))
+
+  const leadBefore = JSON.stringify(statusOf(targetRevision).reports)
+  const lead = await spawn(trackedProject, "lead-spawn-check", "lead report probe", "lead-child-report", [
+    { name: "broski_report", arguments: JSON.stringify({ kind: "milestone", topic: "scope" }) },
+    relay(target, "denied lead child relay"),
+  ], true)
+  await settleChild(lead.child)
+  const leadParentRequest = requests.findIndex(row => row.includes("lead-spawn-check"))
+  const leadChildRequest = requests.findIndex(row => row.includes("lead-child-report"))
+  assert(leadParentRequest >= 0 && offered[leadParentRequest], "tracked lead lost its scoped report tool")
+  assert(leadChildRequest >= 0 && !offered[leadChildRequest])
+  assert.equal(JSON.stringify(statusOf(targetRevision).reports), leadBefore)
+  assert((await transcript(lead.child)).includes(adminError) ||
+    requests.slice(lead.index).some(row => row.includes(adminError)), "lead worker admin call was not denied")
+  assert((await userMessages(target)).filter(message => message.text.includes("denied lead child relay")).length === 0)
+
+  const ordinaryBefore = JSON.stringify(await api(`session/${trackedProject}/message?limit=100`))
+  cli("coordinator", home, "off")
+  const ordinary = await spawn(home, "ordinary-spawn-admin", "ordinary admin probe", "ordinary-child-admin",
+    relay(trackedProject, "denied ordinary relay"))
+  await settleChild(ordinary.child)
+  assert((await transcript(ordinary.child)).includes(adminError) ||
+    requests.slice(ordinary.index).some(row => row.includes(adminError)), "ordinary-mode worker admin call was not denied")
+  assert.equal(JSON.stringify(await api(`session/${trackedProject}/message?limit=100`)), ordinaryBefore)
+  cli("coordinator", home, "on", dir)
+  console.log("PASS: worker descendants deny management and cross-session tools while code work and unrelated workers stay native")
 }
 
 const report = async (api: API, id: string, kind: string, topic?: string) => {
@@ -1658,17 +1888,30 @@ const handoffAcross = Effect.fnUntraced(function*(dir: string, env: Record<strin
         const revisionOf = (id: string) => source(id).revision
         const brief = () => JSON.parse(cli("brief").split("\n")[1])
         const status = (id: string) => brief().responsibilities.find((r: { project: number }) => r.project === revisionOf(id))
+        const snapshot = async (svc: API) => {
+          const rows = Schema.decodeUnknownSync(Schema.Array(Schema.Struct({
+            id: Schema.String, projectID: Schema.String, location: Schema.Struct({ directory: Schema.String }),
+          })))(await svc("session?limit=1000"))
+          return {
+            sessions: rows.map(row => row.id).sort(),
+            roots: [...new Set(rows.map(row => `${row.projectID}:${row.location.directory}`))].sort(),
+          }
+        }
         const attempt = async (id: string, text: string) => {
+          const localBefore = await snapshot(api)
+          const ownerBefore = await snapshot(owner)
           tool = { name: "broski_handoff", arguments: JSON.stringify({ project: revisionOf(id) }) }
           await api(`session/${home}/prompt`, { text })
           await wait(api, home)
           tool = undefined
+          assert.deepEqual(await snapshot(api), localBefore, `remote handoff changed local sessions or roots: ${text}`)
+          assert.deepEqual(await snapshot(owner), ownerBefore, `remote handoff changed owner sessions or roots: ${text}`)
           return JSON.stringify(await api(`session/${home}/message?type=assistant&limit=4&order=desc`))
         }
         assert.equal(status(project).state, "active")
         assert.throws(() => cli("handoff-remote", "ses_missing", "on"))
         let result = await attempt(project, "relay without authority")
-        assert(result.includes("not authorized"), result.slice(-600))
+        assert(result.includes("not authorized by the local owner"), result.slice(-600))
         assert.equal((await synthetic(owner, project)).length, 0)
         assert.equal((await synthetic(api, project)).length, 0)
         assert(!JSON.stringify(status(project).reports).includes('"handoff"'))
@@ -1678,7 +1921,7 @@ const handoffAcross = Effect.fnUntraced(function*(dir: string, env: Record<strin
         registration(localRegistration)
         try {
           result = await attempt(project, "relay wrong owner")
-          assert(result.includes("unavailable") || result.includes("not authorized"), result.slice(-600))
+          assert(result.includes("not sent") && result.includes("independent service"), result.slice(-600))
           assert.equal((await synthetic(owner, project)).length, 0)
           assert.equal((await synthetic(api, project)).length, 0)
         } finally {
@@ -1690,7 +1933,7 @@ const handoffAcross = Effect.fnUntraced(function*(dir: string, env: Record<strin
         registration(proxyRegistration)
         try {
           result = await attempt(project, "relay offline")
-          assert(result.includes("unavailable") || result.includes("not authorized"), result.slice(-600))
+          assert(result.includes("not sent") && result.includes("offline"), result.slice(-600))
           assert.equal((await synthetic(owner, project)).length, 0)
         } finally {
           state.mode = "pass"
@@ -1701,7 +1944,7 @@ const handoffAcross = Effect.fnUntraced(function*(dir: string, env: Record<strin
         const pause = idOf(await owner(`session/${project}/prompt`, { text: "pause relay", resume: false }))
         try {
           result = await attempt(project, "relay held")
-          assert(result.includes("unavailable") || result.includes("not authorized"), result.slice(-600))
+          assert(result.includes("on hold"), result.slice(-600))
           assert.equal((await synthetic(owner, project)).length, 0)
         } finally {
           await owner(`session/${project}/inbox/${pause.id}`, undefined, "DELETE")
@@ -1711,7 +1954,7 @@ const handoffAcross = Effect.fnUntraced(function*(dir: string, env: Record<strin
         assert.match(cli("handoff-remote", project, "off"), /revoked/)
         assert.equal(source(project).remote_handoff, "")
         result = await attempt(project, "relay revoked")
-        assert(result.includes("not authorized"), result.slice(-600))
+        assert(result.includes("not authorized by the local owner"), result.slice(-600))
         assert.equal((await synthetic(owner, project)).length, 0)
         assert.match(cli("handoff-remote", project, "on"), /authorized/)
 
@@ -1738,7 +1981,7 @@ const handoffAcross = Effect.fnUntraced(function*(dir: string, env: Record<strin
         assert(!observed.verified_outcome)
         assert.equal(observed.missing, "verified outcome")
         result = await attempt(project, "relay duplicate")
-        assert(result.includes("not authorized"), result.slice(-600))
+        assert(result.includes("already attempted"), result.slice(-600))
         assert.equal((await synthetic(owner, project)).length, 1)
         assert.equal(status(project).reports.length, 1)
         cli("verify-outcome", project, observed.action)
@@ -1766,7 +2009,7 @@ const handoffAcross = Effect.fnUntraced(function*(dir: string, env: Record<strin
           registration(actualRegistration)
         }
         await wait(owner, uncertain)
-        assert(result.includes("wake unconfirmed"), result.slice(-600))
+        assert(result.includes("reserved but delivery is unconfirmed"), result.slice(-600))
         assert.equal((await synthetic(owner, uncertain)).length, 1)
         assert.equal(source(uncertain).remote_handoff, "attempted")
         await turn(api, home, "check uncertain attempt")
@@ -1777,7 +2020,7 @@ const handoffAcross = Effect.fnUntraced(function*(dir: string, env: Record<strin
         assert(!attempted.reports[0].receipt)
         assert(!attempted.reports[0].accepted_ms && !attempted.reports[0].observed_ms)
         result = await attempt(uncertain, "relay uncertain retry")
-        assert(result.includes("not authorized"), result.slice(-600))
+        assert(result.includes("already attempted"), result.slice(-600))
         assert.equal((await synthetic(owner, uncertain)).length, 1)
         assert.equal((await synthetic(api, uncertain)).length, 0)
         uncertainRevision = revisionOf(uncertain)
@@ -1796,7 +2039,7 @@ const handoffAcross = Effect.fnUntraced(function*(dir: string, env: Record<strin
         await wait(api, home)
         tool = undefined
         const result = JSON.stringify(await api(`session/${home}/message?type=assistant&limit=4&order=desc`))
-        assert(result.includes("not authorized"), result.slice(-600))
+        assert(result.includes("already attempted"), result.slice(-600))
         assert.equal((await synthetic(owner, uncertain)).length, 1)
         const rows = Schema.decodeUnknownSync(Schema.Array(Schema.Struct({
           source: Schema.String, revision: Schema.Int, remote_handoff: Schema.String,
@@ -2004,6 +2247,7 @@ const lab = Effect.gen(function*() {
     cli("track", project, "replacement")
     assert.equal(submit(cancelled), 2)
     assert(!cli("brief").includes(stop))
+    await workerRoles(api, home, cli, dir, project, unrelated)
     for (let i = 1; i < 8; i++) cli("track", `ses_test_${i}`, "active")
     assert.throws(() => cli("track", "ses_extra", "over limit"))
     for (let batch = 0; batch < 3; batch++) {

@@ -232,6 +232,33 @@ const resolveOwner = Effect.fnUntraced(function*(here: Endpoint, grant: Pick<typ
   const result = yield* resolveOwnerState(here, grant)
   return result && "endpoint" in result ? result : undefined
 })
+const remoteProblem = Effect.fnUntraced(function*(here: Endpoint, grant: Pick<typeof source.Type,"source"|"identity"|"owner">) {
+  const spec = grant.owner
+    ? yield* Schema.decodeUnknownEffect(ownerSpec)(grant.owner).pipe(Effect.catch(() => Effect.succeed(undefined)))
+    : undefined
+  if (!spec) return "the target has no service registration"
+  const record = yield* registered(spec.file).pipe(Effect.catch(() => Effect.succeed(undefined)))
+  if (!record) return "the target service registration is missing, unsafe or invalid"
+  if (record.url === here.url || record.pid === process.pid)
+    return "the target registration points to the same service, not an independent service"
+  const endpoint = yield* Effect.tryPromise(() => Service.discover({ file: spec.file })).pipe(
+    Effect.catch(() => Effect.succeed(undefined)),
+  )
+  if (!endpoint) return "the target service is offline or unreachable"
+  if (endpoint.url !== record.url || !endpoint.auth)
+    return "the target service registration does not match the running service"
+  const server = yield* read(endpoint, "info").pipe(
+    Effect.flatMap(Schema.decodeUnknownEffect(info)), Effect.catch(() => Effect.succeed(undefined)),
+  )
+  if (!server) return "the target service is offline or did not answer an identity check"
+  if (!server.hostname || server.pid !== record.pid || server.hostname !== spec.host || server.version !== record.version)
+    return "the target service identity no longer matches the owner's registration"
+  const data = yield* independent(endpoint, grant.source).pipe(Effect.catch(() => Effect.succeed(undefined)))
+  if (!data) return "the target session is missing, forked, archived or not an independent root"
+  if (spec.created !== String(data.time.created) || spec.directory !== data.location.directory)
+    return "the target session moved or was replaced; re-track it after confirming the new location"
+  return "the target service or session changed from the pinned identity"
+})
 
 // The plugin's session.context stops at compaction. Only the history API can
 // recover a missed input on the far side of that boundary.
@@ -513,12 +540,12 @@ const confirmHere = async (ctx: Plugin.Context, sessionID: string, tool: string,
 }
 
 const policy = Schema.fromJsonString(Schema.NullOr(Schema.Struct({
-  id: sessionID, memory: Schema.String,
+  id: sessionID, memory: Schema.String, active: Schema.optional(Schema.Boolean),
   worker: Schema.NullOr(Schema.String), coordinator: Schema.NullOr(Schema.String),
   projects: Schema.Array(Schema.Struct({ source: sessionID, identity: Schema.String })),
 })))
 type Policy = NonNullable<typeof policy.Type>
-const routing = (p?: Policy | null) => p && (p.worker || p.coordinator) ? p : undefined
+const routing = (p?: Policy | null) => p && p.active !== false && (p.worker || p.coordinator) ? p : undefined
 const managed = (p: Policy, id: string) => p.projects.find(project => project.source === id)
 const isOwner = async (p: Policy, id: string) => Effect.runPromise(Effect.gen(function*() {
   const endpoint = yield* local()
@@ -533,6 +560,17 @@ const callerRoot = async (ctx: Plugin.Context, p: Policy, id: string) => {
     const session = await ctx.session.get({ sessionID: id })
     if (!session.parentID || session.fork || session.time.archived !== undefined) return
     id = session.parentID
+  }
+  throw Error("Broski: cannot establish worker ancestry.")
+}
+const sessionAdmin = (tool: string) => /^opencode[._]session[._]/.test(tool)
+const managedWorker = async (ctx: Plugin.Context, p: Policy, id: string) => {
+  for (let depth = 0; depth < 32; depth++) {
+    const session = await ctx.session.get({ sessionID: id }).catch(() => undefined)
+    if (!session?.parentID) return false
+    const parent = session.parentID
+    if (parent === p.id || managed(p, parent)) return true
+    id = parent
   }
   throw Error("Broski: cannot establish worker ancestry.")
 }
@@ -556,8 +594,8 @@ export default (exe: string): Plugin.Plugin => ({
       return current
     }
     const scope = (id: string, config: Policy | null | undefined) => {
-      if (config === undefined) return id === known?.id ? { memory: "", available: false } : undefined
-      return config?.id === id ? { memory: config.memory, available: true } : undefined
+      if (config === undefined) return id === known?.id && known.active !== false ? { memory: "", available: false } : undefined
+      return config?.id === id && config.active !== false ? { memory: config.memory, available: true } : undefined
     }
     const mode = async (id: string) => scope(id,await load())
     await load()
@@ -575,8 +613,16 @@ export default (exe: string): Plugin.Plugin => ({
         if (!access.grants) throw Error("Broski: project status is only available in the adopted assistant conversation.")
         return
       }
+      if (tool === "broski_handoff" || tool === "broski_report") {
+        const caller = await ctx.session.get({ sessionID }).catch(() => undefined)
+        if (!caller || caller.parentID || caller.fork || caller.time.archived !== undefined)
+          throw Error("Broski: management tools are unavailable to worker, forked or archived sessions. Use the adopted assistant or the tracked project lead.")
+      }
       const current = await load()
-      const p = routing(current === undefined ? known : current)
+      const policy = current === undefined ? known : current
+      if (policy && sessionAdmin(tool) && await managedWorker(ctx, policy, sessionID).catch(() => true))
+        throw Error("Broski: management and cross-session tools are unavailable to worker descendants. Return the result to your parent session; do not prompt other sessions.")
+      const p = routing(policy)
       if (p && tool === "subagent") {
         const parent = await callerRoot(ctx,p,sessionID)
         if (parent === p.id) {
@@ -633,21 +679,33 @@ export default (exe: string): Plugin.Plugin => ({
         const resolve = Effect.gen(function*() {
           if (!("project" in action)) {
             const grant = yield* lookup(exe, call.sessionID)
-            return grant?.source === call.sessionID ? { local: grant } : undefined
+            return grant?.source === call.sessionID
+              ? { local: grant }
+              : { denied: "Broski: report was not accepted. Only a tracked local project lead can report; no update was saved." }
           }
           const grants = yield* Schema.decodeUnknownEffect(sources)(yield* run(exe, "--sources", call.sessionID))
-          const target = grants?.find(g => g.revision === action.project)
-          if (!target) return
+          if (!grants)
+            return { denied: "Broski: handoff is only available from the adopted assistant. No message was sent." }
+          const target = grants.find(g => g.revision === action.project)
+          if (!target)
+            return { denied: `Broski: project #${action.project} is not in the current adopted snapshot. Check the project number and refresh; no handoff was sent.` }
           if (target.owner) return { remote: target }
           const grant = yield* lookup(exe, target.source)
           if (grant?.home === call.sessionID && grant.revision === action.project) return { local: grant }
+          return { denied: `Broski: project #${action.project} is not an active local grant for this session. Refresh the adopted conversation or re-track it; no handoff was sent.` }
         })
         const resolved = await Effect.runPromise(resolve.pipe(Effect.catch(() => Effect.succeed(undefined))))
         if (!resolved) return unavailable
+        if ("denied" in resolved) return { content: resolved.denied }
         if ("remote" in resolved) {
           const target = resolved.remote
-          if (!target || target.remote_handoff !== "authorized" || !target.owner || !target.identity)
-            return { content: "Remote handoff is not authorized by the local owner. Keep the update here. Do not retry." }
+          const requested = "project" in action ? action.project : target?.revision ?? 0
+          if (!target || !target.owner || !target.identity)
+            return { content: `Broski: remote handoff for project #${requested} has no verified external target. No message was sent; do not dispatch a worker.` }
+          if (target.remote_handoff === "attempted")
+            return { content: `Broski: remote handoff for project #${target.revision} was already attempted and will not be sent again. Check broski brief and both sessions; do not retry or dispatch a worker.` }
+          if (target.remote_handoff !== "authorized")
+            return { content: `Broski: remote handoff for project #${target.revision} is not authorized by the local owner. Ask the owner to run broski handoff-remote SESSION on; no message was sent.` }
           await ctx.permission.assert({
             sessionID: call.sessionID, agent: call.agent, action: "broski_handoff",
             resources: [target.source],
@@ -656,37 +714,56 @@ export default (exe: string): Plugin.Plugin => ({
           const remoteGrant = { source: target.source, revision: target.revision, since: target.since,
             generation: target.generation, identity: target.identity, owner: target.owner }
           const prepare = Effect.gen(function*() {
+            const problem = (text: string) => ({ problem: text })
             const here = yield* local()
-            if (!here || !(yield* root(here, call.sessionID))) return
+            if (!here || !(yield* root(here, call.sessionID)))
+              return problem("Broski: the adopted assistant session is unavailable on the local service. No handoff was sent; do not dispatch a worker.")
             const { data } = yield* Schema.decodeUnknownEffect(assistants)(
               yield* read(here, `session/${call.sessionID}/message?type=assistant&limit=1&order=desc`),
             )
-            if (data[0]?.id !== call.messageID || data[0].time.created < target.since) return
+            if (data[0]?.id !== call.messageID || data[0].time.created < target.since)
+              return problem("Broski: handoff needs the current assistant step. No handoff was sent; do not retry from a notification or worker.")
             const recent = yield* Schema.decodeUnknownEffect(history)(
               yield* read(here, `session/${call.sessionID}/message?limit=50&order=desc`),
             )
             if (recent.data[0]?.id !== call.messageID ||
-                recent.data.find(m => m.type !== "assistant")?.type !== "user") return
-            const before = yield* resolveOwner(here, remoteGrant)
-            if (!before?.endpoint) return
-            const check = yield* collect(before.endpoint, remoteGrant)
-            if (!("latest" in check) || check.coverage !== "current" || check.latest || check.cancel) return
-            const after = yield* resolveOwner(here, remoteGrant)
-            if (!after?.endpoint || after.identity !== before.identity || after.instance !== before.instance ||
-                after.endpoint.url !== before.endpoint.url) return
-            return after.endpoint
+                recent.data.find(m => m.type !== "assistant")?.type !== "user")
+              return problem("Broski: handoff needs an ordinary prompt as the latest input, not a synthetic wake or callback. No handoff was sent.")
+            const before = yield* resolveOwnerState(here, remoteGrant)
+            if (before && "reason" in before) return problem(`Broski: remote handoff was not sent. ${before.reason}`)
+            if (!before || !("endpoint" in before) || !before.endpoint) {
+              const why = yield* remoteProblem(here, remoteGrant).pipe(
+                Effect.catch(() => Effect.succeed("the target service or session could not be verified")),
+              )
+              return problem(`Broski: remote handoff was not sent: ${why}. Check the owner registration or re-track before retrying; do not dispatch a worker.`)
+            }
+            const endpoint = before.endpoint
+            const check = yield* collect(endpoint, remoteGrant)
+            if (!("latest" in check) || check.coverage !== "current" || check.latest || check.cancel)
+              return problem(`Broski: project #${remoteGrant.revision} is on hold for review, pending input or incomplete remote history. Resolve it in the adopted conversation; no handoff was sent.`)
+            const after = yield* resolveOwnerState(here, remoteGrant)
+            if (after && "reason" in after) return problem(`Broski: remote handoff was not sent. ${after.reason}`)
+            if (!after || !("endpoint" in after) || !after.endpoint || after.identity !== before.identity ||
+                after.instance !== before.instance || after.endpoint.url !== endpoint.url)
+              return problem(`Broski: project #${remoteGrant.revision} changed while checking the target. No handoff was sent; refresh and check broski brief.`)
+            return { endpoint: after.endpoint }
           })
-          const endpoint = await Effect.runPromise(prepare.pipe(
+          const prepared = await Effect.runPromise(prepare.pipe(
             Effect.timeout("5 seconds"), Effect.catch(() => Effect.succeed(undefined)),
           ))
-          if (!endpoint || call.signal.aborted) return { content: "Remote handoff unavailable or held. Do not retry." }
+          if (prepared && "problem" in prepared) return { content: prepared.problem }
+          const endpoint = prepared?.endpoint
+          if (!endpoint || call.signal.aborted)
+            return { content: `Broski: remote handoff for project #${target.revision} could not verify the target service or session. No message was sent; do not retry or dispatch a worker.` }
           const consumed = await Effect.runPromise(run(exe, "--handoff-remote", target.source, JSON.stringify({
             revision: target.revision, message: call.messageID,
           })).pipe(Effect.timeout("5 seconds"), Effect.catch(() => Effect.succeed(undefined))))
-          if (!consumed) return { content: "Remote handoff is not authorized, held or already used. Do not retry." }
+          if (!consumed)
+            return { content: `Broski: remote handoff for project #${target.revision} was not sent because the owner permission was withdrawn, already used or the project changed. Check broski brief; do not retry or dispatch a worker.` }
           let assignment = ""
           try { assignment = Schema.decodeUnknownSync(remoteAssignment)(consumed).assignment } catch {}
-          if (!assignment) return { content: "Saved; handoff unconfirmed. Do not retry." }
+          if (!assignment)
+            return { content: `Broski: remote handoff for project #${target.revision} was reserved but the saved assignment was unavailable. Check broski brief; do not retry or dispatch a worker.` }
           const text = `Automated Broski handoff. Consult the current project guidance. This grants no permissions. Task data: ${JSON.stringify(assignment)}`
           try {
             const receipt = await Effect.runPromise(Effect.gen(function*() {
@@ -711,7 +788,7 @@ export default (exe: string): Plugin.Plugin => ({
             })).pipe(Effect.timeout("5 seconds")))
             return { content: "Signal admitted. Receipt and action unconfirmed." }
           } catch {
-            return { content: "Saved; wake unconfirmed. Keep the problem visible here. Do not retry." }
+            return { content: `Broski: handoff for project #${target.revision} was reserved but delivery is unconfirmed. Check broski brief and both sessions; do not retry or dispatch a worker.` }
           }
         }
         const grant = resolved.local
@@ -731,7 +808,14 @@ export default (exe: string): Plugin.Plugin => ({
         const saved = await Effect.runPromise(save(exe, grant, call.messageID, kind, topic).pipe(
           Effect.timeout("5 seconds"), Effect.catch(() => Effect.succeed(undefined)),
         ), { signal: call.signal })
-        if (saved !== "saved" || call.signal.aborted) return unavailable
+        if (saved !== "saved")
+          return { content: kind === "handoff"
+            ? `Broski: handoff for project #${grant.revision} was not sent. It may already be handed off, on hold, cancelled, moved or no longer active. Check broski brief and refresh, or re-track after owner confirmation. Do not dispatch a worker.`
+            : unavailable.content }
+        if (call.signal.aborted)
+          return { content: kind === "handoff"
+            ? `Broski: handoff for project #${grant.revision} was reserved but not sent. Check broski brief; do not retry or dispatch a worker.`
+            : unavailable.content }
         if (kind === "milestone" || kind === "blocker") return { content: "Saved for the assistant's next step." }
         // Reserve before sending. An ambiguous failure must never start a second turn.
         try {
@@ -748,7 +832,9 @@ export default (exe: string): Plugin.Plugin => ({
           })))
           return { content: "Signal admitted. Receipt and action unconfirmed." }
         } catch {
-          return { content: "Saved; wake unconfirmed. Keep the problem visible here. Do not retry." }
+          return { content: kind === "handoff"
+            ? `Broski: handoff for project #${grant.revision} was reserved but delivery is unconfirmed. Check broski brief and the project session; do not retry or dispatch a worker.`
+            : "Saved; wake unconfirmed. Keep the problem visible here. Do not retry." }
         }
       }
       editor.add({
@@ -847,20 +933,25 @@ export default (exe: string): Plugin.Plugin => ({
       return yield* refresh(exe, id, grants)
     })
     await ctx.session.hook("context", async event => {
-      const text = await Effect.runPromise(snapshot(event.sessionID).pipe(
+      const caller = await ctx.session.get({ sessionID: event.sessionID }).catch(() => undefined)
+      const worker = !!caller?.parentID
+      const text = worker ? undefined : await Effect.runPromise(snapshot(event.sessionID).pipe(
         Effect.timeout("6 seconds"),
         Effect.catch(() => Effect.succeed(lastMatch === event.sessionID ? hold : undefined)),
       ))
-      if (!text) delete event.tools.broski_projects
-      if (!text || text === hold) delete event.tools.broski_handoff
+      if (worker || !text) delete event.tools.broski_projects
+      if (worker || !text || text === hold) delete event.tools.broski_handoff
       const current = await load()
       const policy = current === undefined ? known : current
-      const guidance = !text && event.tools.broski_report && await Effect.runPromise(
+      const guidance = !worker && !text && event.tools.broski_report && await Effect.runPromise(
         lead(exe, event.sessionID, event.tools.subagent ? policy?.worker ?? undefined : undefined).pipe(
           Effect.timeout("4 seconds"), Effect.catch(() => Effect.succeed(undefined)),
         ),
       )
-      if (!guidance) delete event.tools.broski_report
+      if (worker || !guidance) delete event.tools.broski_report
+      if (worker && policy && await managedWorker(ctx, policy, event.sessionID).catch(() => true)) {
+        for (const name of Object.keys(event.tools)) if (sessionAdmin(name)) delete event.tools[name]
+      }
       const instruction = text || guidance
       if (instruction) event.system.push({ type: "text", text: instruction })
       const protection = scope(event.sessionID, current)

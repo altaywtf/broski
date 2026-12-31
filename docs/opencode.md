@@ -287,6 +287,13 @@ failure can lose a wake; check `broski brief` and both sessions before
 reassigning. A saved report proves neither delivery nor completion, and
 withdrawal cannot recall an in-flight wake.
 
+**Boundary:** worker descendants of Broski-managed sessions lose the direct
+Broski tools and OpenCode cross-session actions. Broski cannot isolate
+pre-existing OpenCode access outside its hooks: generic shell, other plugins
+or MCP tools, filesystem or credential access, and independent clients can
+still reach OpenCode directly. Keep worker permissions and credentials
+scoped accordingly.
+
 **Guided:** the models choose when to hand off, classify progress, call
 the tools and write replies. Set OpenCode permissions for `broski_handoff`
 and `broski_report` for explicit approval. Managed inputs appear as
