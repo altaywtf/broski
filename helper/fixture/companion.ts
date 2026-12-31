@@ -219,6 +219,10 @@ const guard = async (api: API, home: string, dir: string, unrelated: string) => 
   const recall = "sqlite3 -safe -readonly -init /dev/null -cmd '.progress --limit 1 --quiet 100000' memory.db 'SELECT * FROM current_memory LIMIT 32'"
   const recalled = await attempt(home, shell(recall), "reviewed memory")
   assert(recalled.includes("reviewed-note"), recalled.slice(-600))
+  chmodSync(`${dir}/memory.db`, 0o644)
+  const unavailable = await attempt(home, shell(recall), "memory protection changed")
+  assert(unavailable.includes("private memory unavailable") && !menus.at(-1)?.includes("shell"))
+  chmodSync(`${dir}/memory.db`, 0o600)
   await attempt(home, shell(`${recall}; touch extra`), "untrusted suffix")
   assert(!existsSync(`${dir}/extra`))
 
@@ -534,7 +538,11 @@ const lab = Effect.gen(function*() {
   using memory = new Database(`${dir}/memory.db`)
   memory.run("CREATE VIEW current_memory AS SELECT 'reviewed-note' AS fact")
   chmodSync(`${dir}/memory.db`, 0o600)
-  cli("coordinator", home, "on", dir)
+  mkdirSync(`${dir}/large`, { mode: 0o700 })
+  writeFileSync(`${dir}/large/memory.db`, Buffer.alloc(1_048_577), { mode: 0o600 })
+  assert.throws(() => cli("coordinator", home, "on", `${dir}/large`), { status: 2, stdout: /1 MiB/ })
+  cli("coordinator", home, "on", `${dir}/`)
+  assert.equal(JSON.parse(cli("--coordinator")).memory, dir)
   cli("setup")
   const api = yield* server(dir, env)
   yield* Effect.tryPromise(async () => {

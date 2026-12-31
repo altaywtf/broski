@@ -175,12 +175,10 @@ const delegate = "Broski coordinator: delegate this work to a native subagent. D
 const coordinatorGuide = `Keep this conversation responsive. Delegate investigations, research, implementation, verification and long work to native subagents. Let workers report back; do not wait or poll. Handle conversation, questions and managed project handoffs here. Keep private memory here. Use only the exact reviewed memory query if offered.
 Only an ordinary prompt starting with a line "Broski: here TOOL" can request a one-call exception. It needs separate confirmation and existing permissions.`
 
-const privateMemory = async (ctx: Plugin.Context, id: string, directory: string, input: unknown) => {
+const privateMemory = async (ctx: Plugin.Context, id: string, directory: string) => {
   if (!directory) return false
-  if (!input || typeof input !== "object" || Object.keys(input).length !== 1 ||
-      !("command" in input) || input.command !== memoryQuery) return false
   const { location } = await ctx.session.get({ sessionID: id })
-  if (location.directory !== directory) return false
+  if (location.directory.replace(/\/+$/, "") !== directory) return false
   const folder = await lstat(directory)
   const file = await lstat(join(directory, "memory.db"))
   return folder.isDirectory() && file.isFile() && file.nlink === 1 && file.size <= 1_048_576 &&
@@ -256,7 +254,11 @@ export default (exe: string): Plugin.Plugin => ({
       if (event.codemode || !event.info || event.info.name !== tool) throw Error(delegate)
       if (coordination.has(tool)) return
       if (!state.available) throw Error(delegate)
-      if (tool === "shell" && await privateMemory(ctx, sessionID, state.memory, event.input).catch(() => false)) return
+      if (tool === "shell" && state.memory && event.input && typeof event.input === "object" &&
+          Object.keys(event.input).length === 1 && "command" in event.input && event.input.command === memoryQuery) {
+        if (await privateMemory(ctx, sessionID, state.memory).catch(() => false)) return
+        throw Error("Broski: private memory unavailable. Check the workspace, ownership, permissions and 1 MiB size limit.")
+      }
       if (!localOnce.has(tool)) throw Error(delegate)
       if (tool === "shell" && event.input && typeof event.input === "object" &&
           ("background" in event.input || "persistent" in event.input)) throw Error(delegate)
@@ -372,7 +374,7 @@ export default (exe: string): Plugin.Plugin => ({
         event.system.push({ type: "text", text: coordinatorGuide })
         for (const name of Object.keys(event.tools)) {
           if (coordination.has(name) || name === requested?.tool) continue
-          if (name === "shell" && protection.memory) {
+          if (name === "shell" && await privateMemory(ctx, event.sessionID, protection.memory).catch(() => false)) {
             event.tools.shell = {
               description: "Read reviewed memory only. Delegate other commands.",
               input: { type: "object", properties: { command: { type: "string", enum: [memoryQuery] } }, required: ["command"], additionalProperties: false },
