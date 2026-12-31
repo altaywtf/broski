@@ -5,10 +5,11 @@ and keep using its existing agent, tools and history. You choose which
 independent project sessions it can follow. Other clients of the same
 account can still see ordinary conversation history.
 
-Run `broski` in a terminal with no arguments for plugin and terminal command
-usage; `broski --help` prints only standalone usage and exits 2. Use `broski
-brief` for saved state; `broski doctor` and `broski status` diagnose the
-standalone terminal and daemon.
+Run `broski` in a terminal with no arguments for both command usage lines.
+In published v0.1.0, `broski --help` prints only standalone usage and exits
+2; in the source build, `broski --help` and `broski help` print both usage
+lines. Use `broski brief` for plugin saved state; `broski doctor` and
+`broski status` diagnose the standalone terminal and daemon.
 
 ## Install a release
 
@@ -40,7 +41,8 @@ broski --version
 ```
 
 If you installed Broski from the old `altaywtf/broski` tap, switch to the
-shared tap before upgrading; this updates the receipt even if the version is
+shared tap before upgrading; the old tap no longer provides
+`altaywtf/broski/broski`. This updates the receipt even if the version is
 unchanged:
 
 ```sh
@@ -50,9 +52,7 @@ brew trust --formula altaywtf/tap/broski
 brew reinstall altaywtf/tap/broski
 ```
 
-The old tap no longer provides `altaywtf/broski/broski`; in scripts use
-`brew install altaywtf/tap/broski`, and run the reinstall commands once for
-an existing installation.
+In scripts, use `brew install altaywtf/tap/broski`.
 
 Then [set up the plugin](#adopt-and-follow). To compile Broski yourself,
 see [Build the local package](#build-the-local-package).
@@ -114,13 +114,15 @@ supplies the plugin runtime. Pick one installation path.
 
 ### mise
 
-Use an empty installation directory and a shell with mise activated; this
+Use a vacant installation directory and a shell with mise activated; this
 works without Homebrew. The version comes from `package.blood`.
 
 ```sh
 version=$(sed -n 's/^    version: "\(.*\)"/\1/p' package.blood)
-install_dir="${XDG_DATA_HOME:-$HOME/.local/share}/broski-packages/$version"
-mkdir -p "$install_dir"
+packages="${XDG_DATA_HOME:-$HOME/.local/share}/broski-packages"
+mkdir -p "$packages"
+install_dir="$packages/$version"
+mkdir "$install_dir"
 tar -xzf "dist/homebrew-broski/broski-$version.tar.gz" -C "$install_dir"
 mise link "github:altaywtf/broski@$version" "$install_dir"
 mise use -g "github:altaywtf/broski@$version"
@@ -148,8 +150,8 @@ Run `broski setup` as the local owner. It creates `$XDG_DATA_HOME/broski`
 `$XDG_CONFIG_HOME/opencode/plugins/broski` (default
 `~/.config/opencode/plugins/broski`). Rerun setup after changing
 installations; existing responsibilities stay. From OpenCode's command
-palette use **Copy session ID**, then set `ses_home` to the private session
-ID and `ses_project` to an independent project session ID:
+palette use **Copy session ID**, then replace `ses_home` with the private
+session ID and `ses_project` with an independent project session ID:
 
 ```sh
 broski adopt ses_home
@@ -170,36 +172,35 @@ Other new messages put the task in review. Pending inputs, incomplete reads
 and inaccessible sources hold the task; idle sessions never prove completion.
 
 Ask “Who are you, what are you following and what changed?” in the adopted
-conversation. Before a model step the plugin reads authorized history,
-including before compaction, and starts no turns while you are away.
-`broski brief` works offline and shows the last saved check, which may be
-stale. Check `broski brief` and store permissions before relying on old
-answers.
+conversation. The plugin reads authorized history, including before
+compaction, and starts no turns while you are away. `broski brief` works
+offline and shows the last saved check, which may be stale. Check
+`broski brief` and store permissions before relying on old answers.
 
-To change a task, `broski untrack ses_project` then track again; `broski
-detach` removes all grants and adoption. Neither edits OpenCode history or
-retracts delivered information. The snapshot goes only to the adopted root
-session; forked history can still copy messages already there.
+To change a task, `broski untrack ses_project` then track again;
+`broski detach` removes all grants and adoption. Neither edits OpenCode
+history or retracts delivered information. Updates go only to the adopted
+root session; forked history can still copy messages already delivered.
 
 ## Follow work on another service
 
 In the source build, short `track` still means this service; existing
 projects keep their grant, history, holds and cancellation state. For a
-read-only project on another service, supply its private OpenCode
-registration and values from the owner:
+read-only project on another service, replace `REGISTRATION`, `HOST`,
+`CREATED_MS`, `DIRECTORY` and `LABEL` with the owner's values:
 
 ```sh
-broski track ses_project "Check the build" "$registration" "$hostname" "$created_ms" "$directory" build-owner
+broski track ses_project "Check the build" REGISTRATION HOST CREATED_MS DIRECTORY LABEL
 ```
 
-Use the owner's `/api/info` hostname and session `time.created` and
-`location.directory`, with a short owner label such as `build-owner`. The
-owner must be accessible through an authenticated native loopback
-registration (`service.json`, owner only). Use a trusted registration
-directory. Keep one private store per assistant service. Broski creates no
-transport, copies no credentials and never searches other services for a
-session. It refuses a second grant for the same ID. Only local projects can
-send reports or receive handoffs.
+Use the owner's `/api/info` hostname for `HOST` and session `time.created`
+and `location.directory` for `CREATED_MS` and `DIRECTORY`, with a short
+`LABEL` such as `build-owner`. The owner must be accessible through an
+authenticated native loopback registration (`service.json`, owner only).
+Use a trusted registration directory. Keep one private store per assistant
+service. Broski creates no transport, copies no credentials and never
+searches other services for a session. It refuses a second grant for the same
+ID. Only local projects can send reports or receive handoffs.
 
 The service may restart in place. Tracking goes on hold if its registration
 or identity changes, or the service or session becomes moved, archived,
@@ -214,10 +215,10 @@ have no event subscription; idle alone never wakes the assistant, and no
 delivery is retried. Offline observations can be stale.
 
 After independently checking the result, the owner can record that judgment
-with `broski verify-outcome ses_project msg_action` using the observed action
-ID. Verification closes follow-up, handoff and reporting for this task and
-leaves the grant in place. Explicit withdrawal still removes the project
-and its evidence.
+with `broski verify-outcome ses_project ACTION_ID`, replacing `ACTION_ID`
+with the observed action ID. Verification closes follow-up, handoff and
+reporting for this task and leaves the grant in place. Explicit withdrawal
+still removes the project and its evidence.
 
 ## Handoffs and reports
 
@@ -250,29 +251,26 @@ withdrawal cannot recall an in-flight wake.
 
 **Guided:** the models choose when to hand off, classify progress, call
 the tools and write replies. Set OpenCode permissions for `broski_handoff`
-and `broski_report` for explicit approval. Synthetic inputs persist as
-synthetic history; OpenCode presents their text to models in the user role,
-and Broski marks them as automated. Ordinary prompts and native child-agent
-callbacks are left alone; use the managed tools for this route. Only one
-local service is supported.
+and `broski_report` for explicit approval. Managed inputs appear as
+automated synthetic history in the user role; ordinary prompts and native
+child-agent callbacks are left alone, so use the managed tools for this
+route. Only one local service is supported.
 
 ## Keep the assistant available
 
 Coordinator mode is optional in the source build. After setup and adoption,
-run as the local owner with the adopted session ID:
+replace `ses_home` with the adopted session ID and enable it:
 
 ```sh
 broski coordinator ses_home on
-# To return to ordinary tool use:
-broski coordinator ses_home off
 ```
 
-A loaded plugin with coordinator support checks this before each model step
-and tool call, leaves running work alone, keeps it across `setup` and clears
-it on `detach`. The assistant handles conversation, questions, native
-subagents and tracked handoffs; ask it to delegate a build, then send a
-follow-up while the worker runs. The worker has its own session and
-permissions and the assistant can answer before it finishes.
+Coordinator mode keeps running work running, survives `setup` and clears on
+`detach`. To return to ordinary tool use, run
+`broski coordinator ses_home off`. The assistant handles conversation,
+questions, native subagents and tracked handoffs; ask it to delegate a build,
+then send a follow-up while the worker runs. The worker has its own session
+and permissions and the assistant can answer before it finishes.
 
 For optional read-only memory, pass the absolute path of the adopted
 workspace as the final argument to `on`. This enables one fixed native shell
@@ -285,11 +283,13 @@ exception.
 ### Choose models for delegation
 
 With coordinator mode enabled, save two preferences using available chat
-model references (`provider/model` or `provider/model#variant`):
+model references (`provider/model` or `provider/model#variant`). Replace
+`provider/worker-model` and `provider/coordinator-model` with available
+references:
 
 ```sh
-broski model ses_home worker "$worker_model"
-broski model ses_home coordinator "$coordinator_model"
+broski model ses_home worker provider/worker-model
+broski model ses_home coordinator provider/coordinator-model
 ```
 
 Adopted and independent sessions keep OpenCode's saved selection: Broski
@@ -329,22 +329,19 @@ forms.
 
 ### Limits
 
-OpenCode 2.7.0's `execute.before` hook rejects other model tool calls before
-execution, including parallel calls and outer Code Mode `execute` programs;
-nested calls also hit the guard. Direct session shell/API actions,
-provider-side execution, plugin internals and previously started work fall
-outside it. A missing plugin or unavailable store at startup can prevent
-discovery of the opt-in; other plugins must be trusted. The guard cannot
-guarantee a response time or interrupt a generation, permission wait or
-confirmation.
+OpenCode 2.7.0's tool guard rejects other model tool calls before execution,
+including parallel calls and outer Code Mode `execute` programs. Direct
+session shell/API actions, provider-side execution, plugin internals and
+previously started work fall outside it. A missing plugin or unavailable
+store at startup can prevent the opt-in; other plugins must be trusted. The
+guard cannot guarantee a response time or interrupt a generation, permission
+wait or confirmation.
 
 ## Verify locally
 
-After building, run `mise run companion` on macOS. The lab installs the
-archive in a temporary home, runs OpenCode under `sandbox-exec` with only its
-loopback ports, and kills it between turns. It checks the outgoing model
-request, saved brief and reopened database. Use
+After building, run `mise run companion` on macOS. It installs the archive in
+a temporary home, runs OpenCode with only loopback ports and restarts it
+between turns to check recovery. Use
 `bun helper/fixture/companion.ts /path/to/archive.tar.gz` for a modified
-archive, and `BROSKI_LAB_TUI=1` for a disposable TUI checking notice labels
-and a scripted reply. Model comprehension, power loss and remote cancellation
-remain untested.
+archive. Model comprehension, power loss and remote cancellation remain
+untested.

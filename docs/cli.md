@@ -2,10 +2,11 @@
 
 For the OpenCode plugin, follow [Keep an existing OpenCode conversation](opencode.md).
 
-Run `broski` in a terminal with no arguments for command usage. `broski
---help` only prints standalone usage and exits 2. Use `broski doctor`,
-`broski status`, `broski inspect` and `broski brief` for current diagnostics
-and saved state.
+Run `broski` in a terminal with no arguments for command usage. In published
+v0.1.0, `broski --help` prints only standalone usage and exits 2; in the source
+build, `broski --help` and `broski help` print both usage lines. Use
+`broski doctor` and `broski status` for current diagnostics; `broski recent`
+lists saved cases and `broski inspect CASE` shows one.
 
 Start in a checkout with [mise](https://mise.jdx.dev/), Clang, `ar`, `curl`,
 `unzip` and libcurl 7.80+ with HTTPS and development headers. On Ubuntu
@@ -31,12 +32,9 @@ Each line sends the conversation to OpenAI through OpenCode; keep sensitive
 data out of prompts. Review permissions for
 [tools](#tools-in-interactive-chat-linux) and
 [recurring GitHub checks](#ongoing-responsibilities-linux). Enter sends one
-message; pasted lines send separately. For one multiline question pipe up to
-8,192 bytes:
-`printf 'Summarize in one sentence:\nThe ferry leaves at noon.\n' | ./broski talk`.
-Interactive messages are limited to 4,094 bytes. `/new` clears history;
-`/quit` or Ctrl-C exits, and interrupting closes the client while the
-provider may still finish.
+message; pasted lines send separately. Pipe one multiline question on stdin.
+`/new` clears history; `/quit` or Ctrl-C exits, and interrupting closes the
+client while the provider may still finish.
 
 `broski-talk` must sit beside `broski`. It uses OpenCode’s local text API
 with `openai/gpt-6.3-astra`, has no fallback and keeps history in memory
@@ -47,7 +45,7 @@ unavailable, start your signed-in OpenCode service and try again.
 
 Use the [live chat build and login](#live-text-chat-linux). OpenCode
 discovery needs an absolute `XDG_STATE_HOME`, or `$HOME/.local/state` when
-unset. Start a private instance and daemon:
+unset. From the checkout, start a private instance and daemon:
 
 ```sh
 mkdir -m 700 pilot
@@ -68,14 +66,13 @@ Use synthetic text only. `--think` authorizes one request to
 `openai/gpt-6.3-astra` with the submitted text; without it text stays local.
 There is no automatic history, log retrieval or tool access. A `queued`
 receipt lets you close the client; keep the daemon running. After a lost
-reply check `inspect` before asking again. One live request runs at a time;
-another case may return `busy`. Answers are limited to 2,048 UTF-8 bytes.
-`live_unknown` means the request may have reached the service, so restarting
-or repeating does not resend it. Authorize a new attempt with the full
-question and `broski correct 7 1 102 --think` on revision 1, or cancel with
-`broski stop 7 1`; a saved stop hides the answer and blocks dispatch but
-cannot retract a sent prompt. Plain `broski daemon` inspects saved work
-without inference.
+reply check `inspect` before asking again; `busy` means another live request
+is running. `live_unknown` means the request may have reached the service,
+so restarting or repeating does not resend it. Authorize a new attempt with
+the full question and `broski correct 7 1 102 --think` on revision 1, or
+cancel with `broski stop 7 1`; a saved stop hides the answer and blocks
+dispatch but cannot retract a sent prompt. Plain `broski daemon` inspects
+saved work without inference.
 
 ## Ongoing responsibilities (Linux)
 
@@ -93,12 +90,11 @@ A plain daemon pauses checks and offline time counts toward expiry.
 
 Each check reads the latest failed run; earlier failures and multiple
 failures between checks can be missed. Findings appear in open chat or on
-return; three consecutive failed checks trigger one warning per
-responsibility. No logs or findings go to the model. Use `/responsibilities`
-and `/stop 1` to list active IDs or revoke one; asking in chat to stop
-watching a repository also works. Stopping or expiry hides pending updates,
-saved findings remain, and a request already received by GitHub cannot be
-recalled.
+return; no logs or findings go to the model. Use `/responsibilities` to list
+active IDs and expiry, or `/stop 1` to revoke one even with the plain daemon.
+You can also ask chat to stop watching a repository. Stopping or expiry hides
+pending updates; saved findings remain, and a request already received by
+GitHub cannot be recalled.
 
 ## Tools in interactive chat (Linux)
 
@@ -147,8 +143,8 @@ cd offline
 "$binary" doctor
 ```
 
-`doctor` reports `Offline` and exits 1 before startup. Run the daemon in the
-foreground with `"$binary" daemon`. From a second terminal in `offline`:
+`doctor` reports `Offline` and exits 1 before startup. In one terminal from
+`offline`, run `"$binary" daemon`. From a second terminal in `offline`:
 
 ```sh
 ../broski status
@@ -165,8 +161,7 @@ database integrity or grant validity.
 - Exit 2: check the reported problem before retrying. A busy writer can mean
   a daemon is already running; rejected identity can mean mixed files.
 
-Stop the foreground daemon with Ctrl-C and restart in the same directory. A
-stale socket is cleaned up on the next start.
+Stop the foreground daemon with Ctrl-C and restart in the same directory.
 
 ## Recover a terminal case
 
@@ -186,24 +181,20 @@ Neither command includes private conversations or linked sessions; access
 needs the terminal grant. `request` contains the submitted question and
 pasted evidence; Broski does not verify that text. Check `next` and `reason`
 first; empty `request` means evidence is stale or pending, and empty `answer`
-means no answer is eligible. To correct revision 1 and stop the new revision:
+means no answer is eligible.
 
-```sh
-printf '[example-run-18 / publish] Upload failed.\nWhich step failed? Cite the supplied line.\n' | ../broski correct 7 1 102
-../broski inspect 7
-../broski stop 7 2
-```
-
-`waiting_for_storage` with `saved: 0` means a stop is not yet committed;
-positive `saved` confirms local cancellation. `remote: not_dispatched` means
-no dispatch through this revision; `unknown` can include earlier remote work.
-Keep output private and discard incomplete lines; `missing` can mean the case
-is outside the current grant. If the daemon is offline, start it and run
-`recent` again.
+Remote work stays `unknown` until separate confirmation. If a stop does not
+show `saved`, check `status CASE REV` and repeat it after reconnecting; a
+crash before commit can lose admission. `receiver: unresolved` cannot be
+cleared from the terminal; keep missing evidence blocked. `missing` can mean
+the case is outside the current grant. Keep output private; if the daemon is
+offline, start it and run `recent` again. To correct or stop a case, use the
+commands in [Follow a case](#follow-a-case).
 
 ## Follow a case
 
-Supply a case number and unique event number with text on stdin:
+From the instance directory, supply a case number and unique event number
+with text on stdin:
 
 ```sh
 echo 'check rain' | ../broski chat 7 101
@@ -213,55 +204,67 @@ echo 'check wind instead' | ../broski correct 7 1 102
 ../broski stop 7 2
 ```
 
-Use positive decimal IDs up to 2⁶³−1. Keep event number, text, case,
-expected revision and inference choice until you receive a receipt. After a
-lost reply retry **that same command**; `duplicate` returns the original
-revision. `conflict` means the request differs or predates the record; check
-status before retrying events from an older build. `busy` permits retry;
-`stale` means check the current revision first.
+Use positive decimal IDs. Keep event number, text, case, expected revision
+and inference choice until you receive a receipt. After a lost reply retry
+**that same command**; `duplicate` returns the original revision. `conflict`
+means the request differs or predates the record; check status before
+retrying events from an older build. `busy` permits retry; `stale` means
+check the current revision first.
 
 `correct` takes the expected revision before the new event number. A
 competing correction cancels older revisions, hides old answers, interrupts
-obsolete work, clears pending input and starts a fresh session. Text is
-limited to 2,048 UTF-8 bytes; an oversized request returns `invalid` and
-leaves revision unchanged.
+obsolete work, clears pending input and starts a fresh session. An oversized
+request returns `invalid` and leaves revision unchanged.
 
 `stop` covers the named case through the supplied revision. If disconnect or
-timeout leaves `saved` at zero, check `status CASE REV` and repeat the stop
-after the daemon restarts; a crash before commit can lose admission.
-`receiver: unresolved` survives cancellation and the terminal cannot supply
-receiver evidence.
+timeout leaves `saved` at zero, repeat the stop after reconnecting as
+described in [Recover a terminal case](#recover-a-terminal-case).
 
 ## Synthetic private registration
 
-In the isolated Linux lab, after `broski init`, run
-`broski pair --loopback PORT` and send the displayed phrase in the intended
-private conversation; it must appear once in the first 100 pending updates,
-and pairing does not acknowledge them. If an attempt failed, send the new
-phrase and confirm progress sharing in the terminal; a phrase behind an
-already full batch cannot be verified.
+In the isolated Linux lab, from the checkout, create a private instance
+directory and run:
 
-Run `broski daemon --synthetic-private` to poll; `broski status` reports when
-it exits or reasoning stops. Three consecutive polling failures pause the
-worker; restart with current consent. Missing messages cannot be recovered
-by polling; check the original chat. After consent withdrawal use
-`broski daemon --synthetic`; pairing by phrase requires a new instance.
+```sh
+mkdir -m 700 pair
+cd pair
+../broski init
+../broski pair --loopback PORT
+```
+
+Send the displayed phrase in the intended private conversation, then type
+`share progress` or `share progress and preferences` in the terminal. The
+phrase must appear once in the first 100 pending updates, and pairing does
+not acknowledge them; a phrase behind an already full batch cannot be
+verified. If an attempt failed, send the new phrase and confirm again. Then
+poll from the same directory:
+
+```sh
+../broski daemon --synthetic-private
+```
+
+Three consecutive polling failures pause the worker; restart with current
+consent. `../broski status` reports when polling exits or reasoning stops.
+Missing messages cannot be recovered by polling; check the original chat.
+After consent withdrawal use `../broski daemon --synthetic`; pairing by
+phrase requires a new instance.
 
 ## Reply length
 
 In paired private chat send `Use short replies for this agent.`; the
-confirmation states scope. Send `Show a reply.` for draft status or `Make
-this reply detailed.` for one reply; every length keeps the review warning.
-Send `Why this reply length?` for the current reference. Reverse with
+confirmation states scope. Send `Show a reply.` for draft status or
+`Make this reply detailed.` for one reply; every length keeps the review
+warning. Send `Why this reply length?` for the current reference. Reverse with
 `Undo my short setting. Reference: TOKEN`, or
 `Reject inferred short replies. Reference: TOKEN`; substitute `detailed`
 for `short` when needed. A stale reference cannot change the new choice.
 
-From the instance directory:
+From the instance directory with the daemon running, replace `REFERENCE`
+with the token from `Why this reply length?`:
 
 ```sh
-printf '%s\n' 'Why this reply length?' | broski preference
-printf '%s\n' 'Undo my short setting.' | broski preference 41 "$reference"
+printf '%s\n' 'Why this reply length?' | ../broski preference
+printf '%s\n' 'Undo my short setting.' | ../broski preference 41 REFERENCE
 ```
 
 Use a fresh positive event ID per change and retry with the same ID and
@@ -269,8 +272,8 @@ text. To correct or withdraw feedback, append the original event ID and last
 successful `revision`:
 
 ```sh
-printf '%s\n' 'I liked the short reply.' | broski preference 51
-printf '%s\n' 'Withdraw my feedback.' | broski preference 52 51 1
+printf '%s\n' 'I liked the short reply.' | ../broski preference 51
+printf '%s\n' 'Withdraw my feedback.' | ../broski preference 52 51 1
 ```
 
 In private chat, edit the original feedback message to say
@@ -279,10 +282,18 @@ In private chat, edit the original feedback message to say
 
 ## Follow private work
 
-Use `broski follow latest` for the newest shared case,
-`broski follow before REFERENCE` for the preceding visible case and
-`broski follow REFERENCE` to check the same case again. References work only
-in this instance.
+With synthetic private polling and its daemon running, from the instance
+directory replace `REFERENCE` with a reference shown by `follow`:
+
+```sh
+../broski follow latest
+../broski follow before REFERENCE
+../broski follow REFERENCE
+```
+
+Use `latest` for the newest shared case, `before REFERENCE` for the preceding
+visible case and `REFERENCE` to check the same case again. References work
+only in this instance.
 
 A registered sender requests one investigation with `/think TEXT`; ordinary
 messages create pending cases, and preference commands use the same receiver
@@ -291,10 +302,10 @@ terminal can follow but not change a case. For `uncertain`, check the
 original conversation before acting; repeating could send the answer twice.
 
 If the receiver is offline the daemon retries up to three times; `follow`
-shows `retrying`, then `paused` with delivery `cancelled`. A crash during
-retry leaves delivery `held`. `approval_required` means a tool proposal
-stopped the investigation; editing cannot clear it and the private client
-cannot approve tools, so send a new `/think` request needing no action.
+shows `retrying`, then `paused` with delivery `cancelled`. `approval_required`
+means a tool proposal stopped the investigation; editing cannot clear it and
+the private client cannot approve tools, so send a new `/think` request
+needing no action.
 
 Edit the original private message to correct its case; newest edit wins.
 Replacement requires both old and new text to start with `/think ` under the
@@ -307,20 +318,10 @@ another attempt.
 
 Use `broski daemon --synthetic` only in the
 [isolated installation](../lab/pair/clients/terminal.blood) with the
-[confined helper](../helper/README.md) and loopback fixture. Restart with the
-same build and mode. Never run earlier binaries on upgraded state. Request
-one synthetic turn with `chat` or `correct` plus `--think`:
-
-```sh
-echo finish | /broski chat 8 103 --think
-/broski status 8 1
-```
-
-Read `turn` and `answer` through status; only a current eligible answer is
-visible and `no_helper` leaves no new event. A `--think` correction can
-return `queued` while `turn` is `waiting`; a restart expires waiting
-corrections, so submit a fresh `--think` correction to authorize another
-turn. A duplicate never renews authority.
+[confined helper](../helper/README.md) and loopback fixture. Start and
+restart with the same build and mode; never run earlier binaries on upgraded
+state. Submit a fresh `--think` correction to authorize another turn; a
+duplicate never renews authority. A restart expires waiting corrections.
 
 ### Recover a blocked case
 
