@@ -3061,7 +3061,7 @@ const handoffAcross = Effect.fnUntraced(function*(dir: string, env: Record<strin
         assert(!observed.verified_outcome)
         assert.equal(observed.missing, "verified outcome")
         result = await attempt(project, "relay duplicate")
-        assert(result.includes("already reserved"), result.slice(-600))
+        assert(result.includes("already admitted"), result.slice(-600))
         assert.equal((await syntheticMessages(owner, project)).length, 1)
         assert.equal(status(project).reports.length, 1)
         cli("verify-outcome", project, observed.action)
@@ -3103,7 +3103,7 @@ const handoffAcross = Effect.fnUntraced(function*(dir: string, env: Record<strin
         assert.equal(attempted.reports[0].receipt, (await syntheticMessages(owner, uncertain))[0].id)
         assert(attempted.reports[0].accepted_ms && attempted.reports[0].observed_ms)
         result = await attempt(uncertain, "relay uncertain retry")
-        assert(result.includes("already reserved"), result.slice(-600))
+        assert(result.includes("already admitted"), result.slice(-600))
         assert.equal((await syntheticMessages(owner, uncertain)).length, 1)
         assert.equal((await syntheticMessages(api, uncertain)).length, 0)
         uncertainRevision = revisionOf(uncertain)
@@ -3123,7 +3123,7 @@ const handoffAcross = Effect.fnUntraced(function*(dir: string, env: Record<strin
         await wait(api, home)
         tool = undefined
         const result = JSON.stringify(await api(`session/${home}/message?type=assistant&limit=4&order=desc`))
-        assert(result.includes("already reserved"), result.slice(-600))
+        assert(result.includes("already admitted"), result.slice(-600))
         assert.equal((await syntheticMessages(owner, uncertain)).length, 1)
         const rows = Schema.decodeUnknownSync(Schema.Array(Schema.Struct({
           source: Schema.String, revision: Schema.Int, remote_handoff: Schema.String,
