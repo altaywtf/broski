@@ -28,7 +28,7 @@ const Prompted = Schema.Struct({ data: Schema.Struct({ id: Schema.String }) })
 const Messages = Schema.Struct({ data: Schema.Array(Schema.Struct({ id: Schema.String, type: Schema.String })) })
 const Brief = Schema.Struct({
   responsibilities: Schema.Array(Schema.Struct({
-    session: Schema.String, state: Schema.String, evidence: Schema.optional(Schema.NullOr(Schema.String)),
+    session: Schema.optional(Schema.String), state: Schema.String, evidence: Schema.optional(Schema.NullOr(Schema.String)),
   })),
 })
 
@@ -381,7 +381,10 @@ function briefRow(pkg: Package, env: Record<string, string>, sessionID: string) 
     const output = adminCli(pkg, env, ["brief"])
     const line = output.split("\n").find(value => value.trim().startsWith("{"))
     if (!line) return undefined
-    return decode(Brief, JSON.parse(line)).responsibilities.find(row => row.session === sessionID)
+    // Only one conversation is tracked. Builds before f3f4a8b omit its session.
+    const rows = decode(Brief, JSON.parse(line)).responsibilities
+    if (rows.length !== 1 || (rows[0].session !== undefined && rows[0].session !== sessionID)) return undefined
+    return rows[0]
   } catch { return undefined }
 }
 
@@ -534,6 +537,12 @@ async function runScenario(archives: string, options: {
     const initialOldCalls = monitorCalls(readCalls(scenario.localEnv), localPid, old.label, assistant.id)
     console.log(`PASS [${options.oldLabel}] old monitor running in OpenCode pid=${localPid} (old monitor calls=${initialOldCalls.length}, open streams=${proxy.state.openStreams})`)
 
+    // Nothing in this script touches the store here, so calls are the monitor's own.
+    await sleep(2000)
+    const quietMark = readCalls(scenario.localEnv).length
+    await sleep(3000)
+    console.log(`CONTROL [${options.oldLabel}] idle monitor calls in 3s=${pluginCalls(since(readCalls(scenario.localEnv), quietMark), localPid).length}`)
+
     await promptSession(scenario.local, probeA.id, locA, "initial probe A")
     await promptSession(scenario.local, probeB.id, locB, "initial probe B")
     await waitFor("old probe call in loc-a", 15000, () =>
@@ -682,6 +691,11 @@ async function runScenario(archives: string, options: {
         expected.some(id => userMessages.filter(message => message.id === id).length !== 1))
       throw Error(`external conversation duplicates: expected=${expected.length}, user=${userMessages.length}, unique=${unique.size}, synthetic=${syntheticMessages.length}`)
     console.log(`PASS [${options.oldLabel}] no duplicate handoff receipts or messages on external conversation (user=${userMessages.length}, unique=${unique.size}, synthetic=${syntheticMessages.length})`)
+
+    await sleep(2000)
+    const idleMark = readCalls(scenario.localEnv).length
+    await sleep(3000)
+    console.log(`CONTROL [${options.oldLabel}] idle new monitor calls in 3s=${pluginCalls(since(readCalls(scenario.localEnv), idleMark), localPid).length}`)
 
     const activeA = await pluginEntry(scenario.local, locA, "broski")
     const activeB = await pluginEntry(scenario.local, locB, "broski")
