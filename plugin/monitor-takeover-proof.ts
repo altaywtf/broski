@@ -433,6 +433,23 @@ const stubPlugin = `export default {
   },
 }`
 
+// Loaded after Broski in loc-b only, so it closes first and keeps the old
+// Broski plugin running there while loc-a already loads the new one.
+const slowPlugin = `import { appendFileSync } from "node:fs"
+export default {
+  id: "proof-slow",
+  async setup() {
+    return async () => {
+      appendFileSync(process.env.HOME + "/slow.log", "start\\n")
+      await new Promise(resolve => setTimeout(resolve, 4000))
+      appendFileSync(process.env.HOME + "/slow.log", "end\\n")
+    }
+  },
+}`
+const slowLog = (home: string) => {
+  try { return readFileSync(join(home, "slow.log"), "utf8").split("\n").filter(Boolean) } catch { return [] }
+}
+
 type Scenario = {
   root: string; home: string; peer: string; locA: string; locB: string; peerProject: string; observer: string
   localEnv: Record<string, string>; peerEnv: Record<string, string>
@@ -461,6 +478,8 @@ async function runScenario(archives: string, options: {
     writeFileSync(join(base, "config/opencode/opencode.json"), JSON.stringify({ model: "fixture/dummy" }))
     writeFileSync(join(base, "config/opencode/plugins/stub/index.js"), stubPlugin)
   }
+  mkdirSync(join(locB, ".opencode/plugins/slow"), { recursive: true })
+  writeFileSync(join(locB, ".opencode/plugins/slow/index.js"), slowPlugin)
   const scenario: Scenario = {
     root, home, peer, locA, locB, peerProject, observer,
     localEnv: {
@@ -516,6 +535,7 @@ async function runScenario(archives: string, options: {
     await waitActive(scenario.local, locB, "broski", "initial broski plugin in loc-b", 20000, true)
     await waitActive(scenario.local, locA, "proof-stub", "initial stub plugin in loc-a", 20000, true)
     await waitActive(scenario.local, locB, "proof-stub", "initial stub plugin in loc-b", 20000, true)
+    await waitActive(scenario.local, locB, "proof-slow", "initial slow plugin in loc-b", 20000, true)
     await waitActive(scenario.owner, peerProject, "proof-stub", "stub plugin in owner", 20000, true)
     console.log(`PASS [${options.oldLabel}] old plugin active in both locations (active=2, pid=${localPid})`)
 
@@ -597,12 +617,21 @@ async function runScenario(archives: string, options: {
     scenario.newPkg = good
     const beforeGoodPid = readRegistration(home).pid
     if (beforeGoodPid !== scenario.local.pid) throw Error("local registration pid changed before switch")
+    const slowMark = slowLog(home).length
     const goodMark = readCalls(scenario.localEnv).length
     const totalBeforeGood = proxy.state.totalStreams
     const gate = options.negative ? undefined : proxy.gate()
     setupPackage(good, scenario.localEnv)
 
     if (options.negative) {
+      await waitFor("new plugin in loc-a while loc-b is held", 20000, async () => {
+        const seen = probeCalls(since(readCalls(scenario.localEnv), goodMark), localPid, good.label, probeA.id).length > 0
+        if (!seen) await promptSession(scenario.local!, probeA.id, locA, "overlap probe A").catch(() => {})
+        return seen
+      })
+      const slow = slowLog(home).slice(slowMark)
+      if (slow.join() !== "start") throw Error(`reloads did not overlap: ${slow.join() || "not started"}`)
+      console.log("PASS [control] loc-a loaded the new package while loc-b still ran the old one")
       await waitActive(scenario.local, locA, "broski", "main plugin in loc-a")
       await waitActive(scenario.local, locB, "broski", "main plugin in loc-b")
       await waitActive(scenario.local, locA, "proof-stub", "stub plugin in loc-a after switch")
@@ -639,6 +668,9 @@ async function runScenario(archives: string, options: {
     let gateOpened = false
     gate!.started.then(() => { gateOpened = true })
     await waitFor("new monitor event request during switch", 20000, () => gateOpened && proxy.state.openStreams === 0)
+    const held = slowLog(home).slice(slowMark)
+    if (held.join() !== "start") throw Error(`reloads did not overlap: ${held.join() || "not started"}`)
+    console.log(`PASS [${options.oldLabel}] new monitor took over while loc-b still ran the old plugin`)
     console.log(`PASS [${options.oldLabel}] new monitor requested stream while old stream closed (open streams=0, pid=${localPid})`)
 
     const during = await promptSession(scenario.owner, external.id, peerProject, "change during switch")
