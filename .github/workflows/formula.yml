@@ -1,9 +1,8 @@
-name: Homebrew formula
+name: Homebrew tap retirement
 
 on:
   pull_request:
     paths: &paths
-      - Formula/broski.rb
       - tap_migrations.json
       - .github/workflows/formula.yml
   push:
@@ -25,7 +24,7 @@ jobs:
         with:
           stable: true
           brew-gh-api-token: ""
-      - name: Verify the legacy tap installs Broski from the shared tap
+      - name: Verify the retired tap does not redirect and the shared tap installs Broski
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
         run: |
@@ -35,10 +34,9 @@ jobs:
           fi
           brew tap altaywtf/broski "$url"
           legacy="$(brew --repository altaywtf/broski)"
-          cmp tap_migrations.json "$legacy/tap_migrations.json"
+          test ! -e "$legacy/tap_migrations.json"
           test ! -e "$legacy/Formula/broski.rb"
           brew tap altaywtf/tap
           brew trust --formula altaywtf/tap/broski
-          brew install altaywtf/broski/broski
-          brew info --json=v2 --installed | jq -e '.formulae | any(.full_name == "altaywtf/tap/broski")'
+          brew install altaywtf/tap/broski
           brew test altaywtf/tap/broski
