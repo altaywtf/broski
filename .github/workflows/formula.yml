@@ -37,6 +37,8 @@ jobs:
           legacy="$(brew --repository altaywtf/broski)"
           cmp tap_migrations.json "$legacy/tap_migrations.json"
           test ! -e "$legacy/Formula/broski.rb"
+          brew tap altaywtf/tap
+          brew trust --formula altaywtf/tap/broski
           brew install altaywtf/broski/broski
           brew info --json=v2 --installed | jq -e '.formulae | any(.full_name == "altaywtf/tap/broski")'
           brew test altaywtf/tap/broski

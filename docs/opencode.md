@@ -29,12 +29,23 @@ brew install altaywtf/tap/broski
 broski --version
 ```
 
-If you installed from `altaywtf/broski`, run `brew update` first.
-If the installed version is already current and its receipt still lists
-the old tap, reinstall to record the shared tap:
+If you installed from `altaywtf/broski`, add the shared tap before
+reinstalling. This updates the receipt even if the version is unchanged:
 
 ```sh
+brew update
+brew tap altaywtf/tap
 brew reinstall altaywtf/tap/broski
+```
+
+For new installs, use the shared tap directly. If a script still calls
+`brew install altaywtf/broski/broski` with the old tap configured, run
+`brew update` and then add the shared tap and trust its Broski formula
+before running the script:
+
+```sh
+brew tap altaywtf/tap
+brew trust --formula altaywtf/tap/broski
 ```
 
 Then [set up the plugin](#adopt-and-follow). To compile Broski yourself,
