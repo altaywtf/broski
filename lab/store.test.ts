@@ -230,7 +230,7 @@ test("titles persist through refresh and survive empty or missing updates", () =
   expect(rows()[0]).not.toHaveProperty("service")
 })
 
-test("follow-up notes name the conversation instead of its private number", () => {
+test("follow-up notes identify the session without its private number or task text", () => {
   const source = "ses_followed"
   cli(["track", source, "Check the nightly build"])
   const { revision, generation } = JSON.parse(cli(["--route", source]))
@@ -238,6 +238,6 @@ test("follow-up notes name the conversation instead of its private number", () =
     source, revision, generation, coverage: "current", title: "Nightly build", identity: "fixture", execution: "idle", action: "msg_action",
   }])
   expect(JSON.parse(cli(["--follow", home]))).toEqual([{
-    session: source, conversation: "Nightly build", missing: "verified outcome", receipt: null, action: "msg_action",
+    session: source, missing: "verified outcome", receipt: null, action: "msg_action",
   }])
 })

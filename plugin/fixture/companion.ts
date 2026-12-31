@@ -1400,10 +1400,7 @@ const across = Effect.fnUntraced(function*(dir: string, env: Record<string,strin
   })
   const status = () => readBrief(cli).responsibilities[0]
   const reminders = async (api: API, home: string, owner: API) => {
-    const statusOf = (revision: number) => {
-      const session = sessionForRevision(cli, home, revision)
-      return briefRows(cli).find(row => row.session === session)
-    }
+    const statusOf = (session: string): BriefRow | undefined => briefRow(cli, session)
     const latestAssistant = async () => list(await api(`session/${home}/message?type=assistant&limit=1`))[0]!.id
     const record = async (source: string, op: string, revision: number, receipt?: string) => {
       execFileSync(`${dir}/bin/broski`, [op, source], {
@@ -1443,9 +1440,9 @@ const across = Effect.fnUntraced(function*(dir: string, env: Record<string,strin
     assert(first[0].text.includes("Automated Broski follow-up"), first[0].text)
     assert(first[0].text.includes('"missing":"action"'), first[0].text)
     assert(!first[0].text.includes("verified outcome"))
-    assert.equal(statusOf(p1.revision)?.action, null)
-    assert.equal(statusOf(p1.revision)?.verified_outcome, null)
-    assert.equal(statusOf(p1.revision)?.missing, "action")
+    assert.equal(statusOf(p1.id)?.action, null)
+    assert.equal(statusOf(p1.id)?.verified_outcome, null)
+    assert.equal(statusOf(p1.id)?.missing, "action")
     assert.deepEqual(await check("same handoff evidence"), [])
     cli("untrack", p1.id)
 
@@ -1459,7 +1456,7 @@ const across = Effect.fnUntraced(function*(dir: string, env: Record<string,strin
     const queued = idOf(await api(`session/${p3.id}/synthetic`, { text: "queued only", resume: false, delivery: "queue" })).id
     await record(p3.id, "--admitted", p3.revision, queued)
     await none("queued handoff check")
-    const queuedReports = statusOf(p3.revision)?.reports as Array<Record<string, unknown>>
+    const queuedReports = statusOf(p3.id)?.reports as Array<Record<string, unknown>>
     assert.equal(queuedReports[0]?.delivery, "queued")
     assert.equal(queuedReports[0]?.observed_ms, null)
     await api(`session/${p3.id}/inbox/${queued}`, undefined, "DELETE")
@@ -1469,14 +1466,14 @@ const across = Effect.fnUntraced(function*(dir: string, env: Record<string,strin
     await observeHandoff(p4.id, p4.revision)
     await turn(api, p4.id, "Broski: cancel")
     await none("cancelled handoff check")
-    assert.equal(statusOf(p4.revision)?.state, "cancelled")
+    assert.equal(statusOf(p4.id)?.state, "cancelled")
     cli("untrack", p4.id)
 
     const p5 = await local("held handoff")
     await observeHandoff(p5.id, p5.revision)
     await turn(api, p5.id, "new steering")
     await none("held handoff check")
-    assert.equal(statusOf(p5.revision)?.state, "review")
+    assert.equal(statusOf(p5.id)?.state, "review")
     cli("untrack", p5.id)
 
     const p6 = await local("verified handoff")
@@ -1484,10 +1481,10 @@ const across = Effect.fnUntraced(function*(dir: string, env: Record<string,strin
     tool = shell("touch verified-action")
     await api(`session/${p6.id}/synthetic`, { text: "verified work" })
     await wait(api, p6.id)
-    const beforeVerify = statusOf(p6.revision)
+    const beforeVerify = statusOf(p6.id)
     assert(beforeVerify?.action, JSON.stringify(beforeVerify))
     cli("verify-outcome", p6.id, String(beforeVerify.action))
-    assert.equal(statusOf(p6.revision)?.verified_outcome, beforeVerify.action)
+    assert.equal(statusOf(p6.id)?.verified_outcome, beforeVerify.action)
     await none("verified handoff check")
     cli("untrack", p6.id)
 
@@ -1501,7 +1498,7 @@ const across = Effect.fnUntraced(function*(dir: string, env: Record<string,strin
     assert(later[0].text.includes('"missing":"verified outcome"'), later[0].text)
     assert(later[0].text.includes('"action":"msg_'), later[0].text)
     assert(!later[0].text.includes('"missing":"action"'))
-    const laterStatus = statusOf(p7.revision)
+    const laterStatus = statusOf(p7.id)
     assert(laterStatus?.action && !laterStatus.verified_outcome)
     assert.deepEqual(await check("same later evidence"), [])
     cli("verify-outcome", p7.id, String(laterStatus.action))
@@ -1517,7 +1514,7 @@ const across = Effect.fnUntraced(function*(dir: string, env: Record<string,strin
     })))(JSON.parse(cli("--sources", home))).find(row => row.source === external.id)
     const source = externalSource()
     assert(source)
-    await eventually(() => statusOf(source.revision)?.execution === "idle", "quiet owner initial observation")
+    await eventually(() => statusOf(external.id)?.execution === "idle", "quiet owner initial observation")
     const generation = externalSource()!.generation
     const db = new Database(`${dir}/data/broski/broski.db`, { readwrite: true, create: false })
     try {
@@ -1532,7 +1529,7 @@ const across = Effect.fnUntraced(function*(dir: string, env: Record<string,strin
     // Changing the receipt set schedules a background sync. Check the
     // negative control against that committed snapshot before untracking.
     await eventually(() => externalSource()!.generation > generation &&
-      statusOf(source.revision)?.execution === "idle", "quiet owner receipt reconciliation")
+      statusOf(external.id)?.execution === "idle", "quiet owner receipt reconciliation")
     await none("other service check")
     cli("untrack", external.id)
     console.log("PASS: quiet handoff reminder and negative controls")

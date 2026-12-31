@@ -343,8 +343,7 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
     }
     if op == "--follow" && args.len()==2 && adopted(session) && execute("BEGIN IMMEDIATE") {
         let .Some(notes) = read_record(r#"SELECT json_group_array(json_object(
-            'session',p.source,'conversation',CASE WHEN trim(coalesce(p.title,''))<>'' THEN p.title ELSE substr(p.task,1,80) END,
-            'missing',f.missing,'receipt',f.receipt,'action',f.action))
+            'session',p.source,'missing',f.missing,'receipt',f.receipt,'action',f.action))
             FROM follow_up f JOIN projects p USING(revision)
             WHERE f.marker IS NOT f.shown AND (
                 f.action IS NOT NULL OR (p.owner='' AND EXISTS(
