@@ -278,7 +278,7 @@ const remoteProblem = Effect.fnUntraced(function*(here: Endpoint, grant: Pick<ty
   if (!spec) return "the target has no service registration"
   const file = spec.file
   if (!file) return spec.endpoint && spec.profile
-    ? "HTTPS remote handoff is not supported by this build because the shared native transport is read-only"
+    ? "HTTPS remote handoff is not supported by this build because the native authenticated client follows redirects and cannot safely send the fixed write"
     : "the target has no service registration"
   const record = yield* registered(file).pipe(Effect.catch(() => Effect.succeed(undefined)))
   if (!record) return "the target service registration is missing, unsafe or invalid"
@@ -769,7 +769,7 @@ export default (exe: string): Plugin.Plugin => ({
           let ownerSpecValue: typeof ownerSpec.Type | undefined
           try { ownerSpecValue = Schema.decodeUnknownSync(ownerSpec)(target.owner) } catch {}
           if (ownerSpecValue && !ownerSpecValue.file && ownerSpecValue.endpoint && ownerSpecValue.profile)
-            return { content: `Broski: remote handoff for project #${target.revision} over HTTPS is not supported by this build because the shared native transport is read-only. Use an authenticated native loopback registration on the same host for handoff; no message was sent.` }
+            return { content: `Broski: remote handoff for project #${target.revision} over HTTPS is not supported by this build because the native authenticated client follows redirects and cannot safely send the fixed write. Use an authenticated native loopback registration on the same host for handoff; no message was sent.` }
           await ctx.permission.assert({
             sessionID: call.sessionID, agent: call.agent, action: "broski_handoff",
             resources: [target.source],
@@ -803,7 +803,7 @@ export default (exe: string): Plugin.Plugin => ({
             }
             const endpoint = before.endpoint
             if (endpoint.remote)
-              return problem(`Broski: remote handoff for project #${remoteGrant.revision} over HTTPS is not supported by this build because the shared native transport is read-only; no message was sent.`)
+              return problem(`Broski: remote handoff for project #${remoteGrant.revision} over HTTPS is not supported by this build because the native authenticated client follows redirects and cannot safely send the fixed write; no message was sent.`)
             const check = yield* collect(endpoint, remoteGrant)
             if (!("latest" in check) || check.coverage !== "current" || check.latest || check.cancel)
               return problem(`Broski: project #${remoteGrant.revision} is on hold for review, pending input or incomplete remote history. Resolve it in the adopted conversation; no handoff was sent.`)

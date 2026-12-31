@@ -1758,6 +1758,34 @@ exec opencode "$@"
     cli("track", completedProject, "completed project after worker")
     const completedRevision = (JSON.parse(cli("--sources", home)) as Array<{ source: string; revision: number }>)
       .find(row => row.source === completedProject)!.revision
+    // HTTPS observation stays read-only: no local-owner opt-in or managed write.
+    assert.throws(() => cli("handoff-remote", external.id, "on"))
+    {
+      const db = new Database(`${dir}/data/broski/broski.db`, { readwrite: true, create: false })
+      db.run(`INSERT INTO remote_handoffs(revision,source,identity,owner,assignment)
+        SELECT p.revision,p.source,s.identity,p.owner,p.task FROM projects p JOIN project_status s USING(revision)
+        WHERE p.source=?`, [external.id])
+      db.close()
+    }
+    const httpsCallsBefore = readFileSync(`${dir}/fnox-calls.log`, "utf8").length
+    const httpsSyntheticBefore = (await owner(`session/${external.id}/message?type=synthetic&limit=100&order=desc`) as unknown[]).length
+    tool = { name: "broski_handoff", arguments: JSON.stringify({ project: externalRow.project }) }
+    await api(`session/${home}/prompt`, { text: "attempt https handoff" })
+    await wait(api, home)
+    tool = undefined
+    const httpsRefusal = JSON.stringify(await api(`session/${home}/message?type=assistant&limit=4&order=desc`))
+    assert(httpsRefusal.includes("native authenticated client follows redirects"), httpsRefusal.slice(-800))
+    const httpsCalls = readFileSync(`${dir}/fnox-calls.log`, "utf8").slice(httpsCallsBefore).trim().split("\n").filter(Boolean)
+    assert(httpsCalls.every(line => line.includes(" GET /api/")), JSON.stringify(httpsCalls))
+    assert.equal((await owner(`session/${external.id}/message?type=synthetic&limit=100&order=desc`) as unknown[]).length, httpsSyntheticBefore)
+    {
+      const db = new Database(`${dir}/data/broski/broski.db`, { readwrite: false, create: false })
+      const row = db.query("SELECT state FROM remote_handoffs WHERE source=?").get(external.id) as { state: string }
+      db.close()
+      assert.equal(row.state, "authorized")
+    }
+    console.log("PASS: HTTPS read-only observation cannot authorize or receive a remote handoff")
+
     // An active native child changes status to running and returns to idle when done.
     const childrenWorker = Schema.decodeUnknownSync(Schema.Struct({ id: Schema.String }))(await api("session", {
       title: "Children Worker", model: { providerID: "fixture", id: "dummy" }, parentID: childrenProject,

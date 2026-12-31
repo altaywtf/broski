@@ -252,8 +252,12 @@ uses its synthetic steer, labelled **Broski · handoff**, with the task data.
 A same-ID session on another service is never selected. This handoff uses
 an authenticated native loopback registration on the same host. HTTPS
 tracking and status observation use the operator's fnox profile for fixed
-read-only native requests; this build refuses HTTPS handoff before sending
-because the shared native transport is read-only.
+read-only native requests. HTTPS handoff is not supported by this build:
+the native authenticated client follows redirects, including forwarding the
+body and preserving same-origin credentials, so it cannot safely send the
+fixed managed write. A redirect-rejecting native client or fixed write
+operation is required before HTTPS handoff can be enabled. Observation
+profiles and grants never authorize a handoff.
 
 Offline, wrong-owner, moved, archived, held or revoked projects are refused
 before sending. After reservation, a lost or ambiguous response leaves one

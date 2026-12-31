@@ -266,7 +266,7 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
         let enabled = enable_remote_handoff(session)
         if enabled == 1 { return report("One remote handoff authorized for this task. It stays bound to the current service, project and assignment.",0)? }
         if enabled == 0 { return report("Remote handoff already authorized for this task.",0)? }
-        return report("Expected a current external loopback project with a verified service and root. HTTPS projects remain read-only; refresh it in the adopted conversation first.",2)?
+        return report("Expected a current external loopback project with a verified service and root. HTTPS projects remain read-only; the native client cannot safely send a fixed write. Refresh it in the adopted conversation first.",2)?
     }
     if op == "verify-outcome" && args.len() == 3 && sdk_id(args[2],"msg_") {
         if execute("BEGIN IMMEDIATE") && Storage.step(r#"UPDATE project_status SET verified=?2,verified_at=CAST(unixepoch('subsec')*1000 AS INTEGER)
