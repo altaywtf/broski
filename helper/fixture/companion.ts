@@ -875,6 +875,9 @@ const routes = async (api: API, cli: (...args:string[]) => string, dir: string) 
   const latestAssistant = async (id: string) => JSON.stringify(
     await api(`session/${id}/message?type=assistant&order=desc&limit=2`),
   )
+  const callbackCount = async (id: string) => JSON.stringify(
+    await api(`session/${id}/message?type=synthetic&limit=30&order=desc`),
+  ).split("<background-result").length - 1
   const pick = (id: string, model: { providerID: string, id: string, variant?: string }) =>
     api(`session/${id}/model`, { model })
   const ask = async (id: string, text: string) => {
@@ -974,8 +977,12 @@ const routes = async (api: API, cli: (...args:string[]) => string, dir: string) 
   const beforeNormal = (await childRows(home)).length
   await follow(normalWorker,"normal-followup-instruction")
   assert(!(await latestAssistant(home)).includes("cannot switch a running or mismatched worker"))
+  const normalCallbacks = await callbackCount(home)
   writeFileSync(`${dir}/followup-normal.release`, "")
   await wait(api,normalWorker)
+  for (let i = 0; i < 200 && await callbackCount(home) === normalCallbacks; i++) await Bun.sleep(50)
+  assert((await callbackCount(home)) > normalCallbacks)
+  await wait(api,home)
   assert.equal((await userTexts(normalWorker)).filter(row => row.text === "normal-followup-instruction").length,1)
   assert.deepEqual(await modelOf(normalWorker),{ providerID:"alternate", id:"dummy", variant:"other" })
   assert.deepEqual((await completed(normalWorker)).model,{ providerID:"alternate", id:"dummy", variant:"other" })
@@ -992,8 +999,12 @@ const routes = async (api: API, cli: (...args:string[]) => string, dir: string) 
   assert((await latestAssistant(home)).includes("cannot switch a running or mismatched worker"))
   await follow(explicitWorker,"explicit-match-instruction",oldDefault)
   assert(!(await latestAssistant(home)).includes("cannot switch a running or mismatched worker"))
+  const explicitCallbacks = await callbackCount(home)
   writeFileSync(`${dir}/followup-explicit.release`, "")
   await wait(api,explicitWorker)
+  for (let i = 0; i < 200 && await callbackCount(home) === explicitCallbacks; i++) await Bun.sleep(50)
+  assert((await callbackCount(home)) > explicitCallbacks)
+  await wait(api,home)
   assert.equal((await userTexts(explicitWorker)).filter(row => row.text === "explicit-change-instruction").length,0)
   assert.equal((await userTexts(explicitWorker)).filter(row => row.text === "explicit-match-instruction").length,1)
   assert.deepEqual((await completed(explicitWorker)).model,{ providerID:"alternate", id:"dummy", variant:"other" })
