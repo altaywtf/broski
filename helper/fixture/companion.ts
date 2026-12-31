@@ -865,6 +865,16 @@ const routes = async (api: API, cli: (...args:string[]) => string, dir: string) 
     model: Schema.Struct({ providerID: Schema.String, id: Schema.String, variant: Schema.optional(Schema.String) }),
     time: Schema.Struct({ completed: Schema.Number }),
   })))(await api(`session/${id}/message?type=assistant&order=desc&limit=1`))[0]
+  const userTexts = async (id: string) => Schema.decodeUnknownSync(Schema.Array(Schema.Struct({
+    id: Schema.String, text: Schema.String,
+  })))(await api(`session/${id}/message?type=user&limit=100&order=desc`))
+  const modelOf = async (id: string) => Schema.decodeUnknownSync(Schema.Struct({
+    model: Schema.Struct({ providerID: Schema.String, id: Schema.String, variant: Schema.optional(Schema.String) }),
+  }))(await api(`session/${id}`)).model
+  const childRows = async (parent: string) => list(await api(`session?parentID=${parent}`))
+  const latestAssistant = async (id: string) => JSON.stringify(
+    await api(`session/${id}/message?type=assistant&order=desc&limit=2`),
+  )
   const pick = (id: string, model: { providerID: string, id: string, variant?: string }) =>
     api(`session/${id}/model`, { model })
   const ask = async (id: string, text: string) => {
@@ -920,11 +930,95 @@ const routes = async (api: API, cli: (...args:string[]) => string, dir: string) 
   for (const invalid of ["fixture/dummy#","/dummy","fixture/","fixture/dummy#a#b","fixture#/dummy","fixture/dummy\t"]) {
     assert.throws(()=>cli("model",home,"worker",invalid))
   }
+  // OpenCode 2.7.0 native subagent keeps an existing child's saved model when no model argument is sent.
+  const nativePrior = await delegate(unrelated,"general",undefined,"alternate/dummy#other")
+  assert.deepEqual(nativePrior.model,{ providerID:"alternate", id:"dummy", variant:"other" })
+  const nativeResume = await delegate(unrelated,"general",nativePrior.child)
+  assert.equal(nativeResume.child,nativePrior.child)
+  assert.deepEqual(nativeResume.model,{ providerID:"alternate", id:"dummy", variant:"other" })
+
+  const follow = async (sessionID: string, prompt: string, model?: string) => {
+    tool = { name:"subagent", arguments: JSON.stringify({ agent:"general", sessionID, description:"Follow up", prompt, model }) }
+    try {
+      await api(`session/${home}/prompt`, { text:`follow up ${prompt}` })
+      await wait(api,home)
+    } finally { tool = undefined }
+  }
+  const spawnBusy = async (marker: string, release: string) => {
+    workerScripts[marker] = blocked(release)
+    const before = new Set((await childRows(home)).map(row => row.id))
+    tool = { name:"subagent", arguments: JSON.stringify({ agent:"general", description:"Busy worker", prompt:marker }) }
+    try {
+      await api(`session/${home}/prompt`, { text:"start busy followup worker" })
+      let child = ""
+      for (let i = 0; i < 200 && !child; i++) {
+        child = (await childRows(home)).find(row => !before.has(row.id))?.id ?? ""
+        if (!child) await Bun.sleep(50)
+      }
+      assert(child, `No busy worker for ${marker}`)
+      await started(dir, release)
+      await wait(api,home)
+      return child
+    } finally {
+      delete workerScripts[marker]
+      tool = undefined
+    }
+  }
+  const oldDefault = "alternate/dummy#other"
+  const newDefault = "fixture/dummy#craft"
+  // Busy worker under the old default: one ordinary follow-up without a model keeps its worker and model.
+  cli("model",home,"worker",oldDefault)
+  const normalWorker = await spawnBusy("followup-normal-busy","followup-normal")
+  assert.deepEqual(await modelOf(normalWorker),{ providerID:"alternate", id:"dummy", variant:"other" })
+  cli("model",home,"worker",newDefault)
+  const beforeNormal = (await childRows(home)).length
+  await follow(normalWorker,"normal-followup-instruction")
+  assert(!(await latestAssistant(home)).includes("cannot switch a running or mismatched worker"))
+  writeFileSync(`${dir}/followup-normal.release`, "")
+  await wait(api,normalWorker)
+  assert.equal((await userTexts(normalWorker)).filter(row => row.text === "normal-followup-instruction").length,1)
+  assert.deepEqual(await modelOf(normalWorker),{ providerID:"alternate", id:"dummy", variant:"other" })
+  assert.deepEqual((await completed(normalWorker)).model,{ providerID:"alternate", id:"dummy", variant:"other" })
+  assert.equal((await childRows(home)).length,beforeNormal)
+  // A new worker still gets the changed default.
+  assert.equal((await delegate(home,"general")).variant,"craft")
+  // Busy worker explicit changing model is refused; explicit matching model is delivered.
+  cli("model",home,"worker",oldDefault)
+  const explicitWorker = await spawnBusy("followup-explicit-busy","followup-explicit")
+  assert.deepEqual(await modelOf(explicitWorker),{ providerID:"alternate", id:"dummy", variant:"other" })
+  cli("model",home,"worker",newDefault)
+  const beforeExplicit = (await childRows(home)).length
+  await follow(explicitWorker,"explicit-change-instruction",newDefault)
+  assert((await latestAssistant(home)).includes("cannot switch a running or mismatched worker"))
+  await follow(explicitWorker,"explicit-match-instruction",oldDefault)
+  assert(!(await latestAssistant(home)).includes("cannot switch a running or mismatched worker"))
+  writeFileSync(`${dir}/followup-explicit.release`, "")
+  await wait(api,explicitWorker)
+  assert.equal((await userTexts(explicitWorker)).filter(row => row.text === "explicit-change-instruction").length,0)
+  assert.equal((await userTexts(explicitWorker)).filter(row => row.text === "explicit-match-instruction").length,1)
+  assert.deepEqual((await completed(explicitWorker)).model,{ providerID:"alternate", id:"dummy", variant:"other" })
+  assert.equal((await childRows(home)).length,beforeExplicit)
+  // Foreign and archived children are refused even when no model is requested.
+  const foreign = await delegate(unrelated,"general")
+  await follow(foreign.child,"foreign-followup-instruction")
+  assert((await latestAssistant(home)).includes("cannot switch a running or mismatched worker"))
+  assert.equal((await userTexts(foreign.child)).filter(row => row.text === "foreign-followup-instruction").length,0)
+  const archived = await delegate(home,"general")
+  await api(`session/${archived.child}`, { archived: true }, "PATCH")
+  await follow(archived.child,"archived-followup-instruction")
+  assert((await latestAssistant(home)).includes("cannot switch a running or mismatched worker"))
+  assert.equal((await userTexts(archived.child)).filter(row => row.text === "archived-followup-instruction").length,0)
+  const forked = idOf(await api(`session/${explicitWorker}/fork`, {})).id
+  await follow(forked,"fork-followup-instruction")
+  assert((await latestAssistant(home)).includes("cannot switch a running or mismatched worker"))
+  assert.equal((await userTexts(forked)).filter(row => row.text === "fork-followup-instruction").length,0)
   // The adopted assistant still applies its configured worker preference and explicit overrides.
   assert.equal((await delegate(home,"general")).variant,"craft")
   assert.equal((await completed(home)).model.variant,"captain")
   assert.equal((await delegate(home,"general",undefined,"fixture/dummy#override")).variant,"override")
-  assert.equal((await delegate(home,"general",prior.child)).variant,"craft")
+  // Follow-up without a model keeps the existing worker's saved model; an explicit model still switches it when idle.
+  assert.equal((await delegate(home,"general",prior.child)).variant,"captain")
+  assert.equal((await delegate(home,"general",prior.child,"fixture/dummy#craft")).variant,"craft")
   // An independent project lead keeps its saved selection and receives worker guidance only.
   await wake(lead,"lead baseline")
   assert.equal((await completed(lead)).model.variant,"captain")

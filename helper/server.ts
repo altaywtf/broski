@@ -640,18 +640,26 @@ export default (exe: string): Plugin.Plugin => ({
             throw Error("Broski: worker route unavailable.")
           const input = event.input
           const explicit = "model" in input && input.model
-          const model = explicit || p.worker
-          if (typeof model !== "string" || !modelRef(model)) throw Error("Broski: configure a worker model before delegating.")
-          if ("sessionID" in input && typeof input.sessionID === "string" && input.sessionID) {
-            const child = await ctx.session.get({ sessionID: input.sessionID })
-            const ref = modelRef(model)!
-            const switching = child.model?.providerID !== ref.providerID || child.model.id !== ref.id || child.model.variant !== ref.variant
-            const endpoint = switching && await Effect.runPromise(local())
-            if (child.id !== input.sessionID || child.parentID !== sessionID || child.time.archived !== undefined ||
-                (switching && (!endpoint || await Effect.runPromise(executionAt(endpoint, child.id)) !== "idle")))
+          const resume = "sessionID" in input && typeof input.sessionID === "string" && input.sessionID
+          // A follow-up keeps the existing worker's saved model unless the caller explicitly requests one.
+          const model = explicit || (resume ? undefined : p.worker)
+          if (model !== undefined && (typeof model !== "string" || !modelRef(model)))
+            throw Error("Broski: configure a worker model before delegating.")
+          if (resume) {
+            const child = await ctx.session.get({ sessionID: resume })
+            if (child.id !== resume || child.parentID !== sessionID || child.fork !== undefined || child.time.archived !== undefined)
               throw Error("Broski: cannot switch a running or mismatched worker. Leave the existing turn alone.")
+            if (model !== undefined) {
+              const ref = modelRef(model)!
+              const switching = child.model?.providerID !== ref.providerID || child.model.id !== ref.id || child.model.variant !== ref.variant
+              if (switching) {
+                const endpoint = await Effect.runPromise(local())
+                if (!endpoint || await Effect.runPromise(executionAt(endpoint, child.id)) !== "idle")
+                  throw Error("Broski: cannot switch a running or mismatched worker. Leave the existing turn alone.")
+              }
+            }
           }
-          event.input = { ...input, model }
+          event.input = model === undefined ? input : { ...input, model }
         }
       }
       const state = scope(sessionID,current)
