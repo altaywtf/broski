@@ -32,14 +32,16 @@ jobs:
       - run: blood build -o lab
         id: ready
         working-directory: lab/native
-      - run: sudo /tmp/installed-pair storage
-      - run: sudo /tmp/installed-pair run
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-      - run: sudo /tmp/installed-pair due
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-      - run: sudo /tmp/installed-pair answers
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-      - run: sudo /tmp/installed-pair terminal
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+      - name: Run isolated terminal and service suites in parallel
+        shell: bash
+        run: |
+          sudo /tmp/installed-pair terminal &
+          terminal=$!
+          failed=0
+          for suite in storage run due answers; do
+            sudo /tmp/installed-pair "$suite" || failed=1
+          done
+          wait "$terminal" || failed=1
+          exit "$failed"
       - run: sudo /tmp/installed-pair complete
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
