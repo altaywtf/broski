@@ -142,11 +142,13 @@ Homebrew's stable `opt/broski` path, so `brew upgrade` and `brew cleanup`
 keep the loader working without another setup. If an older setup recorded
 a versioned `Cellar/broski/<version>` path, run `broski setup` once after
 upgrading to replace it. mise removes the old version's directory after an
-upgrade, sometimes a day later, so run `broski setup` again from the new version. OpenCode can
-keep the plugin it already loaded until it reloads or restarts, so reload
-or restart OpenCode after setup and compare `broski brief` with your saved
-assignments, holds and cancellations. Do not detach or re-enroll to
-upgrade.
+upgrade, sometimes a day later, so run `broski setup` again from the new version.
+
+OpenCode can keep the plugin it already loaded until it reloads or
+restarts. When it loads the new plugin, that plugin replaces the old
+version's monitor and connections. Restart OpenCode to replace everything
+else, then compare `broski brief` with your saved assignments, holds and
+cancellations. Do not detach or re-enroll to upgrade.
 
 To switch back to a tested previous package, stop OpenCode, run that
 package's `bin/broski setup`, restart and check the same state. This

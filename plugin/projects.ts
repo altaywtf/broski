@@ -5,7 +5,9 @@ import { execFile } from "node:child_process"
 import { lstat, readFile } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
 import { watch } from "node:fs"
-import { clientFor, readService, reconcileServices, rememberChildren, ServiceClock, type Binding } from "./service"
+import {
+  build, clientFor, installPool, poolBuild, readService, reconcileServices, rememberChildren, ServiceClock, type Binding,
+} from "./service"
 import {
   capTitle, conversationMarkdown, conversationName, grantLink, matchConversation, parseIdentity, withObserved,
 } from "./links"
@@ -121,7 +123,10 @@ export const storeFailureMessage = (error: unknown) => {
 // The CLI waits briefly for an exclusive writer lock. Concurrent tools can
 // share an assistant message and must not contend with each other or refresh.
 const runtimeKey = Symbol.for("broski.coordination.v1")
-type Runtime = { writer: Semaphore.Semaphore, users: number, stop?: () => void }
+type Runtime = {
+  writer: Semaphore.Semaphore, users: number, stop?: () => void
+  monitor?: { build: string, exe: string, stop: () => void }
+}
 const host = globalThis as typeof globalThis & { [runtimeKey]?: Runtime }
 const runtime: Runtime = host[runtimeKey] ??= { writer: Semaphore.makeUnsafe(1), users: 0 }
 const writer = runtime.writer
@@ -938,14 +943,18 @@ function monitor(exe: string) {
       schedule()
     } catch { failed() }
   }
-  observeStore()
-  return () => {
+  const stop = () => {
     lifetime.abort()
     clearTimeout(restart)
     watches.abort()
     clearTimeout(timer)
     reconcileServices(new Map(), () => {})
   }
+  try { observeStore() } catch (cause) {
+    stop()
+    throw cause
+  }
+  return stop
 }
 
 export const handoff = Schema.Struct({ conversation: Schema.String.check(Schema.isMaxLength(512)) })
@@ -1139,9 +1148,31 @@ export const send = async (exe: string, ctx: Plugin.Context, call: Call, action:
 }
 
 export function subscribe(exe: string) {
-  runtime.stop ??= monitor(exe)
+  // Older builds only know `stop`, so a monitor they started won't match the
+  // recorded one. Another CLI path also needs a new monitor: an upgrade can
+  // delete the path that the running monitor calls.
+  const running = runtime.monitor
+  if (!runtime.stop || running?.stop !== runtime.stop || running.build !== build || running.exe !== exe) {
+    // If a step fails, leave no monitor registered. OpenCode reports this
+    // plugin as failed and loads the previous one, which starts its own.
+    const stop = runtime.stop
+    runtime.stop = undefined
+    runtime.monitor = undefined
+    try {
+      stop?.()
+      if (poolBuild() !== build) installPool()
+      const started = monitor(exe)
+      runtime.stop = started
+      runtime.monitor = { build, exe, stop: started }
+    } catch (cause) {
+      throw Error("Broski could not replace its background monitor. Restart OpenCode.", { cause })
+    }
+  }
   runtime.users++
+  let active = true
   return () => {
+    if (!active) return
+    active = false
     if (--runtime.users === 0) {
       runtime.stop?.()
       runtime.stop = undefined

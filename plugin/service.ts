@@ -6,6 +6,10 @@ import { statSync, watchFile, unwatchFile } from "node:fs"
 import { join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 
+declare const __BROSKI_BUILD__: string
+// The package build injects a digest of the plugin sources and lockfile.
+export const build = typeof __BROSKI_BUILD__ === "string" ? __BROSKI_BUILD__ : "source"
+
 export type Binding = { origin: string; profile: string; clock?: ServiceClock }
 
 // HTTP Date truncates to seconds. Bun.serve can cache that value for
@@ -36,7 +40,7 @@ export class ServiceClock {
   }
 
   get reason() {
-    if (!this.lifetime) return "No remote clock samples. Check the service and restart OpenCode after upgrades."
+    if (!this.lifetime) return "No remote clock samples. Check the service and refresh the project."
     if (this.lifetime.aborted) return "Remote connection closed during inspection. Refresh the project."
     return this.problem
   }
@@ -66,7 +70,7 @@ const authenticate = (binding: Binding, signal: AbortSignal) => new Promise<Endp
   }).stdin?.end()
 })
 
-function connect(endpoint: Endpoint, lifetime: AbortSignal) {
+function connect(endpoint: Endpoint, lifetime: AbortSignal, clocks: WeakMap<AbortSignal, ServiceClock>) {
   const origin = new URL(endpoint.url).origin
   const guarded = (async (resource, init) => {
     const url = new URL(typeof resource === "string" || resource instanceof URL ? resource : resource.url)
@@ -97,17 +101,31 @@ type Connection = Target & {
   children: Map<string, Set<string>>
   connected: boolean
 }
-// OpenCode can load the plugin separately for each location. Keep the
-// authenticated endpoints private to the shared service pool.
+// OpenCode can load the plugin separately for each location. The current
+// build's pool is shared through globalThis; a different build replaces it
+// only when it subscribes, after draining the previous pool. Older builds
+// destructure this object at import, so its methods keep their original shape.
 const registryKey = Symbol.for("broski.services.v1")
-const registry = globalThis as typeof globalThis & { [registryKey]?: ReturnType<typeof pool> }
-const shared = registry[registryKey] ??= pool()
-// An older loader can still own the pool until restart. Without samples
-// the new loader holds HTTPS projects instead of opening a second stream.
-const { clocks } = shared
-export const { clientFor, rememberChildren, reconcileServices } = shared
+type Pool = ReturnType<typeof pool>
+const registry = globalThis as typeof globalThis & { [registryKey]?: Pool }
+const current = () => registry[registryKey] ??= pool(build)
+export const poolBuild = () => registry[registryKey]?.build
+export function installPool() {
+  const previous = registry[registryKey]
+  previous?.reconcileServices(new Map(), () => {})
+  return registry[registryKey] = pool(build)
+}
+export function clientFor(binding: Binding) {
+  return current().clientFor(binding)
+}
+export function rememberChildren(binding: Binding, root: string, children: Set<string>) {
+  return current().rememberChildren(binding, root, children)
+}
+export function reconcileServices(targets: Map<string, Target>, changed: (origin: string, root?: string) => void) {
+  return current().reconcileServices(targets, changed)
+}
 
-function pool() {
+function pool(id: string) {
   const services = new Map<string, Connection>()
   // The stock client forwards the request signal to fetch. Concurrent roots
   // share the client but never contribute samples to each other's scans.
@@ -171,7 +189,7 @@ function pool() {
             if (!target.endpoint) watchFile(file, { interval: 250, persistent: false }, checkProfile)
             const endpoint = target.endpoint ?? await authenticate({ origin, profile: target.profile }, scope)
             if (scope.aborted || !endpoint.auth || endpoint.url !== origin) throw Error("Service unavailable")
-            service.client = connect(endpoint, scope)
+            service.client = connect(endpoint, scope, clocks)
             for await (const event of service.client.event.subscribe({ signal: scope, onActivity: activity,
               types: ["session.created","session.deleted","session.moved","session.archived","session.unarchived",
                 "session.execution.started","session.execution.succeeded","session.execution.failed","session.execution.interrupted",
@@ -209,12 +227,13 @@ function pool() {
       void Effect.runPromise(Effect.promise(listen))
     }
   }
-  return { clientFor, rememberChildren, reconcileServices, clocks }
+  return { clientFor, rememberChildren, reconcileServices, clocks, build: id }
 }
 
 export async function readService(binding: Binding, path: string, signal: AbortSignal) {
-  const client = clientFor(binding)
-  if (binding.clock) clocks?.set(signal, binding.clock)
+  const shared = current()
+  const client = shared.clientFor(binding)
+  if (binding.clock) shared.clocks?.set(signal, binding.clock)
   const [route, query] = path.split("?")
   const params = new URLSearchParams(query)
   const cursor = params.get("cursor") ?? undefined
