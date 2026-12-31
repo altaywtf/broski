@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -14,9 +14,10 @@ type Json = Record<string, unknown>
 type SyncEntry = { op: string, id: string, input: Json[], at: number }
 const gate = () => ({ started: Promise.withResolvers<void>(), release: Promise.withResolvers<void>() })
 type Gate = ReturnType<typeof gate>
-const within = <T>(promise: Promise<T>, label: string) => Promise.race([
-  promise, Bun.sleep(4000).then(() => { throw Error(`Timed out waiting for ${label}`) }),
-])
+const waitForRead = async (gate: Gate, label: string) => {
+  const timer = setTimeout(() => gate.started.reject(Error(`Timed out waiting for ${label} active read`)), 4000)
+  try { await gate.started.promise } finally { clearTimeout(timer) }
+}
 const waitFor = async (condition: () => boolean, label: string, timeout = 5000) => {
   const deadline = Date.now() + timeout
   while (!condition()) {
@@ -28,9 +29,7 @@ const json = (data: unknown, status = 200) => Response.json(data, { status })
 const session = (id: string, projectID: string, directory: string) => ({
   data: { id, projectID, location: { directory }, time: { created: T } },
 })
-let cleanup: (() => void) | undefined
-afterEach(() => { cleanup?.(); cleanup = undefined })
-async function harness() {
+function harness() {
   const root = mkdtempSync(join(tmpdir(), "broski-events-"))
   const previous = Object.fromEntries(ENV.map(key => [key, process.env[key]])) as Record<typeof ENV[number], string | undefined>
   const originalFetch = globalThis.fetch
@@ -38,7 +37,9 @@ async function harness() {
   let remoteServer: ReturnType<typeof Bun.serve> | undefined
   let stop: (() => void) | undefined
   const close = () => {
-    stop?.(); localServer?.stop(true); remoteServer?.stop(true)
+    stop?.()
+    localServer?.stop(true)
+    remoteServer?.stop(true)
     globalThis.fetch = originalFetch
     for (const key of ENV) { const value = previous[key]; if (value === undefined) delete process.env[key]; else process.env[key] = value }
     rmSync(root, { recursive: true, force: true })
@@ -97,7 +98,12 @@ async function harness() {
       if (url.pathname === "/api/session/active") {
         state.activeReads++
         const snapshot = { ...state.active }, active = state.activeGate
-        if (active) { state.activeGate = undefined; active.started.resolve(); await active.release.promise }
+        if (active) {
+          state.activeGate = undefined
+          req.signal.addEventListener("abort", () => active.release.resolve(), { once: true })
+          active.started.resolve()
+          await active.release.promise
+        }
         return json({ data: snapshot })
       }
       if (url.pathname === `/api/session/${SOURCE}`) return json(session(SOURCE, "prj_fixture_remote", "/synthetic/project"))
@@ -140,31 +146,34 @@ else if (op === "--sync" || op === "--refresh") { const input = await Bun.stdin.
     state.activeGate = initial
     stop = subscribe(exe)
     const ready = async () => {
-      await within(initial.started.promise, "initial monitor to reach active read")
+      await waitForRead(initial, "initial monitor")
       await delivered()
       initial.release.resolve()
       await waitFor(() => syncs().some(entry => entry.input.some(update =>
         update.source === SOURCE && update.coverage === "current" && update.execution === "idle")), "initial current remote snapshot")
     }
-    cleanup = close
-    return { state, syncs, emit, emitHint, delivered, ready }
+    return { state, syncs, emit, emitHint, delivered, ready, [Symbol.dispose]: close }
   } catch (error) {
     close()
     throw error
   }
 }
-type Harness = Awaited<ReturnType<typeof harness>>
+type Harness = ReturnType<typeof harness>
 const monitorTest = (name: string, run: (h: Harness) => Promise<void>) =>
-  test(name, async () => { const h = await harness(); await h.ready(); await run(h) }, 15000)
+  test(name, async () => {
+    using h = harness()
+    await h.ready()
+    await run(h)
+  }, 15000)
 const waitSync = async (h: Harness, count: number, label: string) => {
   await waitFor(() => h.syncs().length >= count, label)
   expect(h.syncs().length).toBe(count)
 }
-const holdRefresh = async (h: Harness, id: string, sessionID = SOURCE) => {
+const holdRefresh = async (h: Harness, id: string) => {
   const busy = gate()
   h.state.activeGate = busy
-  h.emitHint(id, sessionID)
-  await within(busy.started.promise, `${id} refresh to reach active read`)
+  h.emitHint(id)
+  await waitForRead(busy, id)
   return busy
 }
 describe("production monitor event hints", () => {
@@ -223,11 +232,8 @@ describe("production monitor event hints", () => {
     await h.delivered()
     await waitSync(h, second + 1, "refresh from duplicate-ID burst")
     expect(h.state.activeReads).toBe(reads + 2)
-    const barrier = gate()
-    h.state.activeGate = barrier
-    h.emitHint("evt_sentinel")
+    const barrier = await holdRefresh(h, "evt_sentinel")
     await h.delivered()
-    await within(barrier.started.promise, "sentinel refresh to reach active read")
     const commits = h.syncs().length
     barrier.release.resolve()
     await waitFor(() => h.syncs().length > commits, "sentinel refresh commit")
