@@ -346,7 +346,7 @@ test("a lost handoff receipt is accepted after acknowledged steering without rea
   expect(rows()).toEqual(after.rows)
   cli(["--sync", home], [update("msg_steer")])
   expect(rows()[0]).toMatchObject({ state: "active", handoff_state: "accepted" })
-  expect(JSON.parse(cli(["--route", source]))).toMatchObject({ attempt: null, receipt })
+  expect(JSON.parse(cli(["--route", source]))).toMatchObject({ attempt: notice.message, receipt })
   expect(rows()[0].reports).toContainEqual(expect.objectContaining({ kind: "handoff", receipt }))
   cli(["--notice", source], { ...notice, message: "msg_duplicate" }, 2)
   expect(sources()[0]).toMatchObject({ attempt: null })
