@@ -137,6 +137,159 @@ test("remote pause is idempotent and resume permits one attempt on the matching 
   expect(rows()[0].handoff_state).toBe("reserved")
 })
 
+test("notice refusals report their machine reason without writing", () => {
+  const find = (source: string) => sources().find((r: { source: string }) => r.source === source)!
+  const handoff = "ses_notice_handoff"
+  cli(["track", handoff, "Handoff"])
+  const revision = find(handoff).revision
+  const notice = { revision, kind: "handoff", topic: "general", message: "msg_original" }
+  cli(["--notice", handoff], notice)
+  let before = { sources: sources(), rows: rows() }
+  let result = runCli(["--notice", handoff], { ...notice, message: "msg_duplicate" }, 2)
+  expect(reasonOf(result)).toBe("reserved")
+  expect({ sources: sources(), rows: rows() }).toEqual(before)
+  cli(["--admitted", handoff], { ...notice, receipt: "msg_received" })
+  before = { sources: sources(), rows: rows() }
+  result = runCli(["--notice", handoff], { ...notice, message: "msg_after" }, 2)
+  expect(reasonOf(result)).toBe("admitted")
+  expect({ sources: sources(), rows: rows() }).toEqual(before)
+
+  const review = "ses_notice_review"
+  cli(["track", review, "Review"])
+  cli(["--sync", home], [{
+    source: review, revision: find(review).revision, generation: find(review).generation,
+    coverage: "current", latest: "msg_review",
+  }])
+  expect(find(review).hold).toBe("review")
+  expect(cli(["--route", review])).toBe("null")
+  const reviewNotice = { revision: find(review).revision, kind: "handoff", topic: "general", message: "msg_handoff" }
+  before = { sources: sources(), rows: rows() }
+  result = runCli(["--notice", review], reviewNotice, 2)
+  expect(reasonOf(result)).toBe("review")
+  expect({ sources: sources(), rows: rows() }).toEqual(before)
+  cli(["acknowledge", review, "msg_review"])
+  before = { sources: sources(), rows: rows() }
+  result = runCli(["--notice", review], reviewNotice, 2)
+  expect(reasonOf(result)).toBe("review")
+  expect({ sources: sources(), rows: rows() }).toEqual(before)
+
+  const cancelled = "ses_notice_cancelled"
+  cli(["track", cancelled, "Cancel"])
+  const cancelRevision = find(cancelled).revision
+  cli(["--sync", home], [{
+    source: cancelled, revision: cancelRevision, generation: find(cancelled).generation,
+    coverage: "current", latest: "msg_stop", cancel: "msg_stop",
+  }])
+  before = { sources: sources(), rows: rows() }
+  result = runCli(["--notice", cancelled], { revision: cancelRevision, kind: "handoff", topic: "general", message: "msg_handoff" }, 2)
+  expect(reasonOf(result)).toBe("cancelled")
+  expect({ sources: sources(), rows: rows() }).toEqual(before)
+
+  const completed = "ses_notice_completed"
+  cli(["track", completed, "Done"])
+  const doneRevision = find(completed).revision
+  cli(["--sync", home], [{
+    source: completed, revision: doneRevision, generation: find(completed).generation,
+    coverage: "current", action: "msg_action",
+  }])
+  cli(["verify-outcome", completed, "msg_action"])
+  expect(find(completed).hold).toBe("completed")
+  expect(cli(["--route", completed])).toBe("null")
+  before = { sources: sources(), rows: rows() }
+  result = runCli(["--notice", completed], { revision: doneRevision, kind: "handoff", topic: "general", message: "msg_handoff" }, 2)
+  expect(reasonOf(result)).toBe("completed")
+  expect({ sources: sources(), rows: rows() }).toEqual(before)
+
+  const changed = "ses_notice_changed"
+  cli(["track", changed, "Changed"])
+  const changedRevision = find(changed).revision
+  before = { sources: sources(), rows: rows() }
+  result = runCli(["--notice", changed], { revision: changedRevision + 1, kind: "handoff", topic: "general", message: "msg_handoff" }, 2)
+  expect(reasonOf(result)).toBe("changed")
+  expect({ sources: sources(), rows: rows() }).toEqual(before)
+})
+
+test("remote handoff refusals report their machine reason without writing", () => {
+  const find = (source: string) => sources().find((r: { source: string }) => r.source === source)!
+  const setup = (source: string) => {
+    cli(["track", source, "Check build", "https://fixture.invalid", "fixture", "1", "/project", "remote", "fixture"])
+    const row = find(source)
+    const project = { source, revision: row.revision, owner: row.owner, identity: "fixture", assignment: "Check build" }
+    cli(["--sync", home], [{
+      source, revision: project.revision, generation: row.generation, identity: project.identity, coverage: "current",
+    }])
+    return project
+  }
+  const sync = (source: string, extra: Record<string, unknown> = {}) => {
+    const row = find(source)
+    cli(["--sync", home], [{
+      source, revision: row.revision, generation: row.generation, identity: "fixture", coverage: "current", ...extra,
+    }])
+  }
+  const attempt = (project: ReturnType<typeof setup>, extra: Record<string, unknown> = {}) =>
+    runCli(["--handoff-remote", project.source], {
+      revision: project.revision, owner: project.owner, identity: project.identity,
+      assignment: project.assignment, home, message: "msg_first", ...extra,
+    }, 2)
+
+  const paused = setup("ses_remote_paused")
+  cli(["handoff-remote", paused.source, "off"])
+  let before = { sources: sources(), rows: rows() }
+  let result = attempt(paused)
+  expect(reasonOf(result)).toBe("paused")
+  expect({ sources: sources(), rows: rows() }).toEqual(before)
+
+  const used = setup("ses_remote_used")
+  expect(JSON.parse(cli(["--handoff-remote", used.source], {
+    revision: used.revision, owner: used.owner, identity: used.identity,
+    assignment: used.assignment, home, message: "msg_first",
+  }))).toMatchObject({ revision: used.revision })
+  before = { sources: sources(), rows: rows() }
+  result = attempt(used, { message: "msg_second" })
+  expect(reasonOf(result)).toBe("reserved")
+  expect({ sources: sources(), rows: rows() }).toEqual(before)
+  cli(["--admitted", used.source], {
+    revision: used.revision, message: "msg_first", kind: "handoff", topic: "general", receipt: "msg_receipt",
+  })
+  before = { sources: sources(), rows: rows() }
+  result = attempt(used, { message: "msg_third" })
+  expect(reasonOf(result)).toBe("admitted")
+  expect({ sources: sources(), rows: rows() }).toEqual(before)
+
+  const review = setup("ses_remote_review")
+  sync(review.source, { latest: "msg_review" })
+  before = { sources: sources(), rows: rows() }
+  result = attempt(review)
+  expect(reasonOf(result)).toBe("review")
+  expect({ sources: sources(), rows: rows() }).toEqual(before)
+  cli(["acknowledge", review.source, "msg_review"])
+  before = { sources: sources(), rows: rows() }
+  result = attempt(review)
+  expect(reasonOf(result)).toBe("review")
+  expect({ sources: sources(), rows: rows() }).toEqual(before)
+
+  const cancelled = setup("ses_remote_cancelled")
+  sync(cancelled.source, { latest: "msg_stop", cancel: "msg_stop" })
+  before = { sources: sources(), rows: rows() }
+  result = attempt(cancelled)
+  expect(reasonOf(result)).toBe("cancelled")
+  expect({ sources: sources(), rows: rows() }).toEqual(before)
+
+  const completed = setup("ses_remote_completed")
+  sync(completed.source, { action: "msg_action" })
+  cli(["verify-outcome", completed.source, "msg_action"])
+  before = { sources: sources(), rows: rows() }
+  result = attempt(completed)
+  expect(reasonOf(result)).toBe("completed")
+  expect({ sources: sources(), rows: rows() }).toEqual(before)
+
+  const changed = setup("ses_remote_changed")
+  before = { sources: sources(), rows: rows() }
+  result = attempt(changed, { identity: "other" })
+  expect(reasonOf(result)).toBe("changed")
+  expect({ sources: sources(), rows: rows() }).toEqual(before)
+})
+
 test("a stale second update rolls back the first project's cancellation and identity", () => {
   cli(["track", "ses_first", "First"])
   cli(["track", "ses_second", "Second"])
@@ -315,6 +468,72 @@ test("acknowledgement requires fresh matching steering and never rearms a spent 
   refresh("msg_last", "msg_cancel")
   expect(rows()[0].state).toBe("cancelled")
   acknowledge("msg_last", 2)
+})
+
+test("a lost handoff receipt is accepted after acknowledged steering without rearming the handoff", () => {
+  const source = "ses_lost_receipt"
+  cli(["track", source, "Recover lost receipt"])
+  const notice = { revision: JSON.parse(cli(["--route", source])).revision, kind: "handoff", topic: "general", message: "msg_original" }
+  const receipt = "msg_original_handoff_1"
+  const update = (latest: string, cancel = "") => ({
+    source, revision: notice.revision, generation: sources()[0].generation, coverage: "current", latest, cancel,
+  })
+  cli(["--notice", source], notice)
+  expect(sources()[0].attempt).toBe(notice.message)
+  cli(["--sync", home], [update("msg_steer")])
+  cli(["acknowledge", source, "msg_steer"])
+  const before = { sources: sources(), rows: rows() }
+  expect(rows()[0]).toMatchObject({ state: "review", evidence: "msg_steer", handoff_state: "reserved" })
+  cli(["--admitted", source], { ...notice, revision: notice.revision + 1, receipt }, 2)
+  expect(sources()).toEqual(before.sources)
+  expect(rows()).toEqual(before.rows)
+  // latest still equals acknowledged until the next refresh clears it.
+  cli(["--admitted", source], { ...notice, receipt })
+  expect(rows()[0].handoff_state).toBe("accepted")
+  const after = { sources: sources(), rows: rows() }
+  cli(["--admitted", source], { ...notice, receipt }, 2)
+  expect(sources()).toEqual(after.sources)
+  expect(rows()).toEqual(after.rows)
+  cli(["--admitted", source], { ...notice, receipt: "msg_other" }, 2)
+  expect(sources()).toEqual(after.sources)
+  expect(rows()).toEqual(after.rows)
+  cli(["--sync", home], [update("msg_steer")])
+  expect(rows()[0]).toMatchObject({ state: "active", handoff_state: "accepted" })
+  expect(JSON.parse(cli(["--route", source]))).toMatchObject({ attempt: notice.message, receipt })
+  expect(rows()[0].reports).toContainEqual(expect.objectContaining({ kind: "handoff", receipt }))
+  cli(["--notice", source], { ...notice, message: "msg_duplicate" }, 2)
+  expect(sources()[0]).toMatchObject({ attempt: null })
+  expect(sources()[0].receipts.map((row: { id: string }) => row.id)).toEqual([receipt])
+})
+
+test("handoff admission refuses unacknowledged steering, cancelled and unreserved conversations without changes", () => {
+  const source = "ses_refuse_receipt"
+  cli(["track", source, "Refuse stale receipt"])
+  const notice = { revision: JSON.parse(cli(["--route", source])).revision, kind: "handoff", topic: "general", message: "msg_original" }
+  cli(["--notice", source], notice)
+  const update = (latest: string, cancel = "") => ({
+    source, revision: notice.revision, generation: sources()[0].generation, coverage: "current", latest, cancel,
+  })
+  const unchanged = (attempt: () => void) => {
+    const before = { sources: sources(), rows: rows() }
+    attempt()
+    expect(sources()).toEqual(before.sources)
+    expect(rows()).toEqual(before.rows)
+  }
+  cli(["--sync", home], [update("msg_older")])
+  cli(["acknowledge", source, "msg_older"])
+  cli(["--sync", home], [update("msg_newer")])
+  unchanged(() => cli(["--admitted", source], { ...notice, receipt: "msg_received" }, 2))
+  expect(rows()[0]).toMatchObject({ state: "review", evidence: "msg_newer", handoff_state: "reserved" })
+  cli(["--sync", home], [update("msg_cancel", "msg_cancel")])
+  unchanged(() => cli(["--admitted", source], { ...notice, receipt: "msg_received" }, 2))
+  expect(rows()[0].state).toBe("cancelled")
+  const other = "ses_unreserved"
+  cli(["track", other, "No reservation"])
+  const otherNotice = { revision: JSON.parse(cli(["--route", other])).revision, kind: "handoff", topic: "general", message: "msg_other_original" }
+  unchanged(() => cli(["--admitted", other], { ...otherNotice, receipt: "msg_other_receipt" }, 2))
+  cli(["untrack", other])
+  cli(["--admitted", other], { ...otherNotice, receipt: "msg_other_receipt" }, 2)
 })
 
 test("refresh and saved brief retain all projects and reports beyond 64 KiB", () => {

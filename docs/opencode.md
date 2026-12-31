@@ -321,6 +321,17 @@ selected. The owner can steer the lead directly in OpenCode.
 New owner input puts tracking on review hold. Native skill attachments belong
 on prompts; the stock synthetic API accepts no skill attachments.
 
+Broski checks saved state before asking for permission and checks the live
+service and history again after permission and before reserving. External
+targets use only saved state for the early check, avoiding extra remote reads
+before permission; the full live check runs after permission. A refusal names
+the conversation and the specific reason: pending inbox input or background
+work, newer input awaiting review, cancellation, a verified outcome, a move or
+archive, unavailable service or history, paused or already used handoff, a
+busy or unreadable store, or an uncertain reservation after the store command
+started. It says nothing was sent and that no worker should be dispatched.
+Older CLIs without a machine reason are treated as an uncertain reservation when a handoff store command may have run.
+
 Offline, wrong-owner, unverified, archived, held, paused or revoked projects are
 refused before sending. The authorization is bound to the current service,
 root and assignment and is consumed once. After reservation, a lost or

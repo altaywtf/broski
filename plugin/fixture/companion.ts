@@ -1748,7 +1748,7 @@ const across = Effect.fnUntraced(function*(dir: string, env: Record<string,strin
     await wait(owner, wtProject)
     assert(existsSync(`${peer}/external-worktree-action`))
     await turn(api, home, "external worktree action observed")
-    await eventually(() => status().action !== null, "external worktree action")
+    await eventually(() => status().action !== null && status().execution === "idle", "external worktree action")
     assert(status().action && status().execution === "idle", JSON.stringify(status()))
     assert.equal(wtIdentity(), wtPinned)
     const wtClone = `${peer}/worktree-clone`
@@ -2226,7 +2226,7 @@ printf '%s\n' "$pw"
       assert.equal(traffic.filter(r => r.startsWith("POST")).length, 1)
       assert.deepEqual(current().reports, [])
       assert.equal(remoteState(third.id), "")
-      assert(JSON.stringify(await api(`session/${home}/message?type=assistant&order=desc&limit=3`)).includes("was not sent"))
+      assert(JSON.stringify(await api(`session/${home}/message?type=assistant&order=desc&limit=3`)).includes("no handoff was sent"))
       const separate = await create(owner, "Separate resource", peer)
       cli("track", separate.id, "separate resource", externalOrigin, hostname(), String(separate.time.created), peer, "separate-owner", fixtureProfile)
       const separateRow = () => briefRow(cli, separate.id)
@@ -2260,7 +2260,7 @@ printf '%s\n' "$pw"
       tool = { name: "broski_handoff", arguments: JSON.stringify({ conversation: third.id }) }
       await api(`session/${home}/prompt`, { text: "check duplicate after redirect" })
       await wait(api, home)
-      assert(JSON.stringify(await api(`session/${home}/message?type=assistant&order=desc&limit=2`)).includes("already attempted"))
+      assert(JSON.stringify(await api(`session/${home}/message?type=assistant&order=desc&limit=2`)).includes("already reserved"))
       assert.equal(traffic.filter(r => r.startsWith("POST")).length, 2)
       assert.equal(captures, 0)
       assert.equal(list(await owner(`session/${third.id}/message?type=synthetic`)).length, 0)
@@ -2298,7 +2298,7 @@ printf '%s\n' "$pw"
       }
       await wait(api, home)
       const pauseBlocked = JSON.stringify(await api(`session/${home}/message?type=assistant&order=desc&limit=3`))
-      assert(pauseBlocked.includes("was not sent"), pauseBlocked.slice(-600))
+      assert(pauseBlocked.includes("no handoff was sent"), pauseBlocked.slice(-600))
       assert.equal(traffic.filter(r => r.startsWith("POST")).length, 2)
       assert.deepEqual(raceRow().reports, [])
       assert.equal(remoteState(race.id), "paused")
@@ -2395,7 +2395,7 @@ printf '%s\n' "$pw"
       }
       await wait(api, home)
       const blockedHandoff = JSON.stringify(await api(`session/${home}/message?type=assistant&limit=3&order=desc`))
-      assert(blockedHandoff.includes("too close to enrollment") && blockedHandoff.includes("remote handoff was not sent"),
+      assert(blockedHandoff.includes("incomplete") && blockedHandoff.includes("no handoff was sent"),
         blockedHandoff.slice(-800))
       assert.equal(traffic.filter(r => r.startsWith("POST")).length, beforePosts)
       assert.equal(remoteState(guarded.id), "")
@@ -2970,7 +2970,7 @@ const handoffAcross = Effect.fnUntraced(function*(dir: string, env: Record<strin
         registration(localRegistration)
         try {
           result = await attempt(project, "relay wrong owner")
-          assert(result.includes("not sent") && (result.includes("independent service") || result.includes("same service")), result.slice(-600))
+          assert(result.includes("no handoff was sent") && (result.includes("independent service") || result.includes("same service")), result.slice(-600))
           assert.equal((await syntheticMessages(owner, project)).length, 0)
           assert.equal((await syntheticMessages(api, project)).length, 0)
         } finally {
@@ -2982,18 +2982,21 @@ const handoffAcross = Effect.fnUntraced(function*(dir: string, env: Record<strin
         registration(proxyRegistration)
         try {
           result = await attempt(project, "relay offline")
-          assert(result.includes("not sent") && (result.includes("offline") || result.includes("unavailable")), result.slice(-600))
+          assert(result.includes("no handoff was sent") && (result.includes("offline") || result.includes("unavailable")), result.slice(-600))
           assert.equal((await syntheticMessages(owner, project)).length, 0)
         } finally {
-          state.mode = "pass"
           registration(actualRegistration)
         }
         assert.equal(source(project).remote_handoff, "")
 
         const pause = idOf(await owner(`session/${project}/prompt`, { text: "pause relay", resume: false }))
         try {
+          // Restoring the registration reopens the monitor's connection. The proxy
+          // is still offline, so only the restored service can report this input.
+          await eventually(() => status(project).state === "pending", "reconnected service")
+          state.mode = "pass"
           result = await attempt(project, "relay held")
-          assert(result.includes("on hold"), result.slice(-600))
+          assert(result.includes("waiting in its inbox"), result.slice(-600))
           assert.equal((await syntheticMessages(owner, project)).length, 0)
         } finally {
           await owner(`session/${project}/inbox/${pause.id}`, undefined, "DELETE")
@@ -3064,7 +3067,7 @@ const handoffAcross = Effect.fnUntraced(function*(dir: string, env: Record<strin
         assert(!observed.verified_outcome)
         assert.equal(observed.missing, "verified outcome")
         result = await attempt(project, "relay duplicate")
-        assert(result.includes("already attempted"), result.slice(-600))
+        assert(result.includes("already admitted"), result.slice(-600))
         assert.equal((await syntheticMessages(owner, project)).length, 1)
         assert.equal(status(project).reports.length, 1)
         cli("verify-outcome", project, observed.action)
@@ -3106,7 +3109,7 @@ const handoffAcross = Effect.fnUntraced(function*(dir: string, env: Record<strin
         assert.equal(attempted.reports[0].receipt, (await syntheticMessages(owner, uncertain))[0].id)
         assert(attempted.reports[0].accepted_ms && attempted.reports[0].observed_ms)
         result = await attempt(uncertain, "relay uncertain retry")
-        assert(result.includes("already attempted"), result.slice(-600))
+        assert(result.includes("already admitted"), result.slice(-600))
         assert.equal((await syntheticMessages(owner, uncertain)).length, 1)
         assert.equal((await syntheticMessages(api, uncertain)).length, 0)
         uncertainRevision = revisionOf(uncertain)
@@ -3126,7 +3129,7 @@ const handoffAcross = Effect.fnUntraced(function*(dir: string, env: Record<strin
         await wait(api, home)
         tool = undefined
         const result = JSON.stringify(await api(`session/${home}/message?type=assistant&limit=4&order=desc`))
-        assert(result.includes("already attempted"), result.slice(-600))
+        assert(result.includes("already admitted"), result.slice(-600))
         assert.equal((await syntheticMessages(owner, uncertain)).length, 1)
         const rows = Schema.decodeUnknownSync(Schema.Array(Schema.Struct({
           source: Schema.String, revision: Schema.Int, remote_handoff: Schema.String,
