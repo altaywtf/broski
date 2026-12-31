@@ -235,7 +235,7 @@ test("follow-up notes name the conversation instead of its private number", () =
   cli(["track", source, "Check the nightly build"])
   const { revision, generation } = JSON.parse(cli(["--route", source]))
   cli(["--refresh", home], [{
-    source, revision, generation, coverage: "current", title: "Nightly build", execution: "idle", action: "msg_action",
+    source, revision, generation, coverage: "current", title: "Nightly build", identity: "fixture", execution: "idle", action: "msg_action",
   }])
   expect(JSON.parse(cli(["--follow", home]))).toEqual([{
     session: source, conversation: "Nightly build", missing: "verified outcome", receipt: null, action: "msg_action",
