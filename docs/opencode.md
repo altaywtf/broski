@@ -211,6 +211,16 @@ remain native. Check the owner before replacing a binding. OpenCode supplies no 
 server certificate here; the trusted registration directory is part of
 the identity. Do not point it at a different installation or clone.
 
+Moving an independent session into a native OpenCode worktree of the same
+repository changes its directory and puts tracking on hold. Broski checks
+the service, root, creation time, project, repository and saved worktree
+inventory, then reports the worktree reason in `broski brief`; it does not
+re-bind the grant. Confirm the new directory with `broski untrack SESSION`
+and track the session again. For a local project use
+`broski track SESSION TASK`. For an external project pass the new
+`location.directory` to the eight-argument `track` command. Moving the
+session back to its pinned directory restores tracking without a new grant.
+
 `state: active` describes responsibility. `execution` records a separate
 observation of the owner's `/api/session/active`: running, idle or unknown.
 Only a successful read can establish idle. The next assistant snapshot

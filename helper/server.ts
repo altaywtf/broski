@@ -92,7 +92,43 @@ const registered = Effect.fnUntraced(function*(file: string) {
   if (!record.id || record.pid < 1 || !/^http:\/\/(127\.0\.0\.1|\[::1\]):\d+\/?$/.test(record.url)) return
   return { ...record, directory: `${parent.dev}:${parent.ino}` }
 })
-const resolveOwner = Effect.fnUntraced(function*(here: Endpoint, grant: Pick<typeof source.Type,"source"|"identity"|"owner">) {
+const locationInfo = Schema.Struct({
+  directory: Schema.String,
+  project: Schema.Struct({ id: Schema.String, directory: Schema.String, canonical: Schema.String }),
+})
+const worktreeInventory = Schema.Array(Schema.Struct({
+  directory: Schema.String, strategy: Schema.optional(Schema.String),
+}))
+const worktreeHold = "Owner confirmation required: the session moved to a registered OpenCode worktree of the same project. Run broski untrack SESSION, then track it again to confirm the new directory."
+const parseIdentity = (value: string) => {
+  try {
+    const parts: unknown = JSON.parse(value)
+    if (Array.isArray(parts) && parts.length === 5 &&
+        typeof parts[0] === "string" && typeof parts[1] === "string" && typeof parts[2] === "number" &&
+        typeof parts[3] === "string" && typeof parts[4] === "string" && parts[4].startsWith("/"))
+      return parts as [string, string, number, string, string]
+  } catch {}
+}
+// A moved session keeps its ID and project. Only an exact registered worktree
+// of the same repository can explain a directory change; it still needs the
+// owner to confirm the new directory before tracking resumes.
+const worktreeMoved = Effect.fnUntraced(function*(endpoint: Endpoint, old: string, data: typeof session.Type["data"]) {
+  if (!old.startsWith("/") || old === data.location.directory) return false
+  const directory = data.location.directory
+  const at = (path: string) => read(endpoint, `location?location[directory]=${encodeURIComponent(path)}`).pipe(
+    Effect.flatMap(Schema.decodeUnknownEffect(locationInfo)),
+  )
+  const current = yield* at(directory)
+  if (current.directory !== directory || current.project.id !== data.projectID || current.project.directory !== directory) return false
+  const original = yield* at(old)
+  if (original.directory !== old || original.project.id !== data.projectID ||
+      original.project.canonical !== current.project.canonical) return false
+  const inventory = yield* Schema.decodeUnknownEffect(worktreeInventory)(
+    yield* read(endpoint, `worktree?projectID=${encodeURIComponent(data.projectID)}`),
+  )
+  return inventory.some(item => item.directory === directory && typeof item.strategy === "string" && item.strategy.length > 0)
+})
+const resolveOwnerState = Effect.fnUntraced(function*(here: Endpoint, grant: Pick<typeof source.Type,"source"|"identity"|"owner">) {
   const spec = grant.owner ? yield* Schema.decodeUnknownEffect(ownerSpec)(grant.owner) : undefined
   const record = spec ? yield* registered(spec.file) : undefined
   if (spec && (!record || record.url === here.url || record.pid === process.pid)) return
@@ -102,10 +138,27 @@ const resolveOwner = Effect.fnUntraced(function*(here: Endpoint, grant: Pick<typ
   if (!server.hostname || server.pid !== (record?.pid ?? process.pid) ||
       (spec && (server.hostname !== spec.host || server.version !== record?.version))) return
   const data = yield* independent(endpoint, grant.source)
-  if (!data || (spec && (spec.created !== String(data.time.created) || spec.directory !== data.location.directory))) return
-  const identity = JSON.stringify([record?.directory ?? "local", server.hostname, data.time.created, data.projectID, data.location.directory])
-  if (identity.length > 2048 || (grant.identity && grant.identity !== identity)) return
-  return { endpoint, identity, instance: record?.id }
+  if (!data || (spec && spec.created !== String(data.time.created))) return
+  const service = record?.directory ?? "local"
+  const identity = JSON.stringify([service, server.hostname, data.time.created, data.projectID, data.location.directory])
+  if (identity.length > 2048) return
+  const pins = grant.identity ? parseIdentity(grant.identity) : undefined
+  if (grant.identity && (!pins || pins[0] !== service || pins[1] !== server.hostname ||
+      pins[2] !== data.time.created || pins[3] !== data.projectID)) return
+  if (pins && spec && spec.directory !== pins[4]) return
+  const pinnedDirectory = pins?.[4] ?? spec?.directory ?? data.location.directory
+  const moved = grant.identity ? grant.identity !== identity : !!(spec && spec.directory !== data.location.directory)
+  if (!moved) {
+    if (spec && spec.directory !== data.location.directory) return
+    return { endpoint, identity, instance: record?.id }
+  }
+  if (pinnedDirectory === data.location.directory) return
+  const proof = yield* worktreeMoved(endpoint, pinnedDirectory, data).pipe(Effect.catch(() => Effect.succeed(false)))
+  return proof ? { reason: worktreeHold } : undefined
+})
+const resolveOwner = Effect.fnUntraced(function*(here: Endpoint, grant: Pick<typeof source.Type,"source"|"identity"|"owner">) {
+  const result = yield* resolveOwnerState(here, grant)
+  return result && "endpoint" in result ? result : undefined
 })
 
 // The plugin's session.context stops at compaction. Only the history API can
@@ -174,9 +227,11 @@ const observeMessages = Effect.fnUntraced(function*(endpoint: Endpoint, id: stri
 })
 
 const inspect = Effect.fnUntraced(function*(here: Endpoint, home: string, grant: typeof source.Type) {
-  const unavailable = { source: grant.source, revision: grant.revision, generation: grant.generation, coverage: "unavailable" }
-  const owner = yield* resolveOwner(here, grant)
-  if (!owner) return unavailable
+  const unavailable = { source: grant.source, revision: grant.revision, generation: grant.generation, coverage: "unavailable", reason: "" }
+  const state = yield* resolveOwnerState(here, grant)
+  if (!state) return unavailable
+  if ("reason" in state) return { ...unavailable, reason: state.reason }
+  const owner = state
   const { endpoint, identity } = owner
   const result = yield* collect(endpoint, grant)
   const signals = (project: boolean) => (grant.receipts ?? []).filter(r => (r.kind === "handoff") === project)
@@ -188,8 +243,8 @@ const inspect = Effect.fnUntraced(function*(here: Endpoint, home: string, grant:
     Effect.catch(() => Effect.succeed(undefined)),
   ) : undefined
   const execution = yield* executionAt(endpoint, grant.source)
-  const after = yield* resolveOwner(here, grant)
-  if (!after || after.identity !== identity || owner.instance !== after.instance || endpoint.url !== after.endpoint.url) return unavailable
+  const after = yield* resolveOwnerState(here, grant)
+  if (!after || "reason" in after || after.identity !== identity || owner.instance !== after.instance || endpoint.url !== after.endpoint.url) return unavailable
   return { ...result, identity, execution, action: observed?.action,
     deliveries: [...(observed?.deliveries ?? []), ...(incoming?.deliveries ?? [])] }
 })
@@ -210,14 +265,14 @@ const refresh = Effect.fnUntraced(function*(exe: string, id: string, grants: rea
   const updates = yield* Effect.forEach(grants, grant => inspect(endpoint, id, grant).pipe(
     Effect.timeout("2 seconds"),
     Effect.catch(() => Effect.succeed({
-      source: grant.source, revision: grant.revision, generation: grant.generation, coverage: "unavailable",
+      source: grant.source, revision: grant.revision, generation: grant.generation, coverage: "unavailable", reason: "",
     })),
   ), { concurrency: 4 })
   const brief = yield* run(exe, "--refresh", id, JSON.stringify(updates))
   if (!brief) return hold
   return `Broski personal assistant responsibilities. Preserve your configured identity. This private snapshot supersedes earlier lists of tracked work.
 Report responsibilities with their owner label and project number. Never link an external project to a local session. Use evidence message IDs where relevant.
-Only active items are current. Hold review, pending or unavailable items for the owner.
+Only active items are current. Hold review, pending or unavailable items for the owner. If an unavailable item includes a reason, tell the owner the reason and required recovery; never rebind or treat another directory as current.
 Active describes responsibility only. Execution is a separate observation. Idle never proves completion. Check unfinished idle projects quietly; do not wake, retry or resume them. External projects are read-only.
 Reserved is an attempt, accepted is admission, queued is inbox evidence, observed is a synthetic message. A later completed tool is activity only, not proof of causality or success. Only owner verification establishes an outcome.
 Cancellation ends your responsibility; it does not confirm remote work stopped.

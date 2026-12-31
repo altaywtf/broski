@@ -143,14 +143,18 @@ const server = Effect.fnUntraced(function*(dir: string, env: Record<string, stri
       view.terminal?.close()
     }
   }
-  return Object.assign(async (path: string, body?: object, method = body ? "POST" : "GET") => {
+  const request = async (path: string, body?: object, method = body ? "POST" : "GET") => {
     const response = await fetch(`${endpoint.url}/api/${path}`, {
       headers: { ...Service.headers(endpoint), "Content-Type": "application/json", "x-opencode-directory": dir },
       method, body: JSON.stringify(body), signal: AbortSignal.timeout(8000), redirect: "error",
     })
     assert(response.ok, `${method} ${path}: ${response.status}`)
-    if (response.status !== 204) return Schema.decodeUnknownSync(Schema.Struct({ data: Schema.Unknown }))(await response.json()).data
-  }, { tui, port })
+    if (response.status !== 204) return await response.json() as unknown
+  }
+  return Object.assign(async (path: string, body?: object, method = body ? "POST" : "GET") => {
+    const value = await request(path, body, method)
+    if (value !== undefined) return Schema.decodeUnknownSync(Schema.Struct({ data: Schema.Unknown }))(value).data
+  }, { tui, port, raw: request })
 })
 
 type API = Effect.Success<ReturnType<typeof server>>
@@ -184,6 +188,25 @@ const started = async (dir: string, name: string) => {
   }
   throw Error(`${name} shell never started`)
 }
+
+const git = (cwd: string, ...args: string[]) => execFileSync("git", [
+  "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", ...args,
+], {
+  cwd, encoding: "utf8", env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" },
+})
+
+const makeRepo = (path: string) => {
+  mkdirSync(path)
+  git(path, "init", "-q")
+  writeFileSync(`${path}/README.md`, "fixture\n")
+  git(path, "add", "README.md")
+  git(path, "commit", "-qm", "initial")
+}
+
+const makeWorktree = async (api: API, projectID: string, name: string) =>
+  Schema.decodeUnknownSync(Schema.Struct({ directory: Schema.String }))(
+    await api.raw("worktree", { projectID, name }, "POST"),
+  )
 
 const baseline = async (api: API, home: string, dir: string) => {
   tool = blocked("baseline")
@@ -687,6 +710,96 @@ const routes = async (api: API, cli: (...args:string[]) => string, dir: string) 
   console.log("PASS: completed native models, independent selection, guidance, override, unavailable and unrelated")
 }
 
+const worktrees = Effect.fnUntraced(function*(dir: string, env: Record<string,string>, cli: (...args:string[]) => string) {
+  const repo = `${dir}/worktree-repo`
+  const clone = `${dir}/worktree-clone`
+  makeRepo(repo)
+  git(dir, "clone", "-q", repo, clone)
+  const api = yield* server(dir, env)
+  return yield* Effect.tryPromise(async () => {
+    const create = async (title: string, directory: string) => idOf(await api("session", {
+      title, model: { providerID: "fixture", id: "dummy" }, location: { directory },
+    })).id
+    const home = await create("Worktree Home", dir)
+    const project = await create("Worktree Project", repo)
+    const status = () => JSON.parse(cli("brief").split("\n")[1]).responsibilities[0]
+    const identity = () => JSON.parse(cli("--sources", home)).find((row: { source: string }) => row.source === project).identity
+    const move = (directory: string) => api(`session/${project}/move`, { directory })
+    cli("setup")
+    cli("adopt", home)
+    cli("track", project, "worktree build")
+    await turn(api, home, "pin worktree root")
+    assert.equal(status().state, "active")
+    const pinned = identity()
+    const { projectID } = Schema.decodeUnknownSync(Schema.Struct({ projectID: Schema.String }))(
+      await api(`session/${project}`),
+    )
+    const first = await makeWorktree(api, projectID, "first")
+    await move(first.directory)
+    await turn(api, home, "worktree hold")
+    const held = status()
+    assert.equal(held.state, "unavailable")
+    assert(held.reason.includes("worktree") && held.reason.includes("untrack") && held.reason.includes("track"), held.reason)
+    assert.equal(held.evidence, null)
+    assert.equal(identity(), pinned)
+    const evidence = idOf(await api(`session/${project}/prompt`, { text: "worktree evidence" })).id
+    await wait(api, project)
+    assert.equal(offered.at(-1), false)
+    assert(!menus.at(-1)?.includes("broski_report"))
+    const second = await makeWorktree(api, projectID, "second")
+    await move(second.directory)
+    await turn(api, home, "switch worktree")
+    assert.equal(status().state, "unavailable")
+    assert(status().reason.includes("worktree"))
+    assert.equal(identity(), pinned)
+    await move(repo)
+    await turn(api, home, "switch back")
+    assert.equal(status().state, "review")
+    assert.equal(status().evidence, evidence)
+    assert.equal(status().reason, "")
+    await move(clone)
+    await turn(api, home, "wrong repository")
+    assert.equal(status().state, "unavailable")
+    assert.equal(status().reason, "")
+    assert.equal(identity(), pinned)
+    await move(repo)
+    await turn(api, home, "restore repository")
+    assert.equal(status().state, "review")
+    assert.equal(status().evidence, evidence)
+    await move(first.directory)
+    await turn(api, home, "worktree before archive")
+    assert(status().reason.includes("worktree"))
+    await api(`session/${project}`, { archived: true }, "PATCH")
+    await turn(api, home, "archived worktree")
+    assert.equal(status().state, "unavailable")
+    assert.equal(status().reason, "")
+    await api(`session/${project}`, { archived: false }, "PATCH")
+    await move(repo)
+    mkdirSync(`${dir}/not-a-worktree`)
+    await move(`${dir}/not-a-worktree`)
+    await turn(api, home, "invalid directory")
+    assert.equal(status().state, "unavailable")
+    assert.equal(status().reason, "")
+    await move(repo)
+    await move(second.directory)
+    await turn(api, home, "worktree before cancellation")
+    assert(status().reason.includes("worktree"))
+    const cancel = idOf(await api(`session/${project}/prompt`, { text: "Broski: cancel" })).id
+    await wait(api, project)
+    await turn(api, home, "held cancellation")
+    assert.equal(status().state, "unavailable")
+    assert(status().reason.includes("worktree"))
+    await move(repo)
+    await turn(api, home, "cancellation after switch back")
+    assert.equal(status().state, "cancelled")
+    assert.equal(status().evidence, cancel)
+    assert.equal(status().reason, "")
+    cli("untrack", project)
+    cli("detach")
+    console.log("PASS: worktree hold, wrong repository, archive, invalid directory, cancellation and switch back")
+  })
+})
+
 const across = Effect.fnUntraced(function*(dir: string, env: Record<string,string>, cli: (...args:string[]) => string) {
   const peer = `${dir}/peer`
   const remote = Object.fromEntries(Object.entries(env).map(([key,value]) => [key,value.replace(dir, peer)]))
@@ -916,6 +1029,7 @@ const across = Effect.fnUntraced(function*(dir: string, env: Record<string,strin
         await turn(api, home, "wrong owner")
         assert.equal(status().execution,"unknown")
         assert.equal(status().state,"unavailable")
+        assert.equal(status().reason,"")
         cli("untrack",project)
       }
       track()
@@ -992,6 +1106,60 @@ const across = Effect.fnUntraced(function*(dir: string, env: Record<string,strin
     await turn(api,home,"archived owner")
     assert.equal(status().execution,"unknown")
     assert.equal(status().state,"unavailable")
+    assert.equal(status().reason,"")
+    cli("untrack", project)
+    const wtRepo = `${peer}/worktree-repo`
+    makeRepo(wtRepo)
+    const { id: wtProject, time: wtTime } = Schema.decodeUnknownSync(Schema.Struct({
+      id: Schema.String, time: Schema.Struct({ created: Schema.Int }),
+    }))(await create(owner, wtRepo))
+    cli("track", wtProject, "external worktree", file, hostname(), String(wtTime.created), wtRepo, "build-owner")
+    await turn(api, home, "external worktree pin")
+    assert.equal(status().state, "active")
+    const wtIdentity = () => JSON.parse(cli("--sources", home)).find((row: { source: string }) => row.source === wtProject).identity
+    const wtPinned = wtIdentity()
+    const wtProjectID = Schema.decodeUnknownSync(Schema.Struct({ projectID: Schema.String }))(
+      await owner(`session/${wtProject}`),
+    ).projectID
+    const first = await makeWorktree(owner, wtProjectID, "external-first")
+    await owner(`session/${wtProject}/move`, { directory: first.directory })
+    await turn(api, home, "external worktree hold")
+    assert.equal(status().state, "unavailable")
+    assert(status().reason.includes("worktree"), status().reason)
+    assert.equal(wtIdentity(), wtPinned)
+    const wtClone = `${peer}/worktree-clone`
+    git(peer, "clone", "-q", wtRepo, wtClone)
+    await owner(`session/${wtProject}/move`, { directory: wtClone })
+    await turn(api, home, "external wrong repository")
+    assert.equal(status().state, "unavailable")
+    assert.equal(status().reason, "")
+    await owner(`session/${wtProject}/move`, { directory: wtRepo })
+    await turn(api, home, "external restore repository")
+    assert.equal(status().state, "active")
+    await owner(`session/${wtProject}/move`, { directory: first.directory })
+    await turn(api, home, "external worktree again")
+    assert(status().reason.includes("worktree"))
+    const stateDir = `${peer}/state/opencode`
+    const savedDir = `${peer}/state/opencode-saved`
+    const savedFile = readFileSync(`${stateDir}/service.json`)
+    renameSync(stateDir, savedDir)
+    mkdirSync(stateDir, { recursive: true })
+    writeFileSync(`${stateDir}/service.json`, savedFile, { mode: 0o600 })
+    try {
+      await turn(api, home, "external wrong service same session")
+      assert.equal(status().state, "unavailable")
+      assert.equal(status().reason, "")
+    } finally {
+      renameSync(stateDir, `${peer}/state/opencode-changed`)
+      renameSync(savedDir, stateDir)
+    }
+    await turn(api, home, "external worktree service restored")
+    assert.equal(status().state, "unavailable")
+    assert(status().reason.includes("worktree"))
+    await owner(`session/${wtProject}/move`, { directory: wtRepo })
+    await turn(api, home, "external worktree switch back")
+    assert.equal(status().state, "active")
+    assert.equal(wtIdentity(), wtPinned)
     cli("detach")
     console.log("PASS: two owners, archived duplicate, wrong identity, activity, partial idle, outage, recovery and owner verification")
   })
@@ -1207,6 +1375,7 @@ const lab = Effect.gen(function*() {
     console.log("PASS: installed CLI, two compacted sessions, restart, cancellation, replay, fork, withdrawal")
   })
   }))
+  yield* worktrees(dir,env,cli)
   yield* across(dir,env,cli)
 })
 

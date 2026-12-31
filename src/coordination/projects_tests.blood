@@ -22,3 +22,16 @@ test "only a covered project with message evidence can report cancellation" {
     update.revision = 0
     assert !valid_update(update)
 }
+
+test "only an unavailable project can carry a reason" {
+    let update = ProjectUpdate { source: "ses_example", revision: 1, generation: 0, coverage: "unavailable",
+        reason: "worktree moved" }
+    assert valid_update(update)
+    update.coverage = "current"
+    assert !valid_update(update)
+    update.coverage = "pending"
+    assert !valid_update(update)
+    update.coverage = "unavailable"
+    update.reason = ""
+    assert valid_update(update)
+}
