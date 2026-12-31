@@ -190,8 +190,9 @@ not wake the root, change its assignment or create a worker. For HTTPS,
 `HTTPS_ORIGIN` is an exact `https://host:port` origin without path, query or
 credentials. `PROFILE` is a
 non-secret name in the trusted operator's `$HOME/.config/fnox/config.toml`;
-its scoped `OPENCODE_PASSWORD` is resolved only by the native OpenCode CLI
-for fixed read-only requests. No credential is stored in Broski or copied to
+its scoped `OPENCODE_PASSWORD` is resolved only by the native OpenCode client
+for fixed read-only requests, and by the bundled helper for one fixed handoff
+write after explicit one-off owner consent. No credential is stored in Broski or copied to
 `service.json`. The selected profile is re-read on each refresh, so an
 already-running assistant service picks up credential updates without
 restart; its environment needs `fnox` and `opencode` on `PATH` and the same

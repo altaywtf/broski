@@ -46,11 +46,13 @@ restart; its environment needs `fnox` and `opencode` on `PATH` and the same
 `$HOME`. A missing profile, rejected authentication, untrusted TLS certificate
 or unreachable service fails closed with a bounded reason and no secret.
 
-Remote handoff remains loopback-only on this build. The native authenticated
-client currently follows HTTP redirects and forwards the request body, and
-preserves credentials on same-origin redirects, so it cannot safely perform
-the fixed managed synthetic POST. Observation profiles, grants and synthetic
-signals never authorize an HTTPS write.
+After an explicit one-off owner confirmation in the adopted conversation, the
+same fnox profile supplies the credential to the bundled native
+`@opencode/client` helper for one fixed handoff write. The helper removes
+ambient credentials, requires the exact HTTPS origin, `POST
+/api/session/<id>/synthetic` and fixed handoff body, and uses `redirect:
+"error"`, so redirects fail closed without following or resending. Observation
+profiles, grants and synthetic signals never authorize an HTTPS write.
 
 ## Enrollment and limits
 
