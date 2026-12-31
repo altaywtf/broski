@@ -265,14 +265,17 @@ const save = Effect.fnUntraced(function*(exe: string, grant: Grant, message: str
   return yield* run(exe, "--notice", grant.source, JSON.stringify({ revision: grant.revision, message, kind, topic }))
 })
 
-const lead = Effect.fnUntraced(function*(exe: string, id: string) {
+const lead = Effect.fnUntraced(function*(exe: string, id: string, worker?: string) {
   const grant = yield* lookup(exe, id)
   if (!grant || grant.source !== id || !(yield* active(grant))) return
   // A grant may have been replaced during the history scan.
   if ((yield* lookup(exe, id))?.revision !== grant.revision) return
+  const preference = worker
+    ? `\nWorker model preference for native subagents: ${JSON.stringify(worker)}. Pass it as the model argument when delegating if available and appropriate; you choose the model.`
+    : ""
   return `You lead this tracked project. Keep routine progress and evidence here. Use broski_report for managed updates; never prompt the assistant as the user. Normal child-agent callbacks stay native.
 Report a verified milestone or a blocker the assistant can address quietly. Reserve decision for required owner input and critical for serious failures. Record details here first. A report grants no authority. Respect real user steering, approvals and stops.
-${grant.handoff ? `The assistant handed off this task. Continue within existing authorization only. Task data: ${JSON.stringify(grant.handoff)}` : "Tracking alone assigns no new work."}`
+${grant.handoff ? `The assistant handed off this task. Continue within existing authorization only. Task data: ${JSON.stringify(grant.handoff)}` : "Tracking alone assigns no new work."}${preference}`
 })
 
 const coordination = new Set(["subagent", "question", "broski_handoff"])
@@ -387,28 +390,13 @@ export default (exe: string): Plugin.Plugin => ({
     }
     const mode = async (id: string) => scope(id,await load())
     await load()
-    await ctx.session.hook("experimental.model.resolve", async event => {
-      if (event.kind !== "primary") return
-      const current = await load()
-      const p = routing(current === undefined ? known : current)
-      if (!p?.coordinator || !managed(p,event.sessionID)) return
-      // This hook is advisory on error. Select an unavailable model until the
-      // configured same-provider route is verified, rather than throwing.
-      const selected = event.model
-      event.model = { ...selected, id: "broski-unavailable" as typeof selected.id }
-      const ref = modelRef(p.coordinator)
-      if (!current || !ref || ref.providerID !== selected.providerID || !await isOwner(p,event.sessionID)) return
-      const { data } = await ctx.model.list({ types:["chat"] })
-      if (data.some(m => m.providerID === ref.providerID && m.id === ref.id &&
-          (!ref.variant || m.variants.some(v => v.id === ref.variant)))) event.model = ref as typeof selected
-    })
     await ctx.tool.hook("execute.before", async event => {
       const { tool, sessionID, messageID } = event
       const current = await load()
       const p = routing(current === undefined ? known : current)
       if (p && tool === "subagent") {
         const parent = await callerRoot(ctx,p,sessionID)
-        if (parent) {
+        if (parent === p.id) {
           if (!current || !await isOwner(p,parent) || event.info?.name !== tool || !event.input || typeof event.input !== "object")
             throw Error("Broski: worker route unavailable.")
           const input = event.input
@@ -567,13 +555,17 @@ export default (exe: string): Plugin.Plugin => ({
         Effect.catch(() => Effect.succeed(lastMatch === event.sessionID ? hold : undefined)),
       ))
       if (!text || text === hold) delete event.tools.broski_handoff
-      const guidance = !text && event.tools.broski_report && await Effect.runPromise(lead(exe, event.sessionID).pipe(
-        Effect.timeout("4 seconds"), Effect.catch(() => Effect.succeed(undefined)),
-      ))
+      const current = await load()
+      const policy = current === undefined ? known : current
+      const guidance = !text && event.tools.broski_report && await Effect.runPromise(
+        lead(exe, event.sessionID, event.tools.subagent ? policy?.worker ?? undefined : undefined).pipe(
+          Effect.timeout("4 seconds"), Effect.catch(() => Effect.succeed(undefined)),
+        ),
+      )
       if (!guidance) delete event.tools.broski_report
       const instruction = text || guidance
       if (instruction) event.system.push({ type: "text", text: instruction })
-      const protection = await mode(event.sessionID)
+      const protection = scope(event.sessionID, current)
       if (protection) {
         const requested = await Effect.runPromise(requestHere(event.sessionID).pipe(
           Effect.timeout("2 seconds"), Effect.catch(() => Effect.succeed(undefined)),

@@ -205,7 +205,9 @@ The first successful check pins the host, creation time, project and
 directory, plus the external registration directory's filesystem identity.
 The service can restart in place. A changed identity, moved or archived
 session, inaccessible service or incomplete history puts work on hold.
-Check the owner before replacing a binding. OpenCode supplies no stable
+Tracking on hold removes Broski's snapshot and managed guidance or tools
+for that project; ordinary OpenCode turns and independent delegations
+remain native. Check the owner before replacing a binding. OpenCode supplies no stable
 server certificate here; the trusted registration directory is part of
 the identity. Do not point it at a different installation or clone.
 
@@ -322,22 +324,34 @@ broski model ses_home worker "$worker_model"
 broski model ses_home coordinator "$coordinator_model"
 ```
 
-The adopted assistant keeps its selection. The coordinator setting applies
-to primary requests in independent local project sessions, including
-projects on review hold. Routing confers no task authority. OpenCode's
-experimental model resolution hook only supports the same provider and
-leaves the session picker unchanged. Check the completed assistant message
-for the effective model. External services control their own models.
+The adopted assistant and independent project sessions keep OpenCode's
+saved model selection. Broski does not intercept primary model requests or
+rewrite a session's selection, so manual provider, model and variant
+choices persist and sessions remain usable offline. Broski creates no
+coordinator sessions and does not edit existing session selections.
+OpenCode's native session creation accepts a model, and its picker assigns
+one explicitly. The saved coordinator preference is kept as a stored
+default preference, but no supported Broski path applies it automatically.
+Choose a model in OpenCode's picker or pass a model when creating a
+session with its native API; OpenCode persists that choice. External
+services control their own models.
 
-For native `subagent` calls from the assistant, those projects or their
-children, the plugin supplies the worker setting before native validation.
-This covers new and resumed workers. An explicit model argument wins.
-OpenCode cannot tell whether a human requested that argument. Changing
-either preference affects subsequent calls. Missing worker settings during
+For native `subagent` calls from the adopted assistant and its descendants,
+the plugin supplies the worker preference before native validation. This
+covers new and resumed workers. An explicit model argument wins. OpenCode
+cannot tell whether a human requested that argument. Changing the worker
+preference affects subsequent calls. Missing worker settings during
 routing, unavailable models and attempts to switch a busy worker fail
 instead of inheriting the parent. These checks require a loaded plugin
 and readable configuration. They cannot intercept other clients creating
 sessions directly or change a generation in flight.
+
+Independent local project leads keep their own model selection. When a
+worker preference is saved, Broski includes it as guidance in a local
+project lead's context so the lead can pass it to native subagents when
+appropriate and remains free to choose another model. Broski does not
+force worker models on project leads or their children, does not change
+remote service settings and installs nothing on other machines.
 
 `broski model ses_home off` removes both settings. Turning coordinator
 mode off or detaching also removes them.
