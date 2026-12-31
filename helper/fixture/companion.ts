@@ -165,7 +165,7 @@ const server = Effect.fnUntraced(function*(dir: string, env: Record<string, stri
   const request = async (path: string, body?: object, method = body ? "POST" : "GET") => {
     const response = await fetch(`${endpoint.url}/api/${path}`, {
       headers: { ...Service.headers(endpoint), "Content-Type": "application/json", "x-opencode-directory": dir },
-      method, body: JSON.stringify(body), signal: AbortSignal.timeout(20000), redirect: "error",
+      method, body: JSON.stringify(body), signal: AbortSignal.timeout(30000), redirect: "error",
     })
     assert(response.ok, `${method} ${path}: ${response.status}`)
     if (response.status !== 204) return await response.json() as unknown
@@ -1510,6 +1510,10 @@ marker="$(dirname "$config")/.slow-session-read"
 case "$path" in
   /api/session\?parentID=*) if [ ! -e "$marker" ]; then : > "$marker"; sleep 2.2; fi ;;
 esac
+[ ! -e "$(dirname "$config")/.slow-all-reads" ] || sleep 0.5
+if [ -e "$(dirname "$config")/.slow-info-timeout" ]; then
+  case "$path" in /api/info) sleep 4.2 ;; esac
+fi
 export OPENCODE_PASSWORD="$pw"
 shift 1
 exec opencode "$@"
@@ -1709,6 +1713,32 @@ exec opencode "$@"
     assert(!JSON.stringify(first.value).includes(fixturePassword) && !JSON.stringify(first.value).includes("ambient-fixture-secret"))
     console.log("PASS: coordinator status path uses isolated HTTPS profile CLI and keeps identity/evidence/child counts without creating subagents")
 
+    // Native HTTPS CLI startup cost across all fixed reads fits the bounded remote timeout.
+    writeFileSync(`${dir}/.config/fnox/.slow-all-reads`, "")
+    let slow
+    try {
+      slow = await call(home)
+    } finally {
+      rmSync(`${dir}/.config/fnox/.slow-all-reads`, { force: true })
+    }
+    const slowExternal = (slow.value.projects as Array<Record<string, unknown>>).find(row => row.project === externalRow.project)!
+    assert.equal(slowExternal.status, "idle", JSON.stringify(slowExternal))
+    assert.equal(slowExternal.reason, "")
+    assert.equal(slowExternal.project_identity, storedIdentity(externalRow.project as number))
+    console.log("PASS: slow native HTTPS reads keep external status available")
+
+    writeFileSync(`${dir}/.config/fnox/.slow-info-timeout`, "")
+    let timedOut
+    try {
+      timedOut = await call(home)
+    } finally {
+      rmSync(`${dir}/.config/fnox/.slow-info-timeout`, { force: true })
+    }
+    const timedOutExternal = (timedOut.value.projects as Array<Record<string, unknown>>).find(row => row.project === externalRow.project)!
+    assert.equal(timedOutExternal.status, "offline", JSON.stringify(timedOutExternal))
+    assert.match(timedOutExternal.reason as string, /^OpenCode service unavailable or timed out \(service info, timeout, \d+ms\)\.$/)
+    console.log("PASS: native HTTPS timeout keeps operation, category and elapsed diagnostics")
+
     const childSettled = async (parent: string) => {
       for (let i = 0; i < 200; i++) {
         if (JSON.stringify(await api(`session/${parent}/message?type=synthetic`)).includes("<background-result")) return true
@@ -1836,7 +1866,7 @@ exec opencode "$@"
     assert.equal(deniedRow.active_children, "unknown")
     assert.equal(deniedRow.total_children, "unknown")
     assert.equal(deniedRow.worker_state, "unknown")
-    assert.equal(deniedRow.reason, "OpenCode service unavailable or timed out.")
+    assert.match(deniedRow.reason as string, /^OpenCode service unavailable or timed out \(service info, [a-z/]+, \d+ms\)\.$/)
     const deniedText = JSON.stringify(denied.value)
     assert(!deniedText.includes(fixturePassword) && !deniedText.includes("wrong-fixture-password") && !deniedText.includes("ambient-fixture-secret"))
     writeFileSync(`${dir}/.config/fnox/config.toml`, fnoxConfig, { mode: 0o600 })
@@ -1874,7 +1904,7 @@ exec opencode "$@"
     assert.equal(tlsBadRow.active_children, "unknown")
     assert.equal(tlsBadRow.total_children, "unknown")
     assert.equal(tlsBadRow.worker_state, "unknown")
-    assert.equal(tlsBadRow.reason, "OpenCode service unavailable or timed out.")
+    assert.match(tlsBadRow.reason as string, /^OpenCode service unavailable or timed out \(service info, [a-z/]+, \d+ms\)\.$/)
     assert.equal(untrustedHits, 0)
     assert(!JSON.stringify(tlsBadCall.value).includes(fixturePassword))
     cli("untrack", tlsBad.id)
@@ -1889,7 +1919,7 @@ exec opencode "$@"
     assert.equal(offlineRow.active_children, "unknown")
     assert.equal(offlineRow.total_children, "unknown")
     assert.equal(offlineRow.worker_state, "unknown")
-    assert.equal(offlineRow.reason, "OpenCode service unavailable or timed out.")
+    assert.match(offlineRow.reason as string, /^OpenCode service unavailable or timed out \(service info, [a-z/]+, \d+ms\)\.$/)
     assert.equal((await children(home)).length, fallbackBefore)
     assert(!JSON.stringify(offline.value).includes(fixturePassword) && !JSON.stringify(offline.value).includes("ambient-fixture-secret"))
     cli("detach")

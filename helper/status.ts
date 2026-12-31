@@ -20,7 +20,7 @@ function projectStatus(state: string, execution: string, reason: string, verifie
   if (verified) return "verified"
   if (state === "cancelled") return "stopped"
   if (state === "unavailable") {
-    if (reason === serviceUnavailable) return "offline"
+    if (reason === serviceUnavailable || reason.startsWith(`${serviceUnavailable.slice(0, -1)} (`)) return "offline"
     if (reason.includes("worktree") || reason.includes("confirmation")) return "waiting"
     return "unknown"
   }
