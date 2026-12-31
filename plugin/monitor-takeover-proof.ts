@@ -1,7 +1,7 @@
 // Temporary CI proof: one real OpenCode 2.7.0 process reloads Broski plugins.
 import { Effect, Schema } from "effect"
 import { execFileSync, spawn, type ChildProcess } from "node:child_process"
-import { chmodSync, copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync, watch } from "node:fs"
 import { hostname, tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -357,6 +357,20 @@ function readCalls(env: Record<string, string>): Call[] {
   })
 }
 const since = (calls: Call[], mark: number) => calls.slice(mark)
+// Reads CLI calls, store file events and streams while nothing changes.
+async function idle(label: string, env: Record<string, string>, pid: number, state: ProxyState, ms: number) {
+  let touches = 0
+  const watcher = watch(join(env.XDG_DATA_HOME!, "broski"), () => { touches++ })
+  await sleep(2000)
+  touches = 0
+  const mark = readCalls(env).length, total = state.totalStreams, started = Date.now()
+  await sleep(ms)
+  const seconds = (Date.now() - started) / 1000
+  const calls = pluginCalls(since(readCalls(env), mark), pid).length
+  watcher.close()
+  console.log(`CONTROL [${label}] idle ${seconds.toFixed(1)}s: CLI calls=${calls} (${(calls / seconds).toFixed(2)}/s), store events=${touches} (${(touches / seconds).toFixed(2)}/s), open streams=${state.openStreams}, streams opened=${state.totalStreams - total}`)
+  return calls / seconds
+}
 const pluginCalls = (calls: Call[], pid: number) => calls.filter(call => call.source === "plugin" && call.ppid === pid)
 const monitorCalls = (calls: Call[], pid: number, label: string, home: string) =>
   pluginCalls(calls, pid).filter(call => call.label === label && call.id === home &&
@@ -561,10 +575,8 @@ async function runScenario(archives: string, options: {
     console.log(`PASS [${options.oldLabel}] old monitor running in OpenCode pid=${localPid} (old monitor calls=${initialOldCalls.length}, open streams=${proxy.state.openStreams})`)
 
     // Nothing in this script touches the store here, so calls are the monitor's own.
-    await sleep(2000)
-    const quietMark = readCalls(scenario.localEnv).length
-    await sleep(3000)
-    console.log(`CONTROL [${options.oldLabel}] idle monitor calls in 3s=${pluginCalls(since(readCalls(scenario.localEnv), quietMark), localPid).length}`)
+    const idleTime = options.oldLabel === "779a3ad" ? 60000 : 3000
+    await idle(`${options.oldLabel} before`, scenario.localEnv, localPid, proxy.state, idleTime)
 
     await promptSession(scenario.local, probeA.id, locA, "initial probe A")
     await promptSession(scenario.local, probeB.id, locB, "initial probe B")
@@ -727,10 +739,8 @@ async function runScenario(archives: string, options: {
       throw Error(`external conversation duplicates: expected=${expected.length}, user=${userMessages.length}, unique=${unique.size}, synthetic=${syntheticMessages.length}`)
     console.log(`PASS [${options.oldLabel}] no duplicate handoff receipts or messages on external conversation (user=${userMessages.length}, unique=${unique.size}, synthetic=${syntheticMessages.length})`)
 
-    await sleep(2000)
-    const idleMark = readCalls(scenario.localEnv).length
-    await sleep(3000)
-    console.log(`CONTROL [${options.oldLabel}] idle new monitor calls in 3s=${pluginCalls(since(readCalls(scenario.localEnv), idleMark), localPid).length}`)
+    const rate = await idle(`${options.oldLabel} after`, scenario.localEnv, localPid, proxy.state, idleTime)
+    if (rate >= 1) throw Error(`the idle monitor still calls the CLI ${rate.toFixed(2)} times a second`)
 
     const activeA = await pluginEntry(scenario.local, locA, "broski")
     const activeB = await pluginEntry(scenario.local, locB, "broski")
