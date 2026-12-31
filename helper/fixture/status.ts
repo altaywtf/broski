@@ -1,0 +1,113 @@
+import { strict as assert } from "node:assert"
+import { renameSync, rmSync, writeFileSync } from "node:fs"
+
+const T = 1_700_000_000_000
+const row = (overrides: Record<string, unknown> = {}) => ({
+  source: "ses_local",
+  project: 1,
+  task: "check work",
+  checked_ms: T - 50,
+  owner: "local",
+  service: "local",
+  execution: "idle",
+  observed_ms: T - 50,
+  action: "msg_action",
+  action_seen_ms: T - 40,
+  verified_outcome: null,
+  verified_ms: null,
+  outstanding: 1,
+  missing: "verified outcome",
+  state: "active",
+  evidence: null,
+  reason: "",
+  background: 0,
+  active_children: 0,
+  total_children: 0,
+  reports: [],
+  ...overrides,
+})
+
+const brief = (responsibilities: unknown[]) => JSON.stringify({
+  identity: "Broski, personal assistant",
+  responsibilities,
+})
+
+// Replay older CLI responses through OpenCode's installed broski_projects tool.
+// Only --refresh is substituted; the adopted conversation and grants stay real.
+export async function replayStatus(dir: string, local: number, external: number,
+  identity: (revision: number) => string, read: () => Promise<{ checked_ms: number; projects: Record<string, unknown>[] }>) {
+  const bin = `${dir}/bin/broski`
+  const replay = async (rows: unknown[]) => {
+    writeFileSync(`${dir}/snapshot.json`, brief(rows), { mode: 0o600 })
+    return read()
+  }
+  renameSync(bin, `${bin}.real`)
+  try {
+    writeFileSync(bin, `#!/bin/sh
+if [ "$1" = --refresh ]; then
+  cat >/dev/null
+  exec cat "$HOME/snapshot.json"
+fi
+exec "$0.real" "$@"
+`, { mode: 0o700 })
+    const result = await replay([
+      row({ project: local }),
+      row({ project: 2, background: 1, execution: "idle", state: "pending" }),
+      row({ project: 3, state: "cancelled", outstanding: 0, evidence: "msg_cancel", action: null, missing: null }),
+      row({ project: 4, state: "active", execution: "running", action: null, missing: null }),
+      row({ project: 5, state: "active", verified_outcome: "msg_action", verified_ms: T - 20, outstanding: 0, missing: null }),
+      row({ project: 6, state: "unavailable", execution: "unknown", reason: "OpenCode service unavailable or timed out." }),
+      row({ project: 7, state: "unavailable", execution: "unknown", reason: "" }),
+      row({ project: 8, state: "active", execution: "idle", active_children: 2, total_children: 3 }),
+      row({ project: 9, state: "active", execution: "idle", active_children: "unknown", total_children: 2 }),
+      row({ project: 10, state: "active", execution: "idle", active_children: 0, total_children: 2 }),
+      row({ project: 11, state: "active", execution: "idle", active_children: 0, total_children: 0 }),
+    ])
+    assert.deepEqual(result.projects.map(project => project.status), [
+      "idle", "waiting", "stopped", "running", "verified", "offline", "unknown", "running", "idle", "idle", "idle",
+    ])
+    const [first, background, stopped, , verified, offline, , busy, unknown, idle, empty] = result.projects
+    const elapsed = result.checked_ms - T
+    assert(Number.isSafeInteger(elapsed) && elapsed >= 0)
+    const check = (actual: Record<string, unknown>, expected: Record<string, unknown>) => {
+      for (const [key, value] of Object.entries(expected)) assert.deepEqual(actual[key], value, key)
+    }
+    check(first, {
+      project_identity: identity(local),
+      expected: "verified outcome",
+      background: false,
+      latest_evidence: { kind: "action", id: "msg_action", age_ms: elapsed + 40 },
+      checked_age_ms: elapsed + 50,
+      lead_activity: "idle", active_children: 0, total_children: 0, worker_state: "never",
+    })
+    check(background, { background: true, execution: "idle", state: "pending" })
+    check(busy, { lead_activity: "idle", active_children: 2, total_children: 3, worker_state: "active" })
+    check(unknown, { lead_activity: "idle", active_children: "unknown", total_children: 2, worker_state: "unknown" })
+    check(idle, { active_children: 0, total_children: 2, worker_state: "inactive" })
+    check(empty, { active_children: 0, total_children: 0, worker_state: "never" })
+    check(stopped, { expected: null, latest_evidence: { kind: "evidence", id: "msg_cancel", age_ms: elapsed + 50 } })
+    check(verified, {
+      expected: null, verified_outcome: "msg_action",
+      latest_evidence: { kind: "verified_outcome", id: "msg_action", age_ms: elapsed + 20 },
+    })
+    assert.equal(offline.reason, "OpenCode service unavailable or timed out.")
+    const remote = await replay([
+      row({ project: external, service: "external", owner: "build-owner", source: null, command: "fixture-hidden", credential: "fixture-hidden" }),
+    ])
+    check(remote.projects[0], {
+      project_identity: identity(external),
+      service: "external",
+      owner: "build-owner",
+      status: "idle",
+      lead_activity: "idle",
+      active_children: 0,
+      total_children: 0,
+      worker_state: "never",
+    })
+    assert(!("source" in remote.projects[0]))
+    assert(!/command|credential|fixture-hidden/.test(JSON.stringify(remote)), "Unexpected raw status field")
+  } finally {
+    renameSync(`${bin}.real`, bin)
+    rmSync(`${dir}/snapshot.json`, { force: true })
+  }
+}

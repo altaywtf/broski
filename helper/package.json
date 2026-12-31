@@ -6,8 +6,8 @@
   "scripts": {
     "build": "bun build.ts",
     "launcher": "cc -std=c11 -O2 -Wall -Wextra -Werror -static launcher.c -o broski-launcher",
-    "check": "tsc --types bun --noEmit --strict --skipLibCheck --module preserve --target esnext main.ts build.ts chosen.ts talk.ts server.ts fixture/companion.ts fixture/remote.ts remote.ts remote.test.ts status.ts status.test.ts",
-    "test": "bun test remote.test.ts status.test.ts"
+    "check": "tsc --types bun --noEmit --strict --skipLibCheck --module preserve --target esnext main.ts build.ts chosen.ts talk.ts server.ts fixture/companion.ts fixture/remote.ts remote.test.ts",
+    "test": "bun test remote.test.ts"
   },
   "dependencies": {
     "@opencode/client": "2.6.7",

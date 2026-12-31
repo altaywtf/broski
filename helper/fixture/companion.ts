@@ -6,6 +6,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { homedir, hostname, networkInterfaces, tmpdir } from "node:os"
 import { join } from "node:path"
 import { Database } from "bun:sqlite"
+import { replayStatus } from "./status"
 
 const opencode = Bun.which("opencode")
 const darwin = process.platform === "darwin" && Bun.which("sandbox-exec")
@@ -1638,6 +1639,8 @@ printf '%s\n' "$pw"
   let events = new AbortController()
   let streams = 0
   let disconnected = false
+  let redirect = false
+  let captures = 0
   let pauseRead = ""
   let captured = Promise.withResolvers<void>()
   let releaseRead = Promise.withResolvers<void>()
@@ -1648,12 +1651,18 @@ printf '%s\n' "$pw"
     tls: { key: readFileSync(key), cert: readFileSync(cert) },
     async fetch(req) {
       const url = new URL(req.url)
+      if (url.pathname === "/capture") {
+        captures++
+        return new Response(null, { status: 403 })
+      }
       if (req.method !== "GET" && !(req.method === "POST" && url.pathname.endsWith("/synthetic")))
         return new Response(null, { status: 405 })
       traffic.push(`${req.method} ${url.pathname}`)
       if (disconnected) return new Response(null, { status: 503 })
       if (req.headers.get("authorization") !== expectedAuth)
         return Response.json({ _tag: "UnauthorizedError" }, { status: 401 })
+      if (redirect && req.method === "POST")
+        return new Response(null, { status: 307, headers: { location: "/capture" } })
       if (failChildren && url.pathname === "/api/session" && url.searchParams.has("parentID"))
         return Response.json({ _tag: "FixtureError" }, { status: 503 })
       try {
@@ -1690,10 +1699,10 @@ printf '%s\n' "$pw"
   const untrustedPort = untrusted.port!
   const api = yield* server(dir, mainEnv, [proxyPort, untrustedPort])
   yield* Effect.tryPromise(async () => {
-    const create = async (target: API, title: string, directory: string) => Schema.decodeUnknownSync(Schema.Struct({
+    const create = async (target: API, title: string, directory: string, permissions?: unknown[]) => Schema.decodeUnknownSync(Schema.Struct({
       id: Schema.String, time: Schema.Struct({ created: Schema.Int }),
     }))(await target("session", {
-      title, model: { providerID: "fixture", id: "dummy" }, location: { directory },
+      title, model: { providerID: "fixture", id: "dummy" }, location: { directory }, permissions,
     }))
     const children = async (parent: string) => list(await api(`session?parentID=${parent}`))
     const call = async (id: string, text = "check project status") => {
@@ -1736,7 +1745,9 @@ printf '%s\n' "$pw"
     }
 
     cli("setup")
-    const home = (await create(api, "Status Home", dir)).id
+    const home = (await create(api, "Status Home", dir, [
+      { action: "broski_handoff", resource: "*", effect: "allow" },
+    ])).id
     const project = (await create(api, "Status Project", `${dir}/other`)).id
     const archived = (await create(api, "Archived Project", `${dir}/other`)).id
     const stopped = (await create(api, "Stopped Project", `${dir}/other`)).id
@@ -1779,7 +1790,14 @@ printf '%s\n' "$pw"
       const authorize = { name: "broski_handoff", arguments: JSON.stringify({ project: number, requestApproval: true }) }
       tool = authorize
       await api(`session/${home}/prompt`,{text:"reject assignment"})
-      await api(await permission(api,home),{decision:"reject"})
+      const reject = await permission(api,home)
+      const [request] = Schema.decodeUnknownSync(Schema.Array(Schema.Struct({
+        action: Schema.String, resources: Schema.Array(Schema.String), save: Schema.optional(Schema.Array(Schema.String)),
+      })))(await api(`session/${home}/permission`))
+      assert.equal(request.action, "broski_handoff")
+      assert.deepEqual(request.resources, [external.id, `project #${number}`, externalOrigin, hostname(), peer, JSON.stringify("external status")])
+      assert.deepEqual(request.save ?? [], [])
+      await api(reject,{decision:"reject"})
       await wait(api,home)
       assert(!traffic.some(r => r.startsWith("POST")))
       handoffAction = shell("touch delivered")
@@ -1846,6 +1864,36 @@ printf '%s\n' "$pw"
       assert.equal(streams,3)
       assert.equal(traffic.filter(r => r.startsWith("POST")).length,1)
       console.log("PASS: HTTPS two roots, one stream, zero ordinary reads, one POST, native replay, receipt, action, reconnect hold and cancellation during hydration")
+      const third = await create(owner, "Replacement assignment", peer)
+      const track = (task: string) => cli("track", third.id, task, externalOrigin, hostname(), String(third.time.created), peer, "third-owner", fixtureProfile)
+      const current = () => JSON.parse(cli("brief").split("\n")[1]).responsibilities.find((r: {owner:string}) => r.owner === "third-owner")
+      track("original task")
+      await until(() => current()?.state === "active")
+      const ask = async () => {
+        tool = { name: "broski_handoff", arguments: JSON.stringify({ project: current().project, requestApproval: true }) }
+        await api(`session/${home}/prompt`, { text: "send the current assignment" })
+        return permission(api, home)
+      }
+      const stale = await ask()
+      cli("untrack", third.id)
+      track("replacement task")
+      await until(() => current()?.state === "active")
+      await api(stale, { decision: "once" })
+      await wait(api, home)
+      assert.equal(traffic.filter(r => r.startsWith("POST")).length, 1)
+      assert.deepEqual(current().reports, [])
+      redirect = true
+      await api(await ask(), { decision: "once" })
+      await wait(api, home)
+      assert.equal(current().reports[0].delivery, "reserved")
+      tool = { name: "broski_handoff", arguments: JSON.stringify({ project: current().project }) }
+      await api(`session/${home}/prompt`, { text: "check duplicate after redirect" })
+      await wait(api, home)
+      assert(JSON.stringify(await api(`session/${home}/message?type=assistant&order=desc&limit=2`)).includes("already attempted"))
+      assert.equal(traffic.filter(r => r.startsWith("POST")).length, 2)
+      assert.equal(captures, 0)
+      assert.equal(list(await owner(`session/${third.id}/message?type=synthetic`)).length, 0)
+      console.log("PASS: standing allow still asks once, stale approval refused, HTTPS 307 neither followed nor retried")
       cli("detach")
       return
     }
@@ -1927,6 +1975,8 @@ printf '%s\n' "$pw"
     assert(!fnoxCalls.join("\n").includes(fixturePassword) && !fnoxCalls.join("\n").includes("ambient-fixture-secret"))
     assert(!JSON.stringify(first.value).includes(fixturePassword) && !JSON.stringify(first.value).includes("ambient-fixture-secret"))
     console.log("PASS: shared HTTPS client keeps identity/evidence/child counts without creating subagents")
+    await replayStatus(dir, local.project as number, externalRow.project as number, storedIdentity, async () => (await call(home)).value)
+    console.log("PASS: installed status tool replays CLI evidence ages, partial worker counts and external field filtering")
 
     // Fixed reads share a bounded remote timeout.
     writeFileSync(`${dir}/.config/fnox/.slow-all-reads`, "")
@@ -2561,6 +2611,24 @@ const lab = Effect.gen(function*() {
       old.run("DROP VIEW follow_up")
       assert(cli("--sources",home).includes(project))
       assert(cli("brief").includes(marker))
+      // Refresh can be the first operation after upgrading an existing store.
+      for (const [op, ...columns] of [
+        ["--refresh", "background", "reason"], ["--refresh", "background"],
+        ["--refresh", "total_children"], ["--sync", "total_children"],
+      ]) {
+        const grants = JSON.parse(cli("--sources",home)) as Array<{source:string; revision:number; generation:number}>
+        {
+          using legacy = new Database(`${dir}/data/broski/broski.db`, { readwrite: true, create: false })
+          for (const column of columns) legacy.run(`ALTER TABLE project_status DROP COLUMN ${column}`)
+        }
+        const refreshed = execFileSync(`${dir}/bin/broski`, [op,home], {
+          env, cwd: dir, encoding: "utf8", timeout: 5000,
+          input: JSON.stringify(grants.map(({source,revision,generation}) => ({source,revision,generation,coverage:"current"}))),
+        })
+        assert(refreshed.includes(marker))
+        assert(cli("brief").includes(marker))
+      }
+      console.log("PASS: first refresh and sync migrate older stores without losing the assignment")
       return { home, project, ongoing, original, unrelated }
     })
   }))

@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect, setSystemTime, test } from "bun:test"
 import {
   createReadOnlyClient, observeRemote, RemoteReconciler, remoteSignal, subscribeRemoteEvents,
   type RemoteBinding, type RemoteGrant, type RemoteTransport,
@@ -123,6 +123,15 @@ const auth = (value: string): RemoteTransport => async (input, init) => {
   const headers = new Headers(init?.headers)
   headers.set("authorization", value)
   return fetch(input, { ...init, headers })
+}
+
+// The HTTP server may cache Date across a second boundary. Control both
+// clocks so the only skew is the one the scenario asks for.
+const clock = (remoteNow: number): RemoteTransport => async (input, init) => {
+  const response = await auth("Basic fixture-a")(input, init)
+  const headers = new Headers(response.headers)
+  headers.set("date", new Date(remoteNow).toUTCString())
+  return new Response(await response.arrayBuffer(), { status: response.status, headers })
 }
 
 const binding = (url: string, hostname: string, pid: number, source: string, created = T,
@@ -377,18 +386,20 @@ describe("remote native observation", () => {
     const source = "ses_fixture_before_grant"
     const a = makeService({ hostname: "fixture-a", pid: 58501, auth: "Basic fixture-a" })
     try {
-      const now = Date.now()
+      const now = T + 500
+      setSystemTime(now)
       a.sessions.set(source, sessionInfo(source, "prj_fixture", "/synthetic/a", now - 10_000))
       a.messages.set(source, [userMessage("msg_old_prompt", "old prompt", now - 50)])
       a.inbox.set(source, [])
       a.jobs.set(source, [])
-      const client = createReadOnlyClient({ origin: a.url, sessions: [source], transport: auth("Basic fixture-a") })
+      const client = createReadOnlyClient({ origin: a.url, sessions: [source], transport: clock(now) })
       const observed = await observeRemote({
         binding: binding(a.url, "fixture-a", 58501, source, now - 10_000),
         grant: grant(source, 1, now), client,
       })
       expect(observed).toMatchObject({ coverage: "current", latest: "", cancel: "" })
     } finally {
+      setSystemTime()
       a.stop()
     }
   })
@@ -397,26 +408,21 @@ describe("remote native observation", () => {
     const source = "ses_fixture_clock"
     const a = makeService({ hostname: "fixture-a", pid: 58001, auth: "Basic fixture-a" })
     try {
-      const localNow = Date.now()
+      const localNow = T + 500
+      setSystemTime(localNow)
       const remoteNow = localNow - 5000
       a.sessions.set(source, sessionInfo(source, "prj_fixture", "/synthetic/a", localNow - 10_000))
       a.messages.set(source, [userMessage("msg_skew_cancel", "Broski: cancel", localNow - 4000)])
       a.inbox.set(source, [])
       a.jobs.set(source, [])
-      const base = auth("Basic fixture-a")
-      const skewed: RemoteTransport = async (input, init) => {
-        const response = await base(input, init)
-        const headers = new Headers(response.headers)
-        headers.set("date", new Date(remoteNow).toUTCString())
-        return new Response(await response.arrayBuffer(), { status: response.status, headers })
-      }
-      const client = createReadOnlyClient({ origin: a.url, sessions: [source], transport: skewed })
+      const client = createReadOnlyClient({ origin: a.url, sessions: [source], transport: clock(remoteNow) })
       const observed = await observeRemote({
         binding: binding(a.url, "fixture-a", 58001, source, localNow - 10_000),
         grant: grant(source, 1, localNow), client,
       })
       expect(observed).toMatchObject({ coverage: "current", latest: "msg_skew_cancel", cancel: "msg_skew_cancel" })
     } finally {
+      setSystemTime()
       a.stop()
     }
   })

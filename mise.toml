@@ -57,9 +57,24 @@ echo "$archive"
 '''
 
 [tasks.companion]
-description = "Exercise an isolated installed conversation on macOS with OpenCode 2.7.0"
+description = "Exercise the installed companion after setup"
 depends = ["companion-build"]
-run = 'bun helper/fixture/companion.ts'
+shell = "bash -euo pipefail -c"
+run = '''
+version=$(sed -n 's/^    version: "\(.*\)"/\1/p' package.blood)
+bash packaging/verify-companion.sh "dist/homebrew-broski/broski-$version.tar.gz" "$@"
+'''
+
+[tasks.verify-companion]
+description = "Verify the installed companion from source and optionally roll back to a previous archive"
+shell = "bash -euo pipefail -c"
+run = '''
+blood pkg fetch
+blood run lab/setup_sqlite.blood
+bun install --cwd helper --frozen-lockfile --ignore-scripts
+bun run --cwd helper check
+mise run companion -- "$@"
+'''
 
 [tasks.companion-direct]
 description = "Exercise isolated installed direct coordinator handoff proof on macOS with OpenCode 2.7.0"
