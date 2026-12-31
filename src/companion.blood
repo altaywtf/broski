@@ -327,20 +327,43 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
         return report("Admission unavailable.",2)?
     }
     if op == "--handoff-remote" && args.len() == 2 {
-        if !companion_schema() { return report("Cannot upgrade store. Run broski setup.",2)? }
+        if !companion_schema() { return report_reason("Cannot upgrade store. Run broski setup.","store-unreadable",2)? }
         let attempt = std.json.decode_bytes<RemoteAttempt>(batch.view_of()) catch {
-            std.json.Bad { .. } => return report("Invalid remote handoff.",2)?
+            std.json.Bad { .. } => return report_reason("Invalid remote handoff.","invalid-data",2)?
         }
         let result = attempt_remote_handoff(session,attempt)
-        if result is .Some(assignment) { return report(assignment,0)? }
-        return report("Remote handoff not authorized, used, held or unavailable.",2)?
+        match result {
+            .Consumed { assignment } => return report(assignment,0)?,
+            .Invalid => return report_reason("Invalid remote handoff.","invalid-data",2)?,
+            .Busy => return report_reason(STORE_BUSY,"busy",2)?,
+            .Unreadable => return report_reason(STORE_UNREADABLE,"store-unreadable",2)?,
+            .Paused => return report_reason("Remote handoff paused.","paused",2)?,
+            .Attempted => return report_reason("Remote handoff not authorized, used, held or unavailable.","reserved",2)?,
+            .Admitted => return report_reason("Remote handoff not authorized, used, held or unavailable.","admitted",2)?,
+            .Cancelled => return report_reason("Remote handoff not authorized, used, held or unavailable.","cancelled",2)?,
+            .Review => return report_reason("Remote handoff not authorized, used, held or unavailable.","review",2)?,
+            .Completed => return report_reason("Remote handoff not authorized, used, held or unavailable.","completed",2)?,
+            .Changed => return report_reason("Remote handoff not authorized, used, held or unavailable.","changed",2)?,
+            .Unknown => return report_reason("Remote handoff may already be reserved.","reservation-unknown",2)?,
+        }
     }
     if op == "--notice" && args.len() == 2 {
         let notice = std.json.decode_bytes<ProjectNotice>(batch.view_of()) catch {
-            std.json.Bad { .. } => return report("Invalid notice.",2)?
+            std.json.Bad { .. } => return report_reason("Invalid notice.","invalid-data",2)?
         }
-        if record_notice(session,notice) { return report("saved",0)? }
-        return report("Duplicate, stale or unavailable.",2)?
+        let result = record_notice(session,notice)
+        if result is .Saved { return report("saved",0)? }
+        if result is .Invalid { return report_reason("Invalid notice.","invalid-data",2)? }
+        if result is .Busy { return report_reason(STORE_BUSY,"busy",2)? }
+        if result is .Unreadable { return report_reason(STORE_UNREADABLE,"store-unreadable",2)? }
+        if result is .Duplicate { return report_reason("Duplicate, stale or unavailable.","duplicate",2)? }
+        if result is .Reserved { return report_reason("Duplicate, stale or unavailable.","reserved",2)? }
+        if result is .Admitted { return report_reason("Duplicate, stale or unavailable.","admitted",2)? }
+        if result is .Cancelled { return report_reason("Duplicate, stale or unavailable.","cancelled",2)? }
+        if result is .Review { return report_reason("Duplicate, stale or unavailable.","review",2)? }
+        if result is .Completed { return report_reason("Duplicate, stale or unavailable.","completed",2)? }
+        if result is .Limit { return report_reason("Duplicate, stale or unavailable.","limit",2)? }
+        return report_reason("Duplicate, stale or unavailable.","changed",2)?
     }
     if op == "--take" && args.len() == 2 && adopted(session) {
         if Storage.step("UPDATE project_notices SET pending=0 WHERE pending=1 AND revision IN (SELECT revision FROM projects LEFT JOIN project_status USING(revision) WHERE cancelled IS NULL AND latest IS NULL AND verified IS NULL)","","") == 0 &&

@@ -146,17 +146,95 @@ priv struct ProjectNotice {
     topic: str
 }
 
-priv fn record_notice(source: str, notice: ProjectNotice) -> bool needs { Storage } {
-    sdk_id(notice.message,"msg_") && execute("BEGIN IMMEDIATE") && Storage.step(r#"INSERT INTO project_notices
+@derive(Copy)
+priv enum NoticeResult {
+    Saved,
+    Invalid,
+    Busy,
+    Unreadable,
+    Duplicate,
+    Reserved,
+    Admitted,
+    Cancelled,
+    Review,
+    Completed,
+    Changed,
+    Limit,
+}
+
+priv fn record_notice(source: str, notice: ProjectNotice) -> NoticeResult needs { Storage } {
+    if !sdk_id(notice.message,"msg_") { return .Invalid }
+    let begin = Storage.step("BEGIN IMMEDIATE","","")
+    if begin == -2 { return .Busy }
+    if begin != 0 { return .Unreadable }
+    let payload = std.json.encode(notice)
+    let inserted = Storage.step(r#"INSERT INTO project_notices
         SELECT revision,?2->>'kind',?2->>'topic',?2->>'message',(?2->>'kind') IN ('milestone','blocker')
         FROM projects WHERE source=?1 AND revision=(?2->>'revision') AND cancelled IS NULL AND latest IS NULL
         AND owner=''
         AND NOT EXISTS(SELECT 1 FROM project_status s WHERE s.revision=projects.revision AND verified IS NOT NULL)
         AND ((?2->>'kind') NOT IN ('decision','critical') OR
             (SELECT count(*) FROM project_notices n WHERE n.revision=projects.revision AND kind IN ('decision','critical'))<4)
-        ON CONFLICT DO NOTHING RETURNING 1"#,source,std.json.encode(notice)) == 1 &&
-    (notice.kind!="handoff" || Storage.step(r#"UPDATE project_status SET action=NULL,action_seen=NULL
-        WHERE revision=(SELECT revision FROM projects WHERE source=?1)"#,source,"")==0) && execute("COMMIT")
+        ON CONFLICT DO NOTHING RETURNING 1"#,source,payload)
+    if inserted == -2 {
+        let _ = execute("ROLLBACK")
+        return .Busy
+    }
+    if inserted < 0 {
+        let _ = execute("ROLLBACK")
+        return .Unreadable
+    }
+    if inserted != 1 {
+        let code = Storage.step(r#"SELECT CASE
+            WHEN NOT EXISTS(SELECT 1 FROM projects p WHERE p.source=?1 AND p.revision=CAST(?2->>'revision' AS INTEGER)
+                AND p.owner='') THEN 1
+            WHEN EXISTS(SELECT 1 FROM projects p WHERE p.source=?1 AND p.revision=CAST(?2->>'revision' AS INTEGER)
+                AND p.cancelled IS NOT NULL) THEN 2
+            WHEN EXISTS(SELECT 1 FROM projects p WHERE p.source=?1 AND p.revision=CAST(?2->>'revision' AS INTEGER)
+                AND p.latest IS NOT NULL) THEN 3
+            WHEN EXISTS(SELECT 1 FROM projects p JOIN project_status s USING(revision)
+                WHERE p.source=?1 AND p.revision=CAST(?2->>'revision' AS INTEGER) AND s.verified IS NOT NULL) THEN 4
+            WHEN EXISTS(SELECT 1 FROM project_notices n WHERE n.revision=CAST(?2->>'revision' AS INTEGER)
+                AND n.kind=?2->>'kind' AND n.topic=?2->>'topic') THEN
+                CASE WHEN ?2->>'kind'='handoff' AND EXISTS(SELECT 1 FROM admissions a
+                    WHERE a.revision=CAST(?2->>'revision' AS INTEGER) AND a.kind='handoff'
+                      AND a.topic='general' AND a.receipt IS NOT NULL) THEN 5 ELSE 6 END
+            WHEN (?2->>'kind') IN ('decision','critical') AND (SELECT count(*) FROM project_notices n
+                WHERE n.revision=CAST(?2->>'revision' AS INTEGER) AND n.kind IN ('decision','critical'))>=4 THEN 7
+            ELSE 1 END"#,source,payload)
+        let _ = execute("ROLLBACK")
+        if code == -2 { return .Busy }
+        if code < 0 { return .Unreadable }
+        if code == 2 { return .Cancelled }
+        if code == 3 { return .Review }
+        if code == 4 { return .Completed }
+        if code == 5 { return .Admitted }
+        if code == 6 {
+            if notice.kind == "handoff" { return .Reserved }
+            return .Duplicate
+        }
+        if code == 7 { return .Limit }
+        return .Changed
+    }
+    if notice.kind == "handoff" {
+        let reset = Storage.step(r#"UPDATE project_status SET action=NULL,action_seen=NULL
+            WHERE revision=(SELECT revision FROM projects WHERE source=?1)"#,source,"")
+        if reset == -2 {
+            let _ = execute("ROLLBACK")
+            return .Busy
+        }
+        if reset != 0 {
+            let _ = execute("ROLLBACK")
+            return .Unreadable
+        }
+    }
+    let commit = Storage.step("COMMIT","","")
+    if commit == -2 { return .Busy }
+    if commit != 0 {
+        let _ = execute("ROLLBACK")
+        return .Unreadable
+    }
+    .Saved
 }
 
 @derive(std.Json)
@@ -216,11 +294,29 @@ priv fn pause_remote_handoff(source: str) -> bool needs { Storage } {
     true
 }
 
+priv enum RemoteResult {
+    Consumed { assignment: str },
+    Invalid,
+    Busy,
+    Unreadable,
+    Paused,
+    Attempted,
+    Admitted,
+    Cancelled,
+    Review,
+    Completed,
+    Changed,
+    Unknown,
+}
+
 // Reserve once before network I/O. A pause or assignment change during
 // preflight must win even when the caller holds an older snapshot.
-priv fn attempt_remote_handoff(source: str, attempt: RemoteAttempt) -> Option<str> needs { Storage } {
+priv fn attempt_remote_handoff(source: str, attempt: RemoteAttempt) -> RemoteResult needs { Storage } {
     let payload = std.json.encode(attempt)
-    if !valid_remote_attempt(attempt) || !execute("BEGIN IMMEDIATE") { return .None }
+    if !valid_remote_attempt(attempt) { return .Invalid }
+    let begin = Storage.step("BEGIN IMMEDIATE","","")
+    if begin == -2 { return .Busy }
+    if begin != 0 { return .Unreadable }
     let consumed = Storage.step(r#"INSERT INTO remote_handoffs(revision,source,identity,owner,assignment,state,message,attempted)
         SELECT p.revision,p.source,s.identity,p.owner,p.task,'attempted',?2->>'message',CAST(unixepoch('subsec')*1000 AS INTEGER)
         FROM projects p JOIN project_status s USING(revision) JOIN companion c USING(slot)
@@ -233,23 +329,66 @@ priv fn attempt_remote_handoff(source: str, attempt: RemoteAttempt) -> Option<st
             AND owner=excluded.owner AND assignment=excluded.assignment
         RETURNING 1"#,source,payload)
     if consumed != 1 {
+        if consumed == -2 {
+            let _ = execute("ROLLBACK")
+            return .Busy
+        }
+        if consumed < 0 {
+            let _ = execute("ROLLBACK")
+            return .Unreadable
+        }
+        let code = Storage.step(r#"SELECT CASE
+            WHEN EXISTS(SELECT 1 FROM paused_handoffs WHERE revision=CAST(?2->>'revision' AS INTEGER)) THEN 1
+            WHEN EXISTS(SELECT 1 FROM remote_handoffs r WHERE r.revision=CAST(?2->>'revision' AS INTEGER)
+                AND r.state='attempted') THEN
+                CASE WHEN EXISTS(SELECT 1 FROM admissions a WHERE a.revision=CAST(?2->>'revision' AS INTEGER)
+                    AND a.kind='handoff' AND a.topic='general' AND a.receipt IS NOT NULL) THEN 3 ELSE 2 END
+            WHEN EXISTS(SELECT 1 FROM projects p WHERE p.source=?1 AND p.revision=CAST(?2->>'revision' AS INTEGER)
+                AND p.cancelled IS NOT NULL) THEN 4
+            WHEN EXISTS(SELECT 1 FROM projects p WHERE p.source=?1 AND p.revision=CAST(?2->>'revision' AS INTEGER)
+                AND p.latest IS NOT NULL) THEN 5
+            WHEN EXISTS(SELECT 1 FROM projects p JOIN project_status s USING(revision)
+                WHERE p.source=?1 AND p.revision=CAST(?2->>'revision' AS INTEGER) AND s.verified IS NOT NULL) THEN 6
+            ELSE 7 END"#,source,payload)
         let _ = execute("ROLLBACK")
-        return .None
+        if code == -2 { return .Busy }
+        if code < 0 { return .Unreadable }
+        if code == 1 { return .Paused }
+        if code == 2 { return .Attempted }
+        if code == 3 { return .Admitted }
+        if code == 4 { return .Cancelled }
+        if code == 5 { return .Review }
+        if code == 6 { return .Completed }
+        return .Changed
     }
     let notice = Storage.step(r#"INSERT INTO project_notices(revision,kind,topic,message,pending)
         SELECT revision,'handoff','general',message,0 FROM remote_handoffs
         WHERE source=?1 AND revision=(?2->>'revision') AND state='attempted' AND message=(?2->>'message')
         ON CONFLICT DO NOTHING RETURNING 1"#,source,payload)
-    if notice != 1 ||
-        Storage.step(r#"UPDATE project_status SET action=NULL,action_seen=NULL
-            WHERE revision=(?2->>'revision') AND EXISTS(SELECT 1 FROM remote_handoffs r
-                WHERE r.revision=project_status.revision AND r.source=?1 AND r.message=(?2->>'message'))"#,source,payload) != 0 ||
-        !execute("COMMIT") {
+    if notice != 1 {
         let _ = execute("ROLLBACK")
-        return .None
+        if notice == -2 { return .Busy }
+        if notice < 0 { return .Unreadable }
+        return .Changed
     }
-    read_record(r#"SELECT json_object('revision',revision,'assignment',assignment)
+    let updated = Storage.step(r#"UPDATE project_status SET action=NULL,action_seen=NULL
+        WHERE revision=(?2->>'revision') AND EXISTS(SELECT 1 FROM remote_handoffs r
+            WHERE r.revision=project_status.revision AND r.source=?1 AND r.message=(?2->>'message'))"#,source,payload)
+    if updated != 0 {
+        let _ = execute("ROLLBACK")
+        if updated == -2 { return .Busy }
+        return .Unreadable
+    }
+    let commit = Storage.step("COMMIT","","")
+    if commit != 0 {
+        let _ = execute("ROLLBACK")
+        if commit == -2 { return .Busy }
+        return .Unreadable
+    }
+    let record = read_record(r#"SELECT json_object('revision',revision,'assignment',assignment)
         FROM remote_handoffs WHERE revision=?1 AND ?2=0 AND state='attempted'"#,attempt.revision,0)
+    if record is .Some(assignment) { return .Consumed { assignment } }
+    .Unknown
 }
 
 priv fn companion_brief(include_private: bool) -> Option<str> needs { Storage } {
