@@ -44,6 +44,12 @@ const page = Schema.Struct({
   })),
   cursor: Schema.Struct({ next: Schema.optional(Schema.NullOr(Schema.String)) }),
 })
+const childPage = Schema.Struct({
+  data: Schema.Array(Schema.Struct({
+    id: sessionID, parentID: Schema.String, fork: Schema.optional(Schema.Unknown),
+  })),
+  cursor: Schema.Struct({ next: Schema.optional(Schema.NullOr(Schema.String)) }),
+})
 
 // The CLI takes a nonblocking exclusive writer lock. Concurrent tools can
 // share an assistant message and must not contend with each other or refresh.
@@ -59,7 +65,43 @@ const run = (exe: string, op: string, id: string, input = "") => {
   return op === "--sources" || op === "--route" || op === "--coordinator" || op === "--reported" ? command : writer.withPermits(1)(command)
 }
 
-const read = (endpoint: Endpoint, path: string) => Effect.tryPromise(async signal => {
+type RemoteBinding = { origin: string; profile: string }
+type Target = Endpoint & { remote?: RemoteBinding }
+const profileName = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
+const remoteOrigin = (value: string) => {
+  if (!value || value.length > 512) return
+  try {
+    const url = new URL(value)
+    if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash ||
+        url.pathname !== "/" || value !== url.origin) return
+    return url.origin
+  } catch {}
+}
+const remoteApi = (binding: RemoteBinding, path: string, signal: AbortSignal) => new Promise<string>((resolve, reject) => {
+  if (!/^[a-zA-Z0-9][^\s\0]*$/.test(path) || path.length > 4000 || path.includes("..")) {
+    reject(Error("Invalid remote API path")); return
+  }
+  const home = process.env.HOME
+  if (!home || !home.startsWith("/")) { reject(Error("Remote profile unavailable")); return }
+  const env = { ...process.env }
+  // Only the selected native fnox profile injects OPENCODE_PASSWORD.
+  delete env.OPENCODE_PASSWORD
+  delete env.OPENCODE_SERVER_PASSWORD
+  env.FNOX_NON_INTERACTIVE = "1"
+  const child = execFile("fnox", [
+    "-c", join(home, ".config/fnox/config.toml"), "-P", binding.profile,
+    "--no-defaults", "exec", "--", "opencode", "api", "--server", binding.origin, "GET", `/api/${path}`,
+  ], { env, cwd: "/", signal, timeout: 4000, maxBuffer: 1_048_576 }, (error, out) => {
+    if (error) reject(Error("OpenCode remote request failed"))
+    else resolve(out.trim())
+  })
+  child.stdin?.on("error", reject).end()
+})
+const read = (endpoint: Target, path: string) => Effect.tryPromise(async signal => {
+  if (endpoint.remote) {
+    const output = await remoteApi(endpoint.remote, path, signal)
+    try { return JSON.parse(output) as unknown } catch { throw Error("Invalid remote response") }
+  }
   const response = await fetch(new URL(`/api/${path}`, endpoint.url), {
     headers: Service.headers(endpoint), signal, redirect: "error",
   })
@@ -67,17 +109,19 @@ const read = (endpoint: Endpoint, path: string) => Effect.tryPromise(async signa
   return await response.json() as unknown
 })
 
-const independent = Effect.fnUntraced(function*(endpoint: Endpoint, id: string) {
+const independent = Effect.fnUntraced(function*(endpoint: Target, id: string) {
   const { data } = yield* Schema.decodeUnknownEffect(session)(yield* read(endpoint, `session/${id}`))
   if (data.id === id && data.fork === undefined && data.parentID === undefined && data.revert === undefined &&
       data.time.archived === undefined && data.time.created > 0 && data.projectID && data.location.directory.startsWith("/")) return data
 })
-const root = Effect.fnUntraced(function*(endpoint: Endpoint, id: string) {
+const root = Effect.fnUntraced(function*(endpoint: Target, id: string) {
   return !!(yield* independent(endpoint, id))
 })
 
 const ownerSpec = Schema.fromJsonString(Schema.Struct({
-  file: Schema.String, host: Schema.String, created: Schema.String, directory: Schema.String,
+  file: Schema.optional(Schema.String), endpoint: Schema.optional(Schema.String),
+  profile: Schema.optional(Schema.String), host: Schema.String, created: Schema.String,
+  directory: Schema.String, label: Schema.optional(Schema.String),
 }))
 const registration = Schema.fromJsonString(Schema.Struct({
   id: Schema.String, pid: Schema.Int, url: Schema.String, version: Schema.String,
@@ -114,7 +158,7 @@ const parseIdentity = (value: string) => {
 // A moved session keeps its ID and project. Only an exact registered worktree
 // of the same repository can explain a directory change; it still needs the
 // owner to confirm the new directory before tracking resumes.
-const worktreeMoved = Effect.fnUntraced(function*(endpoint: Endpoint, old: string, data: typeof session.Type["data"]) {
+const worktreeMoved = Effect.fnUntraced(function*(endpoint: Target, old: string, data: typeof session.Type["data"]) {
   if (!old.startsWith("/") || old === data.location.directory) return false
   const directory = data.location.directory
   const at = (path: string) => read(endpoint, `location?location[directory]=${encodeURIComponent(path)}`).pipe(
@@ -132,17 +176,34 @@ const worktreeMoved = Effect.fnUntraced(function*(endpoint: Endpoint, old: strin
 })
 const resolveOwnerState = Effect.fnUntraced(function*(here: Endpoint, grant: Pick<typeof source.Type,"source"|"identity"|"owner">) {
   const spec = grant.owner ? yield* Schema.decodeUnknownEffect(ownerSpec)(grant.owner) : undefined
-  const record = spec ? yield* registered(spec.file) : undefined
-  if (spec && (!record || record.url === here.url || record.pid === process.pid)) return
-  const endpoint = spec ? yield* Effect.tryPromise(() => Service.discover({ file: spec.file })) : here
-  if (!endpoint) return spec && record ? { reason: "OpenCode service unavailable or timed out." } : undefined
-  if (record && (endpoint.url !== record.url || !endpoint.auth)) return
+  const remote = spec?.endpoint && spec.profile && !spec.file ? remoteOrigin(spec.endpoint) : undefined
+  let endpoint: Target
+  let record: { id: string; pid: number; url: string; version: string; directory: string } | undefined
+  let service: string
+  if (spec && remote) {
+    if (spec.file || !profileName.test(spec.profile ?? "") || !spec.host ||
+        !spec.directory.startsWith("/") || spec.directory.length > 1024) return
+    endpoint = { url: remote, remote: { origin: remote, profile: spec.profile! } }
+    service = remote
+  } else if (spec) {
+    if (!spec.file) return
+    record = yield* registered(spec.file)
+    if (!record || record.url === here.url || record.pid === process.pid) return
+    const discovered = yield* Effect.tryPromise(() => Service.discover({ file: spec.file }))
+    if (!discovered) return { reason: "OpenCode service unavailable or timed out." }
+    if (discovered.url !== record.url || !discovered.auth) return
+    endpoint = discovered
+    service = record.directory
+  } else {
+    endpoint = here
+    service = "local"
+  }
   const server = yield* Schema.decodeUnknownEffect(info)(yield* read(endpoint, "info"))
-  if (!server.hostname || server.pid !== (record?.pid ?? process.pid) ||
-      (spec && (server.hostname !== spec.host || server.version !== record?.version))) return
+  if (!server.hostname ||
+      (record ? server.pid !== record.pid : !spec ? server.pid !== process.pid : false) ||
+      (spec && (server.hostname !== spec.host || (record ? server.version !== record.version : false)))) return
   const data = yield* independent(endpoint, grant.source)
   if (!data || (spec && spec.created !== String(data.time.created))) return
-  const service = record?.directory ?? "local"
   const identity = JSON.stringify([service, server.hostname, data.time.created, data.projectID, data.location.directory])
   if (identity.length > 2048) return
   const pins = grant.identity ? parseIdentity(grant.identity) : undefined
@@ -166,7 +227,7 @@ const resolveOwner = Effect.fnUntraced(function*(here: Endpoint, grant: Pick<typ
 
 // The plugin's session.context stops at compaction. Only the history API can
 // recover a missed input on the far side of that boundary.
-const collect = Effect.fnUntraced(function*(endpoint: Endpoint, project: typeof source.Type) {
+const collect = Effect.fnUntraced(function*(endpoint: Target, project: typeof source.Type) {
   const { since, revision, generation } = project
   const grant = { source: project.source, revision, generation }
   const { source } = grant
@@ -201,12 +262,34 @@ const collect = Effect.fnUntraced(function*(endpoint: Endpoint, project: typeof 
 })
 
 const activity = Schema.Struct({ data: Schema.Record(Schema.String, Schema.Struct({ type: Schema.Literal("running") })) })
-const executionAt = (endpoint: Endpoint, id: string) => read(endpoint, "session/active").pipe(
+const activeAt = (endpoint: Target) => read(endpoint, "session/active").pipe(
   Effect.flatMap(Schema.decodeUnknownEffect(activity)),
-  Effect.map(({ data }) => !Object.keys(data).every(Schema.is(sessionID)) ? "unknown" :
-    Object.hasOwn(data, id) ? "running" : "idle"),
+  Effect.flatMap(({ data }) => Object.keys(data).every(Schema.is(sessionID))
+    ? Effect.succeed(data)
+    : Effect.fail(Error("Malformed active sessions"))),
+)
+const executionAt = (endpoint: Target, id: string) => activeAt(endpoint).pipe(
+  Effect.map(data => Object.hasOwn(data, id) ? "running" : "idle"),
   Effect.catch(() => Effect.succeed("unknown")),
 )
+const childrenAt = Effect.fnUntraced(function*(endpoint: Target, id: string, active: Record<string, unknown>) {
+  const seen = new Set<string>()
+  let next: string | undefined
+  let count = 0
+  for (let pageIndex = 0; pageIndex < 4; pageIndex++) {
+    const query = `session?parentID=${encodeURIComponent(id)}&limit=50${next ? `&cursor=${encodeURIComponent(next)}` : ""}`
+    const { data, cursor } = yield* Schema.decodeUnknownEffect(childPage)(yield* read(endpoint, query))
+    for (const child of data) {
+      if (child.parentID !== id || child.id === id || seen.has(child.id)) return "unknown"
+      seen.add(child.id)
+      if (child.fork === undefined && Object.hasOwn(active, child.id)) count++
+    }
+    next = cursor.next ?? undefined
+    if (!next) return count
+    if (next.length > 4096) return "unknown"
+  }
+  return "unknown"
+})
 const evidence = Schema.Struct({ data: Schema.Array(Schema.Struct({
   type: Schema.String, id: messageID, time: Schema.Struct({ created: Schema.Int }),
   content: Schema.optional(Schema.Array(Schema.Struct({
@@ -252,10 +335,14 @@ const inspect = Effect.fnUntraced(function*(here: Endpoint, home: string, grant:
   const incoming = responses.length ? yield* observeMessages(here, home, grant.since, responses).pipe(
     Effect.catch(() => Effect.succeed(undefined)),
   ) : undefined
-  const execution = yield* executionAt(endpoint, grant.source)
+  const active = yield* activeAt(endpoint).pipe(Effect.catch(() => Effect.succeed(undefined)))
+  const execution = active ? (Object.hasOwn(active, grant.source) ? "running" : "idle") : "unknown"
+  const activeChildren = active
+    ? yield* childrenAt(endpoint, grant.source, active).pipe(Effect.catch(() => Effect.succeed("unknown")))
+    : "unknown"
   const after = yield* resolveOwnerState(here, grant)
   if (!after || "reason" in after || after.identity !== identity || owner.instance !== after.instance || endpoint.url !== after.endpoint.url) return unavailable
-  return { ...result, identity, execution, action: observed?.action,
+  return { ...result, identity, execution, active_children: activeChildren, action: observed?.action,
     deliveries: [...(observed?.deliveries ?? []), ...(incoming?.deliveries ?? [])] }
 })
 

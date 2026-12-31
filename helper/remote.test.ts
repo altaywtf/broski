@@ -373,6 +373,26 @@ describe("remote native observation", () => {
     }
   })
 
+  test("ignores a prompt just before the grant within HTTP Date resolution", async () => {
+    const source = "ses_fixture_before_grant"
+    const a = makeService({ hostname: "fixture-a", pid: 58501, auth: "Basic fixture-a" })
+    try {
+      const now = Date.now()
+      a.sessions.set(source, sessionInfo(source, "prj_fixture", "/synthetic/a", now - 10_000))
+      a.messages.set(source, [userMessage("msg_old_prompt", "old prompt", now - 50)])
+      a.inbox.set(source, [])
+      a.jobs.set(source, [])
+      const client = createReadOnlyClient({ origin: a.url, sessions: [source], transport: auth("Basic fixture-a") })
+      const observed = await observeRemote({
+        binding: binding(a.url, "fixture-a", 58501, source, now - 10_000),
+        grant: grant(source, 1, now), client,
+      })
+      expect(observed).toMatchObject({ coverage: "current", latest: "", cancel: "" })
+    } finally {
+      a.stop()
+    }
+  })
+
   test("uses the service Date header to find a cancellation across clock skew", async () => {
     const source = "ses_fixture_clock"
     const a = makeService({ hostname: "fixture-a", pid: 58001, auth: "Basic fixture-a" })

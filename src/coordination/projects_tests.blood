@@ -48,3 +48,17 @@ test "only pending work can carry background activity" {
     update.background = false
     assert valid_update(update)
 }
+
+test "active children are bounded or unknown" {
+    let update = ProjectUpdate { source: "ses_example", revision: 1, generation: 0, coverage: "current",
+        active_children: 0 }
+    assert valid_update(update)
+    update.active_children = 3
+    assert valid_update(update)
+    update.active_children = -1
+    assert valid_update(update)
+    update.active_children = -2
+    assert !valid_update(update)
+    update.active_children = 1001
+    assert !valid_update(update)
+}

@@ -2,7 +2,7 @@ import { Service } from "@opencode/client/service"
 import { Effect, Schema } from "effect"
 import { strict as assert } from "node:assert"
 import { execFileSync } from "node:child_process"
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { homedir, hostname, networkInterfaces, tmpdir } from "node:os"
 import { join } from "node:path"
 import { Database } from "bun:sqlite"
@@ -91,14 +91,15 @@ const fixture = `export default {
   },
 }`
 
-const server = Effect.fnUntraced(function*(dir: string, env: Record<string, string>, peer?: number) {
+const server = Effect.fnUntraced(function*(dir: string, env: Record<string, string>, peer?: number | number[]) {
   const socket = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() })
   const port = socket.port
   yield* Effect.promise(() => socket.stop(true))
+  const peers = peer === undefined ? [] : Array.isArray(peer) ? peer : [peer]
   const policy = `(version 1)(allow default)(deny network*)
     (allow network-inbound network-bind (local ip "localhost:${port}"))
     (allow network-outbound (remote ip "localhost:${port}") (remote ip "localhost:${env.STUB}"))
-    ${peer ? `(allow network-outbound (remote ip "localhost:${peer}"))` : ""}
+    ${peers.map(value => `(allow network-outbound (remote ip "localhost:${value}"))`).join(" ")}
     (deny file-read* (subpath (param "USER_HOME")))
     (deny file-write*)(allow file-write* (subpath (param "LAB")) (literal "/dev/null"))`
   const sandbox = darwin ? [
@@ -158,10 +159,13 @@ const server = Effect.fnUntraced(function*(dir: string, env: Record<string, stri
     if (child.exitCode === null) child.kill("SIGKILL")
     await child.exited
   }
+  const backend = (path: string) => fetch(`${endpoint.url}${path}`, {
+    headers: Service.headers(endpoint), redirect: "error", signal: AbortSignal.timeout(8000),
+  })
   return Object.assign(async (path: string, body?: object, method = body ? "POST" : "GET") => {
     const value = await request(path, body, method)
     if (value !== undefined) return Schema.decodeUnknownSync(Schema.Struct({ data: Schema.Unknown }))(value).data
-  }, { tui, port, raw: request, kill })
+  }, { tui, port, raw: request, kill, backend })
 })
 
 type API = Effect.Success<ReturnType<typeof server>>
@@ -1180,8 +1184,97 @@ const statusPath = Effect.fnUntraced(function*(dir: string, env: Record<string,s
   mkdirSync(`${peer}/other`, { recursive: true })
   writeFileSync(`${peer}/config/opencode/plugins/stub/index.js`, fixture)
   writeFileSync(`${peer}/config/opencode/opencode.json`, JSON.stringify({ model: "fixture/dummy" }))
-  const owner = yield* server(peer, remote)
-  const api = yield* server(dir, env, owner.port)
+  const openssl = Bun.which("openssl")
+  assert(openssl, "openssl required for isolated HTTPS fixture")
+  const tlsDir = `${dir}/status-tls`
+  mkdirSync(tlsDir, { recursive: true })
+  const caKey = `${tlsDir}/ca.key`, ca = `${tlsDir}/ca.pem`, key = `${tlsDir}/key.pem`
+  const csr = `${tlsDir}/req.csr`, cert = `${tlsDir}/cert.pem`, ext = `${tlsDir}/ext.cnf`
+  writeFileSync(ext, "subjectAltName=DNS:localhost,IP:127.0.0.1\nextendedKeyUsage=serverAuth\n")
+  execFileSync(openssl, ["req","-x509","-newkey","rsa:2048","-nodes","-keyout",caKey,"-out",ca,"-days","2",
+    "-subj","/CN=Broski Fixture CA","-addext","basicConstraints=critical,CA:TRUE","-addext","keyUsage=critical,keyCertSign,cRLSign"], { stdio: "ignore" })
+  execFileSync(openssl, ["req","-newkey","rsa:2048","-nodes","-keyout",key,"-out",csr,"-subj","/CN=localhost"], { stdio: "ignore" })
+  execFileSync(openssl, ["x509","-req","-in",csr,"-CA",ca,"-CAkey",caKey,"-CAcreateserial","-out",cert,"-days","2","-extfile",ext], { stdio: "ignore" })
+  mkdirSync(`${peer}/status-tls`, { recursive: true })
+  writeFileSync(`${peer}/status-tls/ca.pem`, readFileSync(ca))
+  const untrustedDir = `${dir}/status-untrusted`
+  mkdirSync(untrustedDir, { recursive: true })
+  execFileSync(openssl, ["req","-x509","-newkey","rsa:2048","-nodes","-keyout",`${untrustedDir}/key.pem`,
+    "-out",`${untrustedDir}/cert.pem`,"-days","2","-subj","/CN=127.0.0.1","-addext","subjectAltName=IP:127.0.0.1"], { stdio: "ignore" })
+  const fixtureProfile = "fixture-profile"
+  const fixturePassword = "fixture-remote-password"
+  const fnoxConfig = JSON.stringify({ profiles: { [fixtureProfile]: fixturePassword } })
+  const shim = String.raw`#!/bin/sh
+set -e
+[ "$#" -eq 13 ] || exit 90
+[ "$1" = "-c" ] || exit 91
+config="$2"
+[ "$3" = "-P" ] || exit 92
+profile="$4"
+[ "$5" = "--no-defaults" ] || exit 93
+[ "$6" = "exec" ] || exit 94
+[ "$7" = "--" ] || exit 95
+printf '%s\n' "$*" >> "$HOME/fnox-calls.log"
+shift 7
+[ "$#" -eq 6 ] || exit 96
+[ "$1" = "opencode" ] || exit 97
+[ "$2" = "api" ] || exit 98
+[ "$3" = "--server" ] || exit 99
+origin="$4"
+[ "$5" = "GET" ] || exit 100
+path="$6"
+[ -z "$OPENCODE_PASSWORD" ] || exit 89
+pw=$(sed -n "s/.*\"$profile\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" "$config")
+[ -n "$pw" ] || exit 1
+case "$origin" in https://*) ;; *) exit 2 ;; esac
+case "$path" in /api/*) ;; *) exit 3 ;; esac
+export OPENCODE_PASSWORD="$pw"
+shift 1
+exec opencode "$@"
+`
+  const installFixture = (home: string) => {
+    mkdirSync(`${home}/bin`, { recursive: true })
+    mkdirSync(`${home}/.config/fnox`, { recursive: true })
+    writeFileSync(`${home}/.config/fnox/config.toml`, fnoxConfig, { mode: 0o600 })
+    symlinkSync(opencode!, `${home}/bin/opencode`)
+    writeFileSync(`${home}/bin/fnox`, shim, { mode: 0o755 })
+  }
+  installFixture(dir)
+  installFixture(peer)
+  const mainEnv = { ...env, PATH: `${dir}/bin:/usr/bin:/bin`, NODE_EXTRA_CA_CERTS: ca,
+    OPENCODE_PASSWORD: "ambient-fixture-secret" }
+  const ownerEnv = { ...remote, PATH: `${peer}/bin:/usr/bin:/bin`, NODE_EXTRA_CA_CERTS: `${peer}/status-tls/ca.pem` }
+  const owner = yield* server(peer, ownerEnv)
+  const expectedAuth = "Basic " + Buffer.from(`opencode:${fixturePassword}`).toString("base64")
+  const proxy = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    tls: { key: readFileSync(key), cert: readFileSync(cert) },
+    async fetch(req) {
+      const url = new URL(req.url)
+      if (req.method !== "GET") return Response.json({ _tag: "MethodNotAllowed" }, { status: 405 })
+      if (req.headers.get("authorization") !== expectedAuth)
+        return Response.json({ _tag: "UnauthorizedError" }, { status: 401 })
+      try {
+        const response = await owner.backend(url.pathname + url.search)
+        const headers = new Headers(response.headers)
+        headers.delete("content-encoding"); headers.delete("content-length"); headers.delete("transfer-encoding")
+        return new Response(await response.arrayBuffer(), { status: response.status, headers })
+      } catch {
+        return Response.json({ _tag: "ServiceUnavailableError" }, { status: 503 })
+      }
+    },
+  })
+  yield* Effect.addFinalizer(() => Effect.sync(() => { proxy.stop(true) }))
+  const proxyPort = proxy.port!
+  let untrustedHits = 0
+  const untrusted = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    tls: { key: readFileSync(`${untrustedDir}/key.pem`), cert: readFileSync(`${untrustedDir}/cert.pem`) },
+    fetch() { untrustedHits++; return Response.json({ version: "2.7.0" }) },
+  })
+  yield* Effect.addFinalizer(() => Effect.sync(() => { untrusted.stop(true) }))
+  const untrustedPort = untrusted.port!
+  const api = yield* server(dir, mainEnv, [proxyPort, untrustedPort])
   yield* Effect.tryPromise(async () => {
     const create = async (target: API, title: string, directory: string) => Schema.decodeUnknownSync(Schema.Struct({
       id: Schema.String, time: Schema.Struct({ created: Schema.Int }),
@@ -1233,14 +1326,17 @@ const statusPath = Effect.fnUntraced(function*(dir: string, env: Record<string,s
     const project = (await create(api, "Status Project", `${dir}/other`)).id
     const archived = (await create(api, "Archived Project", `${dir}/other`)).id
     const stopped = (await create(api, "Stopped Project", `${dir}/other`)).id
+    const childrenProject = (await create(api, "Children Project", `${dir}/other`)).id
     const external = await create(owner, "External Project", peer)
     cli("adopt", home)
     cli("track", project, "status project")
     cli("track", archived, "archived project")
     cli("track", stopped, "stopped project")
+    cli("track", childrenProject, "children project")
     cli("coordinator", home, "on")
-    cli("track", external.id, "external status", `${peer}/state/opencode/service.json`, hostname(),
-      String(external.time.created), peer, "build-owner")
+    const externalOrigin = `https://127.0.0.1:${proxyPort}`
+    cli("track", external.id, "external status", externalOrigin, hostname(),
+      String(external.time.created), peer, "build-owner", fixtureProfile)
     await api(`session/${archived}`, { archived: true }, "PATCH")
     const grants = JSON.parse(cli("--sources", home)) as Array<{ source: string; revision: number }>
     const revision = (source: string) => grants.find(row => row.source === source)!.revision
@@ -1266,8 +1362,9 @@ const statusPath = Effect.fnUntraced(function*(dir: string, env: Record<string,s
     const local = rows.find(row => row.project === revision(project))
     const stoppedRow = rows.find(row => row.project === revision(stopped))
     const archivedRow = rows.find(row => row.project === revision(archived))
+    const childrenRow = rows.find(row => row.project === revision(childrenProject))
     const externalRow = rows.find(row => row.project === revision(external.id))
-    assert(local && stoppedRow && archivedRow && externalRow, JSON.stringify(first.value))
+    assert(local && stoppedRow && archivedRow && childrenRow && externalRow, JSON.stringify(first.value))
     const pinned = JSON.parse(cli("--sources", home)) as Array<{ revision: number; identity: string }>
     const storedIdentity = (revisionNumber: number) => pinned.find(row => row.revision === revisionNumber)!.identity
     assert.equal(local.project_identity, storedIdentity(local.project as number))
@@ -1276,6 +1373,8 @@ const statusPath = Effect.fnUntraced(function*(dir: string, env: Record<string,s
     assert.equal(local.owner, "local")
     assert.equal(local.status, "idle")
     assert.equal(local.execution, "idle")
+    assert.equal(local.lead_activity, "idle")
+    assert.equal(local.active_children, 0)
     assert.equal(local.background, false)
     assert.equal(local.expected, "verified outcome")
     assert.equal(local.action, inboundAction)
@@ -1283,16 +1382,34 @@ const statusPath = Effect.fnUntraced(function*(dir: string, env: Record<string,s
     assert.equal((local.latest_evidence as { id?: string }).id, inboundAction)
     assert((local.latest_evidence as { age_ms?: number } | null)?.age_ms !== null && (local.latest_evidence as { age_ms?: number }).age_ms! >= 0)
     assert.equal(stoppedRow.status, "stopped")
+    assert.equal(stoppedRow.active_children, 0)
+    assert.equal(childrenRow.status, "idle")
+    assert.equal(childrenRow.lead_activity, "idle")
+    assert.equal(childrenRow.active_children, 0)
     assert.equal(archivedRow.status, "unknown")
+    assert.equal(archivedRow.active_children, "unknown")
     assert.equal(externalRow.service, "external")
     assert.equal(externalRow.owner, "build-owner")
     assert(!("source" in externalRow))
     assert.equal(externalRow.project_identity, storedIdentity(externalRow.project as number))
     assert.equal(externalRow.status, "idle")
+    assert.equal(externalRow.lead_activity, "idle")
+    assert.equal(externalRow.active_children, 0)
     assert(!JSON.stringify(first.value).includes("status-inbound-action"))
     assert(!JSON.stringify(first.value).includes("Broski: cancel"))
-    console.log("PASS: coordinator status path includes identity, fresh evidence/age and stopped/idle/unknown without creating a subagent")
+    const fnoxCalls = readFileSync(`${dir}/fnox-calls.log`, "utf8").trim().split("\n")
+    assert(fnoxCalls.length > 0)
+    assert(fnoxCalls.every(line => line.includes(`-c ${dir}/.config/fnox/config.toml -P ${fixtureProfile} --no-defaults exec -- opencode api --server ${externalOrigin} GET /api/`)), JSON.stringify(fnoxCalls))
+    assert(fnoxCalls.some(line => line.endsWith("GET /api/info")))
+    assert(!fnoxCalls.join("\n").includes(fixturePassword) && !fnoxCalls.join("\n").includes("ambient-fixture-secret"))
+    assert(!JSON.stringify(first.value).includes(fixturePassword) && !JSON.stringify(first.value).includes("ambient-fixture-secret"))
+    console.log("PASS: coordinator status path uses isolated HTTPS profile CLI and keeps identity/evidence/child counts without creating subagents")
 
+    // An active native child changes status to running and returns to idle when done.
+    const childrenWorker = Schema.decodeUnknownSync(Schema.Struct({ id: Schema.String }))(await api("session", {
+      title: "Children Worker", model: { providerID: "fixture", id: "dummy" }, parentID: childrenProject,
+    }))
+    const releaseChildrenWorker = await pauseTurn(api, childrenWorker.id, "children worker task")
     // Meaningful background work makes an idle session waiting, not idle or verified.
     const bgTool = blocked(`${dir}/other/status-bg`)
     toolFor = { text: "start status background", value: { name: "shell", arguments: JSON.stringify({
@@ -1305,9 +1422,24 @@ const statusPath = Effect.fnUntraced(function*(dir: string, env: Record<string,s
     const bgRow = (bg.value.projects as Array<Record<string, unknown>>).find(row => row.project === local.project)!
     assert.equal(bgRow.status, "waiting", JSON.stringify(bgRow))
     assert.equal(bgRow.execution, "idle")
+    assert.equal(bgRow.active_children, 0)
     assert.equal(bgRow.background, true)
     assert.equal(bgRow.state, "pending")
     assert(!JSON.stringify(bg.value).includes("status-bg"))
+    const bgChildren = (bg.value.projects as Array<Record<string, unknown>>).find(row => row.project === childrenRow.project)!
+    assert.equal(bgChildren.status, "running", JSON.stringify(bgChildren))
+    assert.equal(bgChildren.execution, "idle")
+    assert.equal(bgChildren.lead_activity, "idle")
+    assert.equal(bgChildren.active_children, 1)
+    cli("untrack", childrenProject)
+    const childCallback = Promise.withResolvers<void>()
+    callbackArrived = childCallback.resolve
+    releaseChildrenWorker()
+    await wait(api, childrenWorker.id)
+    await Promise.race([childCallback.promise, Bun.sleep(4000).then(() => { throw Error("Missing children worker callback") })])
+    await wait(api, childrenProject)
+    callbackArrived = undefined
+    cli("track", childrenProject, "children project after worker")
     writeFileSync(`${dir}/other/status-bg.release`, "")
     for (let i = 0; i < 100 && !existsSync(`${dir}/other/status-bg.done`); i++) await Bun.sleep(30)
     assert(existsSync(`${dir}/other/status-bg.done`), "background shell did not finish")
@@ -1320,7 +1452,13 @@ const statusPath = Effect.fnUntraced(function*(dir: string, env: Record<string,s
     const clear = await call(home)
     const clearRow = (clear.value.projects as Array<Record<string, unknown>>).find(row => row.project === local.project)!
     assert.equal(clearRow.status, "idle")
+    assert.equal(clearRow.active_children, 0)
     assert.equal(clearRow.background, false)
+    const childrenRevision = (JSON.parse(cli("--sources", home)) as Array<{ source: string; revision: number }>)
+      .find(row => row.source === childrenProject)!.revision
+    const clearChildren = (clear.value.projects as Array<Record<string, unknown>>).find(row => row.project === childrenRevision)!
+    assert.equal(clearChildren.status, "idle")
+    assert.equal(clearChildren.active_children, 0)
     const action = String(clearRow.action)
     cli("verify-outcome", project, action)
     const verified = await call(home)
@@ -1331,6 +1469,72 @@ const statusPath = Effect.fnUntraced(function*(dir: string, env: Record<string,s
     assert.equal(verifiedRow.outstanding, false)
     assert.equal((verifiedRow.latest_evidence as { kind?: string })?.kind, "verified_outcome")
     console.log("PASS: background work waits and owner verification is distinct from idle")
+
+    // Store failure returns the actual bounded reason with no retry or subagent fallback.
+    const fallbackBefore = (await children(home)).length
+    let settled = 0
+    for (let i = 0; i < 50 && settled < 5; i++) {
+      const quiet = requests.length
+      await Bun.sleep(100)
+      settled = requests.length === quiet ? settled + 1 : 0
+    }
+    const failureStart = requests.length
+    chmodSync(`${dir}/data/broski`, 0o755)
+    const failure = await call(home)
+    chmodSync(`${dir}/data/broski`, 0o700)
+    assert(failure.raw.includes("Private Broski store unavailable"), failure.raw)
+    assert.equal(requests.length, failureStart + 2, "status failure retried or delegated")
+    assert.equal((await children(home)).length, fallbackBefore)
+    console.log("PASS: status failure returns actual reason without retry or worker fallback")
+
+
+    // A running service re-resolves the profile credential without restart; bad auth fails bounded.
+    writeFileSync(`${dir}/.config/fnox/config.toml`,
+      JSON.stringify({ profiles: { [fixtureProfile]: "wrong-fixture-password" } }), { mode: 0o600 })
+    const denied = await call(home)
+    const deniedRow = (denied.value.projects as Array<Record<string, unknown>>).find(row => row.project === externalRow.project)!
+    assert.equal(deniedRow.status, "offline", JSON.stringify(deniedRow))
+    assert.equal(deniedRow.execution, "unknown")
+    assert.equal(deniedRow.active_children, "unknown")
+    assert.equal(deniedRow.reason, "OpenCode service unavailable or timed out.")
+    const deniedText = JSON.stringify(denied.value)
+    assert(!deniedText.includes(fixturePassword) && !deniedText.includes("wrong-fixture-password") && !deniedText.includes("ambient-fixture-secret"))
+    writeFileSync(`${dir}/.config/fnox/config.toml`, fnoxConfig, { mode: 0o600 })
+    const restored = await call(home)
+    const restoredRow = (restored.value.projects as Array<Record<string, unknown>>).find(row => row.project === externalRow.project)!
+    assert.equal(restoredRow.status, "idle")
+    assert.equal(restoredRow.active_children, 0)
+    console.log("PASS: running service reloads fnox profile without restart and bounded auth failure leaks no secret")
+
+    // TLS certificate verification still fails closed before any HTTP request.
+    const tlsBad = await create(owner, "TLS Bad Project", peer)
+    const tlsOrigin = `https://127.0.0.1:${untrustedPort}`
+    cli("track", tlsBad.id, "tls failure", tlsOrigin, hostname(), String(tlsBad.time.created), peer, "tls-owner", fixtureProfile)
+    const tlsBadRevision = (JSON.parse(cli("--sources", home)) as Array<{ source: string; revision: number }>)
+      .find(row => row.source === tlsBad.id)!.revision
+    const tlsBadCall = await call(home)
+    const tlsBadRow = (tlsBadCall.value.projects as Array<Record<string, unknown>>).find(row => row.project === tlsBadRevision)!
+    assert.equal(tlsBadRow.status, "offline", JSON.stringify(tlsBadRow))
+    assert.equal(tlsBadRow.execution, "unknown")
+    assert.equal(tlsBadRow.active_children, "unknown")
+    assert.equal(tlsBadRow.reason, "OpenCode service unavailable or timed out.")
+    assert.equal(untrustedHits, 0)
+    assert(!JSON.stringify(tlsBadCall.value).includes(fixturePassword))
+    cli("untrack", tlsBad.id)
+    console.log("PASS: untrusted HTTPS certificate fails closed without sending credentials")
+
+    // A stopped external service is offline with a reason, not idle.
+    await owner.kill()
+    const offline = await call(home)
+    const offlineRow = (offline.value.projects as Array<Record<string, unknown>>).find(row => row.project === externalRow.project)!
+    assert.equal(offlineRow.status, "offline", JSON.stringify(offlineRow))
+    assert.equal(offlineRow.execution, "unknown")
+    assert.equal(offlineRow.active_children, "unknown")
+    assert.equal(offlineRow.reason, "OpenCode service unavailable or timed out.")
+    assert.equal((await children(home)).length, fallbackBefore)
+    assert(!JSON.stringify(offline.value).includes(fixturePassword) && !JSON.stringify(offline.value).includes("ambient-fixture-secret"))
+    cli("detach")
+    console.log("PASS: offline service reports actual reason without creating workers")
 
     // Worker and nested descendant are denied directly; legitimate work still runs.
     const workerID = await worker(home, "worker-own-task-marker")
@@ -1353,32 +1557,6 @@ const statusPath = Effect.fnUntraced(function*(dir: string, env: Record<string,s
     assert(JSON.stringify(childMessages).includes('"text":"ok"'))
     console.log("PASS: direct status denial for worker and nested descendant; worker task unaffected")
 
-    // Store failure returns the actual bounded reason with no retry or subagent fallback.
-    const fallbackBefore = (await children(home)).length
-    for (let i = 0; i < 30; i++) {
-      const quiet = requests.length
-      await Bun.sleep(100)
-      if (requests.length === quiet) break
-    }
-    const failureStart = requests.length
-    chmodSync(`${dir}/data/broski`, 0o755)
-    const failure = await call(home)
-    chmodSync(`${dir}/data/broski`, 0o700)
-    assert(failure.raw.includes("Private Broski store unavailable"), failure.raw)
-    assert.equal(requests.length, failureStart + 2, "status failure retried or delegated")
-    assert.equal((await children(home)).length, fallbackBefore)
-    console.log("PASS: status failure returns actual reason without retry or worker fallback")
-
-    // A stopped external service is offline with a reason, not idle.
-    await owner.kill()
-    const offline = await call(home)
-    const offlineRow = (offline.value.projects as Array<Record<string, unknown>>).find(row => row.project === externalRow.project)!
-    assert.equal(offlineRow.status, "offline", JSON.stringify(offlineRow))
-    assert.equal(offlineRow.execution, "unknown")
-    assert.equal(offlineRow.reason, "OpenCode service unavailable or timed out.")
-    assert.equal((await children(home)).length, fallbackBefore)
-    cli("detach")
-    console.log("PASS: offline service reports actual reason without creating workers")
   })
 })
 

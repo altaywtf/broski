@@ -1,10 +1,12 @@
 namespace broski
 
-priv const COMPANION_USAGE: str = "Usage: broski setup | adopt SESSION | coordinator SESSION on [MEMORY_DIRECTORY] | coordinator SESSION off | model SESSION worker|coordinator MODEL | track PROJECT_SESSION TASK [REGISTRATION HOST CREATED_MS DIRECTORY LABEL] | verify-outcome SESSION MESSAGE | untrack PROJECT_SESSION | brief | detach"
+priv const COMPANION_USAGE: str = "Usage: broski setup | adopt SESSION | coordinator SESSION on [MEMORY_DIRECTORY] | coordinator SESSION off | model SESSION worker|coordinator MODEL | track PROJECT_SESSION TASK [REGISTRATION HOST CREATED_MS DIRECTORY LABEL | HTTPS_ORIGIN HOST CREATED_MS DIRECTORY LABEL PROFILE] | verify-outcome SESSION MESSAGE | untrack PROJECT_SESSION | brief | detach"
 
 @derive(std.Json)
 priv struct ProjectOwner {
     file: str
+    endpoint: str
+    profile: str
     host: str
     created: str
     directory: str
@@ -212,15 +214,29 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
         }
         return report("Project access removed.",0)?
     }
-    if op == "track" && (args.len() == 3 || args.len() == 8) {
+    if op == "track" && (args.len() == 3 || args.len() == 8 || args.len() == 9) {
         let owner = ""
-        if args.len() == 8 {
-            if !args[3].starts_with("/") || !args[3].ends_with("/service.json") || !owned(args[3],0o100000,false) ||
-                !terminal_text(args[4]) || !terminal_text(args[5]) || !args[6].starts_with("/") ||
+        if args.len() == 8 || args.len() == 9 {
+            if !terminal_text(args[4]) || !terminal_text(args[5]) || !args[6].starts_with("/") ||
                 args[7]=="local" || args[7].contains("ses_") || args[7].len()>40 || !sdk_id("id_${args[7]}","id_") {
                 return report(COMPANION_USAGE,2)?
             }
-            owner = std.json.encode(ProjectOwner { file: args[3].clone(), host: args[4].clone(), created: args[5].clone(), directory: args[6].clone(), label: args[7].clone() })
+            if args.len() == 8 {
+                if !args[3].starts_with("/") || !args[3].ends_with("/service.json") || !owned(args[3],0o100000,false) {
+                    return report(COMPANION_USAGE,2)?
+                }
+                owner = std.json.encode(ProjectOwner { file: args[3].clone(), endpoint: "", profile: "",
+                    host: args[4].clone(), created: args[5].clone(), directory: args[6].clone(), label: args[7].clone() })
+            } else {
+                if !args[3].starts_with("https://") || args[3].len()>512 || !terminal_text(args[3]) ||
+                    args[3].contains("@") || args[3].contains("?") || args[3].contains("#") ||
+                    args[3].ends_with("/") || args[8].len()<1 || args[8].len()>64 || !terminal_text(args[8]) ||
+                    args[8].contains("/") || args[8].contains("\\") || args[8].contains(" ") {
+                    return report(COMPANION_USAGE,2)?
+                }
+                owner = std.json.encode(ProjectOwner { file: "", endpoint: args[3].clone(), profile: args[8].clone(),
+                    host: args[4].clone(), created: args[5].clone(), directory: args[6].clone(), label: args[7].clone() })
+            }
             if owner.len() > 2048 { return report(COMPANION_USAGE,2)? }
         }
         if !companion_schema() || !track_project(session,args[2],owner) { return report("Check adoption, independent source and task (1–512 bytes, up to eight projects). Untrack before changing a task.",2)? }
