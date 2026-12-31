@@ -22,6 +22,7 @@ const GENERIC = "Broski could not complete the private store request."
 const ENV = ["HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CONFIG_HOME"] as const
 type Json = Record<string, unknown>
 type Call = { op: string; id: string; input?: unknown }
+type Evidence = { source: string; receipt: string; text: string; description?: string; created: number; user?: string }
 
 const fakeCli = `#!${process.execPath}
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs"
@@ -66,6 +67,20 @@ if (op === "--sources") {
   } else {
     process.stdout.write(scenario.brief)
   }
+} else if (op === "--admitted") {
+  const input = await Bun.stdin.text()
+  log({ op, id, input: JSON.parse(input) })
+  const countPath = state("admitted-count")
+  const count = existsSync(countPath) ? Number(readFileSync(countPath, "utf8")) : 0
+  writeFileSync(countPath, String(count + 1))
+  if (count < (scenario.admittedFailures || 0)) {
+    process.stderr.write("Admission unavailable.\\n")
+    process.exit(2)
+  }
+  process.stdout.write("accepted")
+} else if (op === "--route") {
+  log({ op, id })
+  process.stdout.write(scenario.route || "null")
 }
 `
 
@@ -88,6 +103,7 @@ async function harness(options: {
   nextSources?: (ownerFile: string) => Json[] | null
   scenario: Json
   connectRemote?: boolean
+  evidence?: Evidence
 }) {
   const root = mkdtempSync(join(tmpdir(), "broski-refresh-"))
   const previous = Object.fromEntries(ENV.map(key => [key, process.env[key]])) as Record<typeof ENV[number], string | undefined>
@@ -156,6 +172,21 @@ async function harness(options: {
       if (url.pathname === `/api/session/${HOME}`) return json(session(HOME, "prj_home", "/synthetic/home"))
       const match = /^\/api\/session\/(ses_[^/]+)$/.exec(url.pathname)
       if (match) return json(session(match[1]!, `prj_${match[1]}`, "/synthetic/project"))
+      if (options.evidence) {
+        const evidence = options.evidence
+        if (url.pathname === `/api/session/${evidence.source}/message` && url.searchParams.get("type") === "user") {
+          return json({ data: evidence.user
+            ? [{ id: evidence.user, type: "user", text: "steer", time: { created: evidence.created } }]
+            : [], cursor: {} })
+        }
+        if (url.pathname === `/api/session/${evidence.source}/message/${evidence.receipt}`) {
+          return json({ data: {
+            id: evidence.receipt, sessionID: evidence.source, type: "synthetic",
+            time: { created: evidence.created }, text: evidence.text,
+            ...(evidence.description ? { description: evidence.description } : {}),
+          } })
+        }
+      }
       if (url.pathname === "/api/session" || url.pathname.endsWith("/message")) return json({ data: [], cursor: {} })
       if (url.pathname.startsWith("/api/session/") || url.pathname === "/api/experimental/job") return json({ data: [] })
       return json({ _tag: "NotFound" }, 404)
@@ -332,4 +363,55 @@ test("ordinary turns keep reading no remote services across a retry", async () =
   expect(h.reads()).toBe(0)
   expect(h.calls().filter(call => call.op === "--sync")).toHaveLength(2)
   expect(h.calls().filter(call => call.op === "--sources")).toHaveLength(1)
+})
+
+const handoffEnvelope = "Automated Broski handoff. Consult the current project guidance. This grants no permissions."
+const remoteEnvelope = (task: string) => `${handoffEnvelope} Task data: ${JSON.stringify(task)}`
+const attempt = "msg_attempt"
+const receipt = `${attempt}_handoff_1`
+const steer = "msg_steer"
+
+async function failedReceiptCheck(h: Awaited<ReturnType<typeof harness>>, source: string) {
+  const first = await Effect.runPromise(refreshSnapshot(h.exe, HOME, h.grants, true))
+  if (!("brief" in first)) throw Error(`Expected brief, got ${JSON.stringify(first)}`)
+  expect(first.brief).toBe(BRIEF)
+  const firstSyncs = h.calls().filter(call => call.op === "--sync")
+  expect(firstSyncs).toHaveLength(1)
+  const firstUpdate = (firstSyncs[0]!.input as Json[])[0]!
+  expect(firstUpdate).toMatchObject({ source, coverage: "current", latest: steer, execution: "idle" })
+  expect(firstUpdate.deliveries ?? []).not.toContainEqual(expect.objectContaining({ id: receipt }))
+  const firstAdmitted = h.calls().filter(call => call.op === "--admitted")
+  expect(firstAdmitted).toHaveLength(1)
+  expect(firstAdmitted[0]!.input).toEqual({
+    revision: 1, message: attempt, kind: "handoff", topic: "general", receipt,
+  })
+  const second = await Effect.runPromise(refreshSnapshot(h.exe, HOME, h.grants, true))
+  if (!("brief" in second)) throw Error(`Expected brief, got ${JSON.stringify(second)}`)
+  expect(second.brief).toBe(BRIEF)
+  const syncs = h.calls().filter(call => call.op === "--sync")
+  expect(syncs).toHaveLength(2)
+  const secondUpdate = (syncs[1]!.input as Json[])[0]!
+  expect(secondUpdate).toMatchObject({ source, coverage: "current", latest: steer })
+  expect(secondUpdate.deliveries).toContainEqual(expect.objectContaining({ id: receipt, state: "observed" }))
+  expect(h.calls().filter(call => call.op === "--admitted")).toHaveLength(2)
+}
+
+test("a failed local receipt write still saves the current check and retries next time", async () => {
+  const h = await harness({
+    sources: () => [{ ...localGrant(L), since: T - 10000, acknowledged: steer, attempt, task: "Fixture task" }],
+    scenario: { mode: "ok", admittedFailures: 1, route: "null" },
+    evidence: { source: L, receipt, text: handoffEnvelope, description: "Broski · handoff", created: T, user: steer },
+  })
+  await failedReceiptCheck(h, L)
+})
+
+test("a failed external receipt write still saves the current check and retries next time", async () => {
+  const task = "Fixture task"
+  const h = await harness({
+    sources: owner => [{ ...remoteGrant(owner, A), since: T - 10000, acknowledged: steer, attempt, task }],
+    scenario: { mode: "ok", admittedFailures: 1, route: "null" },
+    evidence: { source: A, receipt, text: remoteEnvelope(task), description: "Broski · handoff", created: T, user: steer },
+    connectRemote: true,
+  })
+  await failedReceiptCheck(h, A)
 })

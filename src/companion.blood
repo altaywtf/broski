@@ -359,7 +359,8 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
             SELECT revision,kind,topic,?2->>'receipt',CAST(unixepoch('subsec')*1000 AS INTEGER)
             FROM project_notices JOIN projects USING(revision) WHERE source=?1 AND revision=?2->>'revision'
             AND message=?2->>'message' AND kind=?2->>'kind' AND topic=?2->>'topic'
-            AND kind IN ('handoff','decision','critical') AND cancelled IS NULL AND latest IS NULL
+            AND kind IN ('handoff','decision','critical') AND cancelled IS NULL
+            AND (latest IS NULL OR (kind='handoff' AND latest=acknowledged))
             AND NOT EXISTS(SELECT 1 FROM project_status s WHERE s.revision=projects.revision AND verified IS NOT NULL)
             ON CONFLICT(revision,kind,topic) DO UPDATE SET receipt=excluded.receipt WHERE admissions.receipt=excluded.receipt
               AND admissions.kind='handoff' AND EXISTS(SELECT 1 FROM remote_handoffs r

@@ -317,6 +317,72 @@ test("acknowledgement requires fresh matching steering and never rearms a spent 
   acknowledge("msg_last", 2)
 })
 
+test("a lost handoff receipt is accepted after acknowledged steering without rearming the handoff", () => {
+  const source = "ses_lost_receipt"
+  cli(["track", source, "Recover lost receipt"])
+  const notice = { revision: JSON.parse(cli(["--route", source])).revision, kind: "handoff", topic: "general", message: "msg_original" }
+  const receipt = "msg_original_handoff_1"
+  const update = (latest: string, cancel = "") => ({
+    source, revision: notice.revision, generation: sources()[0].generation, coverage: "current", latest, cancel,
+  })
+  cli(["--notice", source], notice)
+  expect(sources()[0].attempt).toBe(notice.message)
+  cli(["--sync", home], [update("msg_steer")])
+  cli(["acknowledge", source, "msg_steer"])
+  const before = { sources: sources(), rows: rows() }
+  expect(rows()[0]).toMatchObject({ state: "review", evidence: "msg_steer", handoff_state: "reserved" })
+  cli(["--admitted", source], { ...notice, revision: notice.revision + 1, receipt }, 2)
+  expect(sources()).toEqual(before.sources)
+  expect(rows()).toEqual(before.rows)
+  // latest still equals acknowledged until the next refresh clears it.
+  cli(["--admitted", source], { ...notice, receipt })
+  expect(rows()[0].handoff_state).toBe("accepted")
+  const after = { sources: sources(), rows: rows() }
+  cli(["--admitted", source], { ...notice, receipt }, 2)
+  expect(sources()).toEqual(after.sources)
+  expect(rows()).toEqual(after.rows)
+  cli(["--admitted", source], { ...notice, receipt: "msg_other" }, 2)
+  expect(sources()).toEqual(after.sources)
+  expect(rows()).toEqual(after.rows)
+  cli(["--sync", home], [update("msg_steer")])
+  expect(rows()[0]).toMatchObject({ state: "active", handoff_state: "accepted" })
+  expect(JSON.parse(cli(["--route", source]))).toMatchObject({ attempt: notice.message, receipt })
+  expect(rows()[0].reports).toContainEqual(expect.objectContaining({ kind: "handoff", receipt }))
+  cli(["--notice", source], { ...notice, message: "msg_duplicate" }, 2)
+  expect(sources()[0]).toMatchObject({ attempt: null })
+  expect(sources()[0].receipts.map((row: { id: string }) => row.id)).toEqual([receipt])
+})
+
+test("handoff admission refuses unacknowledged steering, cancelled and unreserved conversations without changes", () => {
+  const source = "ses_refuse_receipt"
+  cli(["track", source, "Refuse stale receipt"])
+  const notice = { revision: JSON.parse(cli(["--route", source])).revision, kind: "handoff", topic: "general", message: "msg_original" }
+  cli(["--notice", source], notice)
+  const update = (latest: string, cancel = "") => ({
+    source, revision: notice.revision, generation: sources()[0].generation, coverage: "current", latest, cancel,
+  })
+  const unchanged = (attempt: () => void) => {
+    const before = { sources: sources(), rows: rows() }
+    attempt()
+    expect(sources()).toEqual(before.sources)
+    expect(rows()).toEqual(before.rows)
+  }
+  cli(["--sync", home], [update("msg_older")])
+  cli(["acknowledge", source, "msg_older"])
+  cli(["--sync", home], [update("msg_newer")])
+  unchanged(() => cli(["--admitted", source], { ...notice, receipt: "msg_received" }, 2))
+  expect(rows()[0]).toMatchObject({ state: "review", evidence: "msg_newer", handoff_state: "reserved" })
+  cli(["--sync", home], [update("msg_cancel", "msg_cancel")])
+  unchanged(() => cli(["--admitted", source], { ...notice, receipt: "msg_received" }, 2))
+  expect(rows()[0].state).toBe("cancelled")
+  const other = "ses_unreserved"
+  cli(["track", other, "No reservation"])
+  const otherNotice = { revision: JSON.parse(cli(["--route", other])).revision, kind: "handoff", topic: "general", message: "msg_other_original" }
+  unchanged(() => cli(["--admitted", other], { ...otherNotice, receipt: "msg_other_receipt" }, 2))
+  cli(["untrack", other])
+  cli(["--admitted", other], { ...otherNotice, receipt: "msg_other_receipt" }, 2)
+})
+
 test("refresh and saved brief retain all projects and reports beyond 64 KiB", () => {
   const task = 'Review "'.padEnd(512, '"')
   const topics = ["general", "scope", "access", "approval", "implementation", "verification", "delivery", "safety"]

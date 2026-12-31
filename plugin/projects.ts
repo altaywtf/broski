@@ -531,15 +531,22 @@ export const inspect = Effect.fnUntraced(function*(here: Endpoint, home: string,
   if (endpoint.remote?.clock?.reason) return { ...unavailable, reason: endpoint.remote.clock.reason }
   const deliveries = [...(observed?.deliveries ?? []), ...(incoming?.deliveries ?? [])]
   if (exe && delivered && grant.attempt) {
-    yield* admitLocal(exe, grant, grant.attempt, delivered.id)
-    deliveries.push({ id: delivered.id, state: "observed", action: observed?.recoveredAction })
+    // Without its receipt the check is still valid; the next one tries again.
+    const admitted = yield* admitLocal(exe, grant, grant.attempt, delivered.id).pipe(
+      Effect.as(true),
+      Effect.catch(() => Effect.succeed(false)),
+    )
+    if (admitted) deliveries.push({ id: delivered.id, state: "observed", action: observed?.recoveredAction })
   }
   if (exe && reserved && grant.task && recovered?.type === "synthetic" && recovered.id === reserved &&
       recovered.text === handoffText(grant.task) && current) {
-    yield* run(exe, "--admitted", grant.source, JSON.stringify({
+    const admitted = yield* run(exe, "--admitted", grant.source, JSON.stringify({
       revision: grant.revision, message: grant.attempt, kind: "handoff", topic: "general", receipt: reserved,
-    }))
-    deliveries.push({ id: reserved, state: "observed" })
+    })).pipe(
+      Effect.as(true),
+      Effect.catch(() => Effect.succeed(false)),
+    )
+    if (admitted) deliveries.push({ id: reserved, state: "observed" })
   }
   return { ...result, identity, execution, title: owner.title,
     active_children: children === "unknown" ? -1 : children.active,
