@@ -1,12 +1,12 @@
-# Keep an existing OpenCode conversation
+# Set up Broski in OpenCode
 
-Use one trusted local OpenCode 2.7.0 service. Choose a private conversation
-and keep using its existing agent, tools and history. You choose which
-independent project sessions it can follow. Other clients of the same
-account can still see ordinary conversation history.
+Choose a private conversation on a trusted local OpenCode 2.7.0 service.
+It keeps its agent, tools and history. Other clients of the same account
+can still see that history.
 
-Run `broski` in a terminal with no arguments for command usage. Use
-`broski brief` to see the last saved project check.
+For v0.1.0, [install the CLI](#install-a-release) and [track a project](#adopt-and-follow).
+For remote projects, handoffs or coordinator mode, [build from source](#build-the-local-package).
+Run `broski` without arguments to see the commands in your installation.
 
 ## Install a release
 
@@ -14,11 +14,8 @@ Run `broski` in a terminal with no arguments for command usage. Use
 Gatekeeper can reject direct downloads. Use mise or Homebrew for the CLI.
 GitHub signs build provenance with Sigstore.
 
-Releases target Apple Silicon on the latest macOS runner.
-[v0.1.0](https://github.com/altaywtf/broski/releases/tag/v0.1.0) also
-includes Linux x64 and arm64 archives tested on Ubuntu 24.04. The published
-package provides `setup`, `adopt`, `track`, `untrack`, `brief` and `detach`;
-features below marked source build require compiling this checkout.
+[v0.1.0](https://github.com/altaywtf/broski/releases/tag/v0.1.0) includes
+archives for Apple Silicon and Linux x64 and arm64 (tested on Ubuntu 24.04).
 
 With [mise](https://mise.jdx.dev/) activated in your shell:
 
@@ -27,8 +24,8 @@ mise use -g github:altaywtf/broski@0.1.0
 broski --version
 ```
 
-Or use Homebrew 7 on Apple silicon with macOS 15 or later. Trust only the
-Broski formula, not the whole tap:
+On Apple Silicon with macOS 15 or later and Homebrew 7, trust only the
+Broski formula:
 
 ```sh
 brew tap altaywtf/tap
@@ -37,10 +34,8 @@ brew install altaywtf/tap/broski
 broski --version
 ```
 
-If you installed Broski from the old `altaywtf/broski` tap, switch to the
-shared tap before upgrading; the old tap no longer provides
-`altaywtf/broski/broski`. This updates the receipt even if the version is
-unchanged:
+If you used the old `altaywtf/broski` tap, switch taps before upgrading.
+Reinstall to update the receipt even if the version hasn't changed:
 
 ```sh
 brew update
@@ -49,10 +44,7 @@ brew trust --formula altaywtf/tap/broski
 brew reinstall altaywtf/tap/broski
 ```
 
-In scripts, use `brew install altaywtf/tap/broski`.
-
-Then [set up the plugin](#adopt-and-follow). To compile Broski yourself,
-see [Build the local package](#build-the-local-package).
+Next, [set up the plugin](#adopt-and-follow).
 
 ### Verify a download
 
@@ -91,11 +83,9 @@ loads the plugin relative to its installation directory.
 
 ## Build the local package
 
-From this checkout, use [mise](https://mise.jdx.dev/) for pinned Blood and
-Bun tools plus Clang, `ar`, `curl`, `unzip` and `shasum`.
-Install Xcode Command Line Tools on Apple
-Silicon. Setup downloads build inputs and the archive is specific to the
-build machine's OS and architecture. Review `mise.toml` before trusting it.
+Install the [build prerequisites](lab.md#run-the-lab) and review
+[mise.toml](../mise.toml). From the checkout root, build for this machine's
+OS and architecture:
 
 ```sh
 mise trust
@@ -104,9 +94,8 @@ mise run setup
 mise run companion-build
 ```
 
-The archive contains the Blood CLI, its server plugin and licenses. OpenCode
-supplies the plugin runtime. Extract it into a new directory and run setup
-from there:
+For an existing installation, [back up your store](#upgrade-or-roll-back)
+before running setup. Extract the CLI, plugin and licenses together:
 
 ```sh
 (
@@ -125,7 +114,11 @@ from there:
 )
 ```
 
-Use the printed executable path in place of `broski` below.
+Use the printed path in place of `broski` below. The source build can share
+a version number with a release.
+
+After [adoption](#adopt-and-follow), you can [follow remote projects](#follow-work-on-another-service),
+[hand off tasks](#handoffs-and-reports) or [enable coordinator mode](#keep-the-assistant-available).
 
 ## Upgrade or roll back
 
@@ -148,7 +141,7 @@ differs, stop and preserve both copies for investigation.
 
 ## Adopt and follow
 
-Run `broski setup` as the local owner if you have not run it yet. It creates
+As the local owner, run `broski setup` once. It creates
 `$XDG_DATA_HOME/broski` (default `~/.local/share/broski`) and installs a
 loader in `$XDG_CONFIG_HOME/opencode/plugins/broski` (default
 `~/.config/opencode/plugins/broski`). From OpenCode's command palette use
@@ -160,24 +153,23 @@ broski adopt ses_home
 broski track ses_project "Check the nightly build"
 ```
 
-Restart OpenCode to load the plugin. The plugin validates sessions on the
-next model request. Use independent sessions on the same service, outside
-forks and subagents, up to eight projects with one task each. Role, tasks,
-status, session IDs and evidence message IDs go to the adopted
-conversation's configured model; project message text stays local. Use a
-trusted account, provider and plugins: other programs with access to your
-account can read the store.
+Use up to eight independent project sessions on the same service, one task
+each. Forks and subagents are ineligible. Restart OpenCode and ask **“What
+are you tracking and what changed?”** in the adopted conversation.
+
+The plugin validates sessions on the next model request and checks authorized
+history, including messages before compaction. Observation never starts a
+turn. `broski brief` works offline and shows the last saved check.
+
+**Privacy:** The adopted conversation's model receives the role, tasks,
+status, session IDs and evidence message IDs. The plugin leaves project
+message text out of the summary. Use a trusted provider and plugins. Other
+programs with access to your account can read the store.
 
 Send `Broski: cancel` as the entire project-session message to cancel that
 responsibility; remote work needs separate confirmation that it stopped.
-Other new messages put the task in review. Pending inputs, incomplete reads
+Other new user messages put the task in review. Pending inputs, incomplete reads
 and inaccessible sources hold the task; idle sessions never prove completion.
-
-Ask “Who are you, what are you following and what changed?” in the adopted
-conversation. The plugin reads authorized history, including before
-compaction. Observation never starts a turn. `broski brief` works offline
-and shows the last saved check, which may be stale. Check `broski brief` and
-store permissions before relying on old answers.
 
 To change a task, `broski untrack ses_project` then track again;
 `broski detach` removes all grants and adoption. Neither edits OpenCode
@@ -186,52 +178,43 @@ root session; forked history can still copy messages already delivered.
 
 ## Follow work on another service
 
-This section and the remaining operator workflows require the source build.
-Short `track` still means this service; existing
-projects keep their grant, history, holds and cancellation state. For a
-read-only project on another service, replace `REGISTRATION`, `HOST`,
-`CREATED_MS`, `DIRECTORY` and `LABEL` with the owner's values. For HTTPS,
-replace `HTTPS_ORIGIN` and `PROFILE` instead of `REGISTRATION`:
+The remaining workflows require the [source build](#build-the-local-package).
+As the assistant service account, choose one command: the first for a local
+loopback service, the second for another host over HTTPS.
 
 ```sh
 broski track ses_project "Check the build" REGISTRATION HOST CREATED_MS DIRECTORY LABEL
 broski track ses_project "Check the build" HTTPS_ORIGIN HOST CREATED_MS DIRECTORY LABEL PROFILE
 ```
 
-Use the owner's `/api/info` hostname for `HOST` and session `time.created`
-and `location.directory` for `CREATED_MS` and `DIRECTORY`, with a short
-`LABEL` such as `build-owner`. Enrollment records observation only: it does
-not wake the root, change its assignment or create a worker. For HTTPS,
-`HTTPS_ORIGIN` is an exact `https://host:port` origin without path, query or
-credentials. `PROFILE` is a
-non-secret name in the trusted operator's `$HOME/.config/fnox/config.toml`;
-the plugin resolves `OPENCODE_PASSWORD` through `fnox` on connection and
-reconnect. Use one profile per origin. Keep `fnox` on the service's `PATH`
-and use the same `$HOME`. The authenticated client keeps credentials in
-memory, verifies TLS and refuses redirects. Model input never supplies an
-endpoint or route.
+Use the owner's `/api/info` hostname for `HOST`, session `time.created` for
+`CREATED_MS` and `location.directory` for `DIRECTORY`. Pick a short `LABEL`
+such as `build-owner`.
 
-For loopback, the owner must be accessible through an authenticated native
-registration (`service.json`, owner only). Use a trusted registration
-directory. Keep one private store per assistant service. Broski stores no
-credentials, adds no proxy or credential store and never searches other
-services for a session. It refuses a second grant for the same ID. Only local
-projects can send reports. Both external transports support the
-owner-authorized handoff below.
+- **Loopback:** `REGISTRATION` points to the owner's private, authenticated
+  `service.json`. Its directory is part of the service identity. Never point
+  it at a clone or another installation.
+- **HTTPS:** Use an exact `https://host:port` origin without a path, query
+  or credentials. `PROFILE` names a profile in `$HOME/.config/fnox/config.toml`.
+  Set `OPENCODE_PASSWORD` in one encrypted profile per origin. The service
+  needs the same `$HOME` and `fnox` on its `PATH` to connect and reconnect.
+  The client keeps credentials in memory, verifies TLS and refuses redirects.
+  Check the [clock requirements](remote-observation.md#external-projects-over-https).
 
-The service may restart in place. Tracking goes on hold if its registration,
-HTTPS origin or identity changes, or the service or session becomes moved,
-archived, inaccessible or its history is incomplete, removing Broski's
-snapshot and managed tools while native turns remain. The trusted registration
-directory is part of loopback identity and must not point at another
-installation or clone; native TLS authenticates an HTTPS origin. Moving a
-session into a native worktree of the same repository changes its directory
-and puts tracking on hold: `broski brief` reports the reason and Broski does
-not re-bind. Confirm with `broski untrack SESSION` and track again; moving
-back restores tracking without a new grant. Each external service shares
-one event stream. On reconnect Broski reads current state and reconciles
-missed input before reporting activity. Ordinary turns use saved external
-observations. Check their timestamps: offline observations can be stale.
+Keep one private store per assistant service. The operator chooses the route.
+Broski rejects duplicate session IDs and never searches other services for
+a match. Tracking grants observation only. Both routes support a
+[one-time handoff](#one-remote-handoff); only local projects can send reports.
+
+Each service shares one event stream. After a reconnect Broski checks for
+missed input before reporting activity. A changed identity, moved or archived
+session, inaccessible service or incomplete history puts tracking on hold.
+Native OpenCode turns remain available.
+
+Check `broski brief` for the reason. Even a move to another worktree of the
+same repository changes the directory. Move back to resume tracking, or
+confirm the new location before running `broski untrack ses_project` and
+tracking it again.
 
 After independently checking the result, the owner can record that judgment
 with `broski verify-outcome ses_project ACTION_ID`, replacing `ACTION_ID`
@@ -241,10 +224,10 @@ still removes the project and its evidence.
 
 ## Check status directly
 
-See [remote observation](remote-observation.md) for service identity,
-credential setup and how to interpret worker counts.
-
-The adopted assistant can call the read-only `broski_projects` tool to refresh its permitted tracked projects without delegating or waking them. It returns each project's service and owner identity, lead activity, active and total direct child worker counts scoped to that exact native parent, worker state (`active`, `inactive`, `never` or `unknown`), meaningful background work, expected result, and latest allowed evidence with age. It distinguishes stopped, idle, waiting (including background work), running (including active children), offline, unknown and verified statuses. The tool takes no arguments and cannot enroll roots, wake them or change assignments. Workers and nested descendants are not offered the tool and are denied if they call it. A failed refresh returns the actual bounded reason without retry or worker fallback. The tool adds no grants, permissions, credentials, endpoints or wake authority.
+Ordinary turns use saved external observations. Ask the adopted assistant
+to use `broski_projects` for a fresh check without waking project leads.
+See [Reading project status](remote-observation.md) for worker counts,
+evidence age and the difference between `idle` and `verified`.
 
 ### One remote handoff
 
@@ -279,21 +262,18 @@ attempt. Broski checks the stable message ID and assignment against the
 lead's transcript without resending on a duplicate call or restart.
 Recover with `broski brief`: `reserved` is attempted, `accepted` is admitted,
 `observed` is seen in remote history, and `verified_outcome` follows
-`broski verify-outcome`. Reports from external leads remain local-only.
+`broski verify-outcome`. Check the external lead's session for details.
 
 ## Handoffs and reports
 
-These tools ship in the [source build](#build-the-local-package) after that
-release. Run `broski setup` from that build and restart OpenCode; grants
-carry over and the plugin supplies both roles' guidance without instruction
-files or UI plugins. In the adopted conversation ask “Hand off the nightly build
-check to its project lead.” `broski_handoff` takes the project number from
-the private snapshot, wakes that project with **Broski · handoff** and shares
-the task through its lead's model context; tracking alone starts no work.
-Change the task by untracking and tracking again. The lead keeps details;
-`broski_report` accepts a category and optional topic such as access or
-verification, and the assistant gets labels, project reference and evidence
-message ID.
+In the adopted conversation, ask **“Hand off the nightly build check to its
+project lead.”** `broski_handoff` uses the project number to send the task
+to the lead's model and wake the project with **Broski · handoff**.
+External projects also require [one-time approval](#one-remote-handoff).
+
+A local lead can use `broski_report` with a category and optional topic
+such as access or verification. The assistant gets the labels, project
+reference and evidence message ID. Details stay in the project.
 
 - **Milestone or addressable blocker:** picked up quietly without starting
   a turn.
@@ -302,7 +282,7 @@ message ID.
   turn at the next eligible step, including pending approval. The assistant
   gives a short alert; check the project for details.
 
-**Enforced:** the plugin checks calling session, same-service roots, current
+The plugin checks the calling session, same-service roots, current
 grant, project input and native tool permissions. A native child callback
 can continue a brief when the parent transcript shows the delegation and
 the child belongs to that parent. A callback grants no authority.
@@ -312,20 +292,17 @@ failure can lose a wake; check `broski brief` and both sessions before
 reassigning. A saved report proves neither delivery nor completion, and
 withdrawal cannot recall an in-flight wake.
 
-**Boundary:** worker descendants of Broski-managed sessions lose the direct
-Broski tools and OpenCode cross-session actions. Broski cannot isolate
-pre-existing OpenCode access outside its hooks: generic shell, other plugins
-or MCP tools, filesystem or credential access, and independent clients can
-still reach OpenCode directly. Keep worker permissions and credentials
-scoped accordingly.
+**Worker access:** In sessions managed by Broski, workers and their descendants
+cannot use Broski tools or OpenCode cross-session actions. Shell commands,
+other plugins, MCP tools and
+independent clients can still reach OpenCode outside the plugin's hooks.
+Limit workers' filesystem access, permissions and credentials accordingly.
 
-**Guided:** the models choose when to hand off, classify progress, call
+**Permissions:** Models choose when to hand off, classify progress, call
 the tools and write replies. Set OpenCode permissions for `broski_handoff`
 and `broski_report` for explicit approval. Managed inputs appear as
 automated synthetic history in the user role; ordinary prompts and native
-child-agent callbacks are left alone, so use the managed tools for this
-route. Coordinator mode and reports use one local service; an external
-handoff additionally needs the one-time opt-in above.
+child-agent callbacks are unchanged.
 
 ## Keep the assistant available
 
@@ -348,10 +325,8 @@ before upgrading. A long foreground command can delay replies.
 
 ### Choose models for delegation
 
-With coordinator mode enabled, save two preferences using available chat
-model references (`provider/model` or `provider/model#variant`). Replace
-`provider/worker-model` and `provider/coordinator-model` with available
-references:
+With coordinator mode enabled, use available chat models in the form
+`provider/model` or `provider/model#variant`:
 
 ```sh
 broski model ses_home worker provider/worker-model
@@ -371,9 +346,5 @@ detach also clears them.
 
 ## Verify locally
 
-On macOS with OpenCode 2.7.0, run `mise run verify-companion` from the
-checkout root. It builds and installs the package in temporary homes, then
-exercises native tools, worker follow-ups and HTTPS handoffs across restarts
-and disconnects. Pass `-- /path/to/previous.tar.gz` to include upgrade and
-rollback. For an existing artifact, failure controls and limits see
-[verify-companion](../.agents/skills/verify-companion/SKILL.md).
+Follow the [installed package checks](lab.md#verify-the-installed-package).
+Include a trusted previous archive to test upgrade and rollback.
