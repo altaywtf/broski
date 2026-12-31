@@ -69,6 +69,19 @@ A different external action needs its own authority and receiver contract.
 
 ## Run the installed pair
 
+On a disposable Ubuntu 24.04 runner, follow the build and archive checks in
+[Installed pair](../.github/workflows/pair.yml). After the `pair-controls`
+build, run `bash .github/run-suites.sh coordination` and
+`bash .github/run-suites.sh conversations` from the checkout. Run
+`sudo /tmp/installed-pair complete` separately for the memory measurement.
+To reproduce one failure, use the suite name from the log prefix, for
+example `sudo /tmp/installed-pair answers`.
+
+Run `sudo /tmp/installed-pair terminal-workload` alone. Its 10,000 CLI
+launches must finish before the stalled provider times out. The `clients`
+suite covers the other terminal scenarios. The original `terminal` command
+still runs both in order.
+
 Use `broski --pair BINDING` only in the [isolated Linux lab](../lab/pair/).
 Install the [launcher and helper](../helper/README.md) at `/broski-launcher`
 and `/broski-helper` in the disposable root. Reserve `/state` owned by the

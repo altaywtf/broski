@@ -4,11 +4,14 @@ bun = "1.5.0"
 
 [tasks.setup]
 description = "Build pinned SQLite and install the replay tools once per checkout"
+depends = ["setup-sqlite", "replay-setup"]
+run = "cd lab/subscriber && blood pkg fetch"
+
+[tasks.setup-sqlite]
+description = "Prepare the daemon and native lab dependencies"
 run = """
 blood pkg fetch
-(cd lab/subscriber && blood pkg fetch)
 blood run lab/setup_sqlite.blood
-mise run replay-setup
 """
 
 [tasks.talk-build]
@@ -102,8 +105,8 @@ bun install --frozen-lockfile --ignore-scripts
 ../lab/package/bundle --fetch
 """
 
-[tasks.pair-controls]
-description = "Build the installed Linux fixture and helper controls on a disposable runner"
+[tasks.pair-driver]
+description = "Build the installed Linux fixture on a disposable runner"
 depends = ["bundle-setup"]
 shell = "bash -e -c"
 run = """
@@ -112,7 +115,13 @@ mkdir -p shared
 cp ../../helper/fixture/{linux.c,linux.blood,json.blood,provider.blood,build.blood,controls.blood} shared/
 blood check
 blood build -o /tmp/installed-pair
-cd ../../helper
+"""
+
+[tasks.pair-controls]
+description = "Build the installed Linux fixture and helper controls on a disposable runner"
+depends = ["pair-driver"]
+dir = "helper"
+run = """
 bun build.ts --chosen
 /tmp/installed-pair controls
 """
@@ -218,6 +227,13 @@ lab/bench/bench ${usage_baseline:+"$usage_baseline"} ${usage_candidate:+"$usage_
 [tasks.verify]
 description = "Check the Blood package and run the offline lab"
 run = """
+mise run verify-native
+mise run verify-replay
+"""
+
+[tasks.verify-native]
+description = "Check the Blood package, native scenarios and benchmark controls"
+run = """
 if test -e .git; then blood run lab/check_tools.blood; fi
 blood check
 blood lint
@@ -230,6 +246,11 @@ done
 lab/native/lab subscriber lab/native/subscriber
 (cd lab/bench && blood build -o bench)
 lab/bench/bench --verify
+"""
+
+[tasks.verify-replay]
+description = "Run Tear and its negative controls against the built native lab"
+run = """
 blood run lab/replay/run.blood -- "$PWD" ""
 bun run --cwd lab/replay check
 """

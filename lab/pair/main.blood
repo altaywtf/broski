@@ -117,7 +117,13 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, s
             "due" => ["due", "incidents", "incident"]
             "complete" => ["complete"]
             "answers" => ["answers", "history", "context", "ordering", "transport", "gate", "bypass", "replies"]
-            "terminal" => ["terminal", "terminal-proposals", "terminal-pending", "terminal-workload", "follow", "chain", "mismatch", "automatic", "extensions", "chosen"]
+            "terminal-workload" => ["terminal-workload"]
+            "terminal" | "clients" => {
+                let cases: Vec<str> = ["terminal", "terminal-proposals", "terminal-pending"]
+                if args[0] == "terminal" { cases.push("terminal-workload") }
+                for name in ["follow", "chain", "mismatch", "automatic", "extensions", "chosen"] { cases.push(name.clone()) }
+                move cases
+            }
             "automatic" => ["chain", "mismatch", "automatic"]
             "follow" => ["follow"]
             _ => { check(false, "unknown pair suite"); return }

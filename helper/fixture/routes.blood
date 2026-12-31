@@ -60,12 +60,14 @@ fn Lab.aux_case(mut l: Lab, kind: str, provider_name: str, model: str, mode: str
     note("$kind $provider_name/$model $mode")
 }
 
-fn Lab.auxiliary(mut l: Lab) needs { Linux, std.os.Libc, std.sys.Clock } {
+fn Lab.auxiliary(mut l: Lab, suite: str) needs { Linux, std.os.Libc, std.sys.Clock } {
     for kind in ["compaction", "generate"] {
-        l.aux_case(kind, "synthetic", "mini", "success")
-        l.aux_case(kind, "alternate", "fixture", "success")
-        l.aux_case(kind, "synthetic", "fixture", "quota")
-        l.aux_case(kind, "synthetic", "fixture", "drift")
+        if suite != "auxiliary-drift" {
+            l.aux_case(kind, "synthetic", "mini", "success")
+            l.aux_case(kind, "alternate", "fixture", "success")
+            l.aux_case(kind, "synthetic", "fixture", "quota")
+        }
+        if suite != "auxiliary-quota" { l.aux_case(kind, "synthetic", "fixture", "drift") }
     }
 }
 
