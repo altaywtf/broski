@@ -1,4 +1,14 @@
-![Broski, a self-hosted personal assistant written in Blood](assets/banner.png)
+<p align="center">
+  <img src="assets/banner.png" width="100%" alt="Broski, a self-hosted personal assistant written in Blood" />
+</p>
+
+<h1 align="center">Broski</h1>
+
+<p align="center">
+  A self-hosted personal assistant written in Blood.
+  <br />
+  <a href="#quickstart"><b>Quickstart</b></a> · <a href="docs/opencode.md">Install guide</a> · <a href="docs/lab.md#run-the-lab">Run the tests</a>
+</p>
 
 Broski tracks your responsibilities in one existing private OpenCode
 conversation. Choose a task for each project session you want to follow.
