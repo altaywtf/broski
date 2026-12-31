@@ -21,7 +21,7 @@ priv struct Admission {
 
 priv fn companion_command(name: str) -> bool {
     match name {
-        "setup" | "adopt" | "coordinator" | "track" | "verify-outcome" | "untrack" | "brief" | "detach" | "--coordinator" | "--claim-here" | "--sources" | "--refresh" | "--route" | "--notice" | "--admitted" | "--take" | "--version" => true
+        "setup" | "adopt" | "coordinator" | "model" | "track" | "verify-outcome" | "untrack" | "brief" | "detach" | "--coordinator" | "--claim-here" | "--sources" | "--refresh" | "--route" | "--notice" | "--admitted" | "--take" | "--version" => true
         _ => false
     }
 }
@@ -85,7 +85,11 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
     defer Storage.close()
     if op == "--coordinator" {
         if Storage.reader() != 1 { return report("Cannot read store.",2)? }
-        return show_record(read_record(r#"SELECT coalesce((SELECT json_object('id',session,'memory',memory)
+        return show_record(read_record(r#"SELECT coalesce((SELECT json_object('id',session,'memory',memory,
+            'worker',(SELECT model FROM model_routes WHERE role='worker'),
+            'coordinator',(SELECT model FROM model_routes WHERE role='coordinator'),
+            'projects',json((SELECT json_group_array(json_object('source',source,'identity',coalesce(identity,'')))
+                FROM projects LEFT JOIN project_status USING(revision) WHERE owner='' AND cancelled IS NULL)))
             FROM companion JOIN coordinator USING(slot) WHERE ?1=?2),'null')"#,0,0))?
     }
     if op == "--sources" || op == "--route" || op == "brief" {
@@ -117,6 +121,19 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
         if !companion_schema() { return report("Cannot initialize store.",2)? }
         if !install_plugin(config) { return report("Store ready. Check the installed server bundle and plugin directory.",2)? }
         return report("Ready. Run broski adopt SESSION for your private OpenCode conversation.",0)?
+    }
+    if op == "model" && adopted(session) {
+        if !companion_schema() { return report("Cannot read model settings.",2)? }
+        if args.len()==3 && args[2]=="off" && execute("DELETE FROM model_routes") {
+            return report("Model routing off.",0)?
+        }
+        if args.len()==4 && (args[2]=="worker" || args[2]=="coordinator") && terminal_text(args[3]) &&
+            args[3].len()<=256 && args[3].contains("/") && !args[3].contains(" ") &&
+            Storage.step(r#"INSERT INTO model_routes SELECT slot,?1,?2 FROM coordinator WHERE slot=1
+                ON CONFLICT(role) DO UPDATE SET model=excluded.model RETURNING 1"#,args[2],args[3])==1 {
+            return report("Model preference saved. Check availability in OpenCode.",0)?
+        }
+        return report("Enable coordinator mode, then use broski model SESSION worker|coordinator PROVIDER/MODEL[#VARIANT] or broski model SESSION off.",2)?
     }
     if op == "coordinator" && args.len() >= 3 && adopted(session) {
         if !companion_schema() { return report("Cannot read coordinator settings.",2)? }

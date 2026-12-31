@@ -5,6 +5,10 @@ namespace broski
 priv fn companion_schema() -> bool needs { Storage } {
     execute("CREATE TABLE IF NOT EXISTS companion(slot INTEGER PRIMARY KEY CHECK(slot=1), session TEXT UNIQUE NOT NULL) STRICT") &&
     execute("CREATE TABLE IF NOT EXISTS coordinator(slot INTEGER PRIMARY KEY REFERENCES companion ON DELETE CASCADE, memory TEXT NOT NULL, claimed TEXT) STRICT") &&
+    execute(r#"CREATE TABLE IF NOT EXISTS model_routes(
+        slot INTEGER NOT NULL REFERENCES coordinator ON DELETE CASCADE,
+        role TEXT PRIMARY KEY CHECK(role IN ('coordinator','worker')), model TEXT NOT NULL
+    ) STRICT"#) &&
     execute(r#"CREATE TABLE IF NOT EXISTS projects(
         revision INTEGER PRIMARY KEY AUTOINCREMENT, slot INTEGER NOT NULL REFERENCES companion ON DELETE CASCADE,
         source TEXT UNIQUE NOT NULL, task TEXT NOT NULL, since INTEGER NOT NULL,

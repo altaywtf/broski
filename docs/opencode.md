@@ -300,6 +300,37 @@ private `memory.db` of at most 1 MiB. This requires a compatible `sqlite3`
 on the service path. Returned rows enter the conversation. Leave the
 directory out to disable this exception.
 
+### Choose models for delegation
+
+With coordinator mode enabled, save two independent preferences in the
+private store. Use available chat model references (`provider/model` or
+`provider/model#variant`):
+
+```sh
+broski model ses_home worker "$worker_model"
+broski model ses_home coordinator "$coordinator_model"
+```
+
+The adopted assistant keeps its selection. The coordinator setting applies
+to primary requests in independent local project sessions, including
+projects on review hold. Routing confers no task authority. OpenCode's
+experimental model resolution hook only supports the same provider and
+leaves the session picker unchanged. Check the completed assistant message
+for the effective model. External services control their own models.
+
+For native `subagent` calls from the assistant, those projects or their
+children, the plugin supplies the worker setting before native validation.
+This covers new and resumed workers. An explicit model argument wins.
+OpenCode cannot tell whether a human requested that argument. Changing
+either preference affects subsequent calls. Missing worker settings during
+routing, unavailable models and attempts to switch a busy worker fail
+instead of inheriting the parent. These checks require a loaded plugin
+and readable configuration. They cannot intercept other clients creating
+sessions directly or change a generation in flight.
+
+`broski model ses_home off` removes both settings. Turning coordinator
+mode off or detaching also removes them.
+
 ### Do one thing here
 
 Name one tool on the first line of a new message. For example:

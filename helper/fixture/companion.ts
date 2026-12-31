@@ -18,6 +18,7 @@ if (!opencode || !(darwin || isolatedLinux)) {
 
 const requests: string[] = []
 let hold: (() => Promise<void>) | undefined
+let callbackArrived: (() => void) | undefined
 type Tool = { name: string, arguments: string }
 let tool: Tool | Tool[] | undefined
 const offered: boolean[] = []
@@ -34,6 +35,7 @@ const startProvider = () => Bun.serve({
     dispatch.push(!!body.tools?.some(t => t.function.name === "broski_handoff"))
     menus.push(body.tools?.map(t => t.function.name) ?? [])
     const last = JSON.stringify(body.messages.at(-1))
+    if (last.includes("</background-result>") && last.includes('"role":"user"')) callbackArrived?.()
     const args = last.includes("worker-build-probe") && last.includes('"role":"user"') && !last.includes("background-result")
       ? blocked("worker") : tool
     tool = undefined
@@ -70,7 +72,10 @@ const fixture = `export default {
         v.package = "@opencode/ai/providers/openai-compatible"
         v.settings = { baseURL: "http://127.0.0.1:" + process.env.STUB + "/v1" }
       })
-      p.models.update("fixture", "dummy", m => { m.name = "dummy" })
+      p.models.update("fixture", "dummy", m => {
+        m.name = "dummy"
+        m.variants = ["captain","lead","craft","other","override"].map(id => ({ id }))
+      })
     })
     await ctx.session.hook("title", e => { e.result = "Test" })
     await ctx.session.hook("compaction", e => { e.result = { summary: "checkpoint-stub" } })
@@ -442,6 +447,75 @@ const boundaries = async (api: API, home: string, cli: (...args: string[]) => st
   console.log("PASS: rejected and revoked reports, native child callback")
 }
 
+const routes = async (api: API, cli: (...args:string[]) => string) => {
+  const create = async () => idOf(await api("session", {
+    model: { providerID:"fixture", id:"dummy", variant:"captain" },
+  })).id
+  const home = await create()
+  const lead = await create()
+  const unrelated = await create()
+  const completed = async (id: string) => Schema.decodeUnknownSync(Schema.Array(Schema.Struct({
+    id: Schema.String, model: Schema.Struct({ variant: Schema.optional(Schema.String) }),
+    time: Schema.Struct({ completed: Schema.Number }),
+  })))(await api(`session/${id}/message?type=assistant&order=desc&limit=1`))[0]
+  const delegate = async (parent: string, agent: string, sessionID?: string, model?: string) => {
+    const callback = Promise.withResolvers<void>()
+    callbackArrived = callback.resolve
+    const before = sessionID && (await completed(sessionID)).id
+    tool = { name:"subagent", arguments:JSON.stringify({agent,sessionID,model,description:"Check route",prompt:"fixture reply"}) }
+    const timeout = setTimeout(() => callback.reject(Error("Missing native callback")), 8000)
+    try {
+      await api(`session/${parent}/prompt`, {text:"delegate a check"})
+      await callback.promise
+      await wait(api,parent)
+    } finally {
+      clearTimeout(timeout)
+      callbackArrived = undefined
+    }
+    const turns = Schema.decodeUnknownSync(Schema.Array(Schema.Struct({ content: Schema.Array(Schema.Unknown) })))(
+      await api(`session/${parent}/message?type=assistant&order=desc&limit=5`),
+    )
+    const native = Schema.Struct({
+      type: Schema.Literal("tool"), name: Schema.Literal("subagent"),
+      state: Schema.Struct({ status: Schema.Literal("completed"), metadata: Schema.Struct({sessionID:Schema.String}) }),
+    })
+    const child = turns.flatMap(t => t.content).find(Schema.is(native))?.state.metadata.sessionID
+    assert(child && (!sessionID || child === sessionID))
+    const result = await completed(child)
+    assert.notEqual(before,result.id)
+    return { child, variant:result.model.variant }
+  }
+  cli("adopt",home)
+  cli("coordinator",home,"on")
+  cli("track",lead,"fixture project")
+  const prior = await delegate(home,"general")
+  assert.equal(prior.variant,"captain")
+  cli("model",home,"worker","fixture/dummy#craft")
+  cli("model",home,"coordinator","fixture/dummy#lead")
+  assert.equal((await delegate(home,"general")).variant,"craft")
+  assert.equal((await completed(home)).model.variant,"captain")
+  assert.equal((await delegate(home,"general",prior.child)).variant,"craft")
+  assert.equal((await delegate(lead,"explore")).variant,"craft")
+  assert.equal((await completed(lead)).model.variant,"lead")
+  assert.equal((await delegate(lead,"general",undefined,"fixture/dummy#override")).variant,"override")
+  assert.equal((await delegate(unrelated,"general")).variant,"captain")
+  cli("model",home,"coordinator","fixture/dummy#other")
+  assert.equal((await delegate(lead,"general")).variant,"craft")
+  assert.equal((await completed(lead)).model.variant,"other")
+  cli("model",home,"worker","fixture/dummy#lead")
+  assert.equal((await delegate(lead,"general")).variant,"lead")
+  assert.equal((await completed(lead)).model.variant,"other")
+  cli("model",home,"worker","fixture/dummy#absent")
+  const children = async () => list(await api(`session?parentID=${home}`))
+  const count = (await children()).length
+  tool = { name:"subagent", arguments:JSON.stringify({agent:"general",description:"Fail closed",prompt:"fixture reply"}) }
+  await api(`session/${home}/prompt`, {text:"unavailable worker route"})
+  await wait(api,home)
+  assert.equal((await children()).length,count)
+  cli("detach")
+  console.log("PASS: completed native models, independent roles, general/explore, resume, override, unavailable and unrelated")
+}
+
 const across = Effect.fnUntraced(function*(dir: string, env: Record<string,string>, cli: (...args:string[]) => string) {
   const peer = `${dir}/peer`
   const remote = Object.fromEntries(Object.entries(env).map(([key,value]) => [key,value.replace(dir, peer)]))
@@ -457,6 +531,7 @@ const across = Effect.fnUntraced(function*(dir: string, env: Record<string,strin
     const owner = yield* server(peer, remote)
     const api = yield* server(dir, env, owner.port)
     return yield* Effect.tryPromise(async () => {
+      await routes(api,cli)
       const home = idOf(await create(api,dir)).id
       cli("adopt", home)
       const recipient = idOf(await create(api,dir)).id

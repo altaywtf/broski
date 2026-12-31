@@ -91,7 +91,7 @@ const registered = Effect.fnUntraced(function*(file: string) {
   if (!record.id || record.pid < 1 || !/^http:\/\/(127\.0\.0\.1|\[::1\]):\d+\/?$/.test(record.url)) return
   return { ...record, directory: `${parent.dev}:${parent.ino}` }
 })
-const resolveOwner = Effect.fnUntraced(function*(here: Endpoint, grant: typeof source.Type) {
+const resolveOwner = Effect.fnUntraced(function*(here: Endpoint, grant: Pick<typeof source.Type,"source"|"identity"|"owner">) {
   const spec = grant.owner ? yield* Schema.decodeUnknownEffect(ownerSpec)(grant.owner) : undefined
   const record = spec ? yield* registered(spec.file) : undefined
   if (spec && (!record || record.url === here.url || record.pid === process.pid)) return
@@ -137,6 +137,12 @@ const collect = Effect.fnUntraced(function*(endpoint: Endpoint, project: typeof 
 })
 
 const activity = Schema.Struct({ data: Schema.Record(Schema.String, Schema.Struct({ type: Schema.Literal("running") })) })
+const executionAt = (endpoint: Endpoint, id: string) => read(endpoint, "session/active").pipe(
+  Effect.flatMap(Schema.decodeUnknownEffect(activity)),
+  Effect.map(({ data }) => !Object.keys(data).every(Schema.is(sessionID)) ? "unknown" :
+    Object.hasOwn(data, id) ? "running" : "idle"),
+  Effect.catch(() => Effect.succeed("unknown")),
+)
 const evidence = Schema.Struct({ data: Schema.Array(Schema.Struct({
   type: Schema.String, id: messageID, time: Schema.Struct({ created: Schema.Int }),
   content: Schema.optional(Schema.Array(Schema.Struct({
@@ -176,12 +182,7 @@ const inspect = Effect.fnUntraced(function*(here: Endpoint, home: string, grant:
   const incoming = responses.length ? yield* observeMessages(here, home, grant.since, responses).pipe(
     Effect.catch(() => Effect.succeed(undefined)),
   ) : undefined
-  const execution = yield* read(endpoint, "session/active").pipe(
-    Effect.flatMap(Schema.decodeUnknownEffect(activity)),
-    Effect.map(({ data }) => !Object.keys(data).every(Schema.is(sessionID)) ? "unknown" :
-      Object.hasOwn(data, grant.source) ? "running" : "idle"),
-    Effect.catch(() => Effect.succeed("unknown")),
-  )
+  const execution = yield* executionAt(endpoint, grant.source)
   const after = yield* resolveOwner(here, grant)
   if (!after || after.identity !== identity || owner.instance !== after.instance || endpoint.url !== after.endpoint.url) return unavailable
   return { ...result, identity, execution, action: observed?.action,
@@ -331,25 +332,96 @@ const confirmHere = async (ctx: Plugin.Context, sessionID: string, tool: string,
   }
 }
 
-const policy = Schema.fromJsonString(Schema.NullOr(Schema.Struct({ id: sessionID, memory: Schema.String })))
+const policy = Schema.fromJsonString(Schema.NullOr(Schema.Struct({
+  id: sessionID, memory: Schema.String,
+  worker: Schema.NullOr(Schema.String), coordinator: Schema.NullOr(Schema.String),
+  projects: Schema.Array(Schema.Struct({ source: sessionID, identity: Schema.String })),
+})))
+type Policy = NonNullable<typeof policy.Type>
+const routing = (p?: Policy | null) => p && (p.worker || p.coordinator) ? p : undefined
+const managed = (p: Policy, id: string) => p.projects.find(project => project.source === id)
+const isOwner = async (p: Policy, id: string) => Effect.runPromise(Effect.gen(function*() {
+  const endpoint = yield* local()
+  if (!endpoint || !(yield* root(endpoint, p.id))) return false
+  const project = managed(p,id)
+  return p.id === id || !!(project && (yield* resolveOwner(endpoint, project)))
+}).pipe(Effect.timeout("2 seconds"), Effect.catch(() => Effect.succeed(false))))
+
+const callerRoot = async (ctx: Plugin.Context, p: Policy, id: string) => {
+  for (let depth = 0; depth < 32; depth++) {
+    if (id === p.id || managed(p,id)) return id
+    const session = await ctx.session.get({ sessionID: id })
+    if (!session.parentID || session.fork || session.time.archived !== undefined) return
+    id = session.parentID
+  }
+  throw Error("Broski: cannot establish worker ancestry.")
+}
+
+const modelRef = (value: string) => {
+  const match = /^([^/#\s]+)\/([^#\s]+)(?:#([^#\s]+))?$/.exec(value)
+  if (match) return { providerID: match[1], id: match[2], variant: match[3] }
+}
+
 export default (exe: string): Plugin.Plugin => ({
   id: "broski",
   async setup(ctx) {
     // SQLite owns activation and revocation. A previous match may restrict
     // execution during a store outage but cannot authorize an exception.
-    let known: string | undefined
-    const mode = async (id: string) => {
+    let known: Policy | null = null
+    const load = async () => {
       const current = await Effect.runPromise(run(exe, "--coordinator", "").pipe(
         Effect.flatMap(Schema.decodeUnknownEffect(policy)), Effect.catch(() => Effect.succeed(undefined)),
       ))
-      if (current === undefined) return id === known ? { memory: "", available: false } : undefined
-      known = current?.id
-      return current?.id === id ? { memory: current.memory, available: true } : undefined
+      if (current !== undefined) known = current
+      return current
     }
-    await mode("")
+    const scope = (id: string, config: Policy | null | undefined) => {
+      if (config === undefined) return id === known?.id ? { memory: "", available: false } : undefined
+      return config?.id === id ? { memory: config.memory, available: true } : undefined
+    }
+    const mode = async (id: string) => scope(id,await load())
+    await load()
+    await ctx.session.hook("experimental.model.resolve", async event => {
+      if (event.kind !== "primary") return
+      const current = await load()
+      const p = routing(current === undefined ? known : current)
+      if (!p?.coordinator || !managed(p,event.sessionID)) return
+      // This hook is advisory on error. Select an unavailable model until the
+      // configured same-provider route is verified, rather than throwing.
+      const selected = event.model
+      event.model = { ...selected, id: "broski-unavailable" as typeof selected.id }
+      const ref = modelRef(p.coordinator)
+      if (!current || !ref || ref.providerID !== selected.providerID || !await isOwner(p,event.sessionID)) return
+      const { data } = await ctx.model.list({ types:["chat"] })
+      if (data.some(m => m.providerID === ref.providerID && m.id === ref.id &&
+          (!ref.variant || m.variants.some(v => v.id === ref.variant)))) event.model = ref as typeof selected
+    })
     await ctx.tool.hook("execute.before", async event => {
       const { tool, sessionID, messageID } = event
-      const state = await mode(sessionID)
+      const current = await load()
+      const p = routing(current === undefined ? known : current)
+      if (p && tool === "subagent") {
+        const parent = await callerRoot(ctx,p,sessionID)
+        if (parent) {
+          if (!current || !await isOwner(p,parent) || event.info?.name !== tool || !event.input || typeof event.input !== "object")
+            throw Error("Broski: worker route unavailable.")
+          const input = event.input
+          const explicit = "model" in input && input.model
+          const model = explicit || p.worker
+          if (typeof model !== "string" || !modelRef(model)) throw Error("Broski: configure a worker model before delegating.")
+          if ("sessionID" in input && typeof input.sessionID === "string" && input.sessionID) {
+            const child = await ctx.session.get({ sessionID: input.sessionID })
+            const ref = modelRef(model)!
+            const switching = child.model?.providerID !== ref.providerID || child.model.id !== ref.id || child.model.variant !== ref.variant
+            const endpoint = switching && await Effect.runPromise(local())
+            if (child.id !== input.sessionID || child.parentID !== sessionID || child.time.archived !== undefined ||
+                (switching && (!endpoint || await Effect.runPromise(executionAt(endpoint, child.id)) !== "idle")))
+              throw Error("Broski: cannot switch a running or mismatched worker. Leave the existing turn alone.")
+          }
+          event.input = { ...input, model }
+        }
+      }
+      const state = scope(sessionID,current)
       if (!state) return
       if (event.codemode || !event.info || event.info.name !== tool) throw Error(delegate)
       if (coordination.has(tool)) return
