@@ -361,7 +361,7 @@ const evidence = Schema.Struct({ data: Schema.Array(Schema.Struct({
 const queuedSignals = Schema.Struct({ data: Schema.Array(Schema.Struct({
   id: messageID, type: Schema.String, sessionID,
 })) })
-const observeMessages = Effect.fnUntraced(function*(endpoint: Endpoint, id: string, since: number, receipts: readonly (typeof receipt.Type)[], trace?: ReadTrace) {
+const observeMessages = Effect.fnUntraced(function*(endpoint: Target, id: string, since: number, receipts: readonly (typeof receipt.Type)[], trace?: ReadTrace) {
   const queue = yield* Schema.decodeUnknownEffect(queuedSignals)(yield* read(endpoint, `session/${id}/inbox`, trace))
   const { data } = yield* Schema.decodeUnknownEffect(evidence)(yield* read(endpoint, `session/${id}/message?order=desc&limit=50`, trace))
   const index = data.findIndex(m => m.type === "assistant" && m.time.created >= since &&
@@ -373,8 +373,15 @@ const observeMessages = Effect.fnUntraced(function*(endpoint: Endpoint, id: stri
     if (at >= 0) deliveries.push({ id: receipt, state: "observed", action: index >= 0 && index < at ? action : undefined })
     else if (queue.data.some(q => q.id === receipt && q.sessionID === id && q.type === "synthetic"))
       deliveries.push({ id: receipt, state: "queued" })
-    // Managed receipts and actions are local. Only a previous positive
-    // message sighting can order a new turn beyond the history window.
+    else if (endpoint.remote && observed === null) {
+      // Admission can precede reconnect by more than a page of transcript.
+      const message = yield* Effect.tryPromise(signal => clientFor(endpoint.remote!).session.message.get({
+        sessionID: id, messageID: receipt,
+      }, { signal })).pipe(Effect.catch(() => Effect.succeed(undefined)))
+      if (message?.type === "synthetic" && message.id === receipt)
+        deliveries.push({ id: receipt, state: "observed" })
+    }
+    // Only a previous positive sighting can order a turn beyond the window.
     else if (observed !== null && index >= 0 && data[index].time.created > observed)
       deliveries.push({ id: receipt, state: "observed", action })
   }
@@ -410,17 +417,19 @@ export const inspect = Effect.fnUntraced(function*(here: Endpoint, home: string,
     : "unknown" as const
   const after = yield* resolveOwnerState(here, grant, trace)
   if (!after || "reason" in after || after.identity !== identity || owner.instance !== after.instance || endpoint.url !== after.endpoint.url) return unavailable
+  const deliveries = [...(observed?.deliveries ?? []), ...(incoming?.deliveries ?? [])]
   if (exe && reserved && grant.task && recovered?.type === "synthetic" && recovered.id === reserved &&
       recovered.text === handoffText(grant.task) && "latest" in result && !result.latest && !result.cancel) {
     yield* run(exe, "--admitted", grant.source, JSON.stringify({
       revision: grant.revision, message: grant.attempt, kind: "handoff", topic: "general", receipt: reserved,
     }))
+    deliveries.push({ id: reserved, state: "observed" })
   }
   return { ...result, identity, execution,
     active_children: children === "unknown" ? -1 : children.active,
     total_children: children === "unknown" ? -1 : children.total,
     action: observed?.action,
-    deliveries: [...(observed?.deliveries ?? []), ...(incoming?.deliveries ?? [])] }
+    deliveries }
 })
 
 export const hold = "Responsibility refresh failed. Hold earlier instructions about tracked work until the owner can verify the current state."
@@ -433,7 +442,7 @@ export const local = Effect.fnUntraced(function*() {
 })
 
 export const refreshSnapshot = Effect.fnUntraced(function*(exe: string, id: string, grants: readonly (typeof source.Type)[], partial = false,
-  superseded?: () => boolean) {
+  superseded?: (source: string) => boolean) {
   const endpoint = yield* local().pipe(Effect.catch(() => Effect.succeed(undefined)))
   if (!endpoint) return { reason: "Local OpenCode service unavailable.", hold: true }
   const independent = yield* root(endpoint, id).pipe(Effect.catch(() => Effect.succeed(false)))
@@ -456,8 +465,9 @@ export const refreshSnapshot = Effect.fnUntraced(function*(exe: string, id: stri
       Effect.catch(error => Effect.succeed(unavailable(error instanceof RemoteReadError ? error.category : "identity/decoding"))),
     )
   }), { concurrency: 8 })
-  if (superseded?.()) return { reason: "New evidence arrived during refresh.", hold: true }
-  const brief = yield* run(exe, partial ? "--sync" : "--refresh", id, JSON.stringify(updates)).pipe(Effect.catch(() => Effect.succeed("")))
+  const current = superseded ? updates.filter(update => !superseded(update.source)) : updates
+  if (superseded && !current.length) return { reason: "Newer evidence pending.", hold: false }
+  const brief = yield* run(exe, partial ? "--sync" : "--refresh", id, JSON.stringify(current)).pipe(Effect.catch(() => Effect.succeed("")))
   if (!brief) return { reason: "Private Broski store unavailable or busy.", hold: true }
   return { brief }
 })
@@ -557,9 +567,10 @@ function monitor(exe: string) {
   const lifetime = new AbortController()
   const { signal } = lifetime
   const dirty = new Set<string>()
-  let bindings = new Map<number,string>()
+  const bindings = new Map<string,string>()
   let watches = new AbortController()
   let invalidated = true
+  let watching = false
   let retry = 0
   let busy = false
   let pending = false
@@ -589,7 +600,7 @@ function monitor(exe: string) {
           watches = new AbortController()
           const observing = watches.signal
           const targets = new Map<string, { profile: string, roots: Set<string>, endpoint?: Endpoint }>()
-          bindings = new Map()
+          bindings.clear()
           const watched = new Set<string>()
           const observeFile = (file: string) => {
             if (watched.has(file)) return
@@ -617,27 +628,24 @@ function monitor(exe: string) {
               if (!endpoint?.auth || endpoint.url !== record.url) continue
               binding = { origin: endpoint.url, profile: "" }
             }
-            bindings.set(grant.revision, binding.origin)
+            bindings.set(grant.source, binding.origin)
             const group = targets.get(binding.origin) ?? { profile: binding.profile, roots: new Set<string>(), endpoint }
             if (group.profile === binding.profile) group.roots.add(grant.source)
             targets.set(binding.origin, group)
           }
           if (signal.aborted || invalidated) continue
-          reconcileServices(targets, origin => {
-            dirty.add(origin)
+          reconcileServices(watching ? targets : new Map(), (origin, root) => {
+            if (root) dirty.add(root)
+            else for (const [source, service] of bindings) if (service === origin) dirty.add(source)
             schedule()
           })
         }
         previous = key
-        const selected = external.filter(g => changed || dirty.has(bindings.get(g.revision) ?? ""))
+        const selected = external.filter(g => changed || dirty.has(g.source))
         dirty.clear()
         if (!home || !selected.length) continue
-        const superseded = () => invalidated || selected.some(g => dirty.has(bindings.get(g.revision) ?? ""))
+        const superseded = (source: string) => invalidated || dirty.has(source)
         const result = await Effect.runPromise(refreshSnapshot(exe,home,selected,true,superseded), { signal })
-        if (superseded()) {
-          for (const grant of selected) dirty.add(bindings.get(grant.revision) ?? "")
-          continue
-        }
         if ("reason" in result && result.hold) throw Error("Snapshot changed")
         retry = 0
       }
@@ -657,11 +665,33 @@ function monitor(exe: string) {
     timer = setTimeout(() => void drain(), delay)
   }
   const directory = join(process.env.XDG_DATA_HOME || `${process.env.HOME}/.local/share`, "broski")
-  const files = watch(directory, { signal }, (_, name) => { if (name?.startsWith("broski.db")) schedule() })
-  files.on("error", () => reconcileServices(new Map(), () => {}))
-  schedule()
+  let restart: ReturnType<typeof setTimeout>
+  let failures = 0
+  function observeStore() {
+    if (signal.aborted) return
+    const failed = () => {
+      if (signal.aborted) return
+      watching = false
+      invalidate()
+      restart = setTimeout(observeStore, Math.min(30000, 250 * 2 ** Math.min(failures++, 7)))
+    }
+    try {
+      const files = watch(directory, { signal }, (_, name) => {
+        if (!name || name.startsWith("broski.db")) {
+          failures = 0
+          schedule()
+        }
+      })
+      files.once("error", () => { files.close(); failed() })
+      watching = true
+      invalidated = true
+      schedule()
+    } catch { failed() }
+  }
+  observeStore()
   return () => {
     lifetime.abort()
+    clearTimeout(restart)
     watches.abort()
     clearTimeout(timer)
     reconcileServices(new Map(), () => {})

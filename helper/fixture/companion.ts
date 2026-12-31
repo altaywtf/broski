@@ -2184,6 +2184,9 @@ const handoffAcross = Effect.fnUntraced(function*(dir: string, env: Record<strin
       const buffer = await response.arrayBuffer()
       if (state.mode === "drop" && method === "POST" && url.pathname === state.dropPath)
         return new Response("lost", { status: 502 })
+      // Simulate a receipt outside the latest page. Exact-ID reads still reach the service.
+      if (state.mode === "drop" && url.pathname === state.dropPath.replace(/synthetic$/, "message") &&
+          !url.searchParams.has("type")) return Response.json({ data: [], cursor: {} })
       const contentType = response.headers.get("content-type")
       return new Response(buffer, { status: response.status, headers: contentType ? { "content-type": contentType } : {} })
     },
@@ -2375,6 +2378,7 @@ const handoffAcross = Effect.fnUntraced(function*(dir: string, env: Record<strin
         try {
           await eventually(() => status(uncertain).checked_ms > checked && status(uncertain).state === "active", "reconnected test transport")
           result = await attempt(uncertain, "relay uncertain delivery")
+          await eventually(() => status(uncertain).reports?.[0]?.delivery === "observed", "lost response outside latest page")
         } finally {
           state.mode = "pass"
           registration(actualRegistration)

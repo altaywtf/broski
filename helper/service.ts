@@ -74,12 +74,12 @@ function pool() {
   }
 
   function reconcileServices(targets: Map<string, Target>,
-    changed: (origin: string, connected: boolean) => void) {
+    changed: (origin: string, root?: string) => void) {
     for (const [origin, service] of services) {
       const next = targets.get(origin)
       if (next && next.profile === service.profile && next.endpoint?.auth?.username === service.endpoint?.auth?.username &&
           next.endpoint?.auth?.password === service.endpoint?.auth?.password) {
-        if ([...next.roots].some(id => !service.roots.has(id))) changed(origin, service.connected)
+        for (const id of next.roots) if (!service.roots.has(id)) changed(origin, id)
         service.roots = next.roots
         for (const root of service.children.keys()) if (!next.roots.has(root)) service.children.delete(root)
         continue
@@ -91,7 +91,7 @@ function pool() {
       if (services.has(origin)) continue
       const service: Connection = { ...target, stop: new AbortController(), connected: false, children: new Map() }
       services.set(origin, service)
-      changed(origin, false)
+      changed(origin)
       const { signal } = service.stop
       const listen = async () => {
         let backoff = 250
@@ -130,11 +130,13 @@ function pool() {
                 service.connected = true
                 connectedAt = Date.now()
                 activity()
-                changed(origin, true)
+                changed(origin)
               } else if (service.connected) {
                 const id = event.type === "experimental.job.updated" ? event.data.info.sessionID : event.data.sessionID
-                if (service.roots.has(id) || (event.type === "session.created" && event.data.parentID && service.roots.has(event.data.parentID)) ||
-                    [...service.children.values()].some(children => children.has(id))) changed(origin, true)
+                if (service.roots.has(id)) changed(origin, id)
+                if (event.type === "session.created" && event.data.parentID && service.roots.has(event.data.parentID))
+                  changed(origin, event.data.parentID)
+                for (const [root, children] of service.children) if (children.has(id)) changed(origin, root)
               }
             }
           } catch {
@@ -144,7 +146,7 @@ function pool() {
             clearTimeout(timer)
             attempt.abort()
             service.client = undefined
-            if (service.connected && !signal.aborted) changed(origin, false)
+            if (service.connected && !signal.aborted) changed(origin)
             service.connected = false
             if (connectedAt && Date.now() - connectedAt > 30000) backoff = 250
           }
