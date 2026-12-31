@@ -31,13 +31,24 @@ test -n "$version"
 mkdir -p dist/homebrew-broski/Formula
 stage=$(mktemp -d dist/package.XXXXXXXX)
 trap 'rm -rf "$stage"' EXIT
-mkdir -p "$stage/bin" "$stage/share/broski"
-blood build -o "$stage/bin/broski"
+mkdir -p "$stage/bin" "$stage/share/broski/blood"
+BLOOD_CPU=generic blood build --release -o "$stage/bin/broski"
 test "$("$stage/bin/broski" --version)" = "broski $version"
-bun build helper/server.ts --target=node --minify --outfile "$stage/share/broski/server.js"
-cp LICENSE "$stage/share/broski/"
+bun build helper/server.ts --target=node --minify --outfile "$stage/share/broski/server.js" --metafile="$stage/meta.json"
+bun -e '
+  const meta = await Bun.file(process.argv[1]).json()
+  for (const output of Object.values(meta.outputs)) {
+    for (const name of Object.keys(output.inputs)) {
+      if (name !== "helper/server.ts" && !/^helper\/node_modules\/(@opencode\/client|effect)\/dist\//.test(name))
+        throw Error(`Review bundled dependency and notices: ${name}`)
+    }
+  }
+' "$stage/meta.json"
+compiler=$(dirname "$(command -v blood)")
+cp "$compiler"/{LICENSE,THIRD-PARTY-NOTICES.md,UNICODE-LICENSE.txt} "$stage/share/broski/blood/"
+cp LICENSE packaging/{LICENSE.opencode,NOTICES} "$stage/share/broski/"
 cp helper/node_modules/effect/LICENSE "$stage/share/broski/LICENSE.effect"
-cp packaging/LICENSE.opencode "$stage/share/broski/"
+(cd "$stage/share/broski" && shasum -a 256 -c -) < packaging/notices.sha256
 archive="dist/homebrew-broski/broski-$version.tar.gz"
 COPYFILE_DISABLE=1 tar -C "$stage" -czf "$archive" bin share
 digest=$(shasum -a 256 "$archive" | cut -d' ' -f1)

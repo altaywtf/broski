@@ -3,13 +3,16 @@ import { Effect, Schema } from "effect"
 import { strict as assert } from "node:assert"
 import { execFileSync } from "node:child_process"
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs"
-import { homedir, tmpdir } from "node:os"
+import { homedir, networkInterfaces, tmpdir } from "node:os"
 import { join } from "node:path"
 import { Database } from "bun:sqlite"
 
 const opencode = Bun.which("opencode")
-if (!opencode || process.platform !== "darwin" || !Bun.which("sandbox-exec")) {
-  console.error("Requires macOS, sandbox-exec and OpenCode 2.7.0")
+const darwin = process.platform === "darwin" && Bun.which("sandbox-exec")
+const isolatedLinux = process.platform === "linux" && process.getuid?.() !== 0 &&
+  Object.keys(networkInterfaces()).join() === "lo" && process.env.BROSKI_LAB_NETNS === "1"
+if (!opencode || !(darwin || isolatedLinux)) {
+  console.error("Requires OpenCode 2.7.0 and macOS sandbox-exec or an isolated Linux lab with loopback only")
   process.exit(2)
 }
 
@@ -57,8 +60,11 @@ const server = Effect.fnUntraced(function*(dir: string, env: Record<string, stri
     (allow network-outbound (remote ip "localhost:${port}") (remote ip "localhost:${env.STUB}"))
     (deny file-read* (subpath (param "USER_HOME")))
     (deny file-write*)(allow file-write* (subpath (param "LAB")) (literal "/dev/null"))`
-  const child = yield* Effect.acquireRelease(Effect.sync(() => Bun.spawn([
+  const sandbox = darwin ? [
     "/usr/bin/sandbox-exec", "-D", `LAB=${dir}`, "-D", `USER_HOME=${homedir()}`, "-p", policy,
+  ] : []
+  const child = yield* Effect.acquireRelease(Effect.sync(() => Bun.spawn([
+    ...sandbox,
     opencode, "serve", "--service", "--hostname", "127.0.0.1", "--port", String(port),
   ], { env, cwd: dir, stdout: "ignore", stderr: "ignore" })), child => Effect.promise(async () => {
     if (child.exitCode === null) child.kill("SIGKILL")

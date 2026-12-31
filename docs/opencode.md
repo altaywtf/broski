@@ -5,6 +5,61 @@ and keep using its existing agent, tools and history. You choose which
 independent project sessions it can follow. Other clients of the same
 account can still see ordinary conversation history.
 
+## Install a release
+
+**macOS:** The CLI has no Apple Developer ID signature or notarization.
+Gatekeeper can reject direct downloads. Use mise or Homebrew for the CLI.
+GitHub signs build provenance with Sigstore.
+
+Check [Releases](https://github.com/altaywtf/broski/releases) for your
+platform. If there is no archive, [build locally](#build-the-local-package).
+The targets are Linux x64 and arm64 with glibc 2.34+ and `libcurl.so.4`
+(tested on Ubuntu 24.04), and Apple Silicon on macOS 15. Windows is unsupported.
+
+Once `v0.1.0` appears in Releases for your platform, use a recent
+[mise](https://mise.jdx.dev/) in a shell with mise activated:
+
+```sh
+mise use -g github:altaywtf/broski@0.1.0
+broski --version
+```
+
+Then [set up the plugin](#adopt-and-follow). For Homebrew, use the
+[local tap](#homebrew) until a formula for the published release is available.
+
+### Verify a download
+
+Use a recent authenticated GitHub CLI in an empty directory. Choose
+`linux-x64`, `linux-arm64` or `macos-arm64` to match the published asset.
+Compare the tag's commit with the reviewed release commit before proceeding.
+
+```sh
+repo=altaywtf/broski
+tag=v0.1.0
+archive=broski-0.1.0-linux-x64.tar.gz
+commit=$(gh api "repos/$repo/git/ref/tags/$tag" --jq .object.sha)
+echo "$commit"
+```
+
+```sh
+set -eu
+gh release download "$tag" -R "$repo" -p "$archive" -p SHA256SUMS
+gh release verify-asset "$tag" "$archive" -R "$repo"
+verify() {
+  gh attestation verify "$1" --repo "$repo" --deny-self-hosted-runners \
+    --signer-workflow "$repo/.github/workflows/release.yml" \
+    --source-ref refs/heads/main --source-digest "$commit" --signer-digest "$commit"
+}
+verify SHA256SUMS
+verify "$archive"
+grep -F "  $archive" SHA256SUMS | shasum -a 256 -c -
+tar -xzf "$archive"
+verify bin/broski
+```
+
+For a manual installation keep `bin` and `share` together. The executable
+loads the plugin relative to its installation directory.
+
 ## Build the local package
 
 From this checkout, use [mise](https://mise.jdx.dev/) for the pinned Blood
@@ -12,8 +67,7 @@ and Bun tools. You also need Clang, `ar`, `curl`, `unzip`, `shasum` and
 libcurl 7.80+ with HTTPS and development headers. On Apple Silicon the
 Xcode Command Line Tools suffice alongside mise. Setup downloads build
 inputs. The resulting archive is specific to the build machine's OS and
-architecture. There is no published release. Review `mise.toml` before
-trusting the checkout.
+architecture. Review `mise.toml` before trusting the checkout.
 
 ```sh
 mise trust
