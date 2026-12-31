@@ -135,10 +135,18 @@ native OpenCode permissions. To pause an external handoff, run
 Older versions do not recognize these pauses.
 
 Run `broski setup` from the new installation as the same owner with the
-same data and config paths. Setup upgrades the existing store and points
-the loader at that package's CLI and plugin. Restart OpenCode and compare
-`broski brief` with your saved assignments, holds and cancellations.
-Do not detach or re-enroll to upgrade.
+same data and config paths when you upgrade with mise, a source build or
+an older Homebrew setup. Setup upgrades the existing store and points the
+loader at that package's CLI and plugin. New Homebrew setups record
+Homebrew's stable `opt/broski` path, so `brew upgrade` and `brew cleanup`
+keep the loader working without another setup. If an older setup recorded
+a versioned `Cellar/broski/<version>` path, run `broski setup` once after
+upgrading to replace it. mise removes the old version's directory after an
+upgrade, sometimes a day later, so run `broski setup` again from the new version. OpenCode can
+keep the plugin it already loaded until it reloads or restarts, so reload
+or restart OpenCode after setup and compare `broski brief` with your saved
+assignments, holds and cancellations. Do not detach or re-enroll to
+upgrade.
 
 To switch back to a tested previous package, stop OpenCode, run that
 package's `bin/broski setup`, restart and check the same state. This

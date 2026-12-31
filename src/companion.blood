@@ -82,11 +82,52 @@ priv fn plugin_folder(path: str) -> bool needs { std.os.Libc } {
     owned(path,0o040000,false)
 }
 
+// Homebrew deletes the old Cellar keg on upgrade and cleanup. Keep the opt
+// symlink only when it resolves to the same keg as the running executable.
+priv struct HomebrewKeg {
+    opt_root: str
+    keg_root: str
+    opt_exe: str
+}
+
+priv fn homebrew_keg(exe: str) -> Option<HomebrewKeg> {
+    if !exe.starts_with("/") { return .None }
+    let marker = "/Cellar/broski/"
+    let from = 0
+    let start = 0
+    let found = false
+    loop {
+        let at = exe.find_from(marker, from) catch { std.NotFound { .. } => break }
+        start = at
+        found = true
+        from = at + marker.len()
+    }
+    if !found || start == 0 { return .None }
+    let tail = exe[start + marker.len()..]
+    let slash = tail.find("/") catch { std.NotFound { .. } => return .None }
+    if slash == 0 { return .None }
+    let version = tail[0..slash]
+    let rest = tail[slash + 1..]
+    if rest.is_empty() { return .None }
+    let prefix = exe[0..start]
+    let opt_root = "$prefix/opt/broski"
+    .Some(HomebrewKeg { opt_root: opt_root.clone(),
+        keg_root: "$prefix/Cellar/broski/$version", opt_exe: "$opt_root/$rest" })
+}
+
+priv fn stable_binary(exe: str) -> str needs { std.sys.Fs } {
+    let .Some(keg) = homebrew_keg(exe) else { return exe.clone() }
+    let resolved = std.path.resolve(keg.opt_root) catch { std.sys.IoError { .. } => return exe.clone() }
+    if resolved == keg.keg_root { return keg.opt_exe }
+    exe.clone()
+}
+
 priv fn install_plugin(config: str) -> bool needs { Storage, std.sys.Fs, std.os.Libc } {
     let buf = std.bytes.Bytes.zeroed(4096)
     let n = Storage.binary(mut buf.slice_mut(0,4096))
     if n < 1 { return false }
-    let exe = buf.to_str_range(0,n.to_u64()) ?? ""
+    let resolved = buf.to_str_range(0,n.to_u64()) ?? ""
+    let exe = stable_binary(resolved)
     let bin = std.path.parent(exe) ?? ""
     let prefix = std.path.parent(bin) ?? ""
     let plugin = "$prefix/share/broski/server.js"
