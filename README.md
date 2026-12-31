@@ -15,14 +15,30 @@ conversation. Choose a task for each project session you want to follow.
 On your next turn after a restart, Broski checks those sessions for new
 user messages and restores the task list in the same conversation.
 
+## How it works
+
+```text
+You
+└─ Assistant Model
+ └─ Coordinator Model
+  └─ Worker Model
+```
+
+In the [source build](docs/opencode.md#build-the-local-package), results
+and evidence return through the coordinator for the assistant to check
+before replying; a project report is not a verified outcome.
+
 ## Quickstart
 
-[Install Broski](docs/opencode.md) on Apple Silicon for one local OpenCode 2.7.0 service.
+[Install Broski](docs/opencode.md) for one local OpenCode 2.7.0 service.
 On macOS, Gatekeeper can reject direct downloads because the CLI lacks
 an Apple Developer ID signature and notarization.
 
+With [mise](https://mise.jdx.dev/) activated:
+
 ```sh
 mise use -g github:altaywtf/broski@0.1.0
+broski --version
 ```
 
 Or [install with Homebrew](docs/opencode.md#install-a-release).
@@ -45,9 +61,11 @@ and ask **“What are you responsible for and what changed?”**
 Broski checks up to eight projects on each turn. It runs no background
 checks. `broski brief` shows the last saved result without refreshing it.
 
-The [source build also supports handoffs and reports](docs/opencode.md#handoffs-and-reports).
-Project leads can flag decisions and serious failures in the private
-conversation. Milestones wait for its next model step.
+The [source build](docs/opencode.md#build-the-local-package) adds
+[handoffs and reports](docs/opencode.md#handoffs-and-reports), coordinator
+mode and model choices after v0.1.0. Project leads can flag decisions and
+serious failures in the private conversation. Milestones wait for its next
+model step.
 
 Send `Broski: cancel` as the entire message in a project session to cancel
 its tracked task. Check separately whether any remote work stopped.
