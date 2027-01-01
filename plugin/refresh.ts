@@ -287,7 +287,9 @@ const assistantSnapshot = (brief: string, grants: readonly (typeof source.Type)[
     }
     return { conversation, ...rest, ...(service === "external" ? { external: true } : earlier ? { earlier_check: true } : {}) }
   })
-  return JSON.stringify({ identity, responsibilities: rows, ...others.length ? { others } : {} })
+  const list = JSON.stringify({ identity, responsibilities: rows, ...others.length ? { others } : {} })
+  // A short list costs nothing extra.
+  return others.length ? `\`others\` gives finished and less urgent ones a line each. They are still tracked. An earlier check means the state may have changed since. Before you report on one or act on it, ask broski_projects for its details by link.\n${list}` : list
 }
 
 export const refresh = Effect.fnUntraced(function*(exe: string, id: string, grants: readonly (typeof source.Type)[]) {
@@ -300,7 +302,6 @@ export const refresh = Effect.fnUntraced(function*(exe: string, id: string, gran
   if (brief === undefined) return hold
   return `Broski personal assistant responsibilities. Preserve your configured identity. This private snapshot supersedes earlier lists of tracked work.
 Report each responsibility by its conversation link, copied exactly as given. Never invent or alter links. Never call a conversation by number, owner or machine label. Never treat an external conversation as a local session. Use evidence message IDs where relevant.
-\`others\` gives finished and less urgent ones a line each. They are still tracked. An earlier check means the state may have changed since. Before you report on one or act on it, ask broski_projects for its details by link.
 Only active items are current. Hold review, pending or unavailable items for the owner. Only the owner may acknowledge steering with the exact review evidence ID; never run the acknowledgement yourself. If an unavailable item includes a reason, tell the owner the reason and required recovery; never rebind or treat another directory as current.
 Active describes responsibility only. Execution is a separate observation. Idle never proves completion. Check unfinished idle conversations quietly; do not wake, retry or resume them. External observations are the last reconciled state. Use broski_projects for an explicit fresh check.
 Reserved is an attempt, accepted is admission, queued is inbox evidence, observed is a synthetic message. A later completed tool is activity only, not proof of causality or success. Only owner verification establishes an outcome.
