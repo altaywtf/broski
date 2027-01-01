@@ -3,6 +3,8 @@ import { Effect } from "effect"
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import type { Plugin } from "@opencode/plugin"
+import { device as install } from "./device"
 import { collectMessages } from "./messages"
 
 const dir = mkdtempSync(join(tmpdir(), "broski-messages-"))
@@ -53,4 +55,14 @@ test("an older message is delivered and a broken one doesn't hold up the rest", 
   }
   expect(delivered).toEqual([{ id: "msg_older", delivery: "queue" }, { id: "msg_urgent", delivery: "steer" }])
   expect(outbox.map(({ key }) => key)).toEqual(["outbox/broken", "outbox/msg_bad"])
+})
+
+test("a plugin that finishes loading asks to be collected from", async () => {
+  // The first collection reaches OpenCode's default folder before the plugin is loaded there.
+  const steps: string[] = []
+  await install({
+    rpc: { register: async () => (steps.push("ready"), { events: { emit: async () => {} }, dispose: async () => {} }) },
+    tool: { transform: async () => {} }, session: { hook: async () => {} },
+  } as unknown as Plugin.Context, () => steps.push("collect"))
+  expect(steps).toEqual(["ready", "collect"])
 })
