@@ -35,7 +35,7 @@ Use this when:
 - the user asks you to tell or ask ${name} or Broski something
 - you need something that another conversation or machine owns
 
-Don't use it for progress updates, thanks, or questions only the user can answer. Ask the user those yourself.
+Don't use it for progress updates or thanks. Don't ask it about the user either: when you need to know what they want, like or decide, ask them here.
 
 Write in your own words and include the details: ${name} may not have read this conversation.`
 
