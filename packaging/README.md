@@ -13,32 +13,31 @@ must read it after switching back. Keep both trusted archives for
 
 ## How releases work
 
-A commit on `main` whose subject starts with `release:` starts a release.
-Any other push publishes nothing. To release, push an empty one, or ask an
-agent to:
+Start a release yourself, or ask an agent to:
 
 ```sh
-git fetch origin main
-git push origin "$(git commit-tree -S -p origin/main -m 'release: broski' 'origin/main^{tree}'):refs/heads/main"
+gh workflow run release.yml --ref main
 ```
 
-**Agents:** never push a `release:` commit, or title a pull request `release:`,
-unless the user asks for a release.
+This releases the newest commit on `main` at that moment. It works once the
+[owner's grants](https://github.com/altaywtf/.github/blob/main/release/authority.json)
+for Broski name `workflow_dispatch`. While they name `push`, a commit on `main`
+whose subject starts with `release:` starts the release instead.
+
+**Agents:** never start a release, push a `release:` commit or title a pull
+request `release:`, unless the user asks for a release.
 
 Wax picks the version from the Conventional Commits since the last release.
 It needs a `feat`, a `fix` or a breaking change. Without one, the run says so
 and ends green. Before 1.0, a breaking change counts as a minor bump. The quick
-checks and the package test run on the release commit. Nothing is published
+checks and the package test run on that commit. Nothing is published
 unless they pass.
 
 - `main` keeps the version `0.0.0`. [stamp.sh](stamp.sh) sets the real one in
   the build.
-- Don't merge until the tag exists. If `main` moves before that, nothing is
-  published and the run fails. Push a new `release:` commit, which includes the
-  same changes.
+- You can keep merging while a release runs. Newer commits wait for the next
+  release.
 - Releases take turns.
-- A squashed `release:` pull request hides the `feat` and `fix` commits inside
-  it. Merge those first.
 - If a check fails before publishing starts, use **Re-run failed jobs**.
 
 Publishing relies on immutable releases, protected `v*` tags and the

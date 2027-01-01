@@ -1,6 +1,8 @@
 name: OpenCode companion
 
 on:
+  workflow_dispatch:
+  # Only until the owner's grants accept manual runs.
   push:
     branches: [main]
 
@@ -14,11 +16,12 @@ concurrency:
 jobs:
   plan:
     if: >-
-      github.repository_id == '1513972508' && !github.event.forced &&
-      startsWith(github.event.head_commit.message, 'release:')
+      github.repository_id == '1513972508' &&
+      (github.event_name == 'workflow_dispatch' ||
+      (!github.event.forced && startsWith(github.event.head_commit.message, 'release:')))
     permissions:
       contents: read
-    uses: uinaf/.github/.github/workflows/plan-track.yml@d8657f12433ae91a85544a61f482270d31c9f44d # v6.7.0
+    uses: uinaf/.github/.github/workflows/plan-track.yml@9232cc8730c0054034fb304cd149c9be8afa3343 # v6.12.0
 
   # The same checks run on pull requests from verify.yml.
   verify:
@@ -85,7 +88,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: wax.json
           sparse-checkout-cone-mode: false
-      - uses: uinaf/wax/setup/pinned@5a12c2aeb725353d906c68b7b3c18d07fd46d8c0 # Wax 1.2.1
+      - uses: uinaf/wax/setup/pinned@1fea721284ba0ed5f5e8a681c15f1462508babd8 # Wax 1.7.0
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.build.outputs.artifact }}
@@ -119,7 +122,7 @@ jobs:
           artifact-ids: ${{ needs.build.outputs.artifact }}
           merge-multiple: true
           path: files
-      # Wax steps aside if main has moved on. It doesn't check this signature.
+      # Wax doesn't check this signature.
       - name: Require a signed commit and extract the exact CLI for attestation
         env:
           GH_TOKEN: ${{ github.token }}
@@ -156,32 +159,12 @@ jobs:
       actions: read
       attestations: read
       contents: write
-    uses: uinaf/.github/.github/workflows/publish-track.yml@d8657f12433ae91a85544a61f482270d31c9f44d # v6.7.0
+    uses: uinaf/.github/.github/workflows/publish-track.yml@9232cc8730c0054034fb304cd149c9be8afa3343 # v6.12.0
     with:
       policy: ${{ needs.plan.outputs.policy }}
       binding: ${{ needs.plan.outputs.binding }}
       notes-id: ${{ needs.plan.outputs.notes-id }}
       artifact-id: ${{ needs.build.outputs.artifact }}
-
-  # Wax reports success when main moved before the tag, although it published nothing.
-  unreleased:
-    needs: [plan, publish]
-    if: >-
-      !cancelled() && needs.plan.result == 'success' && (needs.plan.outputs.version == '' ||
-      (needs.publish.result == 'success' && needs.publish.outputs.state != 'complete'))
-    runs-on: ubuntu-24.04
-    timeout-minutes: 2
-    steps:
-      - name: Say why nothing was released
-        env:
-          VERSION: ${{ needs.plan.outputs.version }}
-        run: |
-          if [[ -z $VERSION ]]; then
-            echo "::notice::Nothing to release: no feat, fix or breaking change since the last release."
-            exit 0
-          fi
-          echo "::error::$VERSION was NOT released. Main moved before its tag was created. Push a new release commit, unless a newer one is queued."
-          exit 1
 
   # Fails unless the shared tap ends up installing this version.
   formula:
@@ -191,7 +174,7 @@ jobs:
       contents: read
       attestations: read
       id-token: write
-    uses: uinaf/.github/.github/workflows/update-formula.yml@d8657f12433ae91a85544a61f482270d31c9f44d # v6.7.0
+    uses: uinaf/.github/.github/workflows/update-formula.yml@9232cc8730c0054034fb304cd149c9be8afa3343 # v6.12.0
     secrets:
       HOMEBREW_APP_PRIVATE_KEY: ${{ secrets.HOMEBREW_APP_PRIVATE_KEY }}
     with:
