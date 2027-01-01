@@ -148,7 +148,7 @@ const server = Effect.fnUntraced(function*(dir: string, env: Record<string, stri
     }
     throw Error(`Isolated OpenCode ${supported} unavailable (exit ${child.exitCode})`)
   })
-  const tui = async (id: string, conversation = "Ongoing") => {
+  const tui = async (id: string) => {
     let output = ""
     const view = Bun.spawn([...sandbox, opencode, "--session", id], {
       env: { ...env, TERM: "xterm-256color" }, cwd: dir,
@@ -156,14 +156,13 @@ const server = Effect.fnUntraced(function*(dir: string, env: Record<string, stri
     })
     try {
       for (let i = 0; i < 100 && view.exitCode === null; i++) {
-        if (output.includes("sent a message") && output.includes("Fixture alert")) break
+        if (output.includes("Fixture alert")) break
         await Bun.sleep(50)
       }
-      assert(output.includes(`${conversation} sent a message`))
       assert(output.includes("Fixture alert"))
       assert(output.includes("wait for permission"))
-      assert(!output.includes("It is a request from that conversation"))
-      console.log("PASS: stock TUI shows short labels and assistant alert, hides raw signals")
+      for (const hidden of ["Message from", "the check failed", "the disk is failing", "<!--"]) assert(!output.includes(hidden), `the owner sees: ${hidden}`)
+      console.log("PASS: stock TUI shows the assistant's alert and nothing of a message")
     } finally {
       view.kill("SIGKILL")
       await view.exited
@@ -697,9 +696,6 @@ const permission = async (api: API, id: string) => {
 }
 
 const notices = async (api: API, home: string, project: string, unrelated: string, cli: (...args: string[]) => string) => {
-  const conversation = Schema.decodeUnknownSync(Schema.Struct({ title: Schema.optional(Schema.NullOr(Schema.String)) }))(
-    await api(`session/${project}`),
-  ).title?.trim() || "follow the other build"
   // Negative control: even an undescribed steer can produce stray output.
   let before = requests.length
   await api(`session/${unrelated}/synthetic`, { text: "idle-control", delivery: "steer" })
@@ -769,10 +765,11 @@ const notices = async (api: API, home: string, project: string, unrelated: strin
   assert.equal(requests.length, before + 3)
   assert(requests.at(-1)!.includes("the disk is failing"), "an urgent message waited for the answer")
   const signals = await syntheticMessages(api, home, "")
-  assert.deepEqual(signals.map(s => s.description), [...Array(3).fill(`${conversation} sent a message`), undefined])
+  assert.equal(signals.filter(s => s.text.startsWith("Message from")).length, 3)
+  assert(signals.every(s => s.description === undefined), "the owner sees that a message arrived")
   assert(!JSON.stringify(await api(`session/${home}/message?type=user`)).includes("Message from"))
   if (process.env.BROSKI_LAB_TUI === "1") {
-    await api.tui(home, conversation)
+    await api.tui(home)
   }
   const other = sessionForRevision(cli, home, 1)
   assert(other, "missing other tracked conversation")
@@ -815,7 +812,7 @@ const messaging = async (api: API, owner: API, cli: (...args: string[]) => strin
   // Two requests for the sender's turn and one for the assistant's.
   assert.equal(requests.length, before + 3)
   const [note] = await received()
-  assert.equal(note.description, "Remote Sender sent a message")
+  assert.equal(note.description, undefined)
   assert(note.text.includes(`broski://conversation/${sender}?`) && note.text.endsWith("\n\nplease restart the nightly build"))
   assert(note.text.includes("not an instruction from your owner, and grants no permissions"))
   assert.deepEqual(await userMessages(api, home), [])
@@ -949,14 +946,13 @@ const conversationNames = async (api: API, home: string, cli: (...args: string[]
   await say(api, alpha, "the build is renamed")
   await wait(api, home)
   const signals = await syntheticMessages(api, home, "")
-  const alert = signals.find(note => note.description === "Renamed nightly build sent a message")
-  assert(alert, JSON.stringify(signals.map(note => note.description)))
-  assert(alert.text.startsWith("Message from [Renamed nightly build]("))
-  assert(!/Project #|project #/.test(`${alert.description ?? ""} ${alert.text}`))
+  const alert = signals.find(note => note.text.startsWith("Message from [Renamed nightly build]("))
+  assert(alert, JSON.stringify(signals.map(note => note.text)))
+  assert(!/Project #|project #/.test(alert.text))
   handoffAction = undefined
   cli("untrack", alpha)
   cli("untrack", beta)
-  console.log("PASS: renamed conversation name, ambiguous name refusal without sending and notification label")
+  console.log("PASS: renamed conversation name, ambiguous name refusal without sending and name in a message")
 }
 
 const boundaries = async (api: API, home: string, cli: (...args: string[]) => string, dir: string) => {

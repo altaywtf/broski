@@ -434,11 +434,14 @@ The assistant can answer with `broski_reply`, which wakes the conversation that
 asked. The conversation doesn't need to be tracked, and messages still arrive
 while its task is on hold for review.
 
-In the assistant's conversation you see one small line, such as “Nightly build
-sent a message”. The text and the answer stay between the two conversations. The
-assistant tells you in its own words only when something needs you, broke or is
-finished. A message waits until the assistant has finished answering you. Only
-an urgent one arrives earlier, at its next step.
+In the assistant's conversation you don't see the message. You see that the
+assistant worked: “Thought”, and “Used broski_reply” if it answered. Open those
+to read more. It writes to you, in its own words, only when something needs you,
+broke or is finished. A message waits until the assistant has finished answering
+you. Only an urgent one arrives earlier, at its next step.
+
+If something goes wrong, `opencode session export ses_home` prints the
+assistant's conversation with every message and answer in it.
 
 This works right away on the machine where you ran `broski setup`. For each other
 device, do this once:
