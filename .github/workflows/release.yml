@@ -5,11 +5,6 @@ on:
     branches: [main]
 
 permissions: {}
-concurrency:
-  # Pushes to main take turns.
-  group: release-main
-  cancel-in-progress: false
-  queue: max
 
 jobs:
   plan:
@@ -18,19 +13,28 @@ jobs:
       contents: read
     uses: uinaf/.github/.github/workflows/plan-track.yml@d8657f12433ae91a85544a61f482270d31c9f44d # v6.7.0
 
+  # A waiting run is the release button. A newer merge replaces it.
+  approve:
+    needs: plan
+    if: needs.plan.outputs.version != ''
+    permissions:
+      actions: read
+      contents: read
+    uses: uinaf/.github/.github/workflows/approve-release.yml@256eefd9139c7d12c51c72d16e3616e06e17874f # v6.11.0
+    with:
+      environment: release-approval
+      version: ${{ needs.plan.outputs.version }}
+      notes-id: ${{ needs.plan.outputs.notes-id }}
+
   # The same checks run on pull requests from verify.yml.
   verify:
-    needs: plan
-    if: ${{ !cancelled() }}
+    needs: approve
     permissions:
       contents: read
     uses: ./.github/workflows/verify.yml
-    with:
-      full: ${{ needs.plan.outputs.version != '' }}
 
   build:
-    needs: plan
-    if: needs.plan.outputs.version != ''
+    needs: [plan, approve]
     permissions:
       contents: read
     runs-on: macos-latest
