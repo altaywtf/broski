@@ -13,7 +13,8 @@
     "assets": [
       "broski-{version}-macos-arm64.tar.gz"
     ],
+    "formula": [{ "os": "macos", "arch": "arm", "archive": "broski-{version}-macos-arm64.tar.gz" }],
     "package": "",
-    "destination": ""
+    "destination": "tap"
   }]
 }

@@ -24,7 +24,7 @@ jobs:
       github.ref == 'refs/heads/main' && !github.event.forced
     permissions:
       contents: read
-    uses: uinaf/.github/.github/workflows/plan-track.yml@4f72fc2e9e12df1be95683f44e9762b5924bc857 # v6.6.1
+    uses: uinaf/.github/.github/workflows/plan-track.yml@d8657f12433ae91a85544a61f482270d31c9f44d # v6.7.0
 
   # The same checks run on pull requests from verify.yml.
   verify:
@@ -169,12 +169,29 @@ jobs:
       actions: read
       attestations: read
       contents: write
-    uses: uinaf/.github/.github/workflows/publish-track.yml@4f72fc2e9e12df1be95683f44e9762b5924bc857 # v6.6.1
+    uses: uinaf/.github/.github/workflows/publish-track.yml@d8657f12433ae91a85544a61f482270d31c9f44d # v6.7.0
     with:
       policy: ${{ needs.plan.outputs.policy }}
       binding: ${{ needs.plan.outputs.binding }}
       notes-id: ${{ needs.plan.outputs.notes-id }}
       artifact-id: ${{ needs.build.outputs.artifact }}
+
+  # Fails unless the shared tap ends up installing this version.
+  formula:
+    needs: [plan, publish]
+    if: needs.publish.outputs.state == 'complete'
+    permissions:
+      contents: read
+      attestations: read
+      id-token: write
+    uses: uinaf/.github/.github/workflows/update-formula.yml@d8657f12433ae91a85544a61f482270d31c9f44d # v6.7.0
+    secrets:
+      HOMEBREW_APP_PRIVATE_KEY: ${{ secrets.HOMEBREW_APP_PRIVATE_KEY }}
+    with:
+      policy: ${{ needs.plan.outputs.policy }}
+      version: ${{ needs.plan.outputs.version }}
+      notes-id: ${{ needs.plan.outputs.notes-id }}
+      binding: ${{ needs.publish.outputs.inspected-binding }}
 
   install:
     needs: [plan, publish]

@@ -33,8 +33,10 @@ Keep signing separate from the build. The `attest` job takes the tested
 artifact by ID without checking out repository code. It attests the CLI,
 archive and `SHA256SUMS`. Only the archive and checksums go to Wax.
 
-The shared tap opens a formula update when needed. To repeat the check,
-use the [tap’s Actions page](https://github.com/altaywtf/homebrew-tap/actions).
+After publishing, the same run updates the formula in the
+[shared tap](https://github.com/altaywtf/homebrew-tap) and installs it. It logs in
+as a GitHub App that can only write to that tap. The App's key is in this
+repository's `release` environment. If the update fails, use **Re-run failed jobs**.
 
 If publication stops, preserve the original run, artifacts, draft and tag.
 Follow [Wax recovery](https://github.com/uinaf/wax/blob/v1.2.1/docs/recovery.md)
