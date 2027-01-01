@@ -15,7 +15,8 @@ GitHub signs build provenance with Sigstore.
 
 [Releases](https://github.com/altaywtf/broski/releases) are for Apple Silicon.
 Only [v0.1.0](https://github.com/altaywtf/broski/releases/tag/v0.1.0) also has
-Linux archives.
+Linux archives. On Linux, add `@0.1.0` to the mise command below, or
+[build from source](#build-the-local-package) for the features added since.
 
 With [mise](https://mise.jdx.dev/) activated in your shell:
 
