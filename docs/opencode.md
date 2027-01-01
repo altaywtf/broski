@@ -431,8 +431,14 @@ In any conversation, say **“Tell Broski to restart the nightly build”**. You
 adopted conversation's title works as a name too. The conversation calls
 `broski_message`, and the assistant wakes up with the message in its own words.
 The assistant can answer with `broski_reply`, which wakes the conversation that
-asked. Neither interrupts a step in progress. The conversation doesn't need to
-be tracked, and messages still arrive while its task is on hold for review.
+asked. The conversation doesn't need to be tracked, and messages still arrive
+while its task is on hold for review.
+
+In the assistant's conversation you see one small line, such as “Nightly build
+sent a message”. The text and the answer stay between the two conversations. The
+assistant tells you in its own words only when something needs you, broke or is
+finished. A message waits until the assistant has finished answering you. Only
+an urgent one arrives earlier, at its next step.
 
 This works right away on the machine where you ran `broski setup`. For each other
 device, do this once:
@@ -462,8 +468,8 @@ device, do this once:
 The assistant's machine connects to the device, never the other way around. If
 it is asleep or offline, messages wait on the device and arrive once when it
 reconnects. After OpenCode restarts there, Broski starts when you first open or
-use a conversation. Messages that arrive together start one turn. The
-conversation is told whether its message was delivered or is still waiting.
+use a conversation. The conversation is told whether its message was delivered
+or is still waiting.
 
 A message is that conversation's request. It isn't an instruction from you,
 grants no permissions and can't authorize a handoff. Subagents can't send

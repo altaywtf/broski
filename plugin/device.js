@@ -26,7 +26,10 @@ export const mailbox = /** @type {const} */ ({
 
 const input = /** @type {const} */ ({
   type: "object", additionalProperties: false, required: ["message"],
-  properties: { message: { type: "string", minLength: 1, maxLength: 32768 } },
+  properties: {
+    message: { type: "string", minLength: 1, maxLength: 32768 },
+    urgent: { type: "boolean", description: "Interrupt what the assistant is doing. Only when waiting would cause harm." },
+  },
 })
 /** @param {string} name */
 const describe = name => `Send a message to ${name}, the user's personal assistant (also called Broski). ${name} works in its own conversation, possibly on another machine. It follows the user's other conversations and machines, can pass work on, and can answer you here.
@@ -66,7 +69,7 @@ export async function device(ctx, sent = () => {}) {
     name: "broski_message", input, description: describe("the assistant"),
     options: { codemode: false, permission: "broski_message" },
     async execute(request, call) {
-      const { message } = /** @type {{ message: string }} */ (request)
+      const { message, urgent = false } = /** @type {{ message: string, urgent?: boolean }} */ (request)
       const session = await ctx.session.get({ sessionID: call.sessionID })
       if (session.parentID) throw Error("Broski: a subagent can't message the assistant. Return this to your parent conversation.")
       const name = await assistant()
@@ -78,7 +81,7 @@ export async function device(ctx, sent = () => {}) {
       // The ID stays with the message, so OpenCode accepts it once however often it is delivered.
       const key = `outbox/${Date.now()}-${call.messageID}-${call.id}`
       await ctx.storage.set(key, {
-        id: `${call.messageID}_${call.id.replace(/[^A-Za-z0-9]/g, "")}`, text: message,
+        id: `${call.messageID}_${call.id.replace(/[^A-Za-z0-9]/g, "")}`, text: message, urgent,
         session: session.id, title: session.title ?? "", created: session.time.created, host: hostname(),
       })
       sent()
