@@ -1248,7 +1248,7 @@ const routes = async (api: API, cli: (...args:string[]) => string, dir: string) 
 
 // Cancelled grants leave --sources, but their original pin must survive.
 const savedPin = (dir: string, source: string) => {
-  using db = new Database(`${dir}/data/broski/broski.db`, { readonly: true })
+  using db = new Database(`${dir}/data/broski/broski.db`, { readwrite: true, create: false })
   // Closing the last writer can hold the database briefly.
   db.run("PRAGMA busy_timeout=2000")
   const row = db.query("SELECT identity FROM projects JOIN project_status USING(revision) WHERE source=?").get(source)
