@@ -1,12 +1,8 @@
 # Set up Broski in OpenCode
 
-Choose a private conversation on a trusted local OpenCode service,
-at the version in [plugin/package.json](../plugin/package.json).
-It keeps its agent, tools and history. Other clients of the same account
-can still see that history.
-
-[Install the CLI](#install-a-release), then [track a project](#adopt-and-follow).
-Run `broski` without arguments to see the commands in your installation.
+Use a trusted local OpenCode service. Match OpenCode to `@opencode/client`
+in [plugin/package.json](../plugin/package.json).
+Run `broski` without arguments to list installed commands.
 
 ## Install a release
 
@@ -16,8 +12,10 @@ GitHub signs build provenance with Sigstore.
 
 [Releases](https://github.com/altaywtf/broski/releases) are for Apple Silicon.
 Only [v0.1.0](https://github.com/altaywtf/broski/releases/tag/v0.1.0) also has
-Linux archives. On Linux, add `@0.1.0` to the mise command below, or
-[build from source](#build-the-local-package) for the features added since.
+Linux archives. For that older feature set, append `@0.1.0` to the mise
+package below and use the OpenCode version named in
+[its guide](https://github.com/altaywtf/broski/blob/v0.1.0/docs/opencode.md).
+For current features, [build from source](#build-the-local-package).
 
 With [mise](https://mise.jdx.dev/) activated in your shell:
 
@@ -84,19 +82,10 @@ loads the plugin relative to its installation directory.
 
 ## Build the local package
 
-Install the [build prerequisites](lab.md#run-the-lab) and review
-[mise.toml](../mise.toml). From the checkout root, build for this machine's
-OS and architecture:
-
-```sh
-mise trust
-mise install
-mise run setup
-mise run companion-build
-```
-
-For an existing installation, [back up your store](#upgrade-or-roll-back)
-before running setup. Extract the CLI, plugin and licenses together:
+Install `jq` and [prepare the build](lab.md#run-the-lab) through `mise run setup`.
+Run `mise run companion-build` from the checkout root for this machine's OS
+and architecture. For an existing installation, [back up your store](#upgrade-or-roll-back)
+before running `broski setup` below. Extract the whole package:
 
 ```sh
 (
@@ -115,19 +104,16 @@ before running setup. Extract the CLI, plugin and licenses together:
 )
 ```
 
-Use the printed path in place of `broski` below. A source build reports
-version `0.0.0`.
-
-After [adoption](#adopt-and-follow), you can [follow remote projects](#follow-work-on-another-service),
-[hand off tasks](#handoffs), [get messages from any conversation](#messages-from-your-conversations) or [enable coordinator mode](#keep-the-assistant-available).
+Use the printed path for `broski`. The script already ran `broski setup`.
+For a new installation, continue with [adoption](#adopt-and-follow).
+For an upgrade, [restart and compare state](#upgrade-or-roll-back).
 
 ## Upgrade or roll back
 
-Keep the previous package and [test the two archives](#verify-locally)
-before switching. Stop the OpenCode service and back up the private
-`$XDG_DATA_HOME/broski` directory (default `~/.local/share/broski`),
-including `broski.db` and any SQLite sidecars. Keep the directory mode
-`0700` and database mode `0600`.
+Keep the previous package and [test both archives](#verify-locally) before
+switching. Save `broski brief`, stop OpenCode and back up the entire
+[private store](#adopt-and-follow), including `broski.db` and any SQLite
+sidecars. Keep the directory mode `0700` and database mode `0600`.
 
 **Before upgrading from v0.1.0:** Newer versions allow one handoff for each current
 assignment, including existing external projects. Review tracked tasks and
@@ -135,41 +121,30 @@ native OpenCode permissions. To pause an external handoff, run
 `broski handoff-remote ses_project off` with the new CLI before restarting.
 Older versions do not recognize these pauses.
 
-Run `broski setup` from the new installation as the same owner with the
-same data and config paths when you upgrade with mise, a source build or
-an older Homebrew setup. Setup upgrades the existing store and points the
-loader at that package's CLI and plugin. New Homebrew setups record
-Homebrew's stable `opt/broski` path, so `brew upgrade` and `brew cleanup`
-keep the loader working without another setup. Run `broski setup` anyway to
-update the [links in OpenCode Desktop](#open-conversations-from-broski). If
-an older setup recorded a versioned `Cellar/broski/<version>` path, run `broski setup` once after
-upgrading to replace it. mise removes the old version's directory after an
-upgrade, sometimes a day later, so run `broski setup` again from the new version.
+1. Upgrade the assistant's machine first. Run the new `broski setup` as the
+   same owner with the same data and config paths. Never detach or re-enroll
+   to upgrade. Setup upgrades the store, points the loader at the new CLI and
+   plugin, and updates [Desktop links](#open-conversations-from-broski).
+   - **mise:** Do this immediately. The old directory may disappear even a day later.
+   - **Homebrew:** Setup replaces older `Cellar/broski/<version>` paths with
+     `opt/broski`. That path survives `brew upgrade` and `brew cleanup`, but
+     Desktop links still need setup.
+2. Restart OpenCode. A reload replaces the monitor and connections but can
+   leave old code loaded. Compare `broski brief` with the saved assignments,
+   holds and cancellations.
+3. Keep this machine online while updating other devices so they learn
+   [which worker model to use](#choose-models-for-delegation).
 
-OpenCode can keep the plugin it already loaded until it reloads or
-restarts. When it loads the new plugin, that plugin replaces the old
-version's monitor and connections. Restart OpenCode to replace everything
-else, then compare `broski brief` with your saved assignments, holds and
-cancellations. Do not detach or re-enroll to upgrade.
-
-If you use other devices, update the assistant's machine first and keep it
-online while you update them. A device learns the worker model when that machine
-connects. Until then, it refuses to start workers without a named model.
-
-To switch back to a tested previous package, stop OpenCode, run that
-package's `bin/broski setup`, restart and check the same state. This
-switches the loader without restoring a database snapshot. If state
-differs, stop and preserve both copies for investigation.
-
-Releases up to v0.2.1 install the links as a second plugin. To go back to one
-of them, delete `plugins/broski` before you run its setup. Otherwise OpenCode
-Desktop lists both.
-
-```sh
-rm -r "${XDG_CONFIG_HOME:-$HOME/.config}/opencode/plugins/broski"
-```
+**Roll back:** Stop OpenCode. For releases through v0.2.1, first
+[remove only the plugin](#uninstall) (step 3). They install links separately,
+so Desktop would list both. Run the tested previous package's `bin/broski setup`,
+restart and repeat the comparison. This switches the loader without restoring
+a database snapshot. If state differs, stop and preserve both copies.
 
 ## Uninstall
+
+To clear worker models on other devices, [clear them while connected](#choose-models-for-delegation)
+before stopping OpenCode.
 
 1. Stop OpenCode, including any background service and OpenCode Desktop.
 2. To remove your adoption and every tracked task, run `broski detach`. Skip
@@ -187,11 +162,17 @@ rm -r "${XDG_CONFIG_HOME:-$HOME/.config}/opencode/plugins/broski"
      (default `~/.local/share`).
 5. Start OpenCode.
 
-This keeps the private store in `$XDG_DATA_HOME/broski` (default
-`~/.local/share/broski`). To erase its history too, delete that folder. You
-can't undo this without a backup. Conversations stay in OpenCode.
+This leaves the [store directory](#adopt-and-follow). To erase it too,
+delete that folder. You can't undo this without a backup. Conversations
+stay in OpenCode.
 
 ## Adopt and follow
+
+Choose a private conversation for your assistant. It keeps its agent, tools
+and history. Other clients on the account can still read that history.
+Use independent sessions on the same service, one task per project session.
+Forks and subagents are ineligible. Tasks must be nonblank plain text
+of at most 512 bytes.
 
 As the local owner, run `broski setup` once. It creates
 `$XDG_DATA_HOME/broski` (default `~/.local/share/broski`) and installs the
@@ -205,36 +186,30 @@ broski adopt ses_home
 broski track ses_project "Check the nightly build"
 ```
 
-Use independent project sessions on the same service, one task each. There is
-no limit on how many. In a long list, the assistant sees the ten most urgent in
-full and the others as one line each, and looks up their details when needed.
-Forks and subagents are ineligible. Restart OpenCode and ask **“What
-are you tracking and what changed?”** in the adopted conversation.
+Restart OpenCode and ask the assistant what changed. On the next model
+request the plugin validates sessions and checks authorized history,
+including messages from before compaction. Tracking and observation start
+no turns. Each assignment allows [one handoff](#handoffs).
 
-The plugin validates sessions on the next model request and checks authorized
-history, including messages before compaction. Observation never starts a
-turn. `broski brief` works offline and shows the last saved check. Each row names
-the conversation, shows its session ID for commands, and leaves out project
-numbers, owner labels and service labels. The assistant sees each
-responsibility as a Markdown link with the same conversation name. Titles come
-from OpenCode session titles; renamed conversations use the new title after
-the next check, and untitled sessions fall back to the start of the tracked
-task.
+`broski brief` shows the last saved check offline, with names and session IDs
+for commands. Renames appear after the next check without changing the link.
+Untitled sessions use the
+start of the task. There's no fixed project count. The assistant sees the ten
+most urgent in full and one line per remaining project, with at most 16
+cancelled projects in its snapshot. [Check details](#check-status-directly)
+before acting on an older observation.
 
 **Privacy:** The adopted conversation's model receives the role, conversation
 names and links, tasks, status, session IDs and evidence message IDs. The
-plugin leaves project message text out of the summary. Links carry only the
-session ID, creation time and a host tag, never the raw hostname, owner label
-or service address. Use a trusted provider and plugins. Other programs with
-access to your account can read the store.
+summary and `broski brief` omit project message bodies, project numbers,
+owner and service labels. Links carry only the session ID, creation time and
+a host tag, never the raw hostname or service address. Use a trusted provider
+and plugins. Other programs with access to your account can read the store.
 
-Send `Broski: cancel` as the entire project-session message to cancel that
-responsibility; remote work needs separate confirmation that it stopped.
-When you write to a lead yourself, its task is in `review` until the lead has
-finished a turn that answers you. The next check then makes it active again. A
-turn that fails or is stopped doesn't count. Tasks, receipts and a used handoff
-stay as they are. Pending inputs, background jobs, incomplete reads and
-inaccessible sources also hold the task; idle sessions never prove completion.
+### Stop tracking
+
+Send `Broski: cancel` as the entire project message to cancel the assignment.
+Check separately whether remote work stopped.
 
 To change a task, `broski untrack ses_project` then track again;
 `broski detach` removes all grants and adoption. Neither edits OpenCode
@@ -243,36 +218,25 @@ root session; forked history can still copy messages already delivered.
 
 ## Open conversations from Broski
 
-The Broski plugin has a desktop part that opens these links. OpenCode Desktop
-reads it on the next launch and asks **Enable plugin "Broski"?** It requests no
-privileged capabilities. The prompt returns when the plugin's files change,
-which includes its version, so expect it after you run `broski setup` from a
-new release.
+On the next launch, OpenCode Desktop asks **Enable plugin "Broski"?**
+It needs no privileged capabilities. Expect the prompt again when files
+change, including after setup from a new release.
 
 Releases up to v0.2.1 kept this part in `plugins/broski-links`. Setup removes
 that folder. If its files or permissions aren't the ones setup wrote, setup
 leaves what it doesn't recognize and tells you.
 
-The assistant writes conversation names as links. When you click one, the
-plugin asks the servers connected in OpenCode Desktop for their hostname, then
-opens the conversation on the server where the hostname, session ID and
-creation time all match. It never falls back to another server or a browser.
-Links work only in OpenCode Desktop with this plugin enabled; elsewhere you
+Click a conversation name to open it. Desktop checks connected servers for
+a matching host tag, session ID and creation time. It never falls back to
+another server or a browser. Elsewhere, or with the plugin disabled, you
 still see the name.
 
 If two services on one machine hold copies of the same conversation and only
 one is connected, the plugin cannot tell them apart and opens the connected
 one.
 
-OpenCode Desktop shows one of these messages instead of opening a
-conversation:
-
-- This Broski link is not valid.
-- This conversation is archived.
-- This conversation could not be opened.
-- This conversation exists on more than one server.
-- This conversation's server is unavailable or not connected in OpenCode.
-- This conversation is no longer there.
+Desktop reports invalid links, archived or missing conversations, multiple
+matches, unavailable or disconnected servers, and failures to open a tab.
 
 ## Follow work on another service
 
@@ -285,10 +249,11 @@ broski track ses_project "Check the build" HTTPS_ORIGIN HOST CREATED_MS DIRECTOR
 ```
 
 Use the owner's `/api/info` hostname for `HOST`, session `time.created` for
-`CREATED_MS` and `location.directory` for `DIRECTORY`. Pick a short `LABEL`
-such as `build-owner`.
+`CREATED_MS` and absolute `location.directory` for `DIRECTORY`. Pick a `LABEL`
+like `build-owner` (1–40 ASCII letters, digits, underscores or hyphens).
+Avoid `local` and any label containing `ses_`.
 
-- **Loopback:** `REGISTRATION` points to the owner's private, authenticated
+- **Loopback:** `REGISTRATION` is the absolute path to the owner's private, authenticated
   `service.json`. Its directory is part of the service identity. Never point
   it at a clone or another installation.
 - **HTTPS:** Use an exact `https://host:port` origin without a path, query
@@ -298,115 +263,90 @@ such as `build-owner`.
   The client keeps credentials in memory, verifies TLS and refuses redirects.
   Check the [clock requirements](remote-observation.md#external-projects-over-https).
 
-Keep one private store per assistant service. The operator chooses the route.
-Broski rejects duplicate session IDs and never searches other services for
-a match. Tracking starts no work. Both routes support a
-[one-time handoff](#one-remote-handoff). Tracked or not, a conversation there can
-[message the assistant](#messages-from-your-conversations) once the device has the plugin.
+Keep one private store per assistant service. Broski rejects duplicate
+session IDs and checks only the service you chose for that assignment.
+After a restart the HTTPS origin or loopback registration directory, host
+and session identity must still match. Each service shares one authenticated
+client and event stream for checks and handoffs. On reconnect Broski checks
+for missed input before reporting activity.
 
-Each service shares one event stream. After a reconnect Broski checks for
-missed input before reporting activity. A changed identity, archived session,
-clone, unverified worktree move, inaccessible service or incomplete history
-puts tracking on hold. Native OpenCode turns remain available.
+Check `broski brief` for holds. Identity changes, archives, clones,
+unverified moves, inaccessible services and incomplete history block
+tracking. Native OpenCode turns remain available.
 
-A move to a registered OpenCode worktree of the same repository is followed
-automatically: Broski verifies the old and new directories against the same
-project and OpenCode worktree inventory, keeps the original pin and uses the
-live directory. Check `broski brief` for the state and any reason. Archived
-sessions, clones and moves Broski cannot verify stay held; move back to resume
-tracking or re-track after confirming a different location.
-
-After independently checking the result, the owner can record that judgment
-with `broski verify-outcome ses_project ACTION_ID`, replacing `ACTION_ID`
-with the observed action ID. Verification closes follow-up and handoff
-for this task and leaves the grant in place. Explicit withdrawal
-still removes the project and its evidence.
+Broski follows moves to registered OpenCode worktrees of the same repository
+when it can verify both directories against the project and worktree list.
+It keeps the original location on record. Otherwise move back, or confirm
+the new location before tracking it again.
 
 ## Check status directly
 
 Ordinary turns use saved external observations. Ask the adopted assistant
-to use `broski_projects` for a fresh check without waking project leads.
-See [Reading project status](remote-observation.md) for worker counts,
-evidence age, pending jobs and inbox input, and the difference between `idle`
-and `verified`.
+to use [`broski_projects`](remote-observation.md) for a fresh check without
+waking leads.
+
+Only the owner can verify a result. Check it independently, then run
+`broski verify-outcome ses_project ACTION_ID` with the current observed
+action message ID. The task must be current, unanswered input cleared,
+and the assignment neither cancelled nor already verified. Verification
+ends follow-up and handoff but keeps access. Untracking removes the
+project and its evidence.
 
 ### One remote handoff
 
-Installing Broski authorizes the adopted assistant to send each tracked
-assignment once to its exact service and project lead. If you ask before
-tracking the project in the same turn, you don't need to ask again.
-OpenCode's `broski_handoff` rule still applies: `allow` sends silently,
-`ask` prompts you and `deny` blocks the call. Use only trusted clients:
-OpenCode identifies the permission request but cannot attest who replied.
+Both external routes support [handoffs](#handoffs) to stock OpenCode without
+a remote plugin. The synthetic steer includes the task. Installing Broski
+and tracking a project authorize the assistant to send that task once to
+its lead, even if you don't ask for the handoff. This covers only the
+current service, project root and assignment, even if another service has
+the same session ID. OpenCode permissions still apply.
 
-From the adopted conversation, `broski_handoff` takes a conversation: copy
-the conversation link exactly from the snapshot, use the session ID, or use
-the conversation name. A link must match the tracked session, creation time
-and host tag. If a name matches more than one conversation, the handoff is
-refused and the matching links are listed. If nothing matches, refresh the
-adopted conversation and copy a current link. Broski then sends the tracked
-task to its lead once. The remote side is standard OpenCode and needs no
-Broski plugin; the handoff uses its synthetic steer, labelled **Broski ·
-handoff**, with the task data. A same-ID session on another service is never
-selected. The owner can steer the lead directly in OpenCode.
-A message you write to the lead holds the task until the lead has answered. Native skill attachments belong
-on prompts; the stock synthetic API accepts no skill attachments.
-
-Broski checks saved state before asking for permission and checks the live
-service and history again after permission and before reserving. External
-targets use only saved state for the early check, avoiding extra remote reads
-before permission; the full live check runs after permission. A refusal names
-the conversation and the specific reason: pending inbox input or background
-work, a message from you without an answer, cancellation, a verified outcome, a move or
-archive, unavailable service or history, paused or already used handoff, a
-busy or unreadable store, or an uncertain reservation after the store command
-started. It says nothing was sent and that no worker should be dispatched.
-Older CLIs without a machine reason are treated as an uncertain reservation when a handoff store command may have run.
-
-Offline, wrong-owner, unverified, archived, held, paused or revoked projects are
-refused before sending. The authorization is bound to the current service,
-root and assignment and is consumed once. After reservation, a lost or
-ambiguous response leaves one attempt. Broski checks the stable message ID
-and assignment against the lead's transcript without resending on a duplicate
-call or restart. Recover with `broski brief`: `reserved` is attempted,
-`accepted` is admitted, `observed` is seen in remote history, and
-`verified_outcome` follows `broski verify-outcome`. Check the external lead's
-session for details.
-
-The legacy command pauses or resumes handoffs for an external task:
+Pause an unused external handoff with `off`. Resume with `on` after the
+service and root are verified:
 
 ```sh
 broski handoff-remote ses_project off
 broski handoff-remote ses_project on
 ```
 
-`off` pauses the current assignment across restarts and refreshes. Repeating
-it is safe. `handoff_state` in `broski brief` shows `paused` even offline.
-`on` resumes it. Neither command rearms an
-attempted handoff; `untrack` and `detach` also remove it. Changing the task
-or replacing the pinned root needs a new tracked assignment.
+Repeating `off` is safe. The pause survives restarts and refreshes and
+shows in `broski brief` even offline. Neither command restores a used
+attempt. `untrack` and `detach` remove the grant. A different task or
+replacement root requires a new assignment.
 
 ## Handoffs
 
 In the adopted conversation, ask **“Hand off the nightly build check to its
-lead.”** `broski_handoff` takes the conversation link, session ID or name and
-sends the task to the lead's model, waking the conversation with **Broski ·
-handoff**. The assistant refers to each conversation by its name and link.
-For external projects, the tracked assignment authorizes
-[one remote handoff](#one-remote-handoff).
+lead.”** Each assignment allows one `broski_handoff`. It wakes the lead
+with **Broski · handoff**. For another service, see [remote authorization
+and pauses](#one-remote-handoff). Attach native skills to prompts;
+OpenCode's synthetic API doesn't accept them.
 
-The plugin checks the calling session, same-service roots, current
-grant, conversation input and native tool permissions. A native child callback
-can continue a brief when the parent transcript shows the delegation and
-the child belongs to that parent. A callback grants no authority.
-Each task allows one handoff. A crash or ambiguous
-failure can lose a wake; check `broski brief` and both sessions before
-reassigning. Withdrawal cannot recall an in-flight wake.
+Use a session ID, name or exact [conversation link](#adopt-and-follow). All three link fields
+must match. For ambiguous names, choose one of the listed links. For no
+match, refresh the adopted conversation and copy a current link.
 
-A local reservation alone gives the lead no task instructions. If OpenCode
-delivered the handoff but recording the receipt failed, a fresh project
-check looks up the original message and records the evidence without
-resending. A reservation with no matching message stays unconfirmed.
+1. Broski checks the caller, grant and saved state before requesting permission.
+   For external projects it waits until permission to read the live service.
+2. After permission, it checks the service, root, history and input before
+   reserving. A native child callback can continue a brief only if the child
+   belongs to that parent and the parent transcript shows the delegation.
+   The callback grants no authority.
+3. A refusal before sending names the conversation and reason when known.
+   Nothing was sent. Don't dispatch a worker. Check for pending
+   input or jobs, an unanswered message, cancellation, verification, a move,
+   archive, wrong owner, unverified root, unavailable service or history,
+   revoked access, a paused or used handoff, or a busy or unreadable store.
+   You can still write to the lead directly in the project conversation in OpenCode.
+
+**Unconfirmed delivery:** A crash can lose a wake. If the store command
+may have run, even an older CLI without a reason can leave a reservation.
+Don't retry or dispatch a worker. Check `broski brief` and both sessions
+before reassigning. Withdrawal can't recall an in-flight wake.
+A reservation alone gives no instructions. A [fresh check](#check-status-directly)
+can recover missing receipts by matching the original message ID and
+assignment in the lead's history. Duplicate calls and restarts don't resend. Without a match,
+delivery stays [unconfirmed](remote-observation.md#direct-assistant-status-path).
 
 **Worker access:** In sessions managed by Broski, workers and their descendants
 cannot use Broski tools or OpenCode cross-session actions. Shell commands,
@@ -414,38 +354,37 @@ other plugins, MCP tools and
 independent clients can still reach OpenCode outside the plugin's hooks.
 Limit workers' filesystem access, permissions and credentials accordingly.
 
-**Permissions:** Models choose when to hand off, message, call
-the tools and write replies. Native OpenCode permissions for `broski_handoff`
-and `broski_message` remain effective; set them to `ask` or `deny` as needed.
+**Permissions:** Models choose when to use tools and reply. For `broski_handoff`
+and `broski_message` (including `broski_send`), `allow` sends silently,
+`ask` prompts you and `deny` blocks the call. Use trusted clients:
+OpenCode identifies the request but can't attest who replied.
 Managed inputs appear as automated synthetic history
 in the user role; ordinary prompts and native child-agent callbacks are
 unchanged.
 
 ## Messages from your conversations
 
-In any conversation, say **“Tell Broski to restart the nightly build”**. Your
-adopted conversation's title works as a name too. The conversation calls
-`broski_message`, and the assistant gets the message in its own words. It can
-answer with `broski_send`. The conversation doesn't need to be tracked, and
-messages still arrive while its task is on hold for review.
+In another conversation, say **“Tell Broski to restart the nightly build.”**
+You can use the adopted conversation's title too. `broski_message` sends
+the conversation's own wording, even for untracked tasks or during review.
+Subagents can't send messages and must report to their parent. The request
+comes from the conversation, carries no user authority, grants no permissions
+and can't authorize a handoff.
 
-The sender says whether a message needs something:
+The sender chooses:
 
-- **If it does,** the reader wakes up. When it's done, it tells you what you were
-  waiting for, or what it did, in one line.
-- **If it's only good to know,** nobody wakes up and you see nothing. The reader
-  gets it the next time it works, along with any others that came in.
+- **Action or answer needed:** The message wakes the assistant after its
+  current answer. Urgent messages arrive at its next step. You see activity
+  and a one-line update in the assistant chat; the message itself is hidden.
+  The assistant can reply with `broski_send`.
+- **For information:** No wake or visible message. The reader gets the
+  notes together when it next works.
 
-In the assistant's conversation you don't see the message itself. You see that
-the assistant worked: “Thought”, “Used broski_send” if it answered, and its
-line for you. A message that wakes it waits until it has finished answering you.
-Only an urgent one arrives earlier, at its next step.
+For troubleshooting, `opencode session export ses_home` shows recorded
+history. Quiet notes go into model context and may be absent from the export.
 
-If something goes wrong, `opencode session export ses_home` prints the
-assistant's conversation with every message and answer in it.
-
-This works right away on the machine where you ran `broski setup`. For each other
-device, do this once:
+After setup and adoption, local messaging needs no extra config. For each
+other device:
 
 1. On the device, add the plugin to OpenCode's config. It needs no Broski CLI,
    and OpenCode keeps it up to date.
@@ -469,37 +408,36 @@ device, do this once:
 
    Skip this while you track a conversation there.
 
-The assistant's machine connects to the device, never the other way around. If
-it is asleep or offline, messages wait on the device and arrive once when it
-reconnects. After OpenCode restarts there, Broski starts when you first open or
-use a conversation. The conversation is told whether its message was delivered
-or is still waiting.
+Only the assistant's machine initiates the connection. After OpenCode restarts
+on a device, open or use a conversation to start Broski there. Once paired,
+the device holds outgoing messages while offline. The sender sees whether
+delivery is complete or waiting. Don't resend: they arrive once on reconnect.
 
-The assistant can also write first, to any conversation it has a link for, such
-as one it tracks or one that wrote to it before. The conversation must be open,
-not a subagent's, and on this machine or a connected device. It sees that the
-message comes from the assistant. This doesn't hand over tracked work.
+The assistant can also write first by link to an open, independent conversation
+here or on a connected device. The recipient sees the sender. This doesn't
+assign tracked work. Offline replies aren't queued. The assistant is told and
+can safely retry an identical answer. If delivery of a new message is
+uncertain, check before sending again.
 
-When a conversation needs your own word, such as an approval, the assistant can
-attach a message you wrote to it. Broski copies it from the assistant's
-conversation: your exact words, when you sent them, and what the assistant had
-told you by then. The model can choose the message but can't write or change it.
-Broski refuses while you have written something the assistant hasn't read yet,
-for messages marked as coming from another chat, a schedule or a goal, and for
-messages with a note about a web page or file, or with a quote or attachment next
-to a link to a chat. Quotes stay apart from your words.
-The conversation is told that your words count for exactly what they say, and how
-often you have written to the assistant since.
+### Passing on your words
+
+For an approval, the assistant can select a message you wrote to it.
+Broski copies your words unchanged, separates quotes and omits attached files.
+It includes the send time, recent preceding assistant text (possibly cut
+short) and a count of later messages. It doesn't check for later changes
+of mind. Your words cover only what they say.
+
+Broski refuses if the assistant hasn't read your latest input, the message is too long,
+or it contains only quotes. It also rejects messages marked as coming from
+another chat, schedule or goal, notes about pages or files, and quotes or
+attachments combined with a chat link.
 
 OpenCode doesn't record who sent a prompt, so two things look like your own words.
 A program that can use OpenCode's API on the assistant's machine can post as you
 there, and the assistant could pass that on to another device. A slash command
 becomes its template, which may come from a repository or an MCP server.
 
-A message is that conversation's request. It isn't an instruction from you,
-grants no permissions and can't authorize a handoff. Subagents can't send
-messages; they report to their parent. An answer isn't saved for later: if the
-device is offline, the assistant is told and can send the same answer again.
+### Switch assistants
 
 A device answers to one assistant: the one adopted last. If you adopt another on
 a second machine, each device switches to it when that machine connects. The
@@ -507,28 +445,25 @@ earlier assistant gets no more messages from there and tells you so. To switch
 back, run `broski adopt ses_home` on the earlier machine again. It keeps your
 tracked tasks.
 
-Run `broski adopt` again after you copy the store to another machine or rename
-the assistant's machine. Until then, devices keep answering to the machine they
+Run `broski adopt ses_home` again after copying the store to another machine
+or renaming the assistant's machine. Until then, devices answer to the machine they
 know. If you go back to v0.4.0 after adopting with a later version, messages wait
 on the devices until you upgrade again.
 
 ## Keep the assistant available
 
-Coordinator mode is optional in the source build. After setup and adoption,
+Coordinator mode is optional. After setup and adoption,
 replace `ses_home` with the adopted session ID and enable it:
 
 ```sh
 broski coordinator ses_home on
 ```
 
-Coordinator mode survives `setup` and clears on `detach`. OpenCode controls
-tools and permissions. The assistant can work directly or delegate; ask
-it to delegate a build, then send a follow-up while the worker runs. The
-worker has its own session and permissions and the assistant can answer
-before it finishes.
-
-Coordinator mode no longer takes a memory directory. A saved one is kept but
-not used. A long foreground command can delay replies.
+Coordinator mode survives `setup`. It takes no memory directory and ignores
+any saved one. OpenCode controls tools and permissions. The assistant can
+work directly or delegate to a worker with its own session and permissions.
+Try asking a follow-up while a delegated build runs. A long foreground
+command can delay replies.
 
 ### Choose models for delegation
 
@@ -552,17 +487,19 @@ preference is not applied automatically.
 
 New workers that the assistant or a tracked conversation starts with OpenCode's
 `subagent` tool get the worker model, and so do the workers of those workers.
-This includes tracked conversations on other devices, even while the assistant's
-machine is offline. Follow-ups keep the worker's model. A model named in the call
-always wins. Conversations that aren't tracked stay as they are.
+This includes tracked conversations on paired devices, even while the assistant's
+machine is offline. Follow-ups keep the worker's model by default. An explicit
+model overrides the default, but you can't switch a running or mismatched
+worker. Untracked conversations don't inherit the preference.
 
-If the worker model isn't available on a device, no worker starts and the call
-says why. The same happens on a device that has an assistant but hasn't been told
-the worker model since its plugin was updated.
+If a device lacks the chosen model, the call explains why no worker started.
+After a plugin update, a paired device refuses new workers without an explicit
+model until the assistant's machine reconnects and supplies its preferences.
 
-`broski model ses_home off` clears both preferences; coordinator off or detach
-also clears them. After `detach`, other devices keep the last worker model: run
-`broski model ses_home off` first, while they are connected.
+`broski model ses_home off` clears both preferences. So does
+`broski coordinator ses_home off`. `broski detach` disables coordinator mode
+and clears preferences locally. Other devices keep their last worker model
+unless you clear it first while they're connected.
 
 ## Verify locally
 

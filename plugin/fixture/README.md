@@ -1,19 +1,16 @@
 # Installed OpenCode checks
 
-Run [verify-companion](../../.agents/skills/verify-companion/SKILL.md) from
-the checkout root on macOS with OpenCode at the version in [package.json](../package.json). For two existing trusted
-archives, pass the candidate first:
-
-```sh
-bash packaging/verify-companion.sh CANDIDATE.tar.gz PREVIOUS.tar.gz
-```
-
-[companion.ts](companion.ts) runs OpenCode in disposable homes and checks
-the first refresh against older store layouts, native tools, worker routing
-and remote handoffs. Check the lead's transcript separately from receipts:
-a lost acknowledgement must not trigger another send.
+[Run the installed package checks](../../docs/lab.md#verify-the-installed-package).
+[companion.ts](companion.ts) starts stock OpenCode in disposable homes on
+loopback and cleans up on exit. It checks first refresh on older stores,
+native tools, worker routing and remote handoffs.
 
 With a previous archive, [test-upgrade.sh](../../packaging/test-upgrade.sh)
 switches the loader from old to new and back in one disposable home and
-checks stored state. Without one, rollback remains unverified. Check the
-candidate digest, final checksum and exit status before relying on the result.
+checks stored state. [Interpret failures](../../.agents/skills/verify-companion/SKILL.md#interpret-failures)
+before relying on receipts.
+
+The lab scripts model responses, credentials and network faults. Status replay
+substitutes historical CLI responses. These checks cannot verify live accounts,
+provider behavior or quality, production rollout, power-loss recovery or
+whether remote work stopped.
