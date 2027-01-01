@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, setSystemTime, test } from "bun:test"
 import { Effect } from "effect"
 import { deviceOptions } from "./monitor"
-import { currentBrief, inspect } from "./projects"
+import { currentBrief } from "./handoff"
+import { inspect } from "./refresh"
 import { clientFor, reconcileServices } from "./service"
 
 const T = 1_900_000_000_000

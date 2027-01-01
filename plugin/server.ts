@@ -6,10 +6,9 @@ import { device } from "./device"
 import { type Policy, run, policy, sources, local, runtime } from "./access"
 import { reply, sendReply } from "./messages"
 import { deviceOptions, subscribe } from "./monitor"
-import {
-  resolveOwner, executionAt, handoff, lookup,
-  refreshSnapshot, root, inspect, refresh, lead, hold, send, storeFailureMessage, notAdopted,
-} from "./projects"
+import { handoff, lead, send } from "./handoff"
+import { executionAt, hold, inspect, refresh, refreshSnapshot } from "./refresh"
+import { lookup, notAdopted, resolveOwner, root, storeFailureMessage } from "./tracked"
 
 const routing = (p?: Policy | null) => p && p.active !== false && (p.worker || p.coordinator) ? p : undefined
 const managed = (p: Policy, id: string) => p.projects.find(project => project.source === id)
