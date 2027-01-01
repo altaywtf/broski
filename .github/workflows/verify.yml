@@ -1,13 +1,9 @@
 name: Verify
 on:
-  # Main runs this from release.yml, so a release waits for it.
+  # release.yml calls this, so a release waits for it.
   workflow_call:
-    inputs:
-      full:
-        description: Run even if only docs or artwork changed.
-        type: boolean
-        default: false
   pull_request:
+    paths-ignore: [README.md, docs/*.md, assets/icon.png, assets/banner.png]
   workflow_dispatch:
 permissions:
   contents: read
@@ -15,14 +11,7 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
-  scope:
-    if: github.event_name == 'pull_request' || github.event_name == 'push'
-    uses: ./.github/workflows/scope.yml
   lab:
-    needs: scope
-    if: >-
-      !cancelled() && ((github.event_name != 'pull_request' && github.event_name != 'push') ||
-      inputs.full || needs.scope.result != 'success' || needs.scope.outputs.run != 'false')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -30,5 +19,4 @@ jobs:
         with:
           persist-credentials: false
       - uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
-      - run: mise run setup
-      - run: mise run verify
+      - run: "mise run setup ::: verify"

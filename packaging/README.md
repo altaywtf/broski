@@ -13,15 +13,22 @@ must read it after switching back. Keep both trusted archives for
 
 ## How releases work
 
-Every push to `main` is tested. Wax then reads the Conventional Commits since
-the last release. A `feat`, a `fix` or a breaking change publishes a new
-version, so merging one is the approval to release. Before 1.0, a breaking
+Merging publishes nothing. After each push to `main`, Wax reads the
+Conventional Commits since the last release. If they include a `feat`, a `fix`
+or a breaking change, the run waits for approval. Before 1.0, a breaking
 change counts as a minor bump.
 
+To release, open the waiting run, choose **Review deployments** and approve
+`release-approval`. This releases everything since the last release. The
+quick checks and the package test then run on that commit. Nothing is
+published unless they pass.
+
 - `main` keeps the version `0.0.0`. [stamp.sh](stamp.sh) sets the real one in
-  the build. Builds that aren't released are `0.0.1`.
-- Pushes to `main` take turns. If `main` has moved on, Wax leaves the release
-  to the newer run, which includes the same changes.
+  the build.
+- A newer merge replaces the waiting run. If `main` moves on after approval,
+  Wax publishes nothing. Approve the newer run, which includes the same changes.
+- The `release-approval` environment needs a required reviewer. Without one,
+  the run fails and nothing is published.
 - If a check fails before publishing starts, use **Re-run failed jobs**.
 
 Publishing relies on immutable releases, protected `v*` tags and the
