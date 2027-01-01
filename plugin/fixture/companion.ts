@@ -784,7 +784,7 @@ const sends = (request: string) => request.startsWith("POST") && request.endsWit
 
 const messaging = async (api: API, owner: API, cli: (...args: string[]) => string,
   device: { origin: string, profile: string },
-  link: { down: () => void, up: () => void, loseDelivered: () => void, cleared: () => boolean, connect: (devices?: Record<string, string>) => void, unload: () => Promise<void> }) => {
+  link: { down: () => void, up: () => void, loseAt: (path: string, request: number) => void, loseDelivered: () => void, cleared: () => boolean, connect: (devices?: Record<string, string>) => void, unload: () => Promise<void> }) => {
   const create = async (target: API, title: string, permissions?: unknown[]) => idOf(await target("session", {
     title, model: { providerID: "fixture", id: "dummy" }, permissions,
   })).id
@@ -955,10 +955,11 @@ const messaging = async (api: API, owner: API, cli: (...args: string[]) => strin
   const archived = await create(owner, "Archived Sender")
   await owner(`session/${archived}`, { archived: true }, "PATCH")
   const child = idOf(await owner("session", { title: "Child", parentID: sender })).id
+  const forked = idOf(await owner(`session/${sender}/fork`, {})).id
   for (const [to, why] of [
     [sender, "must be the ID"], ["https://example.com", "must be the ID"], [await linkTo(api, home), "is this conversation"],
     [own.replace(/created=\d+/, "created=1"), "no connected device has"], [own.replace(/host=\w+/, "host=00000000"), "no connected device has"],
-    [await linkTo(owner, child), "no connected device has"], [await linkTo(owner, archived), "is archived"],
+    [await linkTo(owner, child), "no connected device has"], [await linkTo(owner, forked), "no connected device has"], [await linkTo(owner, archived), "is archived"],
   ]) {
     const refused = await send(to, "must not arrive")
     assert(refused.includes(why) && refused.includes("Nothing was sent"), `${to}: ${refused.slice(-500)}`)
@@ -969,7 +970,23 @@ const messaging = async (api: API, owner: API, cli: (...args: string[]) => strin
   link.up()
   assert((await say(owner, sender, "back again")).includes("Delivered to Juno"))
   await wait(api, home)
-  for (const id of [sender, child]) assert(!JSON.stringify(await syntheticMessages(owner, id)).includes("must not arrive"))
+
+  // The connection can also drop partway: at the lookup, at the last check before sending, or while sending.
+  const path = `/api/session/${sender}`
+  for (const [to, at, request, why] of [
+    [own, path, 1, "at least one can't be reached now. Nothing was sent."],
+    [own, path, 2, "can't be reached. Its device may be offline. Nothing was sent."],
+    [note.id, path, 1, "Nothing was sent. Sending exactly the same answer again is safe."],
+    [own, `${path}/synthetic`, 1, "It may have arrived"],
+  ] as const) {
+    link.loseAt(at, request)
+    const lost = await send(to, "must not arrive")
+    assert(lost.includes(why), `${at} ${request}: ${lost.slice(-500)}`)
+    if (at === path) assert(!/may have arrived|isn't confirmed/.test(lost), `${at} ${request}: ${lost.slice(-500)}`)
+    link.up()
+    assert((await say(owner, sender, { note: "connected again" })).includes("Delivered to Juno"))
+  }
+  for (const id of [sender, child, forked]) assert(!JSON.stringify(await syntheticMessages(owner, id)).includes("must not arrive"))
   assert.equal(cli("brief"), tracked, "a message changed tracked work")
   // An assistant from before the update may still try the old name.
   tool = { name: "broski_reply", arguments: JSON.stringify({ to: note.id, message: "old name", wake: true }) }
@@ -1979,6 +1996,8 @@ printf '%s\n' "$pw"
   let disconnected = false
   // Fails the call that would clear delivered messages from the device.
   let loseDelivered = false
+  // Takes the device offline just before it gets this request.
+  let loseAt: { path: string, request: number } | undefined
   let redirect = false
   let captures = 0
   let pauseRead = ""
@@ -2014,6 +2033,11 @@ printf '%s\n' "$pw"
         return new Response(null, { status: 405 })
       // Messages are collected in the background, apart from the project checks counted here.
       if (!url.pathname.startsWith("/api/rpc/")) traffic.push(`${req.method} ${url.pathname}${url.search}`)
+      if (loseAt?.path === url.pathname && --loseAt.request === 0) {
+        loseAt = undefined
+        disconnected = true
+        events.abort()
+      }
       if (disconnected) return new Response(null, { status: 503 })
       if (req.headers.get("authorization") !== expectedAuth)
         return Response.json({ _tag: "UnauthorizedError" }, { status: 401 })
@@ -2522,6 +2546,7 @@ printf '%s\n' "$pw"
       await messaging(api, owner, cli, { origin: externalOrigin, profile: fixtureProfile }, {
         down: () => { disconnected = true; events.abort() },
         up: () => { disconnected = false; events = new AbortController() },
+        loseAt: (path, request) => { loseAt = { path, request } },
         loseDelivered: () => { loseDelivered = true },
         cleared: () => !loseDelivered,
         connect: devices => {
