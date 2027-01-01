@@ -6,6 +6,12 @@ on:
     branches: [main]
 
 permissions: {}
+concurrency:
+  # Pushes to main take turns. Pull requests don't wait for each other.
+  group: release-${{ github.event_name == 'pull_request' && github.run_id || 'main' }}
+  cancel-in-progress: false
+  queue: max
+
 jobs:
   scope:
     permissions:
@@ -15,18 +21,26 @@ jobs:
   plan:
     if: >-
       github.event_name == 'push' && github.repository_id == '1513972508' &&
-      github.ref == 'refs/heads/main' && github.run_attempt == '1' &&
-      !github.event.forced && startsWith(github.event.head_commit.message, 'chore(release): v')
+      github.ref == 'refs/heads/main' && !github.event.forced
     permissions:
       contents: read
     uses: uinaf/.github/.github/workflows/plan-track.yml@4f72fc2e9e12df1be95683f44e9762b5924bc857 # v6.6.1
 
+  # The same checks run on pull requests from verify.yml.
+  verify:
+    needs: plan
+    if: ${{ !cancelled() && github.event_name == 'push' }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/verify.yml
+    with:
+      full: ${{ needs.plan.outputs.version != '' }}
+
   build:
     needs: [plan, scope]
     if: >-
-      !cancelled() && (needs.plan.result == 'success' ||
-      (needs.plan.result == 'skipped' &&
-      (needs.scope.result != 'success' || needs.scope.outputs.run != 'false')))
+      !cancelled() && needs.plan.result != 'failure' && (needs.plan.outputs.version != '' ||
+      needs.scope.result != 'success' || needs.scope.outputs.run != 'false')
     permissions:
       contents: read
     runs-on: macos-latest
@@ -37,20 +51,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Match the requested version, Wax plan and package
-        shell: bash
+      # Main keeps a placeholder. Builds that aren't released are 0.0.1.
+      - name: Set the version
         env:
-          PLAN_RESULT: ${{ needs.plan.result }}
-          PLANNED: ${{ needs.plan.outputs.version }}
+          VERSION: ${{ needs.plan.outputs.version || '0.0.1' }}
         run: |
-          version=$(sed -n 's/^    version: "\(.*\)"/\1/p' package.blood)
-          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          if [[ $PLAN_RESULT == success ]]; then
-            test "$PLANNED" = "$version"
-            subject=$(git log -1 --format=%s | sed -E 's/ \(#[0-9]+\)$//')
-            test "$subject" = "chore(release): v$version"
-          fi
-          echo "VERSION=$version" >> "$GITHUB_ENV"
+          bash packaging/stamp.sh "$VERSION"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
       - uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
         with:
           version: 2026.12.22
@@ -107,10 +114,10 @@ jobs:
           sha256sum -c SHA256SUMS
 
   attest:
-    needs: [plan, build, check-track]
+    needs: [plan, verify, build, check-track]
     if: &release >-
       github.event_name == 'push' && github.repository_id == '1513972508' &&
-      github.ref == 'refs/heads/main' && github.run_attempt == '1' &&
+      github.ref == 'refs/heads/main' &&
       needs.plan.outputs.binding != '' && needs.plan.outputs.policy != '' &&
       needs.plan.outputs.notes-id != '' && needs.build.outputs.artifact != ''
     runs-on: macos-latest
@@ -125,13 +132,13 @@ jobs:
           artifact-ids: ${{ needs.build.outputs.artifact }}
           merge-multiple: true
           path: files
-      - name: Require a signed main head and extract the exact CLI for attestation
+      # Wax steps aside if main has moved on. It doesn't check this signature.
+      - name: Require a signed commit and extract the exact CLI for attestation
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.plan.outputs.version }}
         shell: bash
         run: |
-          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
           gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA" |
             jq -e '.commit.verification | .verified and .reason == "valid"'
           cd files

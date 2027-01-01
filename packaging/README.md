@@ -11,22 +11,23 @@ the previous CLI must still be able to add a project, and the candidate
 must read it after switching back. Keep both trusted archives for
 [local verification](../docs/lab.md#verify-the-installed-package).
 
-## Release approval
+## How releases work
 
-Confirm immutable releases, protection against changes to `v*` tags and
-the [owner's stable grant](https://github.com/altaywtf/.github/blob/main/release/authority.json)
-for `release.yml`. Review the targets, notices and macOS distribution decision.
-The linker supplies an ad hoc signature. Quarantined downloads can fail
-Gatekeeper assessment.
+Every push to `main` is tested. Wax then reads the Conventional Commits since
+the last release. A `feat`, a `fix` or a breaking change publishes a new
+version, so merging one is the approval to release. Before 1.0, a breaking
+change counts as a minor bump.
 
-For each release, review the changes
-since the previous immutable release and update `package.blood` and the
-CLI version together. After approval, use a signed `main` head with the
-subject `chore(release): vX.Y.Z` (a squash suffix like ` (#123)` is allowed).
-Keep `main` at that commit through publication.
-Wax applies Conventional Commits with pre-1.0 breaking changes counted as
-minor bumps. The subject, plan, package and CLI must agree before signing.
-The workflow never writes a version bump back to the repository.
+- `main` keeps the version `0.0.0`. [stamp.sh](stamp.sh) sets the real one in
+  the build. Builds that aren't released are `0.0.1`.
+- Pushes to `main` take turns. If `main` has moved on, Wax leaves the release
+  to the newer run, which includes the same changes.
+- If a check fails before publishing starts, use **Re-run failed jobs**.
+
+Publishing relies on immutable releases, protected `v*` tags and the
+[owner's stable grant](https://github.com/altaywtf/.github/blob/main/release/authority.json)
+for `release.yml`. The linker supplies an ad hoc signature, so Gatekeeper can
+reject quarantined downloads.
 
 Keep signing separate from the build. The `attest` job takes the tested
 artifact by ID without checking out repository code. It attests the CLI,
@@ -37,8 +38,9 @@ use the [tap’s Actions page](https://github.com/altaywtf/homebrew-tap/actions)
 
 If publication stops, preserve the original run, artifacts, draft and tag.
 Follow [Wax recovery](https://github.com/uinaf/wax/blob/v1.2.1/docs/recovery.md)
-before taking any further action. Only attempt one may publish. Never
-replace an asset under an existing version. Use a new version for a fix.
+before taking any further action. Wax refuses a rerun once publishing has
+started. Never replace an asset under an existing version. Use a new version
+for a fix.
 
 ## Distribution boundary
 

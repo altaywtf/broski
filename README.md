@@ -13,7 +13,7 @@ Use one local OpenCode 2.7.0 service. Install with [mise](https://mise.jdx.dev/)
 or [Homebrew](docs/opencode.md#install-a-release). macOS may block direct downloads.
 
 ```sh
-mise use -g github:altaywtf/broski@0.1.0
+mise use -g github:altaywtf/broski
 broski --version
 ```
 
@@ -27,12 +27,12 @@ broski track ses_project "Follow up on the failed build"
 ```
 
 Restart OpenCode. In the private conversation, ask **“What changed?”**
-v0.1.0 checks projects only on your turns. `broski brief` shows the last saved check.
+`broski brief` shows the last saved check.
 
 To cancel a task, send `Broski: cancel` as the entire message in its project
 session. Check separately whether the work stopped.
 
 - [What the model sees and how to revoke access](docs/opencode.md#adopt-and-follow)
 - [Verify a download](docs/opencode.md#verify-a-download) or [upgrade and roll back](docs/opencode.md#upgrade-or-roll-back)
-- [Build from source](docs/opencode.md#build-the-local-package) for remote projects, handoffs and coordinator mode
+- [Build from source](docs/opencode.md#build-the-local-package)
 - [Run the tests](docs/lab.md#run-the-lab) · [MIT license](LICENSE)
