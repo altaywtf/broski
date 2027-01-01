@@ -8,8 +8,6 @@ Usage: broski COMMAND
   track PROJECT_SESSION TASK    Track a project in that conversation
   track PROJECT_SESSION TASK REGISTRATION HOST CREATED_MS DIRECTORY LABEL
   track PROJECT_SESSION TASK HTTPS_ORIGIN HOST CREATED_MS DIRECTORY LABEL PROFILE
-  device HTTPS_ORIGIN PROFILE   Let conversations on another device message the assistant
-  device HTTPS_ORIGIN off
   brief                         Show the last saved project state
   verify-outcome PROJECT_SESSION MESSAGE
   acknowledge PROJECT_SESSION MESSAGE    Accept the latest steering message for this assignment

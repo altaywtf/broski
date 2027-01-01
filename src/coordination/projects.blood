@@ -39,8 +39,6 @@ priv fn companion_schema() -> bool needs { Storage } {
         PRIMARY KEY(revision,kind,topic),
         FOREIGN KEY(revision,kind,topic) REFERENCES project_notices ON DELETE CASCADE
     ) STRICT"#) &&
-    // Other devices whose conversations can message the assistant.
-    execute("CREATE TABLE IF NOT EXISTS devices(origin TEXT PRIMARY KEY, profile TEXT NOT NULL) STRICT") &&
     execute("CREATE TABLE IF NOT EXISTS paused_handoffs(revision INTEGER PRIMARY KEY REFERENCES projects ON DELETE CASCADE) STRICT") &&
     execute(r#"CREATE TABLE IF NOT EXISTS remote_handoffs(
         revision INTEGER PRIMARY KEY REFERENCES projects ON DELETE CASCADE,
@@ -78,7 +76,7 @@ priv fn companion_schema() -> bool needs { Storage } {
 }
 
 priv fn companion_schema_current() -> bool needs { Storage } {
-    Storage.step("SELECT count(*) FROM sqlite_schema WHERE name IN ('companion','coordinator','model_routes','projects','project_notices','project_status','admissions','remote_handoffs','paused_handoffs','devices','follow_up')","","") == 11 &&
+    Storage.step("SELECT count(*) FROM sqlite_schema WHERE name IN ('companion','coordinator','model_routes','projects','project_notices','project_status','admissions','remote_handoffs','paused_handoffs','follow_up')","","") == 10 &&
     Storage.step("SELECT count(*) FROM pragma_table_info('projects') WHERE name IN ('owner','generation','acknowledged','title')","","") == 4 &&
     Storage.step("SELECT count(*) FROM pragma_table_info('project_status') WHERE name IN ('reason','background','active_children','total_children')","","") == 4
 }

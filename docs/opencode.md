@@ -444,15 +444,20 @@ device, do this once:
    { "plugins": ["github:altaywtf/broski#semver:*"] }
    ```
 
-2. On the assistant's machine, connect the device. Both values are the same as
-   for a [project over HTTPS](#follow-work-on-another-service).
+2. On the assistant's machine, name the device in OpenCode's config: its HTTPS
+   origin and fnox profile, the same as for a
+   [project over HTTPS](#follow-work-on-another-service).
 
-   ```sh
-   broski device HTTPS_ORIGIN PROFILE
+   ```json
+   {
+     "plugins": [{
+       "package": "./plugins/broski",
+       "options": { "devices": { "https://devbox.example:8443": "devbox" } }
+     }]
+   }
    ```
 
-   Skip this if you already track a conversation there. `broski device
-   HTTPS_ORIGIN off` disconnects it.
+   Skip this while you track a conversation there.
 
 The assistant's machine connects to the device, never the other way around. If
 it is asleep or offline, messages wait on the device and arrive once when it

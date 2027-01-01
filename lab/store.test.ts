@@ -536,24 +536,6 @@ test("handoff admission refuses unacknowledged steering, cancelled and unreserve
   cli(["--admitted", other], { ...otherNotice, receipt: "msg_other_receipt" }, 2)
 })
 
-test("a device needs an HTTPS origin and a profile, and outlives a detached assistant", () => {
-  const origin = "https://box.example:8443"
-  const devices = () => JSON.parse(cli(["--coordinator"])).devices
-  expect(devices()).toEqual([])
-  for (const args of [["http://box.example", "box"], [`${origin}/path`, "box"], ["https://me@box.example", "box"], [origin, ".box"], [origin]])
-    cli(["device", ...args], undefined, 2)
-  cli(["device", origin, "off"], undefined, 2)
-  cli(["device", origin, "box"])
-  cli(["device", origin, "renamed"])
-  expect(devices()).toEqual([{ origin, profile: "renamed" }])
-  cli(["detach"])
-  expect(cli(["--coordinator"])).toBe("null")
-  cli(["adopt", home])
-  expect(devices()).toEqual([{ origin, profile: "renamed" }])
-  cli(["device", origin, "off"])
-  expect(devices()).toEqual([])
-})
-
 test("refresh and saved brief retain all projects and reports beyond 64 KiB", () => {
   const task = 'Review "'.padEnd(512, '"')
   const title = "🧱".repeat(200)

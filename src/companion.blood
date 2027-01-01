@@ -20,39 +20,6 @@ priv struct Admission {
     receipt: str
 }
 
-// Only forms the plugin's URL parser returns unchanged: a lowercase host and an
-// optional port. Brackets hold an IPv6 address.
-priv fn https_origin(value: str) -> bool {
-    if !value.starts_with("https://") || value.len() > 512 { return false }
-    let host: i64 = 0
-    let port: i64 = -1
-    let digits: i64 = 0
-    let bracket = false
-    let closed = false
-    for i in 8..value.len() {
-        let b = value.byte(i)
-        let digit = b >= 48 && b <= 57
-        if port >= 0 {
-            if !digit || digits == 5 { return false }
-            port = port * 10 + b.to_i64() - 48
-            digits = digits + 1
-        } else if b == 91 && i == 8 {
-            bracket = true
-        } else if b == 93 && bracket && host > 0 {
-            bracket = false
-            closed = true
-        } else if b == 58 && !bracket {
-            if host == 0 { return false }
-            port = 0
-        } else if !closed && (digit || (b >= 97 && b <= 122) || b == 46 || b == 45 || b == 95 || (b == 58 && bracket)) {
-            host = host + 1
-        } else {
-            return false
-        }
-    }
-    host > 0 && !bracket && (port == -1 || (digits > 0 && port > 0 && port <= 65535))
-}
-
 priv fn profile_name(value: str) -> bool {
     if value.len() < 1 || value.len() > 64 { return false }
     let first = value.byte(0)
@@ -74,7 +41,7 @@ priv fn model_reference(value: str) -> bool {
 
 priv fn companion_command(name: str) -> bool {
     match name {
-        "acknowledge" | "device" => true
+        "acknowledge" => true
         "setup" | "adopt" | "coordinator" | "model" | "track" | "handoff-remote" | "verify-outcome" | "untrack" | "brief" | "detach" | "--coordinator" | "--sources" | "--refresh" | "--sync" | "--observe" | "--route" | "--notice" | "--admitted" | "--handoff-remote" | "--follow" | "--version" => true
         _ => false
     }
@@ -213,12 +180,23 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
         return report_reason("Missing or unsafe private store. Run broski setup and check ownership and mode 0700.", "store-unreadable", 2)?
     }
     let session = if args.len() > 1 { args[1].clone() } else { "" }
-    if !setup && op != "brief" && op != "detach" && op != "--coordinator" && op != "device" && !sdk_id(session,"ses_") {
+    if !setup && op != "brief" && op != "detach" && op != "--coordinator" && !sdk_id(session,"ses_") {
         return report(COMPANION_USAGE,2)?
     }
     let batch = if op == "--refresh" || op == "--sync" || op == "--observe" || op == "--notice" || op == "--admitted" || op == "--handoff-remote" { std.sys.Stdio.read_all_bytes(65536)? } else { std.bytes.Bytes.new() }
     defer Storage.close()
-    if op == "--coordinator" || op == "--sources" || op == "--route" || op == "brief" {
+    if op == "--coordinator" {
+        if Storage.reader() != 1 { return report_reason(STORE_UNREADABLE, "store-unreadable", 2)? }
+        // A plugin loaded before an upgrade still requires 'memory'.
+        return show_record(read_record(r#"SELECT coalesce((SELECT json_object('id',session,'memory',coalesce(memory,''),
+            'active',json(CASE WHEN coordinator.slot IS NULL THEN 'false' ELSE 'true' END),
+            'worker',(SELECT model FROM model_routes WHERE role='worker'),
+            'coordinator',(SELECT model FROM model_routes WHERE role='coordinator'),
+            'projects',json((SELECT json_group_array(json_object('source',source,'identity',coalesce(identity,'')))
+                FROM projects LEFT JOIN project_status USING(revision) WHERE owner='' AND cancelled IS NULL)))
+            FROM companion LEFT JOIN coordinator USING(slot) WHERE ?1=?2),'null')"#,0,0))?
+    }
+    if op == "--sources" || op == "--route" || op == "brief" {
         if Storage.reader() != 1 || !execute("BEGIN") { return report_reason(STORE_UNREADABLE, "store-unreadable", 2)? }
         // An in-place binary upgrade can precede the next loader installation.
         if !companion_schema_current() {
@@ -229,17 +207,6 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
             if locked != 1 || !open_store() || !companion_schema() || !execute("BEGIN") {
                 return report_reason(STORE_UNREADABLE, "store-unreadable", 2)?
             }
-        }
-        if op == "--coordinator" {
-            // A plugin loaded before an upgrade still requires 'memory'.
-            return show_record(read_record(r#"SELECT coalesce((SELECT json_object('id',session,'memory',coalesce(memory,''),
-                'active',json(CASE WHEN coordinator.slot IS NULL THEN 'false' ELSE 'true' END),
-                'worker',(SELECT model FROM model_routes WHERE role='worker'),
-                'coordinator',(SELECT model FROM model_routes WHERE role='coordinator'),
-                'devices',json((SELECT json_group_array(json_object('origin',origin,'profile',profile)) FROM devices)),
-                'projects',json((SELECT json_group_array(json_object('source',source,'identity',coalesce(identity,'')))
-                    FROM projects LEFT JOIN project_status USING(revision) WHERE owner='' AND cancelled IS NULL)))
-                FROM companion LEFT JOIN coordinator USING(slot) WHERE ?1=?2),'null')"#,0,0))?
         }
         if op == "--sources" {
             let matches = Storage.step("SELECT count(*) FROM companion WHERE session=?1",session,"")
@@ -291,19 +258,6 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
         }
         return report("Coordinator on. Verify the loaded plugin.",0)?
     }
-    if op == "device" && args.len() == 3 && https_origin(args[1]) {
-        if !companion_schema() { return report("Cannot read devices.",2)? }
-        // "off" removes the device, so it can't name a profile.
-        if args[2] == "off" {
-            if Storage.step("DELETE FROM devices WHERE origin=?1 RETURNING 1",args[1],"") == 1 { return report("Device removed.",0)? }
-            return report("No such device.",2)?
-        }
-        if profile_name(args[2]) && Storage.step(r#"INSERT INTO devices VALUES(?1,?2)
-            ON CONFLICT(origin) DO UPDATE SET profile=excluded.profile RETURNING 1"#,args[1],args[2]) == 1 {
-            return report("Device added. Its conversations can message the assistant once it has the Broski plugin.",0)?
-        }
-        return report(COMPANION_USAGE,2)?
-    }
     if op == "adopt" && args.len() == 2 {
         if Storage.step("INSERT INTO companion VALUES(1,?1) ON CONFLICT DO NOTHING",session,"") == 0 && adopted(session) {
             return report("Adopted. Use broski track PROJECT_SESSION TASK to share project updates here.",0)?
@@ -334,7 +288,11 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
                 owner = std.json.encode(ProjectOwner { file: args[3].clone(), endpoint: "", profile: "",
                     host: args[4].clone(), created: args[5].clone(), directory: args[6].clone(), label: args[7].clone() })
             } else {
-                if !https_origin(args[3]) || !profile_name(args[8]) {
+                let origin_parts = args[3].split("/")
+                if !args[3].starts_with("https://") || args[3].len()>512 || !valid_text(args[3]) ||
+                    origin_parts.len() != 3 || origin_parts[2].is_empty() ||
+                    args[3].contains("@") || args[3].contains("?") || args[3].contains("#") ||
+                    !profile_name(args[8]) {
                     return report(COMPANION_USAGE,2)?
                 }
                 owner = std.json.encode(ProjectOwner { file: "", endpoint: args[3].clone(), profile: args[8].clone(),

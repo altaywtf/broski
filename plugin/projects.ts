@@ -201,7 +201,7 @@ export const storeFailureMessage = (error: unknown) => {
 const runtimeKey = Symbol.for("broski.coordination.v1")
 type Runtime = {
   writer: Semaphore.Semaphore, users: number, stop?: () => void
-  monitor?: { build: string, exe: string, stop: () => void, collect?: () => void, reload?: () => void, device?: (origin: string) => Binding | undefined }
+  monitor?: { build: string, exe: string, key?: string, stop: () => void, collect?: () => void, reload?: () => void, device?: (origin: string) => Binding | undefined }
 }
 const host = globalThis as typeof globalThis & { [runtimeKey]?: Runtime }
 export const runtime: Runtime = host[runtimeKey] ??= { writer: Semaphore.makeUnsafe(1), users: 0 }
@@ -1003,7 +1003,6 @@ ${delivered ? `The assistant handed off this task. Continue within existing auth
 export const policy = Schema.fromJsonString(Schema.NullOr(Schema.Struct({
   id: sessionID, active: Schema.optional(Schema.Boolean),
   worker: Schema.NullOr(Schema.String), coordinator: Schema.NullOr(Schema.String),
-  devices: Schema.optional(Schema.Array(Schema.Struct({ origin: Schema.String, profile: Schema.String }))),
   projects: Schema.Array(Schema.Struct({ source: sessionID, identity: Schema.String })),
 })))
 export type Policy = NonNullable<typeof policy.Type>
@@ -1021,7 +1020,15 @@ const unreachable = (device: Binding | undefined, error: unknown) => {
   return typeof cause === "object" && cause !== null && "type" in cause && cause.type === "rpc.unavailable"
 }
 
-function monitor(exe: string) {
+// From the plugin's options in OpenCode's config: an HTTPS origin and its fnox profile.
+export const deviceOptions = (options: Readonly<Record<string, unknown>>) =>
+  Object.entries(Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.String))(options.devices ?? {})).map(([saved, profile]) => {
+    const origin = remoteOrigin(saved)
+    if (!origin || !profileName.test(profile)) throw Error(`Broski: "${saved}" in devices needs an HTTPS origin and a profile name.`)
+    return { origin, profile }
+  })
+
+function monitor(exe: string, connect: readonly Binding[]) {
   const lifetime = new AbortController()
   const { signal } = lifetime
   const dirty = new Set<string>()
@@ -1075,7 +1082,7 @@ function monitor(exe: string) {
         const home = config?.id
         const grants = home ? Schema.decodeUnknownSync(sources)(await Effect.runPromise(run(exe,"--sources",home), { signal })) : []
         const external = (grants ?? []).filter(g => g.owner)
-        const key = JSON.stringify([home,config?.devices,external.map(g => [g.revision,g.owner,g.attempt,g.receipts?.map(r => r.id)])])
+        const key = JSON.stringify([home,external.map(g => [g.revision,g.owner,g.attempt,g.receipts?.map(r => r.id)])])
         const changed = previous !== key || invalidated
         if (changed) {
           invalidated = false
@@ -1132,10 +1139,8 @@ function monitor(exe: string) {
             if (group.profile === binding.profile) group.roots.add(grant.source)
             targets.set(binding.origin, group)
           }
-          for (const saved of config?.devices ?? []) {
-            const origin = remoteOrigin(saved.origin)
-            if (origin && !targets.has(origin)) targets.set(origin, { profile: saved.profile, roots: new Set() })
-          }
+          for (const { origin, profile } of connect)
+            if (!targets.has(origin)) targets.set(origin, { profile, roots: new Set() })
           if (signal.aborted || invalidated) continue
           assistant = home
           devices.clear()
@@ -1398,12 +1403,13 @@ export const send = async (exe: string, ctx: Plugin.Context, call: Call, action:
   }
 }
 
-export function subscribe(exe: string) {
+export function subscribe(exe: string, connect: readonly Binding[] = []) {
+  const key = JSON.stringify(connect)
   // Older builds only know `stop`, so a monitor they started won't match the
-  // recorded one. Another CLI path also needs a new monitor: an upgrade can
-  // delete the path that the running monitor calls.
+  // recorded one. Changed devices need a new monitor, and so does another CLI
+  // path: an upgrade can delete the path that the running monitor calls.
   const running = runtime.monitor
-  if (!runtime.stop || running?.stop !== runtime.stop || running.build !== build || running.exe !== exe) {
+  if (!runtime.stop || running?.stop !== runtime.stop || running.build !== build || running.exe !== exe || running.key !== key) {
     // If a step fails, leave no monitor registered. OpenCode reports this
     // plugin as failed and loads the previous one, which starts its own.
     const stop = runtime.stop
@@ -1412,9 +1418,9 @@ export function subscribe(exe: string) {
     try {
       stop?.()
       if (poolBuild() !== build) installPool()
-      const started = monitor(exe)
+      const started = monitor(exe, connect)
       runtime.stop = started.stop
-      runtime.monitor = { build, exe, ...started }
+      runtime.monitor = { build, exe, key, ...started }
     } catch (cause) {
       throw Error("Broski could not replace its background monitor. Restart OpenCode.", { cause })
     }

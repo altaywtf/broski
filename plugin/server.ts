@@ -6,7 +6,7 @@ import { device } from "./device.js"
 import { reply, sendReply } from "./messages"
 import {
   type Policy, run, policy, sources, resolveOwner, local, executionAt, handoff, lookup,
-  refreshSnapshot, root, inspect, refresh, lead, hold, runtime, subscribe, send, storeFailureMessage, notAdopted,
+  refreshSnapshot, root, inspect, refresh, lead, hold, runtime, deviceOptions, subscribe, send, storeFailureMessage, notAdopted,
 } from "./projects"
 
 const routing = (p?: Policy | null) => p && p.active !== false && (p.worker || p.coordinator) ? p : undefined
@@ -47,6 +47,7 @@ const modelRef = (value: string) => {
 export default (exe: string): Plugin.Plugin => ({
   id: "broski",
   async setup(ctx) {
+    const devices = deviceOptions(ctx.options)
     // SQLite owns activation and revocation. A previous match may still scope
     // worker restrictions during a store outage.
     let known: Policy | null = null
@@ -230,7 +231,7 @@ export default (exe: string): Plugin.Plugin => ({
       if (instruction) event.system.push({ type: "text", text: instruction })
     })
     const dispose = await device(ctx, () => runtime.monitor?.collect?.())
-    const stop = subscribe(exe)
+    const stop = subscribe(exe, devices)
     return async () => {
       stop()
       await dispose()

@@ -776,7 +776,7 @@ const sends = (request: string) => request.startsWith("POST") && request.endsWit
 
 const messaging = async (api: API, owner: API, cli: (...args: string[]) => string,
   device: { origin: string, profile: string },
-  link: { down: () => void, up: () => void, loseDelivered: () => void, cleared: () => boolean, unload: () => Promise<void> }) => {
+  link: { down: () => void, up: () => void, loseDelivered: () => void, cleared: () => boolean, connect: (devices?: Record<string, string>) => void, unload: () => Promise<void> }) => {
   const create = async (target: API, title: string, permissions?: unknown[]) => idOf(await target("session", {
     title, model: { providerID: "fixture", id: "dummy" }, permissions,
   })).id
@@ -789,17 +789,10 @@ const messaging = async (api: API, owner: API, cli: (...args: string[]) => strin
   }
   const received = async () => (await syntheticMessages(api, home)).filter(note => note.text.startsWith("Message from"))
   const arrived = (count: number) => poll(200, 50, async () => (await received()).length === count)
-  // Nothing on the device is tracked. Adding the device is the only setup.
+  // Nothing on the device is tracked. Naming the device in OpenCode's config is the only setup.
   cli("adopt", home)
   const sender = await create(owner, "Remote Sender")
-  for (const origin of [`${device.origin}/path`, "https://box.example:abc", "https://box.example:", "https://box.example:70000",
-    "https://Box.example", "https://a b", "https://user@box.example", "https://:443", "https://[::1", "https://[::1]x"])
-    assert.throws(() => cli("device", origin, device.profile), origin)
-  for (const origin of ["https://[::1]:8443", "https://box.example", "https://my_host.example"]) {
-    cli("device", origin, device.profile)
-    cli("device", origin, "off")
-  }
-  cli("device", device.origin, device.profile)
+  link.connect({ [device.origin]: device.profile })
   await poll(200, 50, async () => (await turn(owner, sender, "wait for the assistant")) && offered.at(-1)!)
   assert(offered.at(-1), "the device never offered broski_message")
 
@@ -886,7 +879,7 @@ const messaging = async (api: API, owner: API, cli: (...args: string[]) => strin
   assert(await arrived(8))
   assert(!JSON.stringify(await received()).match(/should not arrive|rejected by the user/))
   await wait(api, home)
-  cli("device", device.origin, "off")
+  link.connect()
   cli("detach")
   console.log("PASS: local messages, denied and rejected permissions")
 }
@@ -2406,13 +2399,18 @@ printf '%s\n' "$pw"
       cli("untrack", guarded.id)
       console.log("PASS: ambiguous remote input during HTTPS preflight blocks handoff without consuming authorization")
       cli("detach")
+      const configFile = `${dir}/config/opencode/opencode.json`
       await messaging(api, owner, cli, { origin: externalOrigin, profile: fixtureProfile }, {
         down: () => { disconnected = true; events.abort() },
         up: () => { disconnected = false; events = new AbortController() },
         loseDelivered: () => { loseDelivered = true },
         cleared: () => !loseDelivered,
+        connect: devices => {
+          const { plugins: _, ...config } = JSON.parse(readFileSync(configFile, "utf8"))
+          writeFileSync(configFile, JSON.stringify(devices ? { ...config, plugins: [{ package: "./plugins/broski", options: { devices } }] } : config))
+        },
         unload: async () => {
-          const file = `${dir}/config/opencode/opencode.json`
+          const file = configFile
           const before = readFileSync(file, "utf8")
           const logs = `${dir}/data/opencode/log`
           const unloaded = () => readdirSync(logs).map(name => readFileSync(join(logs, name), "utf8"))
