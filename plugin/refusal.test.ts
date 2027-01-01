@@ -5,7 +5,8 @@ import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wri
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { run as runCommand } from "./access"
-import { errorReason, refusalMessage, send, type RefusalReason } from "./projects"
+import { send } from "./handoff"
+import { errorReason, refusalMessage, type RefusalReason } from "./tracked"
 import { reconcileServices } from "./service"
 
 const T = 1_900_000_000_000

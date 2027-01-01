@@ -10,7 +10,7 @@ import {
   independent, local, ownerSpec, policy, profileName, read, registered, remoteOrigin, run, runtime, source, sources,
 } from "./access"
 import { collectMessages } from "./messages"
-import { refreshSnapshot } from "./projects"
+import { refreshSnapshot } from "./refresh"
 import { build, clientFor, installPool, poolBuild, reconcileServices, type Binding } from "./service"
 
 const bindingOf = (grant: typeof source.Type) => {
