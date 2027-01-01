@@ -229,10 +229,6 @@ export const resolveOwnerState = Effect.fnUntraced(function*(here: Endpoint, gra
       !(yield* worktreeMoved(endpoint, pinnedDirectory, data, trace).pipe(Effect.catch(() => Effect.succeed(false))))) return ownerFailure("moved")
   return { endpoint, identity, directory, instance: record?.id, title: capTitle(data.title ?? "") }
 })
-export const resolveOwner = Effect.fnUntraced(function*(here: Endpoint, grant: Pick<typeof source.Type,"source"|"identity"|"owner">) {
-  const result = yield* resolveOwnerState(here, grant)
-  return "endpoint" in result ? result : undefined
-})
 
 // The plugin's session.context stops at compaction. Only the history API can
 // recover a missed input on the far side of that boundary.

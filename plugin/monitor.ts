@@ -91,7 +91,7 @@ function monitor(exe: string, connect: readonly Binding[]) {
         const home = config?.id
         const grants = home ? Schema.decodeUnknownSync(sources)(await Effect.runPromise(run(exe,"--sources",home), { signal })) : []
         const external = (grants ?? []).filter(g => g.owner)
-        const key = JSON.stringify([home,config?.adopted,external.map(g => [g.revision,g.owner,g.attempt,g.receipts?.map(r => r.id)])])
+        const key = JSON.stringify([home,config?.adopted,config?.active,config?.worker,external.map(g => [g.revision,g.owner,g.attempt,g.receipts?.map(r => r.id)])])
         const changed = previous !== key || invalidated
         if (changed) {
           invalidated = false

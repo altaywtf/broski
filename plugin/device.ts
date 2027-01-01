@@ -6,6 +6,8 @@ import { hostname } from "node:os"
 import { setTimeout as delay } from "node:timers/promises"
 
 type Owner = { adopted: number, host: string }
+/** The model for new workers, if one is set, and the conversations whose workers get it. */
+export type Workers = { model?: string, leads: readonly string[] }
 
 const text = { type: "string" } as const
 /** The text of a message, in either direction. */
@@ -15,7 +17,10 @@ export const mailbox = {
   id: "broski",
   methods: {
     collect: {
-      input: { type: "object", properties: { assistant: text, adopted: { type: "number" }, host: text }, required: ["assistant"] },
+      input: { type: "object", properties: {
+        assistant: text, adopted: { type: "number" }, host: text,
+        workers: { type: "object", properties: { model: text, leads: { type: "array", items: text } }, required: ["leads"] },
+      }, required: ["assistant"] },
       // `taken` names the machine whose assistant owns this device and gets the messages instead.
       output: { type: "object", properties: { messages: { type: "array" }, taken: text }, required: ["messages"] },
     },
@@ -50,12 +55,23 @@ Don't use it for progress updates or thanks. Don't ask it about the user either:
 
 Write in your own words and include the details: ${name} may not have read this conversation.`
 
-/** `sent` is called whenever the event is. */
-export async function device(ctx: Plugin.Context, sent = () => {}) {
+/** Which of `leads` a conversation is, or works for at any depth. */
+export const leadOf = async (ctx: Plugin.Context, id: string, leads: readonly string[]) => {
+  for (let depth = 0; depth < 32; depth++) {
+    if (leads.includes(id)) return id
+    const session = await ctx.session.get({ sessionID: id })
+    if (!session.parentID || session.fork || session.time.archived !== undefined) return
+    id = session.parentID
+  }
+  throw Error("Broski: cannot establish worker ancestry.")
+}
+
+/** `sent` is called whenever the event is. `own` reads this machine's store, where there is one. */
+export async function device(ctx: Plugin.Context, sent = () => {}, own = async (): Promise<Workers | undefined> => undefined) {
   const rpc = await ctx.rpc.register(mailbox, {
     async collect(request) {
       // v0.4.0 sends neither time nor host, so any later adoption wins over it.
-      const { assistant, adopted = 0, host = "" } = request as { assistant: string } & Partial<Owner>
+      const { assistant, adopted = 0, host = "", workers = { leads: [] } } = request as { assistant: string, workers?: Workers } & Partial<Owner>
       const owner = await ctx.storage.get("owner") as Owner | undefined
       // The same time on another host is a copied store. The machine that was here first keeps the device.
       const copied = owner?.adopted === adopted && owner.host && host && owner.host !== host
@@ -63,6 +79,8 @@ export async function device(ctx: Plugin.Context, sent = () => {}) {
       if (owner?.adopted !== adopted || (host && owner.host !== host)) await ctx.storage.set("owner", { adopted, host })
       // An assistant that has collected here can be written to from now on.
       if (await ctx.storage.get("assistant") !== assistant) await ctx.storage.set("assistant", assistant)
+      // Kept for when that machine can't be reached.
+      if (JSON.stringify(await ctx.storage.get("workers")) !== JSON.stringify(workers)) await ctx.storage.set("workers", workers)
       const { entries } = await ctx.storage.scan({ prefix: "outbox/", limit: 20 })
       return { messages: entries.map(({ key, value }) => ({ ...value as object, key })) }
     },
@@ -78,6 +96,37 @@ export async function device(ctx: Plugin.Context, sent = () => {}) {
       if (known.every(value => value === undefined)) await ctx.storage.set(`note/${session}/${id}`, { text, at: Date.now() })
       return {}
     },
+  })
+  // Right after an update, a device with an assistant can't tell a lead from any other conversation until it is told.
+  const told = async () => {
+    const saved = () => ctx.storage.get("workers") as Promise<Workers | undefined>
+    if (await saved() || !await ctx.storage.get("assistant")) return saved()
+    sent()
+    await rpc.events.emit("message", {})
+    for (let i = 0; i < 12; i++) {
+      await delay(250)
+      const workers = await saved()
+      if (workers) return workers
+    }
+    throw Error("Broski: this device doesn't know yet which model new workers use, because the assistant's machine hasn't connected since the last update. No worker was started. Tell the user to check that machine, then try again. A model that the user named still works.")
+  }
+  await ctx.tool.hook("execute.before", async event => {
+    if (event.tool !== "subagent" || typeof event.input !== "object" || !event.input) return
+    const input = event.input as { model?: unknown, sessionID?: unknown }
+    // A named model wins, and a follow-up keeps the worker's own.
+    if (input.model || input.sessionID) return
+    const here = await own()
+    for (const workers of [here, here ? await ctx.storage.get("workers") as Workers | undefined : await told()]) {
+      if (!workers?.model || !await leadOf(ctx, event.sessionID, workers.leads)) continue
+      const { model } = workers
+      const [, provider, id, variant] = /^([^/]+)\/([^#]+)(?:#(.+))?$/.exec(model) ?? []
+      const found = (await ctx.model.list()).data.find(info => info.providerID === provider && info.id === id)
+      // OpenCode would refuse it too, but the caller never named this model and might just pick another.
+      if (!found || (variant && !found.variants.some(known => known.id === variant)))
+        throw Error(`Broski: new workers use ${model}, which isn't available on ${hostname().split(".")[0]}. No worker was started, and don't choose another model yourself. Tell the user to connect its provider in OpenCode there, or to set another one on the assistant's machine with: broski model SESSION worker PROVIDER/MODEL`)
+      event.input = { ...input, model }
+      return
+    }
   })
   const assistant = async () => {
     const name = await ctx.storage.get("assistant")
