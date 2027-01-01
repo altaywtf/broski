@@ -13,7 +13,8 @@ GitHub signs build provenance with Sigstore.
 [Releases](https://github.com/altaywtf/broski/releases) are for Apple Silicon.
 Only [v0.1.0](https://github.com/altaywtf/broski/releases/tag/v0.1.0) also has
 Linux archives. For that older feature set, append `@0.1.0` to the mise
-package below and check `helper/package.json` at that tag for its OpenCode dependency.
+package below and use the OpenCode version named in
+[its guide](https://github.com/altaywtf/broski/blob/v0.1.0/docs/opencode.md).
 For current features, [build from source](#build-the-local-package).
 
 With [mise](https://mise.jdx.dev/) activated in your shell:
@@ -294,10 +295,11 @@ project and its evidence.
 ### One remote handoff
 
 Both external routes support [handoffs](#handoffs) to stock OpenCode without
-a remote plugin. The synthetic steer includes the task. Authorization covers
-only the current service, project root and assignment, even if another service
-has the same session ID. If you ask before tracking in the same turn, you
-needn't ask again. OpenCode permissions still apply.
+a remote plugin. The synthetic steer includes the task. Installing Broski
+and tracking a project authorize the assistant to send that task once to
+its lead, even if you don't ask for the handoff. This covers only the
+current service, project root and assignment, even if another service has
+the same session ID. OpenCode permissions still apply.
 
 Pause an unused external handoff with `off`. Resume with `on` after the
 service and root are verified:
@@ -335,7 +337,7 @@ match, refresh the adopted conversation and copy a current link.
    input or jobs, an unanswered message, cancellation, verification, a move,
    archive, wrong owner, unverified root, unavailable service or history,
    revoked access, a paused or used handoff, or a busy or unreadable store.
-   You can still [write to the lead directly](remote-observation.md#direct-assistant-status-path).
+   You can still write to the lead directly in the project conversation in OpenCode.
 
 **Unconfirmed delivery:** A crash can lose a wake. If the store command
 may have run, even an older CLI without a reason can leave a reservation.

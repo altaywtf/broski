@@ -37,7 +37,8 @@ For `waiting`, check `state` and `reason`:
 
 `handoff_state` survives loss of contact and is separate from activity.
 It starts at `null`. An external pause shows `paused`. `reserved` means
-attempted, `accepted` means admitted, `queued` means waiting in the queue
+attempted and doesn't prove the message arrived. `accepted` means admitted,
+`queued` means waiting in the queue
 and `observed` means seen in history. None proves success. Only
 [owner verification](opencode.md#check-status-directly) sets `verified_outcome`.
 
