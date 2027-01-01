@@ -1,6 +1,6 @@
 [tools]
 bun = "1.5.0"
-"github:anomalyco/blood" = "0.0.27"
+"github:anomalyco/blood" = "0.0.29"
 
 [tasks.setup]
 description = "Fetch Blood dependencies, build pinned SQLite and install locked plugin dependencies"
