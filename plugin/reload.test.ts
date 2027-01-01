@@ -240,7 +240,7 @@ let buildCounter = 0
 async function newBuild(root: string, id = "fixture-new", fault?: { file: string, at: string, then: string }): Promise<NewBuild> {
   const dir = join(root, `new-${++buildCounter}`)
   mkdirSync(dir)
-  for (const file of ["links.ts", "device.js", "messages.ts", "projects.ts", "server.ts", "service.ts", "status.ts"]) {
+  for (const file of ["links.ts", "access.ts", "device.js", "messages.ts", "monitor.ts", "projects.ts", "server.ts", "service.ts", "status.ts"]) {
     copyFileSync(join(PLUGIN, file), join(dir, file))
   }
   mkdirSync(join(dir, "../desktop"), { recursive: true })
@@ -254,7 +254,7 @@ ${readFileSync(join(dir, "service.ts"), "utf8")}`)
     expect(source.split(fault.at)).toHaveLength(2)
     writeFileSync(join(dir, fault.file), source.replace(fault.at, fault.then))
   }
-  const projects = await import(pathToFileURL(join(dir, "projects.ts")).href) as NewBuild["projects"]
+  const projects = await import(pathToFileURL(join(dir, "monitor.ts")).href) as NewBuild["projects"]
   const service = await import(pathToFileURL(join(dir, "service.ts")).href) as NewBuild["service"]
   return { projects, service }
 }
@@ -623,9 +623,9 @@ describe("plugin reload takeover", () => {
   }, 20000)
 
   const faults = [
-    { step: "stopping the old monitor", file: "projects.ts", at: "      stop?.()\n", then: '      stop?.()\n      throw Error("fixture fault")\n' },
+    { step: "stopping the old monitor", file: "monitor.ts", at: "      stop?.()\n", then: '      stop?.()\n      throw Error("fixture fault")\n' },
     { step: "closing old connections", file: "service.ts", at: "  return registry[registryKey] = pool(build)", then: '  throw Error("fixture fault")' },
-    { step: "starting the new monitor", file: "projects.ts", at: "  try { observeStore() }", then: '  try { observeStore(); throw Error("fixture fault") }' },
+    { step: "starting the new monitor", file: "monitor.ts", at: "  try { observeStore() }", then: '  try { observeStore(); throw Error("fixture fault") }' },
   ]
   for (const commit of OLD_BUILDS) for (const { step, ...fault } of faults) test(`${commit} keeps one monitor when the takeover fails while ${step}`, async () => {
     const h = harness()

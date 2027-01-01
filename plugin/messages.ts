@@ -10,7 +10,7 @@ import { createHash } from "node:crypto"
 import { mailbox } from "./device.js"
 import { conversationLink, conversationMarkdown, conversationName } from "./links"
 import { clientFor, type Binding } from "./service"
-import { independent, local, policy, run, runtime, sources, type Call } from "./projects"
+import { independent, local, policy, run, runtime, sources, type Call } from "./access"
 
 const messageID = Schema.String.check(Schema.isPattern(/^msg_\w+$/))
 const waiting = Schema.Struct({ messages: Schema.Array(Schema.Unknown) })

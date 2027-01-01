@@ -4,7 +4,8 @@ import { Service } from "@opencode/client/service"
 import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { errorReason, refusalMessage, run as runCommand, send, type RefusalReason } from "./projects"
+import { run as runCommand } from "./access"
+import { errorReason, refusalMessage, send, type RefusalReason } from "./projects"
 import { reconcileServices } from "./service"
 
 const T = 1_900_000_000_000

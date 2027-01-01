@@ -47,7 +47,7 @@ bun -e '
   const meta = await Bun.file(process.argv[1]).json()
   for (const output of Object.values(meta.outputs)) {
     for (const name of Object.keys(output.inputs)) {
-      if (name !== "desktop/host.js" && name !== "plugin/device.js" && !/^plugin\/(links|messages|projects|server|service|status)\.ts$/.test(name) && !/^plugin\/node_modules\/(@opencode\/client|effect)\/dist\//.test(name))
+      if (name !== "desktop/host.js" && name !== "plugin/device.js" && !/^plugin\/(access|links|messages|monitor|projects|server|service|status)\.ts$/.test(name) && !/^plugin\/node_modules\/(@opencode\/client|effect)\/dist\//.test(name))
         throw Error("Review bundled dependency and notices: " + name)
     }
   }
