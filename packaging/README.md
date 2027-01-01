@@ -13,22 +13,32 @@ must read it after switching back. Keep both trusted archives for
 
 ## How releases work
 
-Merging publishes nothing. After each push to `main`, Wax reads the
-Conventional Commits since the last release. If they include a `feat`, a `fix`
-or a breaking change, the run waits for approval. Before 1.0, a breaking
-change counts as a minor bump.
+A commit on `main` whose subject starts with `release:` starts a release.
+Any other push publishes nothing. To release, push an empty one, or ask an
+agent to:
 
-To release, open the waiting run, choose **Review deployments** and approve
-`release-approval`. This releases everything since the last release. The
-quick checks and the package test then run on that commit. Nothing is
-published unless they pass.
+```sh
+git fetch origin main
+git push origin "$(git commit-tree -S -p origin/main -m 'release: broski' 'origin/main^{tree}'):refs/heads/main"
+```
+
+**Agents:** never push a `release:` commit, or title a pull request `release:`,
+unless the user asks for a release.
+
+Wax picks the version from the Conventional Commits since the last release.
+It needs a `feat`, a `fix` or a breaking change. Without one, the run says so
+and ends green. Before 1.0, a breaking change counts as a minor bump. The quick
+checks and the package test run on the release commit. Nothing is published
+unless they pass.
 
 - `main` keeps the version `0.0.0`. [stamp.sh](stamp.sh) sets the real one in
   the build.
-- A newer merge replaces the waiting run. If `main` moves on after approval,
-  Wax publishes nothing. Approve the newer run, which includes the same changes.
-- The `release-approval` environment needs a required reviewer. Without one,
-  the run fails and nothing is published.
+- Don't merge until the tag exists. If `main` moves before that, nothing is
+  published and the run fails. Push a new `release:` commit, which includes the
+  same changes.
+- Releases take turns.
+- A squashed `release:` pull request hides the `feat` and `fix` commits inside
+  it. Merge those first.
 - If a check fails before publishing starts, use **Re-run failed jobs**.
 
 Publishing relies on immutable releases, protected `v*` tags and the
