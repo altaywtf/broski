@@ -66,6 +66,16 @@ export const leadOf = async (ctx: Plugin.Context, id: string, leads: readonly st
   throw Error("Broski: cannot establish worker ancestry.")
 }
 
+/** Why this machine can't run a model, or nothing if it can. */
+export const modelProblem = async (ctx: Plugin.Context, model: string) => {
+  const [, provider, id, variant] = /^([^/#\s]+)\/([^#\s]+)(?:#([^#\s]+))?$/.exec(model) ?? []
+  if (!provider) return "it isn't written as provider/model or provider/model#variant"
+  const found = (await ctx.model.list()).data.find(info => info.providerID === provider && info.id === id)
+  if (!found) return "no connected provider offers it"
+  if (variant && !found.variants.some(known => known.id === variant))
+    return `it has no variant "${variant}", only ${found.variants.map(known => known.id).join(", ") || "the default"}`
+}
+
 /** `sent` is called whenever the event is. `own` reads this machine's store, where there is one. */
 export async function device(ctx: Plugin.Context, sent = () => {}, own = async (): Promise<Workers | undefined> => undefined) {
   const rpc = await ctx.rpc.register(mailbox, {
@@ -119,10 +129,8 @@ export async function device(ctx: Plugin.Context, sent = () => {}, own = async (
     for (const workers of [here, here ? await ctx.storage.get("workers") as Workers | undefined : await told()]) {
       if (!workers?.model || !await leadOf(ctx, event.sessionID, workers.leads)) continue
       const { model } = workers
-      const [, provider, id, variant] = /^([^/]+)\/([^#]+)(?:#(.+))?$/.exec(model) ?? []
-      const found = (await ctx.model.list()).data.find(info => info.providerID === provider && info.id === id)
       // OpenCode would refuse it too, but the caller never named this model and might just pick another.
-      if (!found || (variant && !found.variants.some(known => known.id === variant)))
+      if (await modelProblem(ctx, model))
         throw Error(`Broski: new workers use ${model}, which isn't available on ${hostname().split(".")[0]}. No worker was started, and don't choose another model yourself. Tell the user to connect its provider in OpenCode there, or to set another one on the assistant's machine with: broski model SESSION worker PROVIDER/MODEL`)
       event.input = { ...input, model }
       return

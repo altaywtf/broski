@@ -530,6 +530,12 @@ broski model ses_home worker provider/worker-model
 broski model ses_home coordinator provider/coordinator-model
 ```
 
+You can also ask the assistant to show or change them. Its `broski_models` tool
+works only in the adopted conversation and follows OpenCode's permission for that
+name. It saves nothing if this machine doesn't have the model or variant. Other
+devices check the worker model when a worker starts. To clear one of them
+yourself, use `off` in place of the model.
+
 Broski does not change a session's selected model. Choose models in
 OpenCode's picker or pass one when creating a session; the saved coordinator
 preference is not applied automatically.

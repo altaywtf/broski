@@ -2,7 +2,7 @@ import type { Plugin } from "@opencode/plugin"
 import { Effect, Schema } from "effect"
 import { detailLimit, projectStatuses } from "./status"
 import { matchConversation, withObserved } from "./links"
-import { device, leadOf } from "./device"
+import { device, leadOf, modelProblem } from "./device"
 import { type Policy, run, policy, sources, local, runtime, workersOf } from "./access"
 import { outgoing, sendMessage } from "./messages"
 import { deviceOptions, subscribe } from "./monitor"
@@ -32,6 +32,14 @@ const statusRequest = Schema.Struct({
   conversations: Schema.optionalKey(Schema.Array(Schema.String).check(Schema.isMinLength(1), Schema.isMaxLength(detailLimit)).annotate({
     description: "Links of tracked conversations, copied exactly, to check only these and get their full details.",
   })),
+})
+
+const choice = (description: string) => Schema.optionalKey(Schema.NullOr(Schema.String).annotate({
+  description: `${description} Written as provider/model or provider/model#variant. null clears it.`,
+}))
+const models = Schema.Struct({
+  worker: choice("The model for every new worker that you or a tracked conversation starts without naming one."),
+  coordinator: choice("The model the user wants for project leads. Nothing applies it automatically: pass it when you create a lead's session."),
 })
 
 const modelRef = (value: string) => {
@@ -68,7 +76,7 @@ export default (exe: string): Plugin.Plugin => ({
         if (!access.grants) throw Error("Broski: conversation status is only available in the adopted assistant conversation.")
         return
       }
-      if (tool === "broski_handoff" || tool === "broski_send") {
+      if (tool === "broski_handoff" || tool === "broski_send" || tool === "broski_models") {
         const caller = await ctx.session.get({ sessionID }).catch(() => undefined)
         if (!caller || caller.parentID || caller.fork || caller.time.archived !== undefined)
           throw Error("Broski: management tools are unavailable to worker, forked or archived sessions. Use the adopted assistant.")
@@ -147,6 +155,41 @@ export default (exe: string): Plugin.Plugin => ({
         },
       })
     })
+    await ctx.tool.transform(editor => {
+      editor.add({
+        name: "broski_models",
+        input: inputOf(models),
+        description: "Show or change the saved models for workers and project leads. Without input it only shows them. Change one only when the user asks. Only available in the adopted assistant conversation.",
+        options: { codemode: false, permission: "broski_models" },
+        execute: async (input, call) => {
+          const wanted = Schema.decodeUnknownSync(models)(input ?? {}, strict)
+          const owned = async () => {
+            const current = await load()
+            if (current === undefined) throw Error("Broski: the saved models can't be read right now. Try again.")
+            if (current?.id !== call.sessionID) throw Error("Broski: models are only available in the adopted assistant conversation.")
+            return current
+          }
+          const changes = (["worker", "coordinator"] as const).flatMap(role => wanted[role] === undefined ? [] : [{ role, model: wanted[role] }])
+          let current = await owned()
+          if (changes.length) {
+            if (current.active === false)
+              throw Error(`Broski: nothing was saved, because coordinator mode is off. The user can turn it on with: broski coordinator ${current.id} on`)
+            for (const { role, model } of changes) {
+              const problem = model !== null && await modelProblem(ctx, model)
+              if (problem) throw Error(`Broski: nothing was saved. ${model} can't be the ${role} model on this machine: ${problem}.`)
+            }
+            await Effect.runPromise(run(exe, "model", call.sessionID, "", undefined, changes.flatMap(({ role, model }) => [role, model ?? "off"])).pipe(
+              Effect.mapError(error => Error(`Broski: nothing was saved. ${storeFailureMessage(error)}`)),
+            ))
+            current = await owned()
+          }
+          return { content: JSON.stringify({
+            worker: current.worker, coordinator: current.coordinator,
+            ...changes.some(({ role, model }) => role === "worker" && model) ? { note: "Checked on this machine only. Other devices check the worker model when a worker starts there, and refuse if they don't have it." } : {},
+          }) }
+        },
+      })
+    })
     // A local lead going idle can leave evidence without waking its owner.
     await ctx.session.hook("experimental.idle", async event => {
       const observe = Effect.gen(function*() {
@@ -198,6 +241,7 @@ export default (exe: string): Plugin.Plugin => ({
       if (worker || !text) delete event.tools.broski_projects
       if (worker || !text || text === hold) delete event.tools.broski_handoff
       if (worker || !text) delete event.tools.broski_send
+      if (worker || !text) delete event.tools.broski_models
       if (text) delete event.tools.broski_message
       const current = await load()
       const policy = current === undefined ? known : current
