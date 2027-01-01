@@ -187,8 +187,10 @@ export default (exe: string): Plugin.Plugin => ({
             await Effect.runPromise(run(exe, "model", call.sessionID, "", undefined, changes.flatMap(({ role, model }) => [role, model ?? "off"])).pipe(
               Effect.mapError(error => Error(`Broski: nothing was saved. ${storeFailureMessage(error)}`)),
             ))
-            // Not read back: if that failed, a saved change would look like a failed one.
-            for (const { role, model } of changes) current = { ...current, [role]: model }
+            // A change made at the same time shows up here. If this read fails, the save still counts.
+            const after = await load()
+            if (after?.id === call.sessionID) current = after
+            else for (const { role, model } of changes) current = { ...current, [role]: model }
           }
           return { content: JSON.stringify({
             worker: current.worker, coordinator: current.coordinator,
