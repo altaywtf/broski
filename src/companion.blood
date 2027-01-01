@@ -219,7 +219,7 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
         if !has_companion() { return report("No conversation adopted.",2)? }
         std.sys.Stdio.write_out("Last saved state. Refresh in the adopted conversation.")?
         if read_record("SELECT taken FROM adoption WHERE ?1=?2 AND taken IS NOT NULL",0,0) is .Some(host) {
-            std.sys.Stdio.write_out(" Another assistant took over on $host and gets new messages. To take them back, run broski adopt with this session again.")?
+            std.sys.Stdio.write_out(" Another assistant took over on $host and gets new messages from at least one device. To take them back, run broski adopt with this session again.")?
         }
         std.sys.Stdio.write_out("\n")?
         return show_record(companion_brief(false))?

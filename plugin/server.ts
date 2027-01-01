@@ -236,7 +236,7 @@ export default (exe: string): Plugin.Plugin => ({
       const instruction = text || guidance
       if (instruction) event.system.push({ type: "text", text: instruction })
       if (text && policy?.id === event.sessionID && policy.taken) event.system.push({ type: "text",
-        text: `Another Broski assistant was adopted later, on ${policy.taken}. Conversations now message that one instead of you. Tell your owner once. To switch back, they can run broski adopt ${event.sessionID} on this machine.` })
+        text: `Another Broski assistant was adopted later, on ${policy.taken}. Conversations on at least one device now message that one instead of you. Tell your owner once. To switch back, they can run broski adopt ${event.sessionID} on this machine.` })
     })
     const dispose = await device(ctx, () => runtime.monitor?.collect?.())
     const stop = subscribe(exe, devices)

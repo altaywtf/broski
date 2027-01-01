@@ -46,8 +46,9 @@ export const collectMessages = Effect.fnUntraced(function*(exe: string, home: st
     const collected = yield* Effect.tryPromise(signal => box.collect({
       assistant: conversationName(assistant.title, "the assistant"), adopted, host: hostname(),
     }, { signal })).pipe(Effect.flatMap(Schema.decodeUnknownEffect(waiting)))
-    const { taken } = collected
-    if (taken !== undefined) {
+    if (collected.taken !== undefined) {
+      // The owner and the model both read this name, and another device supplies it.
+      const taken = collected.taken.replace(/[^\w.-]/g, "").slice(0, 64) || "another machine"
       // Writing it again would wake the store's watcher, which would ask again.
       if (taken !== adoption.taken) yield* run(exe, "--taken", home, JSON.stringify({ adopted, host: taken }))
       return
