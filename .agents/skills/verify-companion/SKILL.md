@@ -1,22 +1,13 @@
 ---
 name: verify-companion
-description: Verify a Broski OpenCode companion change or upgrade on macOS. Exercise the packaged CLI and plugin, preserved stores, native tools, worker routing and remote handoffs.
+description: Use on macOS to verify a packaged Broski change, upgrade or rollback in OpenCode.
 ---
 
 ## Run
 
-Use macOS with the repository's mise tools, and OpenCode on `PATH` at the version in `plugin/package.json`.
-From the checkout root, run `mise run verify-companion`. To verify rollback,
-pass one or more trusted archives after `--`:
-
-```sh
-mise run verify-companion -- /path/to/previous.tar.gz
-```
-
-For an already built candidate, use `bash packaging/verify-companion.sh CANDIDATE.tar.gz PREVIOUS.tar.gz`.
-Check the printed SHA-256 against the intended artifact. Save the revision,
-digest, command and output outside Git. A pass requires exit zero and the
-final checksum check. Without a previous archive, report rollback as unverified.
+Follow the [installed package checks](../../../docs/lab.md#verify-the-installed-package), including both digest checks.
+Save the revision, digest, command and output outside Git.
+Without a previous archive, report rollback as unverified.
 
 ## Interpret failures
 
@@ -36,8 +27,4 @@ fixture removes older schema columns. An install error proves nothing.
 
 ## Scope
 
-The [driver](../../../plugin/fixture/companion.ts) starts stock OpenCode in
-disposable homes, uses loopback services and removes them on exit. It scripts
-the model, credential provider and network faults. The status replay substitutes
-the CLI refresh response for historical data shapes. No live account, provider
-quality, production rollout or power-loss recovery is verified.
+Report only [what the fixtures prove](../../../plugin/fixture/README.md).

@@ -1,39 +1,19 @@
 # Reading project status
 
-In the [source build](opencode.md#build-the-local-package), ordinary turns
-use the last saved observations for external projects. Check the evidence
-age. For a fresh check, ask the adopted assistant to use `broski_projects`.
+Check the evidence age before acting. [Ask for a fresh check](opencode.md#check-status-directly)
+if it predates the change you care about.
 
 ## Direct assistant status path
 
-Without arguments, `broski_projects` checks every enrolled project. With
-`conversations`, a list of up to ten links, it checks only those. In a longer
-list, the ten most urgent get full details and `others` counts the rest by
-status. If time runs out, the answer says `fresh: false`, the remaining rows
-come from the last check and the next check starts with them. It works
-without waking sessions, delegating work or changing permissions. Workers
-and their descendants cannot call it. The plugin reads history for steering
-and cancellation but leaves message bodies out of the result.
+Only the adopted assistant can call `broski_projects`. It checks all tracked
+projects by default. `conversations` selects one to ten exact links, session
+IDs or unambiguous names. The ten most urgent get full details; `others`
+counts the rest by status. Checks read history for steering and cancellation
+without returning message bodies, waking leads, delegating or changing permissions.
 
-Each result identifies the conversation by its name and link instead of a
-project number, owner label or service label. It shows lead activity,
-background work, the expected result and the latest evidence with its age.
-Links contain only the session ID, creation time and a host tag. A link is
-shown only when the pinned identity has been verified; otherwise the escaped
-conversation name stands alone.
-If the tracked project list or a project changes during a check, Broski
-re-reads the list and retries at most twice within the tool's deadline. It
-reuses observations that are still valid and reads only what changed. Ordinary
-turns still use saved observations and read no remote services. A failed check
-returns a plain reason: another Broski process is using the store, the project
-list changed, a project changed during the check, the store cannot be opened
-or read, or the data is invalid. Older Broski versions without a machine
-reason fall back to a generic message.
-
-`handoff_state` records the last durable handoff evidence independently of
-activity and service availability. It is `null` before a handoff, `paused`
-for a paused external assignment, or `reserved`, `accepted`, `queued` or
-`observed`. A reservation alone does not prove the message arrived.
+Each row shows the [conversation name](opencode.md#adopt-and-follow), linked
+only after identity verification, lead activity, jobs, expected result and
+latest evidence with its age.
 
 | Status | What it means |
 | --- | --- |
@@ -45,12 +25,21 @@ for a paused external assignment, or `reserved`, `accepted`, `queued` or
 | `idle` | The lead is idle. Check the result before marking it complete. |
 | `unknown` | The available evidence cannot establish the state, including an archived session, clone or unverified worktree move. |
 
-Queued or pending inbox entries and running or unconsumed background jobs put
-the project on `pending` coverage and show `waiting`, even when the lead is
-idle. `background` is true when jobs are outstanding; `state` stays `pending`
-for either inbox input or jobs. Check `reason` for the cause.
-Resolve the input or wait for jobs to finish
-before expecting `idle`.
+For `waiting`, check `state` and `reason`:
+
+- `pending`: Resolve queued or pending inbox input or wait for background
+  jobs to finish and their results to be collected. Outstanding jobs set
+  `background` to true, even with an idle lead.
+- `review`: You wrote directly to the lead. The hold clears on the next
+  check after a completed text reply. Failed or interrupted turns don't
+  count. The task, receipts and any used handoff stay unchanged.
+- Older worktree confirmation holds can also show `waiting`.
+
+`handoff_state` survives loss of contact and is separate from activity.
+It starts at `null`. An external pause shows `paused`. `reserved` means
+attempted, `accepted` means admitted, `queued` means waiting in the queue
+and `observed` means seen in history. None proves success. Only
+[owner verification](opencode.md#check-status-directly) sets `verified_outcome`.
 
 Only workers whose native parent is the project session count toward its
 active and total workers. `worker_state` is `active` if any are running,
@@ -58,12 +47,20 @@ active and total workers. `worker_state` is `active` if any are running,
 If either count is `unknown`, `worker_state` is also `unknown`. The other
 count stays visible when available.
 
+### Incomplete checks
+
+After 16 seconds of checks, `fresh: false` means unfinished rows use saved
+data. The next check favors the least recently checked. At 20 seconds the
+tool itself times out. If a project or the list changes, Broski rereads
+the list and retries at most twice within the deadline, reusing valid results.
+
+Retry a busy store or changed project or list. For an unreadable store,
+check ownership and run `broski setup`. Invalid data gets a separate error.
+Older CLIs without a reason may report only a generic failure.
+
 ## External projects over HTTPS
 
-Each [enrolled service](opencode.md#follow-work-on-another-service) shares
-one authenticated `@opencode/client` for reads, events and
-[authorized handoffs](opencode.md#one-remote-handoff). The plugin watches
-the fnox config for changes. Missing profiles, failed authentication,
+The plugin watches the fnox config for changes. Missing profiles, failed authentication,
 untrusted certificates and unreachable services block access without
 exposing credentials.
 
@@ -74,9 +71,6 @@ second of server caching and request latency. Missing, aged or conflicting
 dates, or an estimated offset range entirely outside ±5 seconds, block the
 check.
 
-Renaming a session changes the name shown after the next check. The link
-still opens the same conversation.
-
 If Broski cannot tell whether user input came before enrollment, it holds
 the assignment and blocks handoff. Check the original conversation and
 clock settings before changing the assignment. A clock adjustment since
@@ -84,7 +78,5 @@ enrollment or a proxy rewriting dates can still cause incorrect ordering.
 
 ## Enrollment and limits
 
-The operator [chooses the sessions](opencode.md#adopt-and-follow) and
-[configures external access](opencode.md#follow-work-on-another-service).
-Tracking starts no work. A service restart preserves the grant
-only if the origin, host and session identity still match.
+See [session eligibility and privacy](opencode.md#adopt-and-follow) and
+[external access, restarts and worktree moves](opencode.md#follow-work-on-another-service).

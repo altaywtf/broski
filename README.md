@@ -9,33 +9,13 @@ Broski remembers one task per session across restarts and waits while a session 
 
 ## Quickstart
 
-Use one local OpenCode service, at the version in [plugin/package.json](plugin/package.json). Install with [mise](https://mise.jdx.dev/)
-or [Homebrew](docs/opencode.md#install-a-release). macOS may block direct downloads.
-New releases need Apple Silicon. On Linux, install
-[v0.1.0](docs/opencode.md#install-a-release), which has fewer features.
+1. [Install Broski](docs/opencode.md#install-a-release) with mise or Homebrew
+   on Apple Silicon. On Linux, [build from source](docs/opencode.md#build-the-local-package)
+   for current features.
+2. [Choose your assistant and track a task](docs/opencode.md#adopt-and-follow).
+3. Ask **“What changed?”** or [hand the task to its project lead](docs/opencode.md#handoffs).
 
-```sh
-mise use -g github:altaywtf/broski
-broski --version
-```
-
-Use **Copy session ID** in OpenCode. Replace `ses_home` with your private
-session ID and `ses_project` with the project session ID:
-
-```sh
-broski setup
-broski adopt ses_home
-broski track ses_project "Follow up on the failed build"
-```
-
-Restart OpenCode. In the private conversation, ask **“What changed?”**
-`broski brief` shows the last saved check.
-
-To cancel a task, send `Broski: cancel` as the entire message in its project
-session. Check separately whether the work stopped.
-
-- [Message the assistant from any conversation, on any device](docs/opencode.md#messages-from-your-conversations)
-- [What the model sees and how to revoke access](docs/opencode.md#adopt-and-follow)
+- [Message the assistant from another conversation](docs/opencode.md#messages-from-your-conversations)
+- [Read project status](docs/remote-observation.md) or [cancel a task](docs/opencode.md#stop-tracking)
 - [Verify a download](docs/opencode.md#verify-a-download) or [upgrade and roll back](docs/opencode.md#upgrade-or-roll-back)
-- [Build from source](docs/opencode.md#build-the-local-package)
 - [Run the tests](docs/lab.md#run-the-lab) · [MIT license](LICENSE)
