@@ -5,7 +5,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { sources } from "./access"
-import { refresh, refreshSnapshot } from "./projects"
+import { refresh, refreshSnapshot } from "./refresh"
 import { reconcileServices } from "./service"
 
 const T = 1_900_000_000_000
