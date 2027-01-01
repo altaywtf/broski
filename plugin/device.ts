@@ -16,7 +16,7 @@ export const mailbox = {
   methods: {
     collect: {
       input: { type: "object", properties: { assistant: text, adopted: { type: "number" }, host: text }, required: ["assistant"] },
-      // `taken` names the machine of a newer assistant, which gets the messages instead.
+      // `taken` names the machine whose assistant owns this device and gets the messages instead.
       output: { type: "object", properties: { messages: { type: "array" }, taken: text }, required: ["messages"] },
     },
     delivered: {
@@ -48,11 +48,13 @@ Write in your own words and include the details: ${name} may not have read this 
 export async function device(ctx: Plugin.Context, sent = () => {}) {
   const rpc = await ctx.rpc.register(mailbox, {
     async collect(request) {
-      // v0.4.0 doesn't say when it was adopted, so any later adoption wins over it.
+      // v0.4.0 sends neither time nor host, so any later adoption wins over it.
       const { assistant, adopted = 0, host = "" } = request as { assistant: string } & Partial<Owner>
       const owner = await ctx.storage.get("owner") as Owner | undefined
-      if (owner && owner.adopted > adopted) return { messages: [], taken: owner.host }
-      if (owner?.adopted !== adopted || owner.host !== host) await ctx.storage.set("owner", { adopted, host })
+      // The same time on another host is a copied store. The machine that was here first keeps the device.
+      const copied = owner?.adopted === adopted && owner.host && host && owner.host !== host
+      if (owner && (owner.adopted > adopted || copied)) return { messages: [], taken: owner.host }
+      if (owner?.adopted !== adopted || (host && owner.host !== host)) await ctx.storage.set("owner", { adopted, host })
       // An assistant that has collected here can be written to from now on.
       if (await ctx.storage.get("assistant") !== assistant) await ctx.storage.set("assistant", assistant)
       const { entries } = await ctx.storage.scan({ prefix: "outbox/", limit: 20 })

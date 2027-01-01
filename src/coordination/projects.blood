@@ -4,8 +4,6 @@ namespace broski
 // A new grant always gets a new revision, even for the same session and task.
 priv fn companion_schema() -> bool needs { Storage } {
     execute("CREATE TABLE IF NOT EXISTS companion(slot INTEGER PRIMARY KEY CHECK(slot=1), session TEXT UNIQUE NOT NULL) STRICT") &&
-    // Apart from companion, so an older version can still adopt after a rollback.
-    execute("CREATE TABLE IF NOT EXISTS adoption(slot INTEGER PRIMARY KEY REFERENCES companion ON DELETE CASCADE, adopted INTEGER NOT NULL, taken TEXT) STRICT") &&
     execute("CREATE TABLE IF NOT EXISTS coordinator(slot INTEGER PRIMARY KEY REFERENCES companion ON DELETE CASCADE, memory TEXT NOT NULL, claimed TEXT) STRICT") &&
     execute(r#"CREATE TABLE IF NOT EXISTS model_routes(
         slot INTEGER NOT NULL REFERENCES coordinator ON DELETE CASCADE,
@@ -78,7 +76,7 @@ priv fn companion_schema() -> bool needs { Storage } {
 }
 
 priv fn companion_schema_current() -> bool needs { Storage } {
-    Storage.step("SELECT count(*) FROM sqlite_schema WHERE name IN ('companion','adoption','coordinator','model_routes','projects','project_notices','project_status','admissions','remote_handoffs','paused_handoffs','follow_up')","","") == 11 &&
+    Storage.step("SELECT count(*) FROM sqlite_schema WHERE name IN ('companion','coordinator','model_routes','projects','project_notices','project_status','admissions','remote_handoffs','paused_handoffs','follow_up')","","") == 10 &&
     Storage.step("SELECT count(*) FROM pragma_table_info('projects') WHERE name IN ('owner','generation','acknowledged','title')","","") == 4 &&
     Storage.step("SELECT count(*) FROM pragma_table_info('project_status') WHERE name IN ('reason','background','active_children','total_children')","","") == 4
 }
@@ -89,29 +87,6 @@ priv fn has_companion() -> bool needs { Storage } {
 
 priv fn adopted(session: str) -> bool needs { Storage } {
     Storage.step("SELECT count(*) FROM companion WHERE session=?1",session,"") == 1
-}
-
-// The newest adoption owns every device. Adopting again takes them back.
-priv fn adopt(session: str) -> bool needs { Storage } {
-    execute("BEGIN IMMEDIATE") &&
-    Storage.step("INSERT INTO companion VALUES(1,?1) ON CONFLICT DO NOTHING",session,"") == 0 && adopted(session) &&
-    Storage.step(r#"INSERT INTO adoption(slot,adopted) VALUES(1,CAST(unixepoch('subsec')*1000 AS INTEGER))
-        ON CONFLICT(slot) DO UPDATE SET adopted=excluded.adopted,taken=NULL"#,"","") == 0 &&
-    execute("COMMIT")
-}
-
-@derive(std.Json)
-priv struct Takeover {
-    adopted: i64
-    host: str
-}
-
-priv fn record_takeover(session: str, takeover: Takeover) -> bool needs { Storage } {
-    // An adoption since the device answered wins over that answer.
-    valid_text(takeover.host) && takeover.host.len() <= 255 && Storage.step(r#"INSERT INTO adoption(slot,adopted,taken)
-        SELECT slot,?2->>'adopted',?2->>'host' FROM companion WHERE session=?1
-        ON CONFLICT(slot) DO UPDATE SET taken=excluded.taken WHERE adoption.adopted=excluded.adopted
-        RETURNING 1"#,session,std.json.encode(takeover)) == 1
 }
 
 priv fn track_project(source: str, task: str, owner: str) -> bool needs { Storage } {

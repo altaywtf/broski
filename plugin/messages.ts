@@ -38,21 +38,23 @@ export const collectMessages = Effect.fnUntraced(function*(exe: string, home: st
   const adoption = yield* run(exe, "--coordinator", "").pipe(Effect.flatMap(Schema.decodeUnknownEffect(policy)))
   if (adoption?.id !== home) return
   const adopted = adoption.adopted ?? 0
+  const taken = runtime.taken ??= new Map()
   const { here, client } = yield* localClient
   const box = (device ? clientFor(device) : client).rpc(mailbox)
   while (true) {
     const assistant = yield* independent(here, home)
     if (!assistant) return yield* Effect.fail(Error("Assistant unavailable"))
     const collected = yield* Effect.tryPromise(signal => box.collect({
-      assistant: conversationName(assistant.title, "the assistant"), adopted, host: hostname(),
+      assistant: conversationName(assistant.title, "the assistant"), adopted,
+      // The rest can change with the network.
+      host: hostname().split(".")[0],
     }, { signal })).pipe(Effect.flatMap(Schema.decodeUnknownEffect(waiting)))
     if (collected.taken !== undefined) {
       // The owner and the model both read this name, and another device supplies it.
-      const taken = collected.taken.replace(/[^\w.-]/g, "").slice(0, 64) || "another machine"
-      // Writing it again would wake the store's watcher, which would ask again.
-      if (taken !== adoption.taken) yield* run(exe, "--taken", home, JSON.stringify({ adopted, host: taken }))
+      taken.set(device?.origin ?? "", collected.taken.replace(/[^\w.-]/g, "").slice(0, 64) || "another machine")
       return
     }
+    taken.delete(device?.origin ?? "")
     // An entry that can't be read stays on its device and doesn't hold up the others.
     const messages = collected.messages.flatMap(value => Option.toArray(entry(value)))
     if (!messages.length) return

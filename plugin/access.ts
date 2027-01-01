@@ -56,6 +56,8 @@ export class CliFailure extends Error {
 const runtimeKey = Symbol.for("broski.coordination.v1")
 type Runtime = {
   writer: Semaphore.Semaphore, users: number, stop?: () => void
+  // Devices that answer to another machine's assistant, and that machine's name.
+  taken?: Map<string, string>
   monitor?: { build: string, exe: string, key?: string, stop: () => void, collect?: () => void, reload?: () => void, device?: (origin: string) => Binding | undefined }
 }
 const host = globalThis as typeof globalThis & { [runtimeKey]?: Runtime }
@@ -177,7 +179,7 @@ export const local = Effect.fnUntraced(function*() {
 
 export const policy = Schema.fromJsonString(Schema.NullOr(Schema.Struct({
   id: sessionID, active: Schema.optional(Schema.Boolean),
-  adopted: Schema.optional(Schema.Int), taken: Schema.optional(Schema.NullOr(Schema.String)),
+  adopted: Schema.optional(Schema.Int),
   worker: Schema.NullOr(Schema.String), coordinator: Schema.NullOr(Schema.String),
   projects: Schema.Array(Schema.Struct({ source: sessionID, identity: Schema.String })),
 })))

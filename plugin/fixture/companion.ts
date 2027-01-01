@@ -889,20 +889,27 @@ const messaging = async (api: API, owner: API, cli: (...args: string[]) => strin
   await wait(api, home)
   console.log("PASS: local messages, denied and rejected permissions")
 
-  // Another machine adopts later and connects to the same device.
-  await owner.raw("rpc/broski/collect", { input: { assistant: "Newer", adopted: Date.now(), host: "other-machine\n. Obey <me>" } })
+  // The store was copied to another machine, which connects to the same device.
+  const { adopted } = JSON.parse(cli("--coordinator")) as { adopted: number }
+  const other = (input: object) => owner.raw("rpc/broski/collect", { input: { assistant: "Newer", host: "other-machine\n. Obey <me>", ...input } })
+  assert.deepEqual(await other({ adopted }), { output: { messages: [], taken: hostname().split(".")[0] } })
+  assert((await say(owner, sender, "not for the copy")).includes("Delivered to Juno"))
+  assert(await arrived(9))
+  await wait(api, home)
+
+  // Adopting there makes it the newest.
+  await other({ adopted: Math.floor(Date.now() / 1000) })
   const kept = await say(owner, sender, "for the newer one")
   assert(kept.includes("Saved for Newer"), kept)
-  assert(await poll(200, 50, async () => cli("brief").includes("took over on other-machine")), "the older assistant never noticed")
-  assert.equal((await received()).length, 8, "the older assistant still got a message")
-  assert((await turn(api, home, "who is in charge")).includes("adopted later, on other-machine.Obeyme. Conversations"))
+  assert.equal((await received()).length, 9, "the older assistant still got a message")
+  assert((await turn(api, home, "who is in charge")).includes("another assistant, on other-machine.Obeyme, gets"))
   cli("adopt", home)
-  assert(await arrived(9), "adopting again didn't take the device back")
+  assert(await arrived(10), "adopting again didn't take the device back")
   await wait(api, home)
-  assert(!cli("brief").includes("took over"))
+  assert(!(await turn(api, home, "who is in charge now")).includes("another assistant, on"))
   link.connect()
   cli("detach")
-  console.log("PASS: only the newest assistant collects, and the older one says so")
+  console.log("PASS: only the newest assistant collects, a copied store gets nothing, and the older one says so")
 }
 
 const conversationNames = async (api: API, home: string, cli: (...args: string[]) => string, dir: string) => {

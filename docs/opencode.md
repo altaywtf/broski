@@ -481,11 +481,14 @@ device is offline, the assistant is told and can send the same answer again.
 
 A device answers to one assistant: the one adopted last. If you adopt another on
 a second machine, each device switches to it when that machine connects. The
-earlier assistant gets no more messages from there, tells you so, and
-`broski brief` names the machine that took over. To switch back, run
-`broski adopt ses_home` on the earlier machine again. It keeps your tracked
-tasks. A copied store counts as the same adoption, so run `broski adopt` on the
-new machine after copying one.
+earlier assistant gets no more messages from there and tells you so. To switch
+back, run `broski adopt ses_home` on the earlier machine again. It keeps your
+tracked tasks.
+
+Run `broski adopt` again after you copy the store to another machine or rename
+the assistant's machine. Until then, devices keep answering to the machine they
+know. If you go back to v0.4.0 after adopting with a later version, messages wait
+on the devices until you upgrade again.
 
 ## Keep the assistant available
 

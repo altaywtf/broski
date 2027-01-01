@@ -152,6 +152,7 @@ function monitor(exe: string, connect: readonly Binding[]) {
           assistant = home
           devices.clear()
           for (const [origin, { profile }] of targets) devices.set(origin, profile)
+          for (const origin of runtime.taken?.keys() ?? []) if (origin && !devices.has(origin)) runtime.taken?.delete(origin)
           reconcileServices(watching ? targets : new Map(), (origin, root) => {
             if (root) dirty.add(root)
             else for (const [source, service] of bindings) if (service === origin) dirty.add(source)
