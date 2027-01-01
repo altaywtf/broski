@@ -235,6 +235,9 @@ export default (exe: string): Plugin.Plugin => ({
       }
       const instruction = text || guidance
       if (instruction) event.system.push({ type: "text", text: instruction })
+      const taken = text && [...new Set(runtime.taken?.values())].join(", ")
+      if (taken) event.system.push({ type: "text",
+        text: `Broski: another assistant, on ${taken}, gets the messages from at least one device instead of you. Tell your owner once. If you should get them, they can run broski adopt ${event.sessionID} on this machine.` })
     })
     const dispose = await device(ctx, () => runtime.monitor?.collect?.())
     const stop = subscribe(exe, devices)

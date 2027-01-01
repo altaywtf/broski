@@ -190,6 +190,7 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
         if Storage.reader() != 1 { return report_reason(STORE_UNREADABLE, "store-unreadable", 2)? }
         // A plugin loaded before an upgrade still requires 'memory'.
         return show_record(read_record(r#"SELECT coalesce((SELECT json_object('id',session,'memory',coalesce(memory,''),
+            'adopted',(SELECT user_version FROM pragma_user_version),
             'active',json(CASE WHEN coordinator.slot IS NULL THEN 'false' ELSE 'true' END),
             'worker',(SELECT model FROM model_routes WHERE role='worker'),
             'coordinator',(SELECT model FROM model_routes WHERE role='coordinator'),
@@ -260,7 +261,11 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
         return report("Coordinator on. Verify the loaded plugin.",0)?
     }
     if op == "adopt" && args.len() == 2 {
-        if Storage.step("INSERT INTO companion VALUES(1,?1) ON CONFLICT DO NOTHING",session,"") == 0 && adopted(session) {
+        // When this was adopted. Devices answer to the newest, so it only ever grows.
+        let now = Storage.step("SELECT max(unixepoch(),user_version+1) FROM pragma_user_version","","")
+        if now > 0 && execute("BEGIN IMMEDIATE") &&
+            Storage.step("INSERT INTO companion VALUES(1,?1) ON CONFLICT DO NOTHING",session,"") == 0 && adopted(session) &&
+            execute("PRAGMA user_version=$now") && execute("COMMIT") {
             return report("Adopted. Use broski track PROJECT_SESSION TASK to share project updates here.",0)?
         }
         return report("Cannot adopt. Detach the existing conversation first.",2)?
