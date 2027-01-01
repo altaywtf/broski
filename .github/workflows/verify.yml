@@ -1,7 +1,12 @@
 name: Verify
 on:
-  push:
-    branches: [main]
+  # Main runs this from release.yml, so a release waits for it.
+  workflow_call:
+    inputs:
+      full:
+        description: Run even if only docs or artwork changed.
+        type: boolean
+        default: false
   pull_request:
   workflow_dispatch:
 permissions:
@@ -17,7 +22,7 @@ jobs:
     needs: scope
     if: >-
       !cancelled() && ((github.event_name != 'pull_request' && github.event_name != 'push') ||
-      needs.scope.result != 'success' || needs.scope.outputs.run != 'false')
+      inputs.full || needs.scope.result != 'success' || needs.scope.outputs.run != 'false')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

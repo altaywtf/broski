@@ -4,8 +4,7 @@ Choose a private conversation on a trusted local OpenCode 2.7.0 service.
 It keeps its agent, tools and history. Other clients of the same account
 can still see that history.
 
-For v0.1.0, [install the CLI](#install-a-release) and [track a project](#adopt-and-follow).
-For remote projects, handoffs or coordinator mode, [build from source](#build-the-local-package).
+[Install the CLI](#install-a-release), then [track a project](#adopt-and-follow).
 Run `broski` without arguments to see the commands in your installation.
 
 ## Install a release
@@ -14,13 +13,15 @@ Run `broski` without arguments to see the commands in your installation.
 Gatekeeper can reject direct downloads. Use mise or Homebrew for the CLI.
 GitHub signs build provenance with Sigstore.
 
-[v0.1.0](https://github.com/altaywtf/broski/releases/tag/v0.1.0) includes
-archives for Apple Silicon and Linux x64 and arm64 (tested on Ubuntu 24.04).
+[Releases](https://github.com/altaywtf/broski/releases) are for Apple Silicon.
+Only [v0.1.0](https://github.com/altaywtf/broski/releases/tag/v0.1.0) also has
+Linux archives. On Linux, add `@0.1.0` to the mise command below, or
+[build from source](#build-the-local-package) for the features added since.
 
 With [mise](https://mise.jdx.dev/) activated in your shell:
 
 ```sh
-mise use -g github:altaywtf/broski@0.1.0
+mise use -g github:altaywtf/broski
 broski --version
 ```
 
@@ -50,12 +51,11 @@ Next, [set up the plugin](#adopt-and-follow).
 
 Use a recent authenticated GitHub CLI in an empty directory. Compare the
 tag's commit with the reviewed release commit before proceeding. Set
-`archive` to the published asset for your platform (`macos-arm64`,
-`linux-x64` or `linux-arm64`).
+`tag` to the release you want.
 
 ```sh
 repo=altaywtf/broski
-tag=v0.1.0
+tag=vX.Y.Z
 version=${tag#v}
 archive=broski-$version-macos-arm64.tar.gz
 commit=$(gh api "repos/$repo/git/ref/tags/$tag" --jq .object.sha)
@@ -114,8 +114,8 @@ before running setup. Extract the CLI, plugin and licenses together:
 )
 ```
 
-Use the printed path in place of `broski` below. The source build can share
-a version number with a release.
+Use the printed path in place of `broski` below. A source build reports
+version `0.0.0`.
 
 After [adoption](#adopt-and-follow), you can [follow remote projects](#follow-work-on-another-service),
 [hand off tasks](#handoffs-and-reports) or [enable coordinator mode](#keep-the-assistant-available).
@@ -128,7 +128,7 @@ before switching. Stop the OpenCode service and back up the private
 including `broski.db` and any SQLite sidecars. Keep the directory mode
 `0700` and database mode `0600`.
 
-**Before upgrading:** The source build allows one handoff for each current
+**Before upgrading from v0.1.0:** Newer versions allow one handoff for each current
 assignment, including existing external projects. Review tracked tasks and
 native OpenCode permissions. To pause an external handoff, run
 `broski handoff-remote ses_project off` with the new CLI before restarting.
@@ -268,7 +268,6 @@ conversation:
 
 ## Follow work on another service
 
-The remaining workflows require the [source build](#build-the-local-package).
 As the assistant service account, choose one command: the first for a local
 loopback service, the second for another host over HTTPS.
 

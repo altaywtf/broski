@@ -150,7 +150,7 @@ priv fn install_plugin(config: str) -> bool needs { Storage, std.sys.Fs, std.os.
 
 priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
     let op = args[0]
-    if op == "--version" { return report("broski 0.1.0",0)? }
+    if op == "--version" { return report("broski 0.0.0",0)? }
     let setup = op == "setup"
     let home = std.sys.Env.var("HOME") ?? ""
     let data = std.sys.Env.var("XDG_DATA_HOME") ?? ""

@@ -8,7 +8,7 @@
     "preOne": true,
     "latest": true,
     "title": "Broski {tag}",
-    "notes": "OpenCode companion {tag} from {sha}. **macOS:** The CLI has no Apple Developer ID signature or notarization. Gatekeeper can reject direct downloads. [Install and verify](https://github.com/altaywtf/broski/blob/main/docs/opencode.md#install-a-release). GitHub Sigstore attestations cover SHA256SUMS, each archive and the CLI inside it.",
+    "notes": "commits",
     "manifest": "SHA256SUMS",
     "assets": [
       "broski-{version}-macos-arm64.tar.gz"
