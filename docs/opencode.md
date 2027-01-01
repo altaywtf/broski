@@ -479,6 +479,14 @@ grants no permissions and can't authorize a handoff. Subagents can't send
 messages; they report to their parent. An answer isn't saved for later: if the
 device is offline, the assistant is told and can send the same answer again.
 
+A device answers to one assistant: the one adopted last. If you adopt another on
+a second machine, each device switches to it when that machine connects. The
+earlier assistant gets no more messages from there, tells you so, and
+`broski brief` names the machine that took over. To switch back, run
+`broski adopt ses_home` on the earlier machine again. It keeps your tracked
+tasks. A copied store counts as the same adoption, so run `broski adopt` on the
+new machine after copying one.
+
 ## Keep the assistant available
 
 Coordinator mode is optional in the source build. After setup and adoption,

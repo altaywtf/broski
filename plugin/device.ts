@@ -5,6 +5,8 @@ import type { Plugin } from "@opencode/plugin"
 import { hostname } from "node:os"
 import { setTimeout as delay } from "node:timers/promises"
 
+type Owner = { adopted: number, host: string }
+
 const text = { type: "string" } as const
 /** The text of a message, in either direction. */
 export const body = { type: "string", minLength: 1, maxLength: 32768 } as const
@@ -13,8 +15,9 @@ export const mailbox = {
   id: "broski",
   methods: {
     collect: {
-      input: { type: "object", properties: { assistant: text }, required: ["assistant"] },
-      output: { type: "object", properties: { messages: { type: "array" } }, required: ["messages"] },
+      input: { type: "object", properties: { assistant: text, adopted: { type: "number" }, host: text }, required: ["assistant"] },
+      // `taken` names the machine of a newer assistant, which gets the messages instead.
+      output: { type: "object", properties: { messages: { type: "array" }, taken: text }, required: ["messages"] },
     },
     delivered: {
       input: { type: "object", properties: { keys: { type: "array", items: text } }, required: ["keys"] },
@@ -45,7 +48,11 @@ Write in your own words and include the details: ${name} may not have read this 
 export async function device(ctx: Plugin.Context, sent = () => {}) {
   const rpc = await ctx.rpc.register(mailbox, {
     async collect(request) {
-      const { assistant } = request as { assistant: string }
+      // v0.4.0 doesn't say when it was adopted, so any later adoption wins over it.
+      const { assistant, adopted = 0, host = "" } = request as { assistant: string } & Partial<Owner>
+      const owner = await ctx.storage.get("owner") as Owner | undefined
+      if (owner && owner.adopted > adopted) return { messages: [], taken: owner.host }
+      if (owner?.adopted !== adopted || owner.host !== host) await ctx.storage.set("owner", { adopted, host })
       // An assistant that has collected here can be written to from now on.
       if (await ctx.storage.get("assistant") !== assistant) await ctx.storage.set("assistant", assistant)
       const { entries } = await ctx.storage.scan({ prefix: "outbox/", limit: 20 })

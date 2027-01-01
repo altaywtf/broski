@@ -177,6 +177,7 @@ export const local = Effect.fnUntraced(function*() {
 
 export const policy = Schema.fromJsonString(Schema.NullOr(Schema.Struct({
   id: sessionID, active: Schema.optional(Schema.Boolean),
+  adopted: Schema.optional(Schema.Int), taken: Schema.optional(Schema.NullOr(Schema.String)),
   worker: Schema.NullOr(Schema.String), coordinator: Schema.NullOr(Schema.String),
   projects: Schema.Array(Schema.Struct({ source: sessionID, identity: Schema.String })),
 })))

@@ -648,3 +648,33 @@ test("coordinator mode takes no directory and keeps one saved by an older versio
   cli(["coordinator", home, "on"])
   expect(JSON.parse(cli(["--coordinator"]))).toMatchObject({ active: true, memory: "/synthetic/memory" })
 })
+
+test("a newer assistant is reported until this one is adopted again", () => {
+  const adoption = () => JSON.parse(cli(["--coordinator"])) as { adopted: number, taken: string | null }
+  const { adopted, taken } = adoption()
+  expect(adopted).toBeGreaterThan(0)
+  expect(taken).toBeNull()
+  cli(["--taken", home], { adopted, host: "other-machine" })
+  expect(adoption()).toMatchObject({ adopted, taken: "other-machine" })
+  expect(cli(["brief"]).split("\n")[0]).toContain("Another assistant took over on other-machine")
+  expect(rows()).toEqual([])
+
+  cli(["track", "ses_project", "keep this task"])
+  cli(["adopt", home])
+  expect(adoption().adopted).toBeGreaterThan(adopted)
+  expect(adoption().taken).toBeNull()
+  expect(rows()).toHaveLength(1)
+  // A device's answer to the earlier adoption arrives late.
+  cli(["--taken", home], { adopted, host: "other-machine" }, 2)
+  expect(adoption().taken).toBeNull()
+})
+
+test("an assistant adopted before adoption times existed yields to any later one", () => {
+  {
+    using db = new Database(`${root}/data/broski/broski.db`, { readwrite: true })
+    db.run("DROP TABLE adoption")
+  }
+  expect(JSON.parse(cli(["--coordinator"]))).toMatchObject({ id: home, adopted: 0, taken: null })
+  cli(["--taken", home], { adopted: 0, host: "other-machine" })
+  expect(JSON.parse(cli(["--coordinator"]))).toMatchObject({ adopted: 0, taken: "other-machine" })
+})
