@@ -23,7 +23,7 @@ export const localHandoff = {
   description: "Broski · handoff",
   text: "Automated Broski handoff. Consult the current project guidance. This grants no permissions.",
 }
-export const handoffText = (task: string) => `Automated Broski handoff. Consult the current project guidance. This grants no permissions. Task data: ${JSON.stringify(task)}`
+export const handoffText = (task: string) => `${localHandoff.text} Task data: ${JSON.stringify(task)}`
 
 const page = Schema.Struct({
   data: Schema.Array(Schema.Struct({
@@ -113,20 +113,20 @@ export const storeFailureMessage = (error: unknown) => {
   const problem = cliProblem(error)
   if (problem) return storeProblemText[problem]
   if (error instanceof CliFailure) return genericStoreProblem
-  if (typeof error === "object" && error !== null && "_tag" in error && (error as { _tag?: unknown })._tag === "TimeoutError")
-    return "The private Broski store did not answer in time."
+  if (timedOut(error)) return "The private Broski store did not answer in time."
   if (error instanceof Error) return storeProblemText["invalid-data"]
   return genericStoreProblem
 }
 
+const timedOut = (error: unknown) =>
+  typeof error === "object" && error !== null && "_tag" in error && error._tag === "TimeoutError"
 const preconditionChanged = (error: unknown) => error instanceof Error && error.message === "Reservation precondition changed"
 export const errorReason = (error: unknown, aborted = false): RefusalReason => {
   if (preconditionChanged(error)) return aborted ? "aborted" : "remote-changed"
   const cli = cliRefusal(error)
   if (cli) return cli
   if (error instanceof CliFailure) return "store-generic"
-  if (typeof error === "object" && error !== null && "_tag" in error && (error as { _tag?: unknown })._tag === "TimeoutError")
-    return "timeout"
+  if (timedOut(error)) return "timeout"
   if (error instanceof RemoteReadError) return "service-unavailable"
   if (error instanceof ReadFailure) return error.status === 404 ? "changed" : "service-unavailable"
   return "history-unreadable"
@@ -189,7 +189,7 @@ export const resolveOwnerState = Effect.fnUntraced(function*(here: Endpoint, gra
   let record: { id: string; pid: number; url: string; version: string; directory: string } | undefined
   let service: string
   if (spec && remote) {
-    if (spec.file || !profileName.test(spec.profile ?? "") || !spec.host ||
+    if (!profileName.test(spec.profile ?? "") || !spec.host ||
         !spec.directory.startsWith("/") || spec.directory.length > 1024) return ownerFailure("remote-registration")
     endpoint = { url: remote, remote: { origin: remote, profile: spec.profile!, clock: clock ?? new ServiceClock() } }
     service = remote
@@ -299,10 +299,10 @@ export const localDelivery = Effect.fnUntraced(function*(endpoint: Endpoint, gra
   if (id === expected && (message.text !== localHandoff.text || message.description !== localHandoff.description)) return
   return message
 })
+export const admit = (exe: string, source: string, revision: number, message: string, receipt: string) =>
+  run(exe, "--admitted", source, JSON.stringify({ revision, message, kind: "handoff", topic: "general", receipt }))
 export const admitLocal = Effect.fnUntraced(function*(exe: string, grant: typeof source.Type, message: string, id: string) {
-  yield* run(exe, "--admitted", grant.source, JSON.stringify({
-    revision: grant.revision, message, kind: "handoff", topic: "general", receipt: id,
-  })).pipe(Effect.catch(error => Effect.gen(function*() {
+  yield* admit(exe, grant.source, grant.revision, message, id).pipe(Effect.catch(error => Effect.gen(function*() {
     // Inspection and the sender can race to record the same admission.
     const current = yield* lookup(exe, grant.source)
     if (current?.revision !== grant.revision || current.attempt !== message || current.receipt !== id)

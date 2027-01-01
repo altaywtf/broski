@@ -10,7 +10,7 @@ import {
 import { clientFor } from "./service"
 import { conversationMarkdown, matchConversation } from "./links"
 import {
-  admitLocal, collect, errorReason, handoffID, handoffText, localDelivery, localHandoff, lookup, ownerFailure,
+  admit, admitLocal, collect, errorReason, handoffID, handoffText, localDelivery, localHandoff, lookup, ownerFailure,
   refusalMessage, reservationFailureReason, resolveOwnerState, root, settleOwner, storeErrorReason,
   type Grant, type RefusalReason,
 } from "./tracked"
@@ -96,6 +96,9 @@ const collectRefusal = (result: Collected, grant: Pick<typeof source.Type, "ackn
 }
 
 type ActiveOutcome = { endpoint: Endpoint } | { reason: RefusalReason }
+const checkOwner = (...input: Parameters<typeof resolveOwnerState>) => resolveOwnerState(...input).pipe(
+  Effect.catch(error => Effect.succeed(ownerFailure(errorReason(error)))),
+)
 const active = Effect.fnUntraced(function*(grant: Grant): Effect.fn.Return<ActiveOutcome> {
   const endpoint = yield* local().pipe(Effect.catch(() => Effect.succeed(undefined)))
   if (!endpoint) return { reason: "service-unavailable" }
@@ -105,9 +108,7 @@ const active = Effect.fnUntraced(function*(grant: Grant): Effect.fn.Return<Activ
   )
   if ("reason" in home) return { reason: home.reason }
   if (!("data" in home.result)) return { reason: "assistant-unavailable" }
-  const before = yield* resolveOwnerState(endpoint, grant).pipe(
-    Effect.catch(error => Effect.succeed(ownerFailure(errorReason(error)))),
-  )
+  const before = yield* checkOwner(endpoint, grant)
   if (!("endpoint" in before)) return { reason: before.refusal }
   const check = yield* collect(endpoint, grant).pipe(
     Effect.map(result => ({ result })),
@@ -116,9 +117,7 @@ const active = Effect.fnUntraced(function*(grant: Grant): Effect.fn.Return<Activ
   if ("reason" in check) return { reason: check.reason }
   const refusal = collectRefusal(check.result, grant, endpoint)
   if (refusal) return { reason: refusal }
-  const after = yield* resolveOwnerState(endpoint, grant).pipe(
-    Effect.catch(error => Effect.succeed(ownerFailure(errorReason(error)))),
-  )
+  const after = yield* checkOwner(endpoint, grant)
   if (!("endpoint" in after)) return { reason: after.refusal }
   if (after.identity !== before.identity || after.directory !== before.directory) return { reason: "changed" }
   return { endpoint }
@@ -334,9 +333,7 @@ export const send = async (exe: string, ctx: Plugin.Context, call: Call, action:
       if (!(yield* currentBrief(here,call.sessionID,call.messageID).pipe(Effect.catch(() => Effect.succeed(false)))))
         return problem("stale-step")
       yield* settleOwner(remoteGrant)
-      const before = yield* resolveOwnerState(here, remoteGrant).pipe(
-        Effect.catch(error => Effect.succeed(ownerFailure(errorReason(error)))),
-      )
+      const before = yield* checkOwner(here, remoteGrant)
       if (!("endpoint" in before)) {
         const refusal = before.refusal === "remote-registration"
           ? yield* remoteProblem(here, remoteGrant).pipe(Effect.catch(() => Effect.succeed("remote-registration" as const)))
@@ -353,9 +350,7 @@ export const send = async (exe: string, ctx: Plugin.Context, call: Call, action:
       if ("reason" in check) return problem(check.reason)
       const refusal = collectRefusal(check.result, target, endpoint)
       if (refusal) return problem(refusal)
-      const after = yield* resolveOwnerState(here, remoteGrant, undefined, endpoint.remote.clock).pipe(
-        Effect.catch(error => Effect.succeed(ownerFailure(errorReason(error)))),
-      )
+      const after = yield* checkOwner(here, remoteGrant, undefined, endpoint.remote.clock)
       if (!("endpoint" in after)) return problem(after.refusal)
       if (endpoint.remote.clock?.reason) return problem("clock")
       if (after.identity !== before.identity || after.directory !== before.directory ||
@@ -391,13 +386,11 @@ export const send = async (exe: string, ctx: Plugin.Context, call: Call, action:
     try {
       if (!ready()) throw Error("Service changed")
       const receipt = await prepared.client.session.synthetic({
-        sessionID: target.source, id, text, description: "Broski · handoff", delivery: "steer",
+        sessionID: target.source, id, text, description: localHandoff.description, delivery: "steer",
       }, { signal: call.signal })
       if (receipt.type !== "synthetic" || receipt.sessionID !== target.source || receipt.id !== id || receipt.payload.text !== text)
         throw Error("Unexpected remote receipt")
-      await Effect.runPromise(run(exe, "--admitted", target.source, JSON.stringify({
-        revision: target.revision, message: call.messageID, kind: "handoff", topic: "general", receipt: receipt.id,
-      })).pipe(Effect.timeout("5 seconds")))
+      await Effect.runPromise(admit(exe, target.source, target.revision, call.messageID, receipt.id).pipe(Effect.timeout("5 seconds")))
       return { content: "Signal admitted. Receipt and action unconfirmed." }
     } catch {
       return { content: `Broski: handoff for ${name} was reserved but delivery is unconfirmed. Check broski brief and both sessions; do not retry or dispatch a worker.` }

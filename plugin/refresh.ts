@@ -10,7 +10,7 @@ import {
 import { clientFor, rememberChildren } from "./service"
 import { conversationMarkdown, conversationName, grantLink, withObserved } from "./links"
 import {
-  admitLocal, cliProblem, collect, genericStoreProblem, handoffID, handoffText, localDelivery, notAdopted,
+  admit, admitLocal, cliProblem, collect, genericStoreProblem, handoffID, handoffText, localDelivery, notAdopted,
   resolveOwnerState, settleOwner, storeFailureMessage, storeProblemText, syntheticMessage,
 } from "./tracked"
 
@@ -112,10 +112,8 @@ const observeMessages = Effect.fnUntraced(function*(endpoint: Target, id: string
 
 export const inspect = Effect.fnUntraced(function*(here: Endpoint, home: string, grant: typeof source.Type, trace?: ReadTrace, exe?: string) {
   const unavailable = { source: grant.source, revision: grant.revision, generation: grant.generation, coverage: "unavailable", reason: "" }
-  const state = yield* resolveOwnerState(here, grant, trace)
-  if (!state) return unavailable
-  if ("reason" in state) return { ...unavailable, reason: state.reason }
-  const owner = state
+  const owner = yield* resolveOwnerState(here, grant, trace)
+  if ("reason" in owner) return { ...unavailable, reason: owner.reason }
   const { endpoint, identity } = owner
   const result = yield* collect(endpoint, grant, trace)
   const reserved = grant.attempt && handoffID(grant.attempt, grant.revision)
@@ -138,7 +136,7 @@ export const inspect = Effect.fnUntraced(function*(here: Endpoint, home: string,
     ? yield* childrenAt(endpoint, grant.source, active, trace).pipe(Effect.catch(() => Effect.succeed("unknown" as const)))
     : "unknown" as const
   const after = yield* resolveOwnerState(here, grant, trace, endpoint.remote?.clock)
-  if (!after || "reason" in after || after.identity !== identity || owner.directory !== after.directory ||
+  if ("reason" in after || after.identity !== identity || owner.directory !== after.directory ||
       owner.instance !== after.instance || endpoint.url !== after.endpoint.url) return unavailable
   if (endpoint.remote?.clock?.reason) return { ...unavailable, reason: endpoint.remote.clock.reason }
   const deliveries = observed?.deliveries ?? []
@@ -150,11 +148,9 @@ export const inspect = Effect.fnUntraced(function*(here: Endpoint, home: string,
     )
     if (admitted) deliveries.push({ id: delivered.id, state: "observed", action: observed?.recoveredAction })
   }
-  if (exe && reserved && grant.task && recovered?.type === "synthetic" && recovered.id === reserved &&
+  if (exe && grant.attempt && reserved && grant.task && recovered?.type === "synthetic" && recovered.id === reserved &&
       recovered.text === handoffText(grant.task) && current) {
-    const admitted = yield* run(exe, "--admitted", grant.source, JSON.stringify({
-      revision: grant.revision, message: grant.attempt, kind: "handoff", topic: "general", receipt: reserved,
-    })).pipe(
+    const admitted = yield* admit(exe, grant.source, grant.revision, grant.attempt, reserved).pipe(
       Effect.as(true),
       Effect.catch(() => Effect.succeed(false)),
     )
