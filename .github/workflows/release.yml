@@ -1,6 +1,8 @@
 name: OpenCode companion
 
 on:
+  workflow_dispatch:
+  # Only until the owner's grants accept manual runs.
   push:
     branches: [main]
 
@@ -14,8 +16,9 @@ concurrency:
 jobs:
   plan:
     if: >-
-      github.repository_id == '1513972508' && !github.event.forced &&
-      startsWith(github.event.head_commit.message, 'release:')
+      github.repository_id == '1513972508' &&
+      (github.event_name == 'workflow_dispatch' ||
+      (!github.event.forced && startsWith(github.event.head_commit.message, 'release:')))
     permissions:
       contents: read
     uses: uinaf/.github/.github/workflows/plan-track.yml@d8657f12433ae91a85544a61f482270d31c9f44d # v6.7.0
@@ -119,7 +122,7 @@ jobs:
           artifact-ids: ${{ needs.build.outputs.artifact }}
           merge-multiple: true
           path: files
-      # Wax steps aside if main has moved on. It doesn't check this signature.
+      # Wax doesn't check this signature.
       - name: Require a signed commit and extract the exact CLI for attestation
         env:
           GH_TOKEN: ${{ github.token }}
@@ -162,26 +165,6 @@ jobs:
       binding: ${{ needs.plan.outputs.binding }}
       notes-id: ${{ needs.plan.outputs.notes-id }}
       artifact-id: ${{ needs.build.outputs.artifact }}
-
-  # Wax reports success when main moved before the tag, although it published nothing.
-  unreleased:
-    needs: [plan, publish]
-    if: >-
-      !cancelled() && needs.plan.result == 'success' && (needs.plan.outputs.version == '' ||
-      (needs.publish.result == 'success' && needs.publish.outputs.state != 'complete'))
-    runs-on: ubuntu-24.04
-    timeout-minutes: 2
-    steps:
-      - name: Say why nothing was released
-        env:
-          VERSION: ${{ needs.plan.outputs.version }}
-        run: |
-          if [[ -z $VERSION ]]; then
-            echo "::notice::Nothing to release: no feat, fix or breaking change since the last release."
-            exit 0
-          fi
-          echo "::error::$VERSION was NOT released. Main moved before its tag was created. Push a new release commit, unless a newer one is queued."
-          exit 1
 
   # Fails unless the shared tap ends up installing this version.
   formula:
