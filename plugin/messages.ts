@@ -7,13 +7,14 @@ import { Service } from "@opencode/client/service"
 import type { Plugin } from "@opencode/plugin"
 import { Effect, Option, Schema } from "effect"
 import { createHash } from "node:crypto"
+import { hostname } from "node:os"
 import { body, mailbox } from "./device"
 import { conversationLink, conversationMarkdown, conversationName } from "./links"
 import { clientFor, type Binding } from "./service"
 import { independent, local, policy, run, runtime, sources, type Call } from "./access"
 
 const messageID = Schema.String.check(Schema.isPattern(/^msg_\w+$/u))
-const waiting = Schema.Struct({ messages: Schema.Array(Schema.Unknown) })
+const waiting = Schema.Struct({ messages: Schema.Array(Schema.Unknown), taken: Schema.optional(Schema.String) })
 const entry = Schema.decodeUnknownOption(Schema.Struct({
   key: Schema.String, id: messageID, text: Schema.String, urgent: Schema.optional(Schema.Boolean),
   session: Schema.String, title: Schema.String, created: Schema.Number, host: Schema.String,
@@ -34,15 +35,26 @@ const localClient = Effect.gen(function*() {
 /** Delivers what is waiting on one device, or on this one without a binding. */
 export const collectMessages = Effect.fnUntraced(function*(exe: string, home: string, device?: Binding) {
   // The monitor notices a new assistant a moment later. Until then, messages wait.
-  if ((yield* run(exe, "--coordinator", "").pipe(Effect.flatMap(Schema.decodeUnknownEffect(policy))))?.id !== home) return
+  const adoption = yield* run(exe, "--coordinator", "").pipe(Effect.flatMap(Schema.decodeUnknownEffect(policy)))
+  if (adoption?.id !== home) return
+  const adopted = adoption.adopted ?? 0
+  const taken = runtime.taken ??= new Map()
   const { here, client } = yield* localClient
   const box = (device ? clientFor(device) : client).rpc(mailbox)
   while (true) {
     const assistant = yield* independent(here, home)
     if (!assistant) return yield* Effect.fail(Error("Assistant unavailable"))
     const collected = yield* Effect.tryPromise(signal => box.collect({
-      assistant: conversationName(assistant.title, "the assistant"),
+      assistant: conversationName(assistant.title, "the assistant"), adopted,
+      // The rest can change with the network.
+      host: hostname().split(".")[0],
     }, { signal })).pipe(Effect.flatMap(Schema.decodeUnknownEffect(waiting)))
+    if (collected.taken !== undefined) {
+      // The owner and the model both read this name, and another device supplies it.
+      taken.set(device?.origin ?? "", collected.taken.replace(/[^\w.-]/g, "").slice(0, 64) || "another machine")
+      return
+    }
+    taken.delete(device?.origin ?? "")
     // An entry that can't be read stays on its device and doesn't hold up the others.
     const messages = collected.messages.flatMap(value => Option.toArray(entry(value)))
     if (!messages.length) return
