@@ -2,7 +2,7 @@ import { Service } from "@opencode/client/service"
 import { Effect, Schema } from "effect"
 import { strict as assert } from "node:assert"
 import { execFileSync } from "node:child_process"
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { homedir, hostname, networkInterfaces, tmpdir } from "node:os"
 import { join } from "node:path"
 import { Database } from "bun:sqlite"
@@ -776,7 +776,7 @@ const sends = (request: string) => request.startsWith("POST") && request.endsWit
 
 const messaging = async (api: API, owner: API, cli: (...args: string[]) => string,
   device: { origin: string, profile: string },
-  link: { down: () => void, up: () => void, loseDelivered: () => void, cleared: () => boolean }) => {
+  link: { down: () => void, up: () => void, loseDelivered: () => void, cleared: () => boolean, unload: () => Promise<void> }) => {
   const create = async (target: API, title: string, permissions?: unknown[]) => idOf(await target("session", {
     title, model: { providerID: "fixture", id: "dummy" }, permissions,
   })).id
@@ -792,7 +792,13 @@ const messaging = async (api: API, owner: API, cli: (...args: string[]) => strin
   // Nothing on the device is tracked. Adding the device is the only setup.
   cli("adopt", home)
   const sender = await create(owner, "Remote Sender")
-  assert.throws(() => cli("device", `${device.origin}/path`, device.profile))
+  for (const origin of [`${device.origin}/path`, "https://box.example:abc", "https://box.example:", "https://box.example:70000",
+    "https://Box.example", "https://a b", "https://user@box.example", "https://:443", "https://[::1", "https://[::1]x"])
+    assert.throws(() => cli("device", origin, device.profile), origin)
+  for (const origin of ["https://[::1]:8443", "https://box.example"]) {
+    cli("device", origin, device.profile)
+    cli("device", origin, "off")
+  }
   cli("device", device.origin, device.profile)
   await poll(200, 50, async () => (await turn(owner, sender, "wait for the assistant")) && offered.at(-1)!)
   assert(offered.at(-1), "the device never offered broski_message")
@@ -832,6 +838,10 @@ const messaging = async (api: API, owner: API, cli: (...args: string[]) => strin
 
   // The assistant's machine sleeps. Both messages wait, then start one turn.
   link.down()
+  tool = { name: "broski_reply", arguments: JSON.stringify({ to: note.id, message: "sent while offline" }) }
+  await api(`session/${home}/prompt`, { text: "answer while the device is offline" })
+  await wait(api, home)
+  assert(JSON.stringify(await api(`session/${home}/message?type=assistant&limit=2&order=desc`)).includes("Sending exactly the same answer again is safe"))
   assert((await say(owner, sender, "first while asleep", "second while asleep")).includes("hasn't picked it up yet"))
   assert.equal((await received()).length, 1)
   before = requests.length
@@ -854,10 +864,17 @@ const messaging = async (api: API, owner: API, cli: (...args: string[]) => strin
   assert.equal((await received()).filter(row => row.text.endsWith("only once")).length, 1)
   console.log("PASS: a lost response neither loses nor repeats a message")
 
+  // OpenCode unloads folders nobody uses, and the plugin with them.
+  await link.unload()
+  assert((await say(owner, sender, "nobody was here")).includes("Delivered to Juno"), "collection stopped with the last folder")
+  assert(await arrived(6))
+  await wait(api, home)
+  console.log("PASS: a message arrives after OpenCode unloads every folder on the assistant's machine")
+
   const local = await create(api, "Local Sender")
   assert((await say(api, local, "hello from here")).includes("Delivered to Juno"))
   await wait(api, home)
-  assert(await arrived(6))
+  assert(await arrived(7))
   const denied = await create(owner, "Denied Sender", [{ action: "broski_message", resource: "*", effect: "deny" }])
   await say(owner, denied, "should not arrive")
   const asked = await create(owner, "Asked Sender", [{ action: "broski_message", resource: "*", effect: "ask" }])
@@ -866,7 +883,7 @@ const messaging = async (api: API, owner: API, cli: (...args: string[]) => strin
   await owner(await permission(owner, asked), { decision: "reject" })
   await wait(owner, asked)
   assert((await say(owner, sender, "last one")).includes("Delivered to Juno"))
-  assert(await arrived(7))
+  assert(await arrived(8))
   assert(!JSON.stringify(await received()).match(/should not arrive|rejected by the user/))
   await wait(api, home)
   cli("device", device.origin, "off")
@@ -2394,6 +2411,19 @@ printf '%s\n' "$pw"
         up: () => { disconnected = false; events = new AbortController() },
         loseDelivered: () => { loseDelivered = true },
         cleared: () => !loseDelivered,
+        unload: async () => {
+          const file = `${dir}/config/opencode/opencode.json`
+          const before = readFileSync(file, "utf8")
+          const logs = `${dir}/data/opencode/log`
+          const unloaded = () => readdirSync(logs).map(name => readFileSync(join(logs, name), "utf8"))
+            .join("").split("location services evicted").length
+          const count = unloaded()
+          writeFileSync(file, JSON.stringify({ ...JSON.parse(before), experimental: { location_idle_timeout: "1 second" } }))
+          // OpenCode looks for unused folders once a minute.
+          assert(await poll(150, 1000, async () => unloaded() > count), "OpenCode never unloaded a folder")
+          await Bun.sleep(2000)
+          writeFileSync(file, before)
+        },
       })
       return
     }
@@ -2988,6 +3018,8 @@ const handoffAcross = Effect.fnUntraced(function*(dir: string, env: Record<strin
         }
         assert.equal(source(project).remote_handoff, "")
 
+        // Authorizing below needs the inbox to have been read again.
+        await eventually(() => status(project).state === "active", "cleared inbox")
         assert.match(cli("handoff-remote", project, "off"), /paused/)
         assert.equal(source(project).remote_handoff, "paused")
         result = await attempt(project, "relay paused")

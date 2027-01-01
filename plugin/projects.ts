@@ -201,7 +201,7 @@ export const storeFailureMessage = (error: unknown) => {
 const runtimeKey = Symbol.for("broski.coordination.v1")
 type Runtime = {
   writer: Semaphore.Semaphore, users: number, stop?: () => void
-  monitor?: { build: string, exe: string, stop: () => void, collect?: () => void, device?: (origin: string) => Binding | undefined }
+  monitor?: { build: string, exe: string, stop: () => void, collect?: () => void, reload?: () => void, device?: (origin: string) => Binding | undefined }
 }
 const host = globalThis as typeof globalThis & { [runtimeKey]?: Runtime }
 export const runtime: Runtime = host[runtimeKey] ??= { writer: Semaphore.makeUnsafe(1), users: 0 }
@@ -1132,8 +1132,10 @@ function monitor(exe: string) {
             if (group.profile === binding.profile) group.roots.add(grant.source)
             targets.set(binding.origin, group)
           }
-          for (const { origin, profile } of config?.devices ?? [])
-            if (!targets.has(origin)) targets.set(origin, { profile, roots: new Set() })
+          for (const saved of config?.devices ?? []) {
+            const origin = remoteOrigin(saved.origin)
+            if (origin && !targets.has(origin)) targets.set(origin, { profile: saved.profile, roots: new Set() })
+          }
           if (signal.aborted || invalidated) continue
           assistant = home
           devices.clear()
@@ -1207,7 +1209,19 @@ function monitor(exe: string) {
     stop()
     throw cause
   }
-  return { stop, collect: () => messages(""), device }
+  // OpenCode unloads a folder after an hour without activity, and this monitor
+  // stops with the last one. Loading the assistant's folder starts it again,
+  // unless the plugin was turned off.
+  const reload = () => {
+    const home = assistant
+    if (!home) return
+    void Effect.runPromise(Effect.gen(function*() {
+      const here = yield* local()
+      const data = here && (yield* independent(here, home))
+      if (data) yield* read(here, `location?location[directory]=${encodeURIComponent(data.location.directory)}`)
+    }).pipe(Effect.timeout("10 seconds"), Effect.ignore))
+  }
+  return { stop, collect: () => messages(""), device, reload }
 }
 
 export const handoff = Schema.Struct({ conversation: Schema.String.check(Schema.isMaxLength(512)) })
@@ -1413,6 +1427,7 @@ export function subscribe(exe: string) {
     if (--runtime.users === 0) {
       runtime.stop?.()
       runtime.stop = undefined
+      runtime.monitor?.reload?.()
     }
   }
 }

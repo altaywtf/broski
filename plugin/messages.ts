@@ -81,7 +81,8 @@ export const sendReply = async (exe: string, ctx: Plugin.Context, call: Call, { 
     const assistant = yield* independent(here, call.sessionID)
     const device = origin ? runtime.monitor?.device?.(origin) : undefined
     if (origin && !device) return { content: `Broski: the device ${name} is on is no longer connected to Broski. Nothing was sent.` }
-    const target = device ? clientFor(device) : client
+    // Throws while the device is offline.
+    const target = device ? yield* Effect.try(() => clientFor(device)) : client
     const conversation = yield* Effect.tryPromise(signal => target.session.get({ sessionID: session }, { signal }))
     if (conversation.time.archived !== undefined) return { content: `Broski: ${name} is archived. Nothing was sent.` }
     const from = conversationName(assistant?.title, "The assistant")
