@@ -44,7 +44,7 @@ priv fn https_origin(value: str) -> bool {
         } else if b == 58 && !bracket {
             if host == 0 { return false }
             port = 0
-        } else if !closed && (digit || (b >= 97 && b <= 122) || b == 46 || b == 45 || (b == 58 && bracket)) {
+        } else if !closed && (digit || (b >= 97 && b <= 122) || b == 46 || b == 45 || b == 95 || (b == 58 && bracket)) {
             host = host + 1
         } else {
             return false

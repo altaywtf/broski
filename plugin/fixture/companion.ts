@@ -795,7 +795,7 @@ const messaging = async (api: API, owner: API, cli: (...args: string[]) => strin
   for (const origin of [`${device.origin}/path`, "https://box.example:abc", "https://box.example:", "https://box.example:70000",
     "https://Box.example", "https://a b", "https://user@box.example", "https://:443", "https://[::1", "https://[::1]x"])
     assert.throws(() => cli("device", origin, device.profile), origin)
-  for (const origin of ["https://[::1]:8443", "https://box.example"]) {
+  for (const origin of ["https://[::1]:8443", "https://box.example", "https://my_host.example"]) {
     cli("device", origin, device.profile)
     cli("device", origin, "off")
   }
