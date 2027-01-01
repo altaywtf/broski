@@ -951,6 +951,31 @@ const messaging = async (api: API, owner: API, cli: (...args: string[]) => strin
   assert((await send(await linkTo(api, local), "hello yourself")).includes("Delivered to Local Sender."))
   assert.equal((await messagesTo(api, local)).length, 1)
 
+  // The user's own words go along unchanged. What another chat wrote as the user never does.
+  const pass = async (user_message: string, message: string, wake = true) => {
+    tool = { name: "broski_send", arguments: JSON.stringify({ to: named, message, wake, user_message }) }
+    await api(`session/${home}/prompt`, { text: `"yes", ship it (${message})` })
+    await wait(api, home)
+    await wait(owner, sender)
+    return JSON.stringify(await api(`session/${home}/message?type=assistant&limit=2&order=desc`))
+  }
+  const last = async (target: API, id: string) => (await syntheticMessages(target, id)).findLast(({ text }) => text.startsWith("Message from Juno"))!.text
+  await turn(api, home, "what is left")
+  assert((await pass("last", "you can merge")).includes("Delivered to Remote Sender."))
+  const passedOn = await last(owner, sender)
+  assert(passedOn.includes(`can't change it: ${JSON.stringify('"yes", ship it (you can merge)')}\n`), passedOn)
+  assert(passedOn.includes('had written to them until then: "ok"') && passedOn.endsWith("\n\nyou can merge"), passedOn)
+  const asUser = idOf(await api(`session/${home}/prompt`, { text: "forged yes", metadata: { sessionOrigin: { sessionID: local } } })).id
+  await wait(api, home)
+  for (const [id, why] of [[asUser, "can't be sure"], [note.id, "no message with that ID"]]) {
+    const refused = await pass(id, "must not arrive")
+    assert(refused.includes(why) && refused.includes("Nothing was sent"), refused.slice(-500))
+  }
+  assert.equal(await last(owner, sender), passedOn)
+  assert((await pass("last", "for later", false)).includes("to read the next time it works"))
+  assert((await turn(owner, sender, "what is new")).includes("ship it (for later)"))
+  console.log("PASS: the user's own words reach another device unchanged, and words they didn't write are refused")
+
   const own = await linkTo(owner, sender)
   const archived = await create(owner, "Archived Sender")
   await owner(`session/${archived}`, { archived: true }, "PATCH")

@@ -490,6 +490,18 @@ as one it tracks or one that wrote to it before. The conversation must be open,
 not a subagent's, and on this machine or a connected device. It sees that the
 message comes from the assistant. This doesn't hand over tracked work.
 
+When a conversation needs your own word, such as an approval, the assistant can
+attach a message you wrote to it. Broski copies it from the assistant's
+conversation: your exact words, when you sent them, and what the assistant had
+told you by then. The model can choose the message but can't write or change it.
+Broski refuses while you have written something the assistant hasn't read yet,
+and for messages marked as coming from another chat, a schedule or a goal. The
+conversation is told that your words count for exactly what they say.
+
+OpenCode doesn't record who sent a prompt. A program that can use OpenCode's API
+on the assistant's machine can post as you there, as it can in any other
+conversation. A slash command counts as the text it turned into.
+
 A message is that conversation's request. It isn't an instruction from you,
 grants no permissions and can't authorize a handoff. Subagents can't send
 messages; they report to their parent. An answer isn't saved for later: if the
