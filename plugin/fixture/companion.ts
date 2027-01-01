@@ -8,13 +8,15 @@ import { join } from "node:path"
 import { Database } from "bun:sqlite"
 import { replayStatus } from "./status"
 import { conversationLink, conversationMarkdown } from "../links"
+import { dependencies } from "../package.json"
 
+const supported = dependencies["@opencode/client"]
 const opencode = Bun.which("opencode")
 const darwin = process.platform === "darwin" && Bun.which("sandbox-exec")
 const isolatedLinux = process.platform === "linux" && process.getuid?.() !== 0 &&
   Object.keys(networkInterfaces()).join() === "lo" && process.env.BROSKI_LAB_NETNS === "1"
 if (!opencode || !(darwin || isolatedLinux)) {
-  console.error("Requires OpenCode 2.7.0 and macOS sandbox-exec or an isolated Linux lab with loopback only")
+  console.error(`Requires OpenCode ${supported} and macOS sandbox-exec or an isolated Linux lab with loopback only`)
   process.exit(2)
 }
 
@@ -138,12 +140,12 @@ const server = Effect.fnUntraced(function*(dir: string, env: Record<string, stri
     for (let i = 0; i < 100 && child.exitCode === null; i++) {
       const registration = await Bun.file(file).json().catch(() => undefined)
       if (registration?.pid === child.pid && registration.url === `http://127.0.0.1:${port}`) {
-        const endpoint = await Service.discover({ file, version: "2.7.0" })
+        const endpoint = await Service.discover({ file, version: supported })
         if (endpoint) return endpoint
       }
       await Bun.sleep(50)
     }
-    throw Error(`Isolated OpenCode 2.7.0 unavailable (exit ${child.exitCode})`)
+    throw Error(`Isolated OpenCode ${supported} unavailable (exit ${child.exitCode})`)
   })
   const tui = async (id: string, conversation = "Ongoing") => {
     let output = ""
@@ -1078,7 +1080,7 @@ const routes = async (api: API, cli: (...args:string[]) => string, dir: string) 
   for (const invalid of ["fixture/dummy#","/dummy","fixture/","fixture/dummy#a#b","fixture#/dummy","fixture/dummy\t"]) {
     assert.throws(()=>cli("model",home,"worker",invalid))
   }
-  // OpenCode 2.7.0 native subagent keeps an existing child's saved model when no model argument is sent.
+  // The native subagent keeps an existing child's saved model when no model argument is sent.
   const nativePrior = await delegate(unrelated,"general",undefined,"alternate/dummy#other")
   assert.deepEqual(nativePrior.model,{ providerID:"alternate", id:"dummy", variant:"other" })
   const nativeResume = await delegate(unrelated,"general",nativePrior.child)
@@ -1664,7 +1666,7 @@ const across = Effect.fnUntraced(function*(dir: string, env: Record<string,strin
       assert((await silent()).every(s => !s.description))
       renameSync(file,`${file}.saved`)
       try {
-        writeFileSync(file, JSON.stringify({ id:"stale",pid:1,version:"2.7.0",url:`http://127.0.0.1:${owner.port}` }), { mode:0o600 })
+        writeFileSync(file, JSON.stringify({ id:"stale",pid:1,version:supported,url:`http://127.0.0.1:${owner.port}` }), { mode:0o600 })
         await turn(api,home,"stale registration")
         await eventually(() => status().state === "unavailable", "stale registration hold")
         assert.equal(status().execution,"unknown")
@@ -1964,7 +1966,7 @@ printf '%s\n' "$pw"
   const untrusted = Bun.serve({
     hostname: "127.0.0.1", port: 0,
     tls: { key: readFileSync(`${untrustedDir}/key.pem`), cert: readFileSync(`${untrustedDir}/cert.pem`) },
-    fetch() { untrustedHits++; return Response.json({ version: "2.7.0" }) },
+    fetch() { untrustedHits++; return Response.json({ version: supported }) },
   })
   yield* Effect.addFinalizer(() => Effect.sync(() => { untrusted.stop(true) }))
   const untrustedPort = untrusted.port!

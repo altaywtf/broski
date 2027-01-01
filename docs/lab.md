@@ -4,7 +4,7 @@
 
 Install [mise](https://mise.jdx.dev/), `curl`, `unzip`, `ar`, `shasum` and
 Clang. On Apple Silicon use the Xcode Command Line Tools. Check the
-[Blood platform requirements](https://github.com/anomalyco/blood/blob/v0.0.27/README.md).
+[Blood platform requirements](https://github.com/anomalyco/blood#readme).
 Review [mise.toml](../mise.toml) before trusting it. From the checkout root
 with network access:
 
@@ -22,7 +22,7 @@ To build an installable archive, follow the [local package guide](opencode.md#bu
 
 ## Verify the installed package
 
-On macOS with OpenCode 2.7.0 on `PATH`, run `mise run verify-companion`.
+On macOS with OpenCode on `PATH` at the version in [plugin/package.json](../plugin/package.json), run `mise run verify-companion`.
 Supply a trusted previous archive to check upgrade and rollback:
 
 ```sh

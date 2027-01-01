@@ -4,12 +4,13 @@ set -euo pipefail
 version=$1
 test "$(uname -sm)" = "Darwin arm64"
 asset=opencode-darwin-arm64.zip
+supported=$(jq -er '.dependencies["@opencode/client"]' plugin/package.json)
 digest=241b846a3008c6b5ca091f50d9cedcfcebd21b298d51e9b83c451bb2821a055c
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 curl -qfsSL --max-time 180 --retry 2 -o "$work/$asset" \
-  "https://github.com/anomalyco/opencode/releases/download/v2.7.0/$asset"
+  "https://github.com/anomalyco/opencode/releases/download/v$supported/$asset"
 echo "$digest  $work/$asset" | shasum -a 256 -c -
 tar -xf "$work/$asset" -C "$work"
 test -x "$work/opencode"

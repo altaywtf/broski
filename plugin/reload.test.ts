@@ -102,7 +102,7 @@ function harness(options: { latest?: string } = {}) {
       const url = new URL(req.url)
       if (req.headers.get("authorization") !== (local ? LOCAL_AUTH : REMOTE_AUTH)) return json({ _tag: "Unauthorized" }, 401)
       if (url.pathname === "/api/info") return json({
-        version: "2.7.0", pid: local ? process.pid : remotePid, hostname: local ? "fixture-local" : "fixture-owner",
+        version: "1.2.3", pid: local ? process.pid : remotePid, hostname: local ? "fixture-local" : "fixture-owner",
         urls: [`http://127.0.0.1:${local ? localPort : remotePort}`], paths: { tmp: "/tmp" },
       })
       if (local) {
@@ -173,7 +173,7 @@ function harness(options: { latest?: string } = {}) {
     const origin = `http://127.0.0.1:${remotePort}`
     const ownerFile = join(owner, "service.json")
     const serviceFile = (id: string, pid: number, port: number, password: string) =>
-      JSON.stringify({ id, pid, url: `http://127.0.0.1:${port}`, version: "2.7.0", password })
+      JSON.stringify({ id, pid, url: `http://127.0.0.1:${port}`, version: "1.2.3", password })
     writeFileSync(join(stateDir, "opencode", "service.json"), serviceFile("fixture-local", process.pid, localPort, "fixture-local-secret"), { mode: 0o600 })
     writeFileSync(ownerFile, serviceFile("fixture-owner", remotePid, remotePort, "fixture-remote-secret"), { mode: 0o600 })
     const syncLog = join(root, "sync.log")

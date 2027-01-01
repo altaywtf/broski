@@ -82,7 +82,7 @@ function harness(starting = false) {
       if (starting) state.startingReads++
       if (starting && url.pathname !== "/api/info") return json({ _tag: "ServiceUnavailable" }, 503)
       if (url.pathname === "/api/info") return json({
-        version: "2.7.0", pid: local ? process.pid : remotePid, hostname: local ? "fixture-local" : "fixture-owner",
+        version: "1.2.3", pid: local ? process.pid : remotePid, hostname: local ? "fixture-local" : "fixture-owner",
         urls: [`http://127.0.0.1:${local ? localPort : remotePort}`], paths: { tmp: "/tmp" },
       }, starting ? 503 : 200)
       if (local) return url.pathname === `/api/session/${HOME}`
@@ -123,7 +123,7 @@ function harness(starting = false) {
     remotePort = remoteServer.port!
     const ownerFile = join(owner, "service.json")
     const serviceFile = (id: string, pid: number, port: number, password: string) =>
-      JSON.stringify({ id, pid, url: `http://127.0.0.1:${port}`, version: "2.7.0", password })
+      JSON.stringify({ id, pid, url: `http://127.0.0.1:${port}`, version: "1.2.3", password })
     writeFileSync(join(stateDir, "opencode", "service.json"), serviceFile("fixture-local", process.pid, localPort, "fixture-local-secret"), { mode: 0o600 })
     writeFileSync(ownerFile, serviceFile("fixture-owner", remotePid, remotePort, "fixture-remote-secret"), { mode: 0o600 })
     const syncLog = join(root, "sync.log")

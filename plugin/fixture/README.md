@@ -1,7 +1,7 @@
 # Installed OpenCode checks
 
 Run [verify-companion](../../.agents/skills/verify-companion/SKILL.md) from
-the checkout root on macOS with OpenCode 2.7.0. For two existing trusted
+the checkout root on macOS with OpenCode at the version in [package.json](../package.json). For two existing trusted
 archives, pass the candidate first:
 
 ```sh

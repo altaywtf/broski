@@ -9,7 +9,7 @@ Broski remembers one task per session across restarts and flags new user message
 
 ## Quickstart
 
-Use one local OpenCode 2.7.0 service. Install with [mise](https://mise.jdx.dev/)
+Use one local OpenCode service, at the version in [plugin/package.json](plugin/package.json). Install with [mise](https://mise.jdx.dev/)
 or [Homebrew](docs/opencode.md#install-a-release). macOS may block direct downloads.
 New releases need Apple Silicon. On Linux, install
 [v0.1.0](docs/opencode.md#install-a-release), which has fewer features.

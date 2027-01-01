@@ -174,7 +174,7 @@ int64_t store_step(const char *sql, size_t len, const char *binding, size_t n,
 int32_t store_reader(void) {
     struct stat info;
     if (lstat("broski.db", &info) != 0 || !S_ISREG(info.st_mode) || !info.st_size) return 0;
-    return sqlite3_libversion_number() == 3055000 && sqlite3_threadsafe() == 1
+    return sqlite3_libversion_number() == SQLITE_VERSION_NUMBER && sqlite3_threadsafe() == 1
         && sqlite3_open_v2("broski.db", &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOFOLLOW, NULL) == SQLITE_OK
         && sqlite3_busy_timeout(db, 500) == SQLITE_OK;
 }
@@ -215,7 +215,7 @@ int32_t store_open(Snapshot *out, unsigned char *body, size_t cap, int32_t busy_
     if (!create && (!S_ISREG(info.st_mode) || info.st_size == 0)) return -1;
     int flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOFOLLOW;
     if (create) flags |= SQLITE_OPEN_CREATE;
-    if (sqlite3_libversion_number() != 3055000 || sqlite3_threadsafe() != 1
+    if (sqlite3_libversion_number() != SQLITE_VERSION_NUMBER || sqlite3_threadsafe() != 1
         || sqlite3_open_v2(path, &db, flags, NULL) != SQLITE_OK
         || (busy_ms && sqlite3_busy_timeout(db, busy_ms) != SQLITE_OK)
         || !check("PRAGMA journal_mode=WAL", "wal")

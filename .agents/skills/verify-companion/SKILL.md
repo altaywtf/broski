@@ -5,7 +5,7 @@ description: Verify a Broski OpenCode companion change or upgrade on macOS. Exer
 
 ## Run
 
-Use macOS with OpenCode 2.7.0 on `PATH` and the repository's mise tools.
+Use macOS with the repository's mise tools, and OpenCode on `PATH` at the version in `plugin/package.json`.
 From the checkout root, run `mise run verify-companion`. To verify rollback,
 pass one or more trusted archives after `--`:
 

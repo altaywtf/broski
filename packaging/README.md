@@ -39,7 +39,7 @@ as a GitHub App that can only write to that tap. The App's key is in this
 repository's `release` environment. If the update fails, use **Re-run failed jobs**.
 
 If publication stops, preserve the original run, artifacts, draft and tag.
-Follow [Wax recovery](https://github.com/uinaf/wax/blob/v1.2.1/docs/recovery.md)
+Follow [Wax recovery](https://github.com/uinaf/wax/blob/main/docs/recovery.md)
 before taking any further action. Wax refuses a rerun once publishing has
 started. Never replace an asset under an existing version. Use a new version
 for a fix.
