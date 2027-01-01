@@ -440,7 +440,7 @@ const attempt = "msg_attempt"
 const receipt = `${attempt}_handoff_1`
 const steer = "msg_steer"
 const steering: Json = { id: steer, type: "user", text: "steer", time: { created: T } }
-const reply = (extra: Json = {}): Json => ({ id: "msg_reply", type: "assistant", finish: "stop", time: { created: T, completed: T }, ...extra })
+const reply = (extra: Json = {}): Json => ({ id: "msg_reply", type: "assistant", finish: "stop", time: { created: T, completed: T }, content: [{ type: "text", text: "Done." }], ...extra })
 const work = (count: number) => Array.from({ length: count }, (_, i) => reply({ id: `msg_work_${i}`, finish: "tool-calls" }))
 
 for (const remote of [false, true]) test(`a ${remote ? "remote" : "local"} lead is on hold until it has finished a turn that answers the user`, async () => {
@@ -461,9 +461,11 @@ for (const remote of [false, true]) test(`a ${remote ? "remote" : "local"} lead 
   expect(await latest([reply({ finish: "tool-calls" }), steering])).toBe(steer)
   expect(await latest([reply({ finish: "error", error: { message: "stopped" } }), steering])).toBe(steer)
   expect(await latest([reply({ time: { created: T } }), steering])).toBe(steer)
+  expect(await latest([reply({ content: [{ type: "text", text: " " }] }), steering])).toBe(steer)
   expect(await latest([...work(60), steering, reply()])).toBe(steer)
   expect(await latest([reply(), steering])).toBe("")
   expect(await latest([...work(60), reply(), ...work(3), steering])).toBe("")
+  expect(await latest([reply({ finish: "error", error: {} }), reply(), steering])).toBe("")
 })
 
 async function failedReceiptCheck(h: Awaited<ReturnType<typeof harness>>, source: string) {

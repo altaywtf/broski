@@ -37,10 +37,12 @@ const transcript = Schema.Struct({
   data: Schema.Array(Schema.Struct({
     type: Schema.String, finish: Schema.optional(Schema.String), error: Schema.optional(Schema.Unknown),
     time: Schema.optional(Schema.Struct({ completed: Schema.optional(Schema.Number) })),
+    content: Schema.optional(Schema.Array(Schema.Struct({ type: Schema.String, text: Schema.optional(Schema.String) }))),
   })),
   cursor: Schema.Struct({ next: Schema.optional(Schema.NullOr(Schema.String)) }),
 })
-// The lead has answered once a turn after the newest user message ran to its end.
+// The lead has answered once a turn after the newest user message ended with something to read.
+// What later turns do doesn't change that.
 // History order decides this, so a remote clock doesn't matter.
 const answered = Effect.fnUntraced(function*(endpoint: Target, source: string, trace?: ReadTrace) {
   let next: string | undefined
@@ -51,7 +53,8 @@ const answered = Effect.fnUntraced(function*(endpoint: Target, source: string, t
     )
     for (const m of result.data) {
       if (m.type === "user") return false
-      if (m.type === "assistant" && m.finish === "stop" && m.error === undefined && m.time?.completed !== undefined) return true
+      if (m.type === "assistant" && m.finish === "stop" && m.error === undefined && m.time?.completed !== undefined &&
+          m.content?.some(part => part.type === "text" && part.text?.trim())) return true
     }
     next = result.cursor.next ?? undefined
     if (!next) return false

@@ -472,7 +472,7 @@ test("a hold saved by an earlier version ends the same way", () => {
   expect(rows()[0].state).toBe("active")
 })
 
-test("a lost handoff receipt is accepted after answered steering without rearming the handoff", () => {
+test("a lost handoff receipt is accepted while the user waits for an answer, without rearming the handoff", () => {
   const source = "ses_lost_receipt"
   cli(["track", source, "Recover lost receipt"])
   const notice = { revision: JSON.parse(cli(["--route", source])).revision, kind: "handoff", topic: "general", message: "msg_original" }
@@ -483,10 +483,8 @@ test("a lost handoff receipt is accepted after answered steering without rearmin
   cli(["--notice", source], notice)
   expect(sources()[0].attempt).toBe(notice.message)
   cli(["--sync", home], [update("msg_steer")])
-  cli(["--admitted", source], { ...notice, receipt }, 2)
-  cli(["--sync", home], [update("")])
   const before = { sources: sources(), rows: rows() }
-  expect(rows()[0]).toMatchObject({ state: "active", handoff_state: "reserved" })
+  expect(rows()[0]).toMatchObject({ state: "review", evidence: "msg_steer", handoff_state: "reserved" })
   cli(["--admitted", source], { ...notice, revision: notice.revision + 1, receipt }, 2)
   expect(sources()).toEqual(before.sources)
   expect(rows()).toEqual(before.rows)
@@ -508,7 +506,7 @@ test("a lost handoff receipt is accepted after answered steering without rearmin
   expect(sources()[0].receipts.map((row: { id: string }) => row.id)).toEqual([receipt])
 })
 
-test("handoff admission refuses unanswered steering, cancelled and unreserved conversations without changes", () => {
+test("handoff admission refuses cancelled and unreserved conversations without changes", () => {
   const source = "ses_refuse_receipt"
   cli(["track", source, "Refuse stale receipt"])
   const notice = { revision: JSON.parse(cli(["--route", source])).revision, kind: "handoff", topic: "general", message: "msg_original" }
@@ -522,9 +520,6 @@ test("handoff admission refuses unanswered steering, cancelled and unreserved co
     expect(sources()).toEqual(before.sources)
     expect(rows()).toEqual(before.rows)
   }
-  cli(["--sync", home], [update("msg_newer")])
-  unchanged(() => cli(["--admitted", source], { ...notice, receipt: "msg_received" }, 2))
-  expect(rows()[0]).toMatchObject({ state: "review", evidence: "msg_newer", handoff_state: "reserved" })
   cli(["--sync", home], [update("msg_cancel", "msg_cancel")])
   unchanged(() => cli(["--admitted", source], { ...notice, receipt: "msg_received" }, 2))
   expect(rows()[0].state).toBe("cancelled")
