@@ -152,6 +152,10 @@ version's monitor and connections. Restart OpenCode to replace everything
 else, then compare `broski brief` with your saved assignments, holds and
 cancellations. Do not detach or re-enroll to upgrade.
 
+If you use other devices, update the assistant's machine first and keep it
+online while you update them. A device learns the worker model when that machine
+connects. Until then, it refuses to start workers without a named model.
+
 To switch back to a tested previous package, stop OpenCode, run that
 package's `bin/broski setup`, restart and check the same state. This
 switches the loader without restoring a database snapshot. If state
@@ -529,6 +533,12 @@ With coordinator mode enabled, use available chat models in the form
 broski model ses_home worker provider/worker-model
 broski model ses_home coordinator provider/coordinator-model
 ```
+
+You can also ask the assistant to show or change them. Its `broski_models` tool
+works only in the adopted conversation and follows OpenCode's permission for that
+name. It saves nothing if this machine doesn't have the model or variant. Other
+devices check the worker model when a worker starts. To clear one of them
+yourself, use `off` in place of the model.
 
 Broski does not change a session's selected model. Choose models in
 OpenCode's picker or pass one when creating a session; the saved coordinator

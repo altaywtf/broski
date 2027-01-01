@@ -40,6 +40,13 @@ priv fn model_reference(value: str) -> bool {
         (parts.len()==1 || (!parts[1].is_empty() && !parts[1].contains("/")))
 }
 
+priv fn set_model(role: str, model: str) -> bool needs { Storage } {
+    if role!="worker" && role!="coordinator" { return false }
+    if model=="off" { return Storage.step("DELETE FROM model_routes WHERE role=?1",role,"")==0 }
+    model_reference(model) && Storage.step(r#"INSERT INTO model_routes SELECT slot,?1,?2 FROM coordinator WHERE slot=1
+        ON CONFLICT(role) DO UPDATE SET model=excluded.model RETURNING 1"#,role,model)==1
+}
+
 priv fn companion_command(name: str) -> bool {
     match name {
         "acknowledge" => true
@@ -241,12 +248,13 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
         if args.len()==3 && args[2]=="off" && execute("DELETE FROM model_routes") {
             return report("Model routing off.",0)?
         }
-        if args.len()==4 && (args[2]=="worker" || args[2]=="coordinator") && model_reference(args[3]) &&
-            Storage.step(r#"INSERT INTO model_routes SELECT slot,?1,?2 FROM coordinator WHERE slot=1
-                ON CONFLICT(role) DO UPDATE SET model=excluded.model RETURNING 1"#,args[2],args[3])==1 {
+        // Both roles in one call are saved together or not at all.
+        let both = args.len()==6 && args[2]!=args[4]
+        if (args.len()==4 || both) && execute("BEGIN IMMEDIATE") && set_model(args[2],args[3]) &&
+            (!both || set_model(args[4],args[5])) && execute("COMMIT") {
             return report("Model preference saved. Check availability in OpenCode.",0)?
         }
-        return report("Enable coordinator mode, then use broski model SESSION worker|coordinator PROVIDER/MODEL[#VARIANT] or broski model SESSION off.",2)?
+        return report("Enable coordinator mode, then use broski model SESSION worker|coordinator PROVIDER/MODEL[#VARIANT]|off, for one or both, or broski model SESSION off.",2)?
     }
     if op == "coordinator" && args.len() >= 3 && adopted(session) {
         if !companion_schema() { return report("Cannot read coordinator settings.",2)? }

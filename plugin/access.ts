@@ -64,12 +64,12 @@ type Runtime = {
 const host = globalThis as typeof globalThis & { [runtimeKey]?: Runtime }
 export const runtime: Runtime = host[runtimeKey] ??= { writer: Semaphore.makeUnsafe(1), users: 0 }
 const writer = runtime.writer
-export const run = (exe: string, op: string, id: string, input = "", ready?: () => boolean) => {
+export const run = (exe: string, op: string, id: string, input = "", ready?: () => boolean, args: readonly string[] = []) => {
   const command = Effect.tryPromise({
     try: signal => new Promise<string>((resolve, reject) => {
       if (ready && !ready()) return reject(Error("Reservation precondition changed"))
       const { HOME, XDG_DATA_HOME, XDG_CONFIG_HOME } = process.env
-      const child = execFile(exe, [op, id], {
+      const child = execFile(exe, [op, id, ...args], {
         env: { HOME, XDG_DATA_HOME, XDG_CONFIG_HOME }, cwd: "/", signal, timeout: 1500, maxBuffer: Infinity,
       }, (error, out, err) => error ? reject(new CliFailure(parseProblem(err), parseReason(err))) : resolve(out.trim()))
       child.stdin?.on("error", reject).end(input)

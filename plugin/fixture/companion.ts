@@ -1452,6 +1452,71 @@ const routes = async (api: API, cli: (...args:string[]) => string, dir: string) 
     assert(refused.includes("new workers use fixture/dummy#absent") && refused.includes("No worker was started"), refused.slice(-800))
   }
   assert.equal((await delegate(home,"general",undefined,"fixture/dummy#override")).variant,"override")
+  // The assistant shows and changes the saved models itself.
+  const saved = () => { const { worker, coordinator } = JSON.parse(cli("--coordinator")); return { worker, coordinator } }
+  const models = async (id: string, input: object = {}) => {
+    tool = { name:"broski_models", arguments:JSON.stringify(input) }
+    await api(`session/${id}/prompt`, { text:"the models" })
+    await wait(api,id)
+    return await latestAssistant(id)
+  }
+  const shown = (text: string) => text.replaceAll("\\", "")
+  cli("model",home,"worker","fixture/dummy#craft","coordinator","fixture/dummy#lead")
+  assert.deepEqual(saved(),{ worker:"fixture/dummy#craft", coordinator:"fixture/dummy#lead" })
+  assert.throws(() => cli("model",home,"worker","fixture/dummy#other","coordinator","invalid"))
+  assert.throws(() => cli("model",home,"worker","fixture/dummy#other","worker","off"))
+  assert(shown(await models(home)).includes('{"worker":"fixture/dummy#craft","coordinator":"fixture/dummy#lead"}'))
+  // One wrong model saves neither.
+  for (const [input, why] of [
+    [{ worker:"fixture/dummy#other", coordinator:"fixture/dummy#absent" }, "captain, lead, craft"],
+    [{ worker:"other/absent", coordinator:"fixture/dummy#other" }, "no connected provider offers it"],
+    [{ worker:"dummy" }, "written as provider/model"],
+  ] as const) {
+    const refused = await models(home,input)
+    assert(refused.includes("nothing was saved") && refused.includes(why), refused.slice(-800))
+    assert.deepEqual(saved(),{ worker:"fixture/dummy#craft", coordinator:"fixture/dummy#lead" })
+  }
+  const changed = await models(home,{ worker:"fixture/dummy#other" })
+  assert(changed.includes("Other devices check"), changed.slice(-800))
+  assert.deepEqual(saved(),{ worker:"fixture/dummy#other", coordinator:"fixture/dummy#lead" })
+  assert.equal((await delegate(lead,"general")).variant,"other")
+  await models(home,{ worker:null, coordinator:"fixture/dummy#craft" })
+  assert.deepEqual(saved(),{ worker:null, coordinator:"fixture/dummy#craft" })
+  for (const id of [lead, unrelated]) {
+    await models(id,{ coordinator:null })
+    assert(!menus.at(-1)?.includes("broski_models"))
+  }
+  assert.deepEqual(saved(),{ worker:null, coordinator:"fixture/dummy#craft" })
+  await ask(home,"which tools")
+  assert(menus.at(-1)?.includes("broski_models"))
+  cli("coordinator",home,"off")
+  assert((await models(home,{ worker:"fixture/dummy#craft" })).includes("coordinator mode is off"))
+  cli("detach")
+  await models(home,{ worker:"fixture/dummy#craft" })
+  assert(!menus.at(-1)?.includes("broski_models"))
+  // OpenCode's permission decides about a change, not about looking.
+  const guarded = async (effect: string) => {
+    const id = idOf(await api("session", { model:{ providerID:"fixture", id:"dummy" },
+      permissions:[{ action:"broski_models", resource:"worker", effect }] })).id
+    cli("adopt",id)
+    cli("coordinator",id,"on")
+    return id
+  }
+  const asking = await guarded("ask")
+  assert(shown(await models(asking)).includes('{"worker":null,"coordinator":null}'))
+  for (const [decision, worker] of [["reject", null], ["once", "fixture/dummy#craft"]] as const) {
+    tool = { name:"broski_models", arguments:JSON.stringify({ worker:"fixture/dummy#craft" }) }
+    await api(`session/${asking}/prompt`, { text:"change it" })
+    const request = await permission(api,asking)
+    assert.equal(saved().worker,null)
+    await api(request,{ decision })
+    await wait(api,asking)
+    assert.equal(saved().worker,worker)
+  }
+  cli("detach")
+  const denied = await guarded("deny")
+  await models(denied,{ worker:"fixture/dummy#craft" })
+  assert.equal(saved().worker,null)
   cli("detach")
   console.log("PASS: completed native models, independent selection, workers of leads, override, unavailable and unrelated")
 }
