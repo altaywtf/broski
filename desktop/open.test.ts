@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import open from "./open.js";
+import { hostTag } from "./host.js";
 import { conversationLink } from "../plugin/links";
 
 type SessionData = {
@@ -111,9 +112,9 @@ function link(sessionId: string, created: number, host: string) {
   return { href: `broski://conversation/${sessionId}?created=${created}&host=${host}` };
 }
 
-const HOST_A = open.hostTag("host-a");
-const HOST_B = open.hostTag("host-b");
-const HOST_SHARED = open.hostTag("shared-host");
+const HOST_A = hostTag("host-a");
+const HOST_B = hostTag("host-b");
+const HOST_SHARED = hostTag("shared-host");
 
 function session(created: number, extra: Partial<SessionData> = {}): SessionData {
   return { id: "ses_shared", time: { created }, ...extra };
@@ -121,17 +122,17 @@ function session(created: number, extra: Partial<SessionData> = {}): SessionData
 
 describe("host tags and links", () => {
   test("hosts hash FNV-1a over UTF-16 code units as 8 lowercase hex digits", () => {
-    expect(open.hostTag("")).toBe("811c9dc5");
-    expect(open.hostTag("a")).toBe("e40c292c");
-    expect(open.hostTag("foobar")).toBe("bf9cf968");
-    expect(open.hostTag("host-a")).toMatch(/^[0-9a-f]{8}$/);
+    expect(hostTag("")).toBe("811c9dc5");
+    expect(hostTag("a")).toBe("e40c292c");
+    expect(hostTag("foobar")).toBe("bf9cf968");
+    expect(hostTag("host-a")).toMatch(/^[0-9a-f]{8}$/);
   });
 
   test("opens links exactly as Broski writes them", () => {
     const hostname = "Büro-Mac.local";
     const href = conversationLink({ source: "ses_abc-1_Z", created: 1700000000000, hostname });
     expect(open.parseLink(href)).toEqual({
-      sessionId: "ses_abc-1_Z", created: 1700000000000, host: open.hostTag(hostname),
+      sessionId: "ses_abc-1_Z", created: 1700000000000, host: hostTag(hostname),
     });
   });
 

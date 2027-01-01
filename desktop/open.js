@@ -1,6 +1,8 @@
 // Managed by broski setup
 "use strict";
 
+const { hostTag } = require("./host");
+
 const LINK_SCHEME = "broski://";
 const LINK_PATTERN = /^broski:\/\/conversation\/(ses_[A-Za-z0-9_-]+)\?created=([0-9]+)&host=([0-9a-f]{8})$/;
 const REQUEST_TIMEOUT_SECONDS = 5;
@@ -25,16 +27,6 @@ function parseLink(href) {
     const created = Number(match[2]);
     if (!Number.isFinite(created) || Math.floor(created) !== created || created < 0) return null;
     return { sessionId: match[1], created, host: match[3] };
-}
-
-// FNV-1a 32-bit over the hostname's UTF-16 code units, as 8 lowercase hex digits.
-function hostTag(hostname) {
-    let hash = 0x811c9dc5;
-    for (let i = 0; i < hostname.length; i += 1) {
-        hash ^= hostname.charCodeAt(i);
-        hash = Math.imul(hash, 0x01000193) >>> 0;
-    }
-    return hash.toString(16).padStart(8, "0");
 }
 
 function toastError(services, message) {
@@ -251,7 +243,6 @@ module.exports = {
     MESSAGES,
     matchesLink,
     parseLink,
-    hostTag,
     openLink,
     createLinkHandler,
 };

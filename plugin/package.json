@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "check": "tsc --types bun --noEmit --strict --skipLibCheck --module preserve --target esnext server.ts fixture/companion.ts *.test.ts",
+    "check": "tsc --types bun --noEmit --strict --skipLibCheck --module preserve --target esnext --allowJs server.ts fixture/companion.ts *.test.ts",
     "test": "bun test"
   },
   "dependencies": {
