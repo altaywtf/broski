@@ -152,6 +152,10 @@ version's monitor and connections. Restart OpenCode to replace everything
 else, then compare `broski brief` with your saved assignments, holds and
 cancellations. Do not detach or re-enroll to upgrade.
 
+If you use other devices, update the assistant's machine first and keep it
+online while you update them. A device learns the worker model when that machine
+connects. Until then, it refuses to start workers without a named model.
+
 To switch back to a tested previous package, stop OpenCode, run that
 package's `bin/broski setup`, restart and check the same state. This
 switches the loader without restoring a database snapshot. If state
