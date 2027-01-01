@@ -248,7 +248,7 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
         if !install_plugin(config) { return report("Store ready. Check the installed server bundle and plugin directory.",2)? }
         let links = "$config/opencode/plugins/broski-links"
         if !remove_links_plugin(links) {
-            std.sys.Stdio.write_out("Left $links because it holds files that setup did not write. Check them, then delete the folder.\n")?
+            std.sys.Stdio.write_out("Left $links because its files or permissions are not the ones setup wrote. Check it, then delete the folder.\n")?
         }
         return report("Ready. Run broski adopt SESSION for your private OpenCode conversation.",0)?
     }

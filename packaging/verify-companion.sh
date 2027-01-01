@@ -92,6 +92,12 @@ BROSKI_LAB_SLICE=1 bun plugin/fixture/companion.ts "$candidate"
   rm -r "$plugins/broski-links"
 
   old_links
+  chmod 755 "$plugins/broski-links"
+  grep -Fq "Left $plugins/broski-links because" <<< "$(cli setup)"
+  test "$(ls "$plugins/broski-links")" = "$(printf '%s\n' init.js open.js plugin.toml)"
+  rm -r "$plugins/broski-links"
+
+  old_links
   printf '%s\n' 'unmanaged' > "$folder/init.js"
   status=0
   cli setup >/dev/null 2>&1 || status=$?

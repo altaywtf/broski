@@ -141,8 +141,8 @@ an older Homebrew setup. Setup upgrades the existing store and points the
 loader at that package's CLI and plugin. New Homebrew setups record
 Homebrew's stable `opt/broski` path, so `brew upgrade` and `brew cleanup`
 keep the loader working without another setup. Run `broski setup` anyway to
-update the [links in OpenCode Desktop](#open-conversations-from-broski). If an older setup recorded
-a versioned `Cellar/broski/<version>` path, run `broski setup` once after
+update the [links in OpenCode Desktop](#open-conversations-from-broski). If
+an older setup recorded a versioned `Cellar/broski/<version>` path, run `broski setup` once after
 upgrading to replace it. mise removes the old version's directory after an
 upgrade, sometimes a day later, so run `broski setup` again from the new version.
 
@@ -254,8 +254,8 @@ which includes its version, so expect it after you run `broski setup` from a
 new release.
 
 Releases up to v0.2.1 kept this part in `plugins/broski-links`. Setup removes
-that folder. If it holds files that setup didn't write, setup leaves those and
-tells you.
+that folder. If its files or permissions aren't the ones setup wrote, setup
+leaves what it doesn't recognize and tells you.
 
 The assistant writes conversation names as links. When you click one, the
 plugin asks the servers connected in OpenCode Desktop for their hostname, then
