@@ -22,7 +22,9 @@ const bindingOf = (grant: typeof source.Type) => {
 
 // A device that is offline or has no Broski plugin. Connecting or installing it announces itself.
 const unreachable = (device: Binding | undefined, error: unknown) => {
-  try { if (device) clientFor(device) } catch { return true }
+  // Nothing announces this machine's own plugin, which may still be loading.
+  if (!device) return false
+  try { clientFor(device) } catch { return true }
   const cause = error instanceof Error && error.cause ? error.cause : error
   return typeof cause === "object" && cause !== null && "type" in cause && cause.type === "rpc.unavailable"
 }

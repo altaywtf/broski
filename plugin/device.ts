@@ -41,7 +41,7 @@ Don't use it for progress updates or thanks. Don't ask it about the user either:
 
 Write in your own words and include the details: ${name} may not have read this conversation.`
 
-/** `sent` is called for each new message, besides the event. */
+/** `sent` is called whenever the event is. */
 export async function device(ctx: Plugin.Context, sent = () => {}) {
   const rpc = await ctx.rpc.register(mailbox, {
     async collect(request) {
@@ -99,6 +99,7 @@ export async function device(ctx: Plugin.Context, sent = () => {}) {
   })
   // Lets a connected assistant introduce itself as soon as the plugin is installed.
   await rpc.events.emit("message", {})
+  sent()
   return () => rpc.dispose()
 }
 
