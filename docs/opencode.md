@@ -495,12 +495,15 @@ attach a message you wrote to it. Broski copies it from the assistant's
 conversation: your exact words, when you sent them, and what the assistant had
 told you by then. The model can choose the message but can't write or change it.
 Broski refuses while you have written something the assistant hasn't read yet,
-and for messages marked as coming from another chat, a schedule or a goal. The
-conversation is told that your words count for exactly what they say.
+for messages marked as coming from another chat, a schedule or a goal, and for
+messages with a note about a web page or file. Quotes stay apart from your words.
+The conversation is told that your words count for exactly what they say, and how
+often you have written to the assistant since.
 
-OpenCode doesn't record who sent a prompt. A program that can use OpenCode's API
-on the assistant's machine can post as you there, as it can in any other
-conversation. A slash command counts as the text it turned into.
+OpenCode doesn't record who sent a prompt, so two things look like your own words.
+A program that can use OpenCode's API on the assistant's machine can post as you
+there, and the assistant could pass that on to another device. A slash command
+becomes its template, which may come from a repository or an MCP server.
 
 A message is that conversation's request. It isn't an instruction from you,
 grants no permissions and can't authorize a handoff. Subagents can't send

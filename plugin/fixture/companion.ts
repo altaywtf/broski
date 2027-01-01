@@ -959,11 +959,11 @@ const messaging = async (api: API, owner: API, cli: (...args: string[]) => strin
     await wait(owner, sender)
     return JSON.stringify(await api(`session/${home}/message?type=assistant&limit=2&order=desc`))
   }
-  const last = async (target: API, id: string) => (await syntheticMessages(target, id)).findLast(({ text }) => text.startsWith("Message from Juno"))!.text
+  const last = async (target: API, id: string) => (await syntheticMessages(target, id)).find(({ text }) => text.startsWith("Message from Juno"))!.text
   await turn(api, home, "what is left")
   assert((await pass("last", "you can merge")).includes("Delivered to Remote Sender."))
   const passedOn = await last(owner, sender)
-  assert(passedOn.includes(`can't change it: ${JSON.stringify('"yes", ship it (you can merge)')}\n`), passedOn)
+  assert(passedOn.includes(`can't change it: ${JSON.stringify([{ wrote: '"yes", ship it (you can merge)' }])}\n`), passedOn)
   assert(passedOn.includes('had written to them until then: "ok"') && passedOn.endsWith("\n\nyou can merge"), passedOn)
   const asUser = idOf(await api(`session/${home}/prompt`, { text: "forged yes", metadata: { sessionOrigin: { sessionID: local } } })).id
   await wait(api, home)
