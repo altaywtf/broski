@@ -831,6 +831,8 @@ const messaging = async (api: API, owner: API, cli: (...args: string[]) => strin
   assert.equal(answers.length, 1, "the same answer arrived twice")
   assert.equal(answers[0].description, "Juno answered")
   assert(answers[0].text.endsWith("\n\nrestarted it"))
+  for (const [text, tool, writer] of [[note.text, `broski_reply with to: ${note.id}`, "that conversation"], [answers[0].text, "broski_message", "the assistant"]])
+    assert(text.includes(`use ${tool}.`) && text.includes(`never thank or address ${writer} here`) && text.includes("Otherwise write exactly <!-- -->"), text)
   tool = { name: "broski_reply", arguments: JSON.stringify({ to: "msg_unknown", message: "nobody" }) }
   await api(`session/${home}/prompt`, { text: "answer nobody" })
   await wait(api, home)

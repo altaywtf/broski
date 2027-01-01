@@ -431,7 +431,8 @@ In any conversation, say **“Tell Broski to restart the nightly build”**. You
 adopted conversation's title works as a name too. The conversation calls
 `broski_message`, and the assistant wakes up with the message in its own words.
 The assistant can answer with `broski_reply`, which wakes the conversation that
-asked. The conversation doesn't need to be tracked, and messages still arrive
+asked. That conversation writes to you only if you are waiting for the answer or
+something needs you. The conversation doesn't need to be tracked, and messages still arrive
 while its task is on hold for review.
 
 In the assistant's conversation you don't see the message. You see that the
