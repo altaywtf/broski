@@ -201,8 +201,10 @@ broski adopt ses_home
 broski track ses_project "Check the nightly build"
 ```
 
-Use up to eight independent project sessions on the same service, one task
-each. Forks and subagents are ineligible. Restart OpenCode and ask **“What
+Use independent project sessions on the same service, one task each. There is
+no limit on how many. In a long list, the assistant sees the ten most urgent in
+full and the others as one line each, and looks up their details when needed.
+Forks and subagents are ineligible. Restart OpenCode and ask **“What
 are you tracking and what changed?”** in the adopted conversation.
 
 The plugin validates sessions on the next model request and checks authorized

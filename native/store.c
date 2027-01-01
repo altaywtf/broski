@@ -121,6 +121,7 @@ int32_t store_exclusive(int32_t wait) {
     return 1;
 }
 
+// Returns the size, -1 for a failure, or -2 minus the size when `out` is too small for it.
 int32_t store_read(const char *sql, size_t len, int64_t key, int64_t after, unsigned char *out, size_t cap) {
     sqlite3_stmt *s = NULL;
     int n = -1;
@@ -132,6 +133,8 @@ int32_t store_read(const char *sql, size_t len, int64_t key, int64_t after, unsi
         if (text && (size_t)size <= cap) {
             memcpy(out, text, size);
             if (sqlite3_step(s) == SQLITE_DONE) n = size;
+        } else if (text && size <= INT32_MAX - 2) {
+            n = -2 - size;
         }
     }
     return sqlite3_finalize(s) == SQLITE_OK ? n : -1;

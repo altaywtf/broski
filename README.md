@@ -4,7 +4,7 @@
 
 <h1 align="center">Broski</h1>
 
-Track up to eight OpenCode projects from one private conversation.
+Track OpenCode projects from one private conversation.
 Broski remembers one task per session across restarts and flags new user messages for review.
 
 ## Quickstart

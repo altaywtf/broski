@@ -33,12 +33,13 @@ priv fn local_files() -> bool needs { std.os.Libc } {
 }
 
 priv fn read_record(sql: str, run: i64, after: i64) -> Option<str> needs { Storage } {
-    read_record_bounded(sql, run, after, 65536)
-}
-
-priv fn read_record_bounded(sql: str, run: i64, after: i64, capacity: u64) -> Option<str> needs { Storage } {
-    let bytes = std.bytes.Bytes.zeroed(capacity)
-    let n = Storage.read(sql, run, after, mut bytes.slice_mut(0, capacity))
+    let bytes = std.bytes.Bytes.zeroed(65536)
+    let n = Storage.read(sql, run, after, mut bytes.slice_mut(0, 65536))
+    if n < -1 {
+        let size = (-2 - n).to_u64()
+        bytes = std.bytes.Bytes.zeroed(size)
+        n = Storage.read(sql, run, after, mut bytes.slice_mut(0, size))
+    }
     if n < 0 { return .None }
     let record = bytes.to_str_range(0, n.to_u64()) catch { std.Malformed { .. } => return .None }
     .Some(record)

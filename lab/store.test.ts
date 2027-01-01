@@ -588,6 +588,39 @@ test("refresh and saved brief retain all projects and reports beyond 64 KiB", ()
   }
 })
 
+test("two hundred projects with long tasks and names are tracked, checked and shown", () => {
+  const count = 200
+  const task = 'Review "'.padEnd(512, '"')
+  const title = "🧱".repeat(200)
+  for (let id = 1; id <= count; id++) expect(cli(["track", `ses_${id}`, task])).toStartWith("Tracking.")
+  const tracked = sources() as { source: string, revision: number, generation: number }[]
+  expect(tracked).toHaveLength(count)
+  const updates = tracked.map(({ source, revision, generation }) => ({
+    source, revision, generation, coverage: "unavailable", reason: '"'.repeat(512), title,
+  }))
+  const refreshed = JSON.parse(cli(["--refresh", home], updates)).responsibilities
+  const saved = JSON.parse(brief()).responsibilities
+  for (const rows of [refreshed, saved]) {
+    expect(rows).toHaveLength(count)
+    expect(new Set(rows.map((row: { session: string }) => row.session)).size).toBe(count)
+    expect(rows.every((row: Record<string, unknown>) => row.task === task && row.conversation === title)).toBe(true)
+  }
+  expect(sources()).toHaveLength(count)
+}, 60_000)
+
+test("track says which rule refused, and saves nothing", () => {
+  cli(["track", "ses_taken", "First task"])
+  for (const [session, task, why] of [
+    [home, "Check it", "adopted conversation itself"],
+    ["ses_new", " ", "not blank"],
+    ["ses_new", "x".repeat(513), "513 bytes long. The limit is 512"],
+    ["ses_taken", "Second task", "already has a task. Run broski untrack ses_taken"],
+  ]) expect(cli(["track", session, task], undefined, 2)).toContain(why)
+  expect(sources().map((row: { source: string, task: string }) => [row.source, row.task])).toEqual([["ses_taken", "First task"]])
+  cli(["detach"])
+  expect(cli(["track", "ses_new", "Check it"], undefined, 2)).toContain("No conversation adopted")
+})
+
 test("titles persist through refresh and survive empty or missing updates", () => {
   const source = "ses_titled"
   const task = "T".repeat(120)

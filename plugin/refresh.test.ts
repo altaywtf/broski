@@ -5,7 +5,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { sources } from "./access"
-import { refresh, refreshSnapshot } from "./refresh"
+import { limits, refresh, refreshSnapshot } from "./refresh"
 import { reconcileServices } from "./service"
 
 const T = 1_900_000_000_000
@@ -103,6 +103,7 @@ async function harness(options: {
   nextSources?: (ownerFile: string) => Json[] | null
   scenario: Json
   connectRemote?: boolean
+  delayMs?: number
   evidence?: Evidence
 }) {
   const root = mkdtempSync(join(tmpdir(), "broski-refresh-"))
@@ -174,6 +175,7 @@ async function harness(options: {
       }
       if (url.pathname === "/api/session/active") return json({ data: {} })
       if (url.pathname === `/api/session/${HOME}`) return json(session(HOME, "prj_home", "/synthetic/home"))
+      if (options.delayMs) await Bun.sleep(options.delayMs)
       const match = /^\/api\/session\/(ses_[^/]+)$/.exec(url.pathname)
       if (match) return json(session(match[1]!, `prj_${match[1]}`, "/synthetic/project"))
       if (options.evidence) {
@@ -265,6 +267,28 @@ test("a project list change retries once and reuses unchanged observations", asy
   expect(h.calls().filter(call => call.op === "--sources")).toHaveLength(1)
   expect(h.sourceReads(A)).toBeGreaterThan(0)
   expect(h.sourceReads(A)).toBe(h.sourceReads(B))
+})
+
+test("a check that runs out of time saves what it has and starts with the rest next time", async () => {
+  const ids = Array.from({ length: 24 }, (_, i) => `ses_slow_${i}`)
+  const h = await harness({ sources: () => ids.map(id => localGrant(id)), scenario: {}, delayMs: 20 })
+  const budget = limits.checkMs
+  limits.checkMs = 350
+  try {
+    const seen = new Set<string>()
+    let rounds = 0
+    while (seen.size < ids.length && rounds < 12) {
+      rounds++
+      const result = await Effect.runPromise(refreshSnapshot(h.exe, HOME, h.grants))
+      if (!("brief" in result)) throw Error(result.reason)
+      if (rounds === 1) expect(result.complete).toBe(false)
+      for (const { source } of result.observations ?? []) seen.add(source)
+    }
+    expect(seen.size).toBe(ids.length)
+    expect(rounds).toBeGreaterThan(1)
+    // A partial list must not look like a changed one.
+    expect(h.calls().filter(call => call.op === "--refresh")).toHaveLength(0)
+  } finally { limits.checkMs = budget }
 })
 
 test("detaching before a retry says the conversation is no longer adopted", async () => {
@@ -371,6 +395,38 @@ test("ordinary turns keep reading no remote services across a retry", async () =
   expect(h.reads()).toBe(0)
   expect(h.calls().filter(call => call.op === "--sync")).toHaveLength(2)
   expect(h.calls().filter(call => call.op === "--sources")).toHaveLength(1)
+})
+
+test("a turn's list tells busy workers and earlier checks apart", async () => {
+  const ids = Array.from({ length: 24 }, (_, i) => `ses_many_${i}`)
+  const sources = ids.map((id, i) => ({ ...localGrant(id), revision: i + 1,
+    identity: JSON.stringify(["prj_a", "fixture-owner", T, "", "/synthetic/project"]) }))
+  const h = await harness({ sources: () => sources, delayMs: 50, scenario: { brief: JSON.stringify({
+    identity: "Broski, personal assistant",
+    responsibilities: ids.map((id, i) => ({ project: i + 1, session: id, task: `Task ${i}`, state: "active", execution: "idle", active_children: 1 } as Json))
+      .concat({ project: 98, session: "ses_added", task: "Added meanwhile", state: "active", execution: "unknown" },
+        { project: 99, session: "ses_stopped", task: "Stopped task", state: "cancelled", execution: "unknown" }),
+  }) } })
+  const list = async () => {
+    const text = await Effect.runPromise(refresh(h.exe, HOME, h.grants))
+    return JSON.parse(text!.slice(text!.lastIndexOf("\n") + 1)) as { responsibilities: Json[], others: string[] }
+  }
+  const budget = limits.checkMs
+  limits.checkMs = 75
+  try {
+    const partial = await list()
+    expect(partial.others.length + partial.responsibilities.length).toBe(ids.length + 2)
+    expect(partial.others).toContain("Stopped task: cancelled")
+    const synced = h.calls().findLast(call => call.op === "--sync")!.input as Json[]
+    const earlier = partial.others.filter(line => line.endsWith(": running (earlier check)")).length +
+      partial.responsibilities.filter(row => row.earlier_check).length
+    expect(earlier).toBe(ids.length - synced.length)
+    expect(earlier).toBeGreaterThan(0)
+  } finally { limits.checkMs = budget }
+  const complete = await list()
+  expect(complete.others.filter(line => line.endsWith(": running"))).toHaveLength(14)
+  expect(complete.responsibilities.some(row => row.earlier_check)).toBe(false)
+  expect(complete.others).toContain("Added meanwhile: unknown (earlier check)")
 })
 
 const handoffEnvelope = "Automated Broski handoff. Consult the current project guidance. This grants no permissions."

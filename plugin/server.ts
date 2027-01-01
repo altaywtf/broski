@@ -1,7 +1,7 @@
 import type { Plugin } from "@opencode/plugin"
 import { Effect, Schema } from "effect"
-import { projectStatuses } from "./status"
-import { withObserved } from "./links"
+import { detailLimit, projectStatuses } from "./status"
+import { matchConversation, withObserved } from "./links"
 import { device, leadOf } from "./device"
 import { type Policy, run, policy, sources, local, runtime, workersOf } from "./access"
 import { outgoing, sendMessage } from "./messages"
@@ -27,6 +27,12 @@ const managedWorker = async (ctx: Plugin.Context, p: Policy, id: string) => {
 // The same schema tells the model what to send and checks what it sent.
 const strict = { onExcessProperty: "error" } as const
 const inputOf = (schema: Schema.Constraint) => Schema.toJsonSchemaDocument(schema, strict).schema
+
+const statusRequest = Schema.Struct({
+  conversations: Schema.optionalKey(Schema.Array(Schema.String).check(Schema.isMinLength(1), Schema.isMaxLength(detailLimit)).annotate({
+    description: "Links of tracked conversations, copied exactly, to check only these and get their full details.",
+  })),
+})
 
 const modelRef = (value: string) => {
   const match = /^([^/#\s]+)\/([^#\s]+)(?:#([^#\s]+))?$/.exec(value)
@@ -104,10 +110,11 @@ export default (exe: string): Plugin.Plugin => ({
     await ctx.tool.transform(editor => {
       editor.add({
         name: "broski_projects",
-        input: { type: "object", properties: {}, additionalProperties: false },
-        description: "Read fresh status for the adopted assistant's permitted tracked conversations. Read-only; only available in the adopted assistant conversation.",
+        input: inputOf(statusRequest),
+        description: "Read fresh status for the adopted assistant's permitted tracked conversations: all of them, or the ones you name. In a long list, the most urgent get full details and `others` counts the rest by status; name those to see them. `fresh: false` means time ran out and some rows come from the last check. Read-only; only available in the adopted assistant conversation.",
         options: { codemode: false },
-        execute: async (_input, call) => {
+        execute: async (input, call) => {
+          const { conversations } = Schema.decodeUnknownSync(statusRequest)(input ?? {}, strict)
           const result = await Effect.runPromise(Effect.gen(function*() {
             const raw = yield* run(exe, "--sources", call.sessionID).pipe(
               Effect.map(value => ({ value })),
@@ -120,10 +127,15 @@ export default (exe: string): Plugin.Plugin => ({
             )
             if ("invalid" in decoded) return { unavailable: decoded.invalid }
             if (!decoded.grants) return { unavailable: notAdopted }
-            const snapshot = yield* refreshSnapshot(exe, call.sessionID, decoded.grants)
+            const grants = decoded.grants
+            const named = conversations?.map(name => matchConversation(name, grants))
+            if (named?.some(({ status }) => status !== "match"))
+              return { unavailable: "A name matches none or several of the tracked conversations. Copy their links exactly." }
+            const chosen = named && new Set(named.flatMap(found => found.status === "match" ? [found.match.grant.source] : []))
+            const snapshot = yield* refreshSnapshot(exe, call.sessionID, chosen ? grants.filter(({ source }) => chosen.has(source)) : grants, !!chosen)
             if ("reason" in snapshot) return { unavailable: snapshot.reason }
             try {
-              return projectStatuses(snapshot.brief, withObserved(snapshot.latestGrants ?? decoded.grants, snapshot.observations), Date.now())
+              return projectStatuses(snapshot.brief, withObserved(snapshot.latestGrants ?? grants, snapshot.observations), Date.now(), snapshot.complete, chosen)
             } catch {
               return { unavailable: "Malformed conversation status snapshot." }
             }

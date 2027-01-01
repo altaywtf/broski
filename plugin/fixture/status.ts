@@ -57,6 +57,7 @@ if [ "$1" = --refresh ]; then
 fi
 exec "$0.real" "$@"
 `, { mode: 0o700 })
+    // One answer describes ten in full.
     const result = await replay([
       row({ project: local }),
       row({ project: 2, background: 1, execution: "idle", state: "pending" }),
@@ -64,6 +65,8 @@ exec "$0.real" "$@"
       row({ project: 4, state: "active", execution: "running", action: null, missing: null }),
       row({ project: 5, state: "active", verified_outcome: "msg_action", verified_ms: T - 20, outstanding: 0, missing: null }),
       row({ project: 6, state: "unavailable", execution: "unknown", reason: "OpenCode service unavailable or timed out.", handoff_state: "reserved" }),
+    ])
+    const rest = await replay([
       row({ project: 7, state: "unavailable", execution: "unknown", reason: "" }),
       row({ project: 8, state: "active", execution: "idle", active_children: 2, total_children: 3 }),
       row({ project: 9, state: "active", execution: "idle", active_children: "unknown", total_children: 2 }),
@@ -71,10 +74,11 @@ exec "$0.real" "$@"
       row({ project: 11, state: "active", execution: "idle", active_children: 0, total_children: 0 }),
       row({ project: 12, background: 0, execution: "idle", state: "pending" }),
     ])
-    assert.deepEqual(result.projects.map(project => project.status), [
+    const projects = [...result.projects, ...rest.projects]
+    assert.deepEqual(projects.map(project => project.status), [
       "idle", "waiting", "stopped", "running", "verified", "offline", "unknown", "running", "idle", "idle", "idle", "waiting",
     ])
-    const [first, background, stopped, , verified, offline, , busy, unknown, idle, empty] = result.projects
+    const [first, background, stopped, , verified, offline, , busy, unknown, idle, empty] = projects
     const elapsed = result.checked_ms - T
     assert(Number.isSafeInteger(elapsed) && elapsed >= 0)
     const check = (actual: Record<string, unknown>, expected: Record<string, unknown>) => {
@@ -90,7 +94,7 @@ exec "$0.real" "$@"
     })
     check(background, { background: true, execution: "idle", state: "pending" })
     assert.match(String(background.reason), /background job/)
-    assert.match(String(result.projects[11].reason), /inbox/)
+    assert.match(String(projects[11].reason), /inbox/)
     check(busy, { lead_activity: "idle", active_children: 2, total_children: 3, worker_state: "active" })
     check(unknown, { lead_activity: "idle", active_children: "unknown", total_children: 2, worker_state: "unknown" })
     check(idle, { active_children: 0, total_children: 2, worker_state: "inactive" })
