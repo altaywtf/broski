@@ -230,21 +230,11 @@ access to your account can read the store.
 
 Send `Broski: cancel` as the entire project-session message to cancel that
 responsibility; remote work needs separate confirmation that it stopped.
-Other new user messages put the task in review. Pending inputs, background jobs,
-incomplete reads and inaccessible sources hold the task; idle sessions never
-prove completion.
-
-If the task still stands after steering the lead, check the latest `evidence`
-in `broski brief` and read that message in the project. As the owner, run:
-
-```sh
-broski acknowledge ses_project msg_steering
-```
-
-Ask for a fresh `broski_projects` check. Review clears only when the latest
-input still matches. A new message needs another review. Cancellation wins.
-Acknowledging keeps the assignment, receipts and any spent handoff. Like
-`verify-outcome`, this command trusts local access to the owner's store.
+When you write to a lead yourself, its task is in `review` until the lead has
+finished a turn that answers you. The next check then makes it active again. A
+turn that fails or is stopped doesn't count. Tasks, receipts and a used handoff
+stay as they are. Pending inputs, background jobs, incomplete reads and
+inaccessible sources also hold the task; idle sessions never prove completion.
 
 To change a task, `broski untrack ses_project` then track again;
 `broski detach` removes all grants and adoption. Neither edits OpenCode
@@ -359,7 +349,7 @@ task to its lead once. The remote side is standard OpenCode and needs no
 Broski plugin; the handoff uses its synthetic steer, labelled **Broski ·
 handoff**, with the task data. A same-ID session on another service is never
 selected. The owner can steer the lead directly in OpenCode.
-New owner input puts tracking on review hold. Native skill attachments belong
+A message you write to the lead holds the task until the lead has answered. Native skill attachments belong
 on prompts; the stock synthetic API accepts no skill attachments.
 
 Broski checks saved state before asking for permission and checks the live
@@ -367,7 +357,7 @@ service and history again after permission and before reserving. External
 targets use only saved state for the early check, avoiding extra remote reads
 before permission; the full live check runs after permission. A refusal names
 the conversation and the specific reason: pending inbox input or background
-work, newer input awaiting review, cancellation, a verified outcome, a move or
+work, a message from you without an answer, cancellation, a verified outcome, a move or
 archive, unavailable service or history, paused or already used handoff, a
 busy or unreadable store, or an uncertain reservation after the store command
 started. It says nothing was sent and that no worker should be dispatched.

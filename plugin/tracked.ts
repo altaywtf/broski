@@ -33,6 +33,35 @@ const page = Schema.Struct({
   cursor: Schema.Struct({ next: Schema.optional(Schema.NullOr(Schema.String)) }),
 })
 
+const transcript = Schema.Struct({
+  data: Schema.Array(Schema.Struct({
+    type: Schema.String, finish: Schema.optional(Schema.String), error: Schema.optional(Schema.Unknown),
+    time: Schema.optional(Schema.Struct({ completed: Schema.optional(Schema.Number) })),
+    content: Schema.optional(Schema.Array(Schema.Struct({ type: Schema.String, text: Schema.optional(Schema.String) }))),
+  })),
+  cursor: Schema.Struct({ next: Schema.optional(Schema.NullOr(Schema.String)) }),
+})
+// The lead has answered once a turn after the newest user message ended with something to read.
+// What later turns do doesn't change that.
+// History order decides this, so a remote clock doesn't matter.
+const answered = Effect.fnUntraced(function*(endpoint: Target, source: string, trace?: ReadTrace) {
+  let next: string | undefined
+  for (let i = 0; i < 20; i++) {
+    const query: string = next ? `cursor=${encodeURIComponent(next)}` : "order=desc"
+    const result = yield* Schema.decodeUnknownEffect(transcript)(
+      yield* read(endpoint, `session/${source}/message?limit=50&${query}`, trace),
+    )
+    for (const m of result.data) {
+      if (m.type === "user") return false
+      if (m.type === "assistant" && m.finish === "stop" && m.error === undefined && m.time?.completed !== undefined &&
+          m.content?.some(part => part.type === "text" && part.text?.trim())) return true
+    }
+    next = result.cursor.next ?? undefined
+    if (!next) return false
+  }
+  return false
+})
+
 export const storeProblemText: Record<StoreProblem, string> = {
   busy: "Another Broski process is using the store. Try again.",
   "project-list-changed": "The list of tracked conversations changed during the check. Try again.",
@@ -56,7 +85,7 @@ const refusalText: Record<RefusalReason, (name: string) => string> = {
   inbox: name => `Broski: ${name} has a message waiting in its inbox. Resolve it there; no handoff was sent. Do not dispatch a worker.`,
   background: name => `Broski: a background job is running in ${name}. Wait for it to finish; no handoff was sent. Do not dispatch a worker.`,
   pending: name => `Broski: ${name} has pending inbox input or background work. Resolve it there; no handoff was sent. Do not dispatch a worker.`,
-  review: name => `Broski: ${name} has newer input. Review and acknowledge it, then refresh the adopted conversation; no handoff was sent. Do not dispatch a worker.`,
+  review: name => `Broski: ${name} has a message from the user that it hasn't answered yet. The hold ends by itself once it has; no handoff was sent. Do not dispatch a worker.`,
   cancelled: name => `Broski: the assignment for ${name} was cancelled. Leave it stopped; no handoff was sent. Do not dispatch a worker.`,
   completed: name => `Broski: the assignment for ${name} already has a verified outcome. Track a new task for more work; no handoff was sent. Do not dispatch a worker.`,
   archived: name => `Broski: ${name} is archived. Reopen the conversation or re-track it; no handoff was sent. Do not dispatch a worker.`,
@@ -262,8 +291,7 @@ export const collect = Effect.fnUntraced(function*(endpoint: Target, project: ty
   }
   if (ambiguous && !cancel) return { ...grant, coverage: "unavailable",
     reason: "Remote input is too close to enrollment to determine its order. Check the original conversation." }
-  if (project.acknowledged && !latest) return { ...grant, coverage: "unavailable",
-    reason: "The acknowledged message is missing from project history. Check the original conversation." }
+  if (latest && !cancel && (yield* answered(endpoint, source, trace))) latest = ""
   const pending = yield* Schema.decodeUnknownEffect(inbox)(yield* read(endpoint, `session/${source}/inbox`, trace))
   const active = yield* Schema.decodeUnknownEffect(jobs)(
     yield* read(endpoint, `experimental/job?sessionID=${encodeURIComponent(source)}`, trace),

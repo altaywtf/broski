@@ -17,7 +17,6 @@ export const source = Schema.Struct({
   source: sessionID, revision: Schema.Int, since: Schema.Int, generation: Schema.Int,
   task: Schema.optional(Schema.String), title: Schema.optional(Schema.NullOr(Schema.String)),
   attempt: Schema.optional(Schema.NullOr(messageID)),
-  acknowledged: Schema.optional(Schema.NullOr(messageID)),
   identity: Schema.String, owner: Schema.optional(Schema.String),
   remote_handoff: Schema.optional(Schema.String), hold: Schema.optional(Schema.String),
   receipts: Schema.optional(Schema.Array(receipt)),
