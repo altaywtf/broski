@@ -1,27 +1,19 @@
 name: OpenCode companion
 
 on:
-  pull_request:
   push:
     branches: [main]
 
 permissions: {}
 concurrency:
-  # Pushes to main take turns. Pull requests don't wait for each other.
-  group: release-${{ github.event_name == 'pull_request' && github.run_id || 'main' }}
+  # Pushes to main take turns.
+  group: release-main
   cancel-in-progress: false
   queue: max
 
 jobs:
-  scope:
-    permissions:
-      contents: read
-    uses: ./.github/workflows/scope.yml
-
   plan:
-    if: >-
-      github.event_name == 'push' && github.repository_id == '1513972508' &&
-      github.ref == 'refs/heads/main' && !github.event.forced
+    if: github.repository_id == '1513972508' && !github.event.forced
     permissions:
       contents: read
     uses: uinaf/.github/.github/workflows/plan-track.yml@d8657f12433ae91a85544a61f482270d31c9f44d # v6.7.0
@@ -29,7 +21,7 @@ jobs:
   # The same checks run on pull requests from verify.yml.
   verify:
     needs: plan
-    if: ${{ !cancelled() && github.event_name == 'push' }}
+    if: ${{ !cancelled() }}
     permissions:
       contents: read
     uses: ./.github/workflows/verify.yml
@@ -37,10 +29,8 @@ jobs:
       full: ${{ needs.plan.outputs.version != '' }}
 
   build:
-    needs: [plan, scope]
-    if: >-
-      !cancelled() && needs.plan.result != 'failure' && (needs.plan.outputs.version != '' ||
-      needs.scope.result != 'success' || needs.scope.outputs.run != 'false')
+    needs: plan
+    if: needs.plan.outputs.version != ''
     permissions:
       contents: read
     runs-on: macos-latest
@@ -51,10 +41,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Main keeps a placeholder. Builds that aren't released are 0.0.1.
       - name: Set the version
         env:
-          VERSION: ${{ needs.plan.outputs.version || '0.0.1' }}
+          VERSION: ${{ needs.plan.outputs.version }}
         run: |
           bash packaging/stamp.sh "$VERSION"
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
@@ -86,7 +75,6 @@ jobs:
 
   check-track:
     needs: build
-    if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -116,8 +104,7 @@ jobs:
   attest:
     needs: [plan, verify, build, check-track]
     if: &release >-
-      github.event_name == 'push' && github.repository_id == '1513972508' &&
-      github.ref == 'refs/heads/main' &&
+      github.repository_id == '1513972508' &&
       needs.plan.outputs.binding != '' && needs.plan.outputs.policy != '' &&
       needs.plan.outputs.notes-id != '' && needs.build.outputs.artifact != ''
     runs-on: macos-latest
