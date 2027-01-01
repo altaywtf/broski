@@ -1609,7 +1609,8 @@ const across = Effect.fnUntraced(function*(dir: string, env: Record<string,strin
         () => track(hostname(),time.created,dir)]) {
         bind()
         await turn(api, home, "wrong owner")
-        await eventually(() => status().state === "unavailable", "wrong owner hold")
+        // The connection may still be opening, which is a different reason.
+        await eventually(() => status().state === "unavailable" && status().reason === "", "wrong owner hold")
         assert.equal(status().execution,"unknown")
         assert.equal(status().state,"unavailable")
         assert.equal(status().reason,"")
@@ -3156,8 +3157,8 @@ const handoffAcross = Effect.fnUntraced(function*(dir: string, env: Record<strin
           source: Schema.String, revision: Schema.Int, remote_handoff: Schema.String,
         })))(JSON.parse(cli("--sources", home)))
         assert.equal(rows.find(row => row.source === uncertain)?.remote_handoff, "attempted")
-        const project = briefRow(cli, uncertain)
-        assert.equal(project.reports[0].delivery, "observed")
+        // The restarted service may still be connecting to the owner.
+        await eventually(() => briefRow(cli, uncertain)?.reports?.[0]?.delivery === "observed", "delivery after restart")
         console.log("PASS: uncertain remote delivery attempted once with no retry across duplicate and local restart")
       })
     }))

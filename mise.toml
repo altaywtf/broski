@@ -40,14 +40,15 @@ trap 'rm -rf "$stage"' EXIT
 mkdir -p "$stage/bin" "$stage/share/broski/blood" "$stage/share/broski/desktop"
 BLOOD_CPU=generic blood build --release -o "$stage/bin/broski"
 test "$("$stage/bin/broski" --version)" = "broski $version"
-build=$(shasum -a 256 plugin/{links,messages,projects,server,service,status}.ts plugin/device.js desktop/host.js plugin/bun.lock | shasum -a 256 | cut -d' ' -f1)
+# The bundle without its ID names the build, so nothing that ships can be left out.
+build=$(bun build plugin/server.ts --target=node --minify | shasum -a 256 | cut -d' ' -f1)
 bun build plugin/server.ts --target=node --minify --define "__BROSKI_BUILD__=\"$build\"" --outfile "$stage/share/broski/server.js" --metafile="$stage/meta.json"
 grep -qF "$build" "$stage/share/broski/server.js"
 bun -e '
   const meta = await Bun.file(process.argv[1]).json()
   for (const output of Object.values(meta.outputs)) {
     for (const name of Object.keys(output.inputs)) {
-      if (name !== "desktop/host.js" && name !== "plugin/device.js" && !/^plugin\/(access|links|messages|monitor|projects|server|service|status)\.ts$/.test(name) && !/^plugin\/node_modules\/(@opencode\/client|effect)\/dist\//.test(name))
+      if (name !== "desktop/host.js" && !/^plugin\/[^/]+\.[jt]s$/.test(name) && !/^plugin\/node_modules\/(@opencode\/client|effect)\/dist\//.test(name))
         throw Error("Review bundled dependency and notices: " + name)
     }
   }

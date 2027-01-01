@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
@@ -240,7 +240,7 @@ let buildCounter = 0
 async function newBuild(root: string, id = "fixture-new", fault?: { file: string, at: string, then: string }): Promise<NewBuild> {
   const dir = join(root, `new-${++buildCounter}`)
   mkdirSync(dir)
-  for (const file of ["links.ts", "access.ts", "device.js", "messages.ts", "monitor.ts", "projects.ts", "server.ts", "service.ts", "status.ts"]) {
+  for (const file of readdirSync(PLUGIN).filter(name => /\.[jt]s$/.test(name) && !name.endsWith(".test.ts"))) {
     copyFileSync(join(PLUGIN, file), join(dir, file))
   }
   mkdirSync(join(dir, "../desktop"), { recursive: true })
