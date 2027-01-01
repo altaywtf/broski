@@ -113,6 +113,12 @@ const extractLink = (value: string) => {
   if (markdown) return markdown[1]
 }
 
+/** The conversation a link names, if it is one. */
+export const readLink = (value: string) => {
+  const link = extractLink(value.trim())
+  return link === undefined ? undefined : parseLink(link)
+}
+
 const result = <T extends ConversationGrant>(matches: MatchedConversation<T>[]): ConversationMatch<T> => {
   if (matches.length === 1) return { status: "match", match: matches[0] }
   if (matches.length > 1) return { status: "ambiguous", matches }
