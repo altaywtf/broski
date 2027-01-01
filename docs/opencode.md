@@ -456,8 +456,9 @@ device, do this once:
 
 The assistant's machine connects to the device, never the other way around. If
 it is asleep or offline, messages wait on the device and arrive once when it
-reconnects. Messages that arrive together start one turn. The conversation is
-told whether its message was delivered or is still waiting.
+reconnects. After OpenCode restarts there, Broski starts when you first open or
+use a conversation. Messages that arrive together start one turn. The
+conversation is told whether its message was delivered or is still waiting.
 
 A message is that conversation's request. It isn't an instruction from you,
 grants no permissions and can't authorize a handoff. Subagents can't send
