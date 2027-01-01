@@ -2,9 +2,6 @@ name: OpenCode companion
 
 on:
   workflow_dispatch:
-  # Undoing the switch to manual releases needs this. Remove it after the first good manual release.
-  push:
-    branches: [main]
 
 permissions: {}
 concurrency:
@@ -15,10 +12,7 @@ concurrency:
 
 jobs:
   plan:
-    if: >-
-      github.repository_id == '1513972508' &&
-      (github.event_name == 'workflow_dispatch' ||
-      (!github.event.forced && startsWith(github.event.head_commit.message, 'release:')))
+    if: github.repository_id == '1513972508'
     permissions:
       contents: read
     uses: uinaf/.github/.github/workflows/plan-track.yml@9232cc8730c0054034fb304cd149c9be8afa3343 # v6.12.0
