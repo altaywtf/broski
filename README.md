@@ -34,6 +34,7 @@ Restart OpenCode. In the private conversation, ask **“What changed?”**
 To cancel a task, send `Broski: cancel` as the entire message in its project
 session. Check separately whether the work stopped.
 
+- [Message the assistant from any conversation, on any device](docs/opencode.md#messages-from-your-conversations)
 - [What the model sees and how to revoke access](docs/opencode.md#adopt-and-follow)
 - [Verify a download](docs/opencode.md#verify-a-download) or [upgrade and roll back](docs/opencode.md#upgrade-or-roll-back)
 - [Build from source](docs/opencode.md#build-the-local-package)

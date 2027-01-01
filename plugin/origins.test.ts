@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, setSystemTime, test } from "bun:test"
 import { Effect } from "effect"
+import { deviceOptions } from "./monitor"
 import { currentBrief, inspect } from "./projects"
 import { clientFor, reconcileServices } from "./service"
 
@@ -532,4 +533,14 @@ describe("production inspect over HTTPS origins", () => {
     a.offline = true
     await expect(observe(input)).rejects.toThrow()
   })
+})
+
+test("devices in the plugin options need an HTTPS origin and a profile", () => {
+  expect(deviceOptions({})).toEqual([])
+  expect(deviceOptions({ devices: { "https://my_box.example:8443": "box", "https://other.example:443": "other" } })).toEqual([
+    { origin: "https://my_box.example:8443", profile: "box" }, { origin: "https://other.example", profile: "other" },
+  ])
+  for (const devices of [{ "http://box.example": "box" }, { "https://box.example:abc": "box" }, { "https://box.example/path": "box" },
+    { "https://me@box.example": "box" }, { "https://box.example": ".box" }, { "https://box.example": 1 }, "https://box.example"])
+    expect(() => deviceOptions({ devices })).toThrow()
 })

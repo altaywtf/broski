@@ -4,7 +4,8 @@ import { Service } from "@opencode/client/service"
 import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { errorReason, refusalMessage, run as runCommand, send, type RefusalReason } from "./projects"
+import { run as runCommand } from "./access"
+import { errorReason, refusalMessage, send, type RefusalReason } from "./projects"
 import { reconcileServices } from "./service"
 
 const T = 1_900_000_000_000
@@ -265,7 +266,7 @@ async function harness(options: { local?: boolean; remote?: boolean; connectRemo
 type Harness = Awaited<ReturnType<typeof harness>>
 
 async function run(h: Harness, options: {
-  action?: { conversation: string } | { kind: "milestone" | "blocker" | "decision" | "critical"; topic?: string }
+  action?: { conversation: string }
   onPermission?: () => Promise<void> | void
   deny?: boolean
   messageID?: string
@@ -292,7 +293,7 @@ async function run(h: Harness, options: {
   const call = { sessionID: HOME, agent: "build", messageID, id: "call_fixture",
     signal: new AbortController().signal }
   const result = await send(h.exe, ctx as never, call as never,
-    (options.action ?? { conversation: h.defaultConversation }) as never)
+    options.action ?? { conversation: h.defaultConversation })
   return { result: { ...result, content: result.content ?? "" }, permissions, synthetics }
 }
 

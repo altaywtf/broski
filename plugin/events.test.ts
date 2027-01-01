@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { subscribe } from "./projects"
+import { subscribe } from "./monitor"
 const T = 1_900_000_000_000
 const HOME = "ses_fixture_home"
 const SOURCE = "ses_fixture_remote"

@@ -11,6 +11,7 @@ priv struct ProjectOwner {
     label: str
 }
 
+// kind and topic can go with the ones in ProjectNotice.
 @derive(std.Json)
 priv struct Admission {
     revision: i64
@@ -18,13 +19,6 @@ priv struct Admission {
     kind: str
     topic: str
     receipt: str
-}
-
-@derive(std.Json)
-priv struct ReportedQuery {
-    revision: i64
-    kind: str
-    topic: str
 }
 
 priv fn profile_name(value: str) -> bool {
@@ -49,7 +43,7 @@ priv fn model_reference(value: str) -> bool {
 priv fn companion_command(name: str) -> bool {
     match name {
         "acknowledge" => true
-        "setup" | "adopt" | "coordinator" | "model" | "track" | "handoff-remote" | "verify-outcome" | "untrack" | "brief" | "detach" | "--coordinator" | "--sources" | "--refresh" | "--sync" | "--observe" | "--route" | "--notice" | "--admitted" | "--handoff-remote" | "--reported" | "--take" | "--follow" | "--version" => true
+        "setup" | "adopt" | "coordinator" | "model" | "track" | "handoff-remote" | "verify-outcome" | "untrack" | "brief" | "detach" | "--coordinator" | "--sources" | "--refresh" | "--sync" | "--observe" | "--route" | "--notice" | "--admitted" | "--handoff-remote" | "--follow" | "--version" => true
         _ => false
     }
 }
@@ -190,7 +184,7 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
     if !setup && op != "brief" && op != "detach" && op != "--coordinator" && !sdk_id(session,"ses_") {
         return report(COMPANION_USAGE,2)?
     }
-    let batch = if op == "--refresh" || op == "--sync" || op == "--observe" || op == "--notice" || op == "--admitted" || op == "--handoff-remote" || op == "--reported" { std.sys.Stdio.read_all_bytes(65536)? } else { std.bytes.Bytes.new() }
+    let batch = if op == "--refresh" || op == "--sync" || op == "--observe" || op == "--notice" || op == "--admitted" || op == "--handoff-remote" { std.sys.Stdio.read_all_bytes(65536)? } else { std.bytes.Bytes.new() }
     defer Storage.close()
     if op == "--coordinator" {
         if Storage.reader() != 1 { return report_reason(STORE_UNREADABLE, "store-unreadable", 2)? }
@@ -203,7 +197,7 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
                 FROM projects LEFT JOIN project_status USING(revision) WHERE owner='' AND cancelled IS NULL)))
             FROM companion LEFT JOIN coordinator USING(slot) WHERE ?1=?2),'null')"#,0,0))?
     }
-    if op == "--sources" || op == "--route" || op == "--reported" || op == "brief" {
+    if op == "--sources" || op == "--route" || op == "brief" {
         if Storage.reader() != 1 || !execute("BEGIN") { return report_reason(STORE_UNREADABLE, "store-unreadable", 2)? }
         // An in-place binary upgrade can precede the next loader installation.
         if !companion_schema_current() {
@@ -222,17 +216,6 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
         }
         if op == "--route" { return show_record(notice_route(session))? }
         if op == "--sources" { return show_record(project_sources())? }
-        if op == "--reported" {
-            let query = std.json.decode_bytes<ReportedQuery>(batch.view_of()) catch {
-                std.json.Bad { .. } => return report("Invalid report.",2)?
-            }
-            if query.revision < 1 || query.kind == "handoff" { return report("Invalid report.",2)? }
-            let found = Storage.step(r#"SELECT count(*) FROM project_notices n JOIN projects p USING(revision)
-                WHERE p.source=?1 AND n.revision=CAST(?2->>'revision' AS INTEGER)
-                  AND n.kind=?2->>'kind' AND n.topic=?2->>'topic'"#,session,std.json.encode(query))
-            if found < 0 { return report_reason(STORE_UNREADABLE, "store-unreadable", 2)? }
-            return report(if found == 1 { "recorded" } else { "none" },0)?
-        }
         if !has_companion() { return report("No conversation adopted.",2)? }
         std.sys.Stdio.write_out("Last saved state. Refresh in the adopted conversation.\n")?
         return show_record(companion_brief(false))?
@@ -357,7 +340,6 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
             WHERE action=?2 AND verified IS NULL AND revision IN
             (SELECT revision FROM projects WHERE source=?1 AND latest IS NULL AND cancelled IS NULL AND coverage='current')
             RETURNING 1"#,session,args[2]) == 1 &&
-            Storage.step("UPDATE project_notices SET pending=0 WHERE revision=(SELECT revision FROM projects WHERE source=?1)",session,"")==0 &&
             execute("COMMIT") { return report("Owner verification recorded.",0)? }
         return report("Expected the current project's observed action message.",2)?
     }
@@ -369,11 +351,11 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
             SELECT revision,kind,topic,?2->>'receipt',CAST(unixepoch('subsec')*1000 AS INTEGER)
             FROM project_notices JOIN projects USING(revision) WHERE source=?1 AND revision=?2->>'revision'
             AND message=?2->>'message' AND kind=?2->>'kind' AND topic=?2->>'topic'
-            AND kind IN ('handoff','decision','critical') AND cancelled IS NULL
-            AND (latest IS NULL OR (kind='handoff' AND latest=acknowledged))
+            AND kind='handoff' AND cancelled IS NULL
+            AND (latest IS NULL OR latest=acknowledged)
             AND NOT EXISTS(SELECT 1 FROM project_status s WHERE s.revision=projects.revision AND verified IS NOT NULL)
             ON CONFLICT(revision,kind,topic) DO UPDATE SET receipt=excluded.receipt WHERE admissions.receipt=excluded.receipt
-              AND admissions.kind='handoff' AND EXISTS(SELECT 1 FROM remote_handoffs r
+              AND EXISTS(SELECT 1 FROM remote_handoffs r
                   WHERE r.revision=admissions.revision AND r.state='attempted')
             RETURNING 1"#,session,std.json.encode(a)) == 1 { return report("accepted",0)? }
         return report("Admission unavailable.",2)?
@@ -408,19 +390,12 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
         if result is .Invalid { return report_reason("Invalid notice.","invalid-data",2)? }
         if result is .Busy { return report_reason(STORE_BUSY,"busy",2)? }
         if result is .Unreadable { return report_reason(STORE_UNREADABLE,"store-unreadable",2)? }
-        if result is .Duplicate { return report_reason("Duplicate, stale or unavailable.","duplicate",2)? }
         if result is .Reserved { return report_reason("Duplicate, stale or unavailable.","reserved",2)? }
         if result is .Admitted { return report_reason("Duplicate, stale or unavailable.","admitted",2)? }
         if result is .Cancelled { return report_reason("Duplicate, stale or unavailable.","cancelled",2)? }
         if result is .Review { return report_reason("Duplicate, stale or unavailable.","review",2)? }
         if result is .Completed { return report_reason("Duplicate, stale or unavailable.","completed",2)? }
-        if result is .Limit { return report_reason("Duplicate, stale or unavailable.","limit",2)? }
         return report_reason("Duplicate, stale or unavailable.","changed",2)?
-    }
-    if op == "--take" && args.len() == 2 && adopted(session) {
-        if Storage.step("UPDATE project_notices SET pending=0 WHERE pending=1 AND revision IN (SELECT revision FROM projects LEFT JOIN project_status USING(revision) WHERE cancelled IS NULL AND latest IS NULL AND verified IS NULL)","","") == 0 &&
-            Storage.step("SELECT changes()","","") > 0 { return report("changed",0)? }
-        return report("No pending changes.",2)?
     }
     if op == "--follow" && args.len()==2 && adopted(session) && execute("BEGIN IMMEDIATE") {
         let .Some(notes) = read_record(r#"SELECT json_group_array(json_object(

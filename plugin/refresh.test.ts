@@ -4,7 +4,8 @@ import { Service } from "@opencode/client/service"
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { refresh, refreshSnapshot, sources } from "./projects"
+import { sources } from "./access"
+import { refresh, refreshSnapshot } from "./projects"
 import { reconcileServices } from "./service"
 
 const T = 1_900_000_000_000

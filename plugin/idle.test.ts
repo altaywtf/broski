@@ -3,7 +3,7 @@ import { afterEach, expect, test } from "bun:test"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { subscribe } from "./projects"
+import { subscribe } from "./monitor"
 
 let cleanup: (() => void) | undefined
 afterEach(() => { cleanup?.(); cleanup = undefined })
