@@ -243,6 +243,8 @@ async function newBuild(root: string, id = "fixture-new", fault?: { file: string
   for (const file of ["links.ts", "projects.ts", "server.ts", "service.ts", "status.ts"]) {
     copyFileSync(join(PLUGIN, file), join(dir, file))
   }
+  mkdirSync(join(dir, "../desktop"), { recursive: true })
+  copyFileSync(join(PLUGIN, "../desktop/host.js"), join(dir, "../desktop/host.js"))
   symlinkSync(join(PLUGIN, "node_modules"), join(dir, "node_modules"), "dir")
   // Stands in for the value injected into a packaged build.
   writeFileSync(join(dir, "service.ts"), `const __BROSKI_BUILD__ = ${JSON.stringify(id)}
