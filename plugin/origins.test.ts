@@ -84,7 +84,7 @@ const install = (...list: Fixture[]) => {
     const failure = service.failures.get(url.pathname)
     if (failure) return json({ _tag: "FixtureError", message: "fixture failure" }, failure)
     if (url.pathname === "/api/info") {
-      return json({ version: "2.7.0", pid: service.pid, hostname: service.hostname, urls: [service.origin], paths: { tmp: "/tmp" } })
+      return json({ version: "1.2.3", pid: service.pid, hostname: service.hostname, urls: [service.origin], paths: { tmp: "/tmp" } })
     }
     if (url.pathname === "/api/event") {
       const stream = new ReadableStream<Uint8Array>({

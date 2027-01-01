@@ -1,6 +1,7 @@
 # Set up Broski in OpenCode
 
-Choose a private conversation on a trusted local OpenCode 2.7.0 service.
+Choose a private conversation on a trusted local OpenCode service,
+at the version in [plugin/package.json](../plugin/package.json).
 It keeps its agent, tools and history. Other clients of the same account
 can still see that history.
 
@@ -25,7 +26,7 @@ mise use -g github:altaywtf/broski
 broski --version
 ```
 
-On Apple Silicon with macOS 15 or later and Homebrew 7, trust only the
+On Apple Silicon with macOS 15 or later and a current Homebrew, trust only the
 Broski formula:
 
 ```sh

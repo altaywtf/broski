@@ -54,7 +54,12 @@ bun -e '
 ' "$stage/meta.json"
 compiler=$(dirname "$(command -v blood)")
 cp "$compiler"/{LICENSE,THIRD-PARTY-NOTICES.md,UNICODE-LICENSE.txt} "$stage/share/broski/blood/"
-cp LICENSE packaging/{LICENSE.opencode,NOTICES} "$stage/share/broski/"
+cp LICENSE packaging/LICENSE.opencode "$stage/share/broski/"
+sed -e "s/@BLOOD@/$(blood --version | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+' | head -1)/" \
+  -e "s/@SQLITE@/$(sed -n 's/^#define SQLITE_VERSION  *"\(.*\)"/\1/p' native/sqlite/sqlite3.h)/" \
+  -e "s/@CLIENT@/$(jq -er .version plugin/node_modules/@opencode/client/package.json)/" \
+  -e "s/@EFFECT@/$(jq -er .version plugin/node_modules/effect/package.json)/" packaging/NOTICES > "$stage/share/broski/NOTICES"
+if grep -E '@[A-Z]+@|(Blood|SQLite|client|Effect)  ' "$stage/share/broski/NOTICES"; then echo "Notice versions are missing" >&2; exit 1; fi
 cp plugin/node_modules/effect/LICENSE "$stage/share/broski/LICENSE.effect"
 cp desktop/{plugin.toml,init.js,open.js} "$stage/share/broski/desktop/"
 (cd "$stage/share/broski" && shasum -a 256 -c -) < packaging/notices.sha256

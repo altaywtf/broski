@@ -146,7 +146,7 @@ async function harness(options: {
       const url = new URL(req.url)
       if (req.headers.get("authorization") !== (local ? localAuth : remoteAuth)) return json({ _tag: "Unauthorized" }, 401)
       if (!local && starting) return json({
-        version: "2.7.0", pid: remotePid, hostname: "fixture-owner", urls: [], paths: { tmp: "/tmp" },
+        version: "1.2.3", pid: remotePid, hostname: "fixture-owner", urls: [], paths: { tmp: "/tmp" },
       }, 503)
       if (!local && url.pathname !== "/api/event") {
         remoteReads++
@@ -154,7 +154,7 @@ async function harness(options: {
         if (match) counts.set(match[1]!, (counts.get(match[1]!) ?? 0) + 1)
       }
       if (url.pathname === "/api/info") return json({
-        version: "2.7.0", pid: local ? process.pid : remotePid,
+        version: "1.2.3", pid: local ? process.pid : remotePid,
         hostname: local ? "fixture-local" : "fixture-owner",
         urls: [`http://127.0.0.1:${local ? localPort : remotePort}`], paths: { tmp: "/tmp" },
       })
@@ -199,7 +199,7 @@ async function harness(options: {
     localPort = localServer.port!
     remotePort = remoteServer.port!
     const serviceFile = (id: string, pid: number, port: number, password: string) =>
-      JSON.stringify({ id, pid, url: `http://127.0.0.1:${port}`, version: "2.7.0", password })
+      JSON.stringify({ id, pid, url: `http://127.0.0.1:${port}`, version: "1.2.3", password })
     writeFileSync(join(stateDir, "opencode", "service.json"),
       serviceFile("fixture-local", process.pid, localPort, "fixture-local-secret"), { mode: 0o600 })
     const ownerFile = join(owner, "service.json")

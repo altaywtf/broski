@@ -139,7 +139,7 @@ async function harness(options: { local?: boolean; remote?: boolean; connectRemo
         if (match) counts.set(match[1]!, (counts.get(match[1]!) ?? 0) + 1)
       }
       if (url.pathname === "/api/info") return json({
-        version: "2.7.0", pid: local ? process.pid : process.pid + 1000,
+        version: "1.2.3", pid: local ? process.pid : process.pid + 1000,
         hostname: local ? "fixture-local" : "fixture-owner",
         urls: [`http://127.0.0.1:${local ? localServer?.port : remoteServer?.port}`], paths: { tmp: "/tmp" },
       })
@@ -200,7 +200,7 @@ async function harness(options: { local?: boolean; remote?: boolean; connectRemo
     if (options.local !== false) localServer = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: handler(true) })
     if (options.remote) remoteServer = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: handler(false) })
     const serviceFile = (id: string, pid: number, port: number, password: string) =>
-      JSON.stringify({ id, pid, url: `http://127.0.0.1:${port}`, version: "2.7.0", password })
+      JSON.stringify({ id, pid, url: `http://127.0.0.1:${port}`, version: "1.2.3", password })
     if (localServer) {
       writeFileSync(join(stateDir, "opencode", "service.json"),
         serviceFile("fixture-local", process.pid, localServer.port!, "fixture-local-secret"), { mode: 0o600 })
@@ -658,7 +658,7 @@ describe("remote refusal reasons", () => {
     const same = await harness({ remote: true })
     same.setSources(same.remoteSources())
     writeFileSync(same.ownerFile, JSON.stringify({
-      id: "fixture-local", pid: process.pid, url: `http://127.0.0.1:${same.localPort}`, version: "2.7.0", password: "x",
+      id: "fixture-local", pid: process.pid, url: `http://127.0.0.1:${same.localPort}`, version: "1.2.3", password: "x",
     }))
     const second = await run(same)
     expectRefusal(second.result.content, "Remote", "same service")

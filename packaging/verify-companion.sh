@@ -8,9 +8,10 @@ candidate=$1
 shift
 unset BROSKI_LAB_SLICE
 version=$(opencode --version)
+expected=$(jq -er '.dependencies["@opencode/client"]' plugin/package.json)
 case "$version" in
-  'opencode v2.7.0'|'2.7.0') ;;
-  *) echo "Expected OpenCode 2.7.0, found $version" >&2; exit 2 ;;
+  "opencode v$expected"|"$expected") ;;
+  *) echo "Expected OpenCode $expected, found $version" >&2; exit 2 ;;
 esac
 digest=$(shasum -a 256 "$candidate")
 echo "Verifying $version with $digest"

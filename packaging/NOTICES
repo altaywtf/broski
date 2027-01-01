@@ -1,11 +1,11 @@
 Broski OpenCode companion
 
 Broski: MIT (LICENSE).
-Blood 0.0.27 runtime and standard library: MIT (blood/LICENSE).
+Blood @BLOOD@ runtime and standard library: MIT (blood/LICENSE).
 See blood/THIRD-PARTY-NOTICES.md and blood/UNICODE-LICENSE.txt for the
 upstream notices shipped with that toolchain.
-SQLite 3.55.0 is linked statically and is in the public domain.
+SQLite @SQLITE@ is linked statically and is in the public domain.
 https://sqlite.org/copyright.html
 
-server.js includes @opencode/client 2.7.0 (LICENSE.opencode) and
-Effect 4.1.0 (LICENSE.effect). OpenCode supplies the JavaScript runtime.
+server.js includes @opencode/client @CLIENT@ (LICENSE.opencode) and
+Effect @EFFECT@ (LICENSE.effect). OpenCode supplies the JavaScript runtime.
