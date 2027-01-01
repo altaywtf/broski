@@ -1167,6 +1167,52 @@ const boundaries = async (api: API, home: string, cli: (...args: string[]) => st
   console.log("PASS: native child callback")
 }
 
+// The assistant gets this list with every turn. However long it is, a turn must neither fail nor lose a project.
+const manyProjects = async (api: API, cli: (...args: string[]) => string) => {
+  const create = async (title?: string) => idOf(await api("session", { title, model: { providerID: "fixture", id: "dummy" } })).id
+  const home = await create("Juno")
+  cli("adopt", home)
+  const task = "Check the nightly build ".padEnd(512, "and report ")
+  const leads: string[] = []
+  for (let i = 0; i < 200; i++) {
+    const lead = await create(`Project ${i} ${"with a long name ".repeat(10)}`)
+    cli("track", lead, task)
+    leads.push(lead)
+  }
+  const started = Date.now()
+  const snapshot = await turn(api, home, "what are you tracking")
+  const took = Date.now() - started
+  assert(!snapshot.includes("Responsibility refresh failed"), "a long list failed the refresh")
+  for (const lead of leads) assert(snapshot.includes(`broski://conversation/${lead}?`), `${lead} is missing from the turn`)
+  assert.equal(snapshot.split("Check the nightly build").length - 1, 10, "projects described in full")
+  assert.equal(readBrief(cli).responsibilities.filter((row: BriefRow) => row.state === "active").length, leads.length, "projects checked")
+
+  const ask = async (conversations?: string[]) => {
+    tool = { name: "broski_projects", arguments: JSON.stringify({ conversations }) }
+    await api(`session/${home}/prompt`, { text: "check them" })
+    await wait(api, home)
+    const turns = await api(`session/${home}/message?type=assistant&order=desc&limit=2`) as
+      { content?: { type: string, name?: string, state?: { content?: { text?: string }[] } }[] }[]
+    const part = turns.flatMap(({ content }) => content ?? []).find(({ name }) => name === "broski_projects")
+    const result = part?.state?.content?.map(({ text }) => text ?? "").join("")
+    assert(result && result.startsWith("{") && result.endsWith("}"), `${result?.length} characters: ${(result ?? JSON.stringify(part)).slice(-600)}`)
+    return JSON.parse(result) as
+      { fresh?: boolean, projects?: { conversation: string, task: string }[], others?: Record<string, number>, unavailable?: string }
+  }
+  const all = await ask()
+  assert.equal(all.fresh, true)
+  assert.equal(all.projects?.length, 10)
+  assert.deepEqual(all.others, { idle: leads.length - 10 })
+  // The oldest one only has a line above.
+  const link = snapshot.match(new RegExp(`broski://conversation/${leads[0]}\\?[^)\\s"\\\\]+`))![0]
+  const one = await ask([link])
+  assert.deepEqual(one.projects?.map(row => [row.conversation.includes(leads[0]), row.task]), [[true, task]])
+  assert.equal(one.others, undefined)
+  assert((await ask(["no such project"])).unavailable?.includes("matches none or several"))
+  cli("detach")
+  console.log(`PASS: a turn and a check with ${leads.length} projects lose none (${took} ms, ${snapshot.length} characters)`)
+}
+
 const routes = async (api: API, cli: (...args:string[]) => string, dir: string) => {
   const create = async () => idOf(await api("session", {
     model: { providerID:"fixture", id:"dummy", variant:"captain" },
@@ -1704,6 +1750,7 @@ const across = Effect.fnUntraced(function*(dir: string, env: Record<string,strin
     const owner = yield* server(peer, remote)
     const api = yield* server(dir, env, owner.port)
     return yield* Effect.tryPromise(async () => {
+      await manyProjects(api,cli)
       await routes(api,cli,dir)
       const home = idOf(await create(api,dir)).id
       cli("adopt", home)
@@ -3593,7 +3640,6 @@ const lab = Effect.gen(function*() {
     await workerRoles(api, home, cli, dir, project, unrelated)
     await conversationNames(api, home, cli, dir)
     for (let i = 1; i < 8; i++) cli("track", `ses_test_${i}`, "active")
-    assert.throws(() => cli("track", "ses_extra", "over limit"))
     for (let batch = 0; batch < 3; batch++) {
       assert.equal(submit(grants().map((g, i) => ({
         ...g, coverage: "current", latest: `msg_${batch}_${i}`, cancel: `msg_${batch}_${i}`,

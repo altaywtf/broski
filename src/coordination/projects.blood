@@ -89,10 +89,22 @@ priv fn adopted(session: str) -> bool needs { Storage } {
     Storage.step("SELECT count(*) FROM companion WHERE session=?1",session,"") == 1
 }
 
+// Why this can't be tracked, or "" if nothing speaks against it.
+priv fn track_refusal(source: str, task: str) -> str needs { Storage } {
+    if !has_companion() { return "No conversation adopted. Run broski adopt SESSION first." }
+    if adopted(source) { return "That is the adopted conversation itself. Track an independent project session." }
+    if !valid_text(task) { return "The task must be plain text and not blank." }
+    if task.len() > 512 { return "The task is ${task.len()} bytes long. The limit is 512." }
+    if Storage.step("SELECT count(*) FROM projects WHERE source=?1",source,"") == 1 {
+        return "That session already has a task. Run broski untrack $source before giving it another one."
+    }
+    ""
+}
+
 priv fn track_project(source: str, task: str, owner: str) -> bool needs { Storage } {
-    valid_text(task) && task.len() <= 512 && execute("BEGIN IMMEDIATE") && Storage.step(r#"INSERT INTO projects(slot,source,task,since)
+    execute("BEGIN IMMEDIATE") && Storage.step(r#"INSERT INTO projects(slot,source,task,since)
         SELECT slot,?1,?2,CAST(unixepoch('subsec')*1000 AS INTEGER) FROM companion
-        WHERE session<>?1 AND (SELECT count(*) FROM projects WHERE cancelled IS NULL)<8
+        WHERE session<>?1
         ON CONFLICT DO NOTHING RETURNING 1"#,source,task) == 1 &&
     Storage.step("UPDATE projects SET owner=?2 WHERE source=?1 RETURNING 1",source,owner) == 1 &&
     execute("COMMIT")
@@ -387,10 +399,7 @@ priv fn companion_brief(include_private: bool) -> Option<str> needs { Storage } 
     // Only the plugin gets the private numbers and labels it joins on. It strips
     // them before the assistant sees a row; `broski brief` never prints them.
     let scope = if include_private { 1 } else { 0 }
-    // 24 rows at 4 KiB each (2x escaped tasks, names up to 800 bytes), plus 8 active rows
-    // with up to 3 KiB of escaped reason and one handoff each. Allow framing
-    // inside 256 KiB, reserving the final byte for the CLI newline.
-    read_record_bounded(r#"SELECT json_object('identity','Broski, personal assistant','responsibilities',
+    read_record(r#"SELECT json_object('identity','Broski, personal assistant','responsibilities',
         json_group_array(json(CASE WHEN ?1=1 THEN record
         ELSE json_remove(record,'$.source','$.project','$.owner','$.service','$.title') END) ORDER BY revision))
         FROM (SELECT revision,json_object('source',CASE WHEN owner='' THEN source END,'project',revision,
@@ -427,7 +436,7 @@ priv fn companion_brief(include_private: bool) -> Option<str> needs { Storage } 
                 WHERE n.revision=projects.revision AND n.kind='handoff' AND (coverage='current' OR receipt IS NOT NULL)) END)) AS record
         FROM projects LEFT JOIN project_status USING(revision) WHERE ?2=0 AND (cancelled IS NULL OR revision IN (
             SELECT revision FROM projects WHERE cancelled IS NOT NULL ORDER BY checked DESC,revision DESC LIMIT 16
-        )))"#,scope,0,256 * 1024 - 1)
+        )))"#,scope,0)
 }
 
 @derive(std.Json)
@@ -485,7 +494,6 @@ priv enum Reconcile {
 }
 
 priv fn reconcile_projects(updates: Vec<ProjectUpdate>, partial: bool) -> Reconcile needs { Storage } {
-    if updates.len() > 8 { return .Invalid }
     let begin = Storage.step("BEGIN IMMEDIATE", "", "")
     if begin == -2 { return .Busy }
     if begin != 0 { return .Unreadable }

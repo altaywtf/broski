@@ -34,7 +34,22 @@ function projectStatus(state: string, execution: string, reason: string, verifie
   return "unknown"
 }
 
-export function projectStatuses(brief: string, sources: readonly StatusSource[], now = Date.now()) {
+/** How many conversations one answer describes in full. OpenCode cuts off a tool's answer at 50 KB, and a turn pays for each. */
+export const detailLimit = 10
+/** The rows to describe in full: what needs attention first, finished work last, and the newest first among equals. */
+export const inFull = (rows: readonly Record<string, unknown>[]) => {
+  const urgency = (row: Record<string, unknown>) =>
+    row.state === "cancelled" ? 4
+    : row.state === "review" || row.state === "pending" || row.execution === "running" || Number(row.active_children) > 0 ? 0
+    : row.verified_outcome ? 4
+    : row.state === "unavailable" ? 1
+    : row.missing === "admission" || row.missing === "delivery" ? 2 : 3
+  return new Set(rows.map((row, index) => ({ row, index, rank: urgency(row) }))
+    .sort((a, b) => a.rank - b.rank || b.index - a.index).slice(0, detailLimit).map(({ row }) => row))
+}
+
+export function projectStatuses(brief: string, sources: readonly StatusSource[], now = Date.now(), fresh = true,
+  only?: ReadonlySet<string>) {
   let parsed: unknown
   try {
     parsed = JSON.parse(brief)
@@ -42,7 +57,10 @@ export function projectStatuses(brief: string, sources: readonly StatusSource[],
     throw Error("Malformed project snapshot")
   }
   if (!record(parsed) || !Array.isArray(parsed.responsibilities)) throw Error("Malformed project snapshot")
-  const projects = parsed.responsibilities.map(raw => {
+  const rows = only ? parsed.responsibilities.filter(raw => record(raw) && typeof raw.session === "string" && only.has(raw.session)) : parsed.responsibilities
+  const full = inFull(rows.filter(record))
+  const others: Record<string, number> = {}
+  const projects = rows.flatMap(raw => {
     if (!record(raw) || typeof raw.project !== "number" || typeof raw.task !== "string" ||
         typeof raw.state !== "string" || typeof raw.execution !== "string") {
       throw Error("Malformed project status")
@@ -78,6 +96,10 @@ export function projectStatuses(brief: string, sources: readonly StatusSource[],
         : evidence
           ? { kind: "evidence", id: evidence, age_ms: age(observed ?? checked, now) }
           : null
+    if (!full.has(raw)) {
+      others[status] = (others[status] ?? 0) + 1
+      return []
+    }
     return {
       conversation: conversationMarkdown(name, source && grantLink(source)),
       task: raw.task,
@@ -109,8 +131,10 @@ export function projectStatuses(brief: string, sources: readonly StatusSource[],
   })
   return {
     identity: typeof parsed.identity === "string" ? parsed.identity : "Broski, personal assistant",
-    fresh: true,
+    fresh,
     checked_ms: now,
     projects,
+    // Each of them has a line in the turn's own list.
+    ...Object.keys(others).length ? { others } : {},
   }
 }

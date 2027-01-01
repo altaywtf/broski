@@ -184,7 +184,7 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
     if !setup && op != "brief" && op != "detach" && op != "--coordinator" && !sdk_id(session,"ses_") {
         return report(COMPANION_USAGE,2)?
     }
-    let batch = if op == "--refresh" || op == "--sync" || op == "--observe" || op == "--notice" || op == "--admitted" || op == "--handoff-remote" { std.sys.Stdio.read_all_bytes(65536)? } else { std.bytes.Bytes.new() }
+    let batch = if op == "--refresh" || op == "--sync" || op == "--observe" || op == "--notice" || op == "--admitted" || op == "--handoff-remote" { std.sys.Stdio.read_all_bytes(std.u64.MAX)? } else { std.bytes.Bytes.new() }
     defer Storage.close()
     if op == "--coordinator" {
         if Storage.reader() != 1 { return report_reason(STORE_UNREADABLE, "store-unreadable", 2)? }
@@ -306,7 +306,10 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
             }
             if owner.len() > 2048 { return report(COMPANION_USAGE,2)? }
         }
-        if !companion_schema() || !track_project(session,args[2],owner) { return report("Check adoption, independent source and task (1–512 bytes, up to eight projects). Untrack before changing a task.",2)? }
+        if !companion_schema() { return report_reason(STORE_UNREADABLE, "store-unreadable", 2)? }
+        let refusal = track_refusal(session,args[2])
+        if !refusal.is_empty() { return report(refusal,2)? }
+        if !track_project(session,args[2],owner) { return report("The private store did not save it. Try again.",2)? }
         return report("Tracking. Send “Broski: cancel” in that project to cancel this responsibility.",0)?
     }
     if op == "handoff-remote" && args.len() == 3 && (args[2] == "on" || args[2] == "off") {

@@ -9,6 +9,7 @@ import {
 } from "./access"
 import { clientFor, rememberChildren } from "./service"
 import { conversationMarkdown, conversationName, grantLink, withObserved } from "./links"
+import { inFull } from "./status"
 import {
   admit, admitLocal, cliProblem, collect, genericStoreProblem, handoffID, handoffText, localDelivery, notAdopted,
   resolveOwnerState, settleOwner, storeFailureMessage, storeProblemText, syntheticMessage,
@@ -190,6 +191,11 @@ const observe = Effect.fnUntraced(function*(endpoint: Target, id: string, grant:
   )
 })
 
+// A check stops here and saves what it has, before the turn or tool call waiting for it gives up.
+export const limits = { checkMs: 16_000 }
+// When each conversation was last checked. The longest unchecked go first, so every one gets its turn.
+const checked = new Map<string, number>()
+
 export const refreshSnapshot = Effect.fnUntraced(function*(exe: string, id: string, grants: readonly (typeof source.Type)[], partial = false,
   superseded?: (source: string) => boolean, select?: (grant: typeof source.Type) => boolean) {
   const endpoint = yield* local().pipe(Effect.catch(() => Effect.succeed(undefined)))
@@ -203,28 +209,33 @@ export const refreshSnapshot = Effect.fnUntraced(function*(exe: string, id: stri
     ? (grant: typeof source.Type) => initialSources.has(grant.source)
     : (_grant: typeof source.Type) => true)
   const cache = new Map<string, Observation>()
+  const deadline = Date.now() + limits.checkMs
   let currentGrants: readonly (typeof source.Type)[] = grants
   let latestGrants: readonly (typeof source.Type)[] | undefined
   let retries = 0
   for (;;) {
-    const updates = yield* Effect.forEach(currentGrants, grant => Effect.gen(function*() {
+    const order = [...currentGrants].sort((a, b) => (checked.get(a.source) ?? 0) - (checked.get(b.source) ?? 0))
+    const checks = Effect.forEach(order, grant => Effect.gen(function*() {
       const key = observationKey(grant)
       const cached = cache.get(key)
-      if (cached) return cached
+      if (cached) return
       if (!superseded) yield* settleOwner(grant)
       const observation = yield* observe(endpoint, id, grant, exe)
       cache.set(key, observation)
-      return observation
-    }), { concurrency: 8 })
+      checked.set(grant.source, Date.now())
+    }), { concurrency: 8, discard: true })
+    yield* superseded ? checks : checks.pipe(Effect.timeoutOption(Math.max(0, deadline - Date.now())))
+    const updates = currentGrants.flatMap(grant => cache.get(observationKey(grant)) ?? [])
+    const complete = updates.length === currentGrants.length
     const current = superseded ? updates.filter(update => !superseded(update.source)) : updates
     if (superseded && !current.length) return { reason: "Newer evidence pending.", hold: false }
-    const outcome = yield* run(exe, partial ? "--sync" : "--refresh", id, JSON.stringify(current)).pipe(
+    const outcome = yield* run(exe, partial || !complete ? "--sync" : "--refresh", id, JSON.stringify(current)).pipe(
       Effect.map(brief => ({ brief })),
       Effect.catch(error => Effect.succeed({ problem: cliProblem(error) })),
     )
     if ("brief" in outcome) {
       if (!outcome.brief) return { reason: genericStoreProblem, hold: true }
-      return { brief: outcome.brief, observations: current, latestGrants }
+      return { brief: outcome.brief, observations: current, latestGrants, complete }
     }
     const problem = outcome.problem
     if ((problem === "project-list-changed" || problem === "project-changed") && retries < 2) {
@@ -255,7 +266,9 @@ const privateRows = Schema.fromJsonString(Schema.Struct({
 // named link instead; `external` keeps the last-reconciled warning meaningful.
 const assistantSnapshot = (brief: string, grants: readonly (typeof source.Type)[]) => {
   const { identity, responsibilities } = Schema.decodeUnknownSync(privateRows)(brief)
-  return JSON.stringify({ identity, responsibilities: responsibilities.map(row => {
+  const full = inFull(responsibilities)
+  const others: string[] = []
+  const rows = responsibilities.flatMap(row => {
     const { project, owner: _owner, service, source: _source, title, conversation: _conversation, ...rest } = row
     const grant = grants.find(g => g.revision === project)
     // Name rows exactly as handoff matching does, so every shown name is accepted.
@@ -263,9 +276,14 @@ const assistantSnapshot = (brief: string, grants: readonly (typeof source.Type)[
       typeof title === "string" ? title : grant?.title,
       typeof row.task === "string" ? row.task : grant?.task,
     )
-    return { conversation: conversationMarkdown(name, grant && grantLink(grant)), ...rest,
-      ...(service === "external" ? { external: true } : {}) }
-  }) })
+    const conversation = conversationMarkdown(name, grant && grantLink(grant))
+    if (!full.has(row)) {
+      others.push(`${conversation}: ${row.verified_outcome ? "verified" : row.state === "active" ? row.execution : row.state}`)
+      return []
+    }
+    return { conversation, ...rest, ...(service === "external" ? { external: true } : {}) }
+  })
+  return JSON.stringify({ identity, responsibilities: rows, ...others.length ? { others } : {} })
 }
 
 export const refresh = Effect.fnUntraced(function*(exe: string, id: string, grants: readonly (typeof source.Type)[]) {
@@ -277,6 +295,7 @@ export const refresh = Effect.fnUntraced(function*(exe: string, id: string, gran
   if (brief === undefined) return hold
   return `Broski personal assistant responsibilities. Preserve your configured identity. This private snapshot supersedes earlier lists of tracked work.
 Report each responsibility by its conversation link, copied exactly as given. Never invent or alter links. Never call a conversation by number, owner or machine label. Never treat an external conversation as a local session. Use evidence message IDs where relevant.
+\`others\` gives finished and less urgent ones a line each. They are still tracked. Before you report on one or act on it, ask broski_projects for its details by link.
 Only active items are current. Hold review, pending or unavailable items for the owner. Only the owner may acknowledge steering with the exact review evidence ID; never run the acknowledgement yourself. If an unavailable item includes a reason, tell the owner the reason and required recovery; never rebind or treat another directory as current.
 Active describes responsibility only. Execution is a separate observation. Idle never proves completion. Check unfinished idle conversations quietly; do not wake, retry or resume them. External observations are the last reconciled state. Use broski_projects for an explicit fresh check.
 Reserved is an attempt, accepted is admission, queued is inbox evidence, observed is a synthetic message. A later completed tool is activity only, not proof of causality or success. Only owner verification establishes an outcome.

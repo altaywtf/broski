@@ -6,7 +6,11 @@ age. For a fresh check, ask the adopted assistant to use `broski_projects`.
 
 ## Direct assistant status path
 
-`broski_projects` takes no arguments. It checks only enrolled projects,
+Without arguments, `broski_projects` checks every enrolled project. With
+`conversations`, a list of up to ten links, it checks only those. In a longer
+list, the ten most urgent get full details and `others` counts the rest by
+status. If time runs out, the answer says `fresh: false`, the remaining rows
+come from the last check and the next check starts with them. It works
 without waking sessions, delegating work or changing permissions. Workers
 and their descendants cannot call it. The plugin reads history for steering
 and cancellation but leaves message bodies out of the result.

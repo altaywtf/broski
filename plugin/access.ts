@@ -70,7 +70,7 @@ export const run = (exe: string, op: string, id: string, input = "", ready?: () 
       if (ready && !ready()) return reject(Error("Reservation precondition changed"))
       const { HOME, XDG_DATA_HOME, XDG_CONFIG_HOME } = process.env
       const child = execFile(exe, [op, id], {
-        env: { HOME, XDG_DATA_HOME, XDG_CONFIG_HOME }, cwd: "/", signal, timeout: 1500, maxBuffer: 256 * 1024,
+        env: { HOME, XDG_DATA_HOME, XDG_CONFIG_HOME }, cwd: "/", signal, timeout: 1500, maxBuffer: Infinity,
       }, (error, out, err) => error ? reject(new CliFailure(parseProblem(err), parseReason(err))) : resolve(out.trim()))
       child.stdin?.on("error", reject).end(input)
     }),
