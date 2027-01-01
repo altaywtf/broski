@@ -7,6 +7,7 @@ import { Effect, Schema, Semaphore } from "effect"
 import { execFile } from "node:child_process"
 import { lstat, readFile } from "node:fs/promises"
 import { dirname, resolve } from "node:path"
+import type { Workers } from "./device"
 import { readService, type Binding } from "./service"
 
 export const sessionID = Schema.String.check(Schema.isPattern(/^ses_[a-zA-Z0-9_-]+$/))
@@ -184,5 +185,8 @@ export const policy = Schema.fromJsonString(Schema.NullOr(Schema.Struct({
   projects: Schema.Array(Schema.Struct({ source: sessionID, identity: Schema.String })),
 })))
 export type Policy = NonNullable<typeof policy.Type>
+/** What devices need to choose a model for the workers of `leads`. */
+export const workersOf = (p: Policy, leads: readonly string[]): Workers =>
+  p.active !== false && p.worker ? { leads, model: p.worker } : { leads }
 type Editor = Parameters<Parameters<Plugin.Context["tool"]["transform"]>[0]>[0]
 export type Call = Parameters<Parameters<Editor["add"]>[0]["execute"]>[1]

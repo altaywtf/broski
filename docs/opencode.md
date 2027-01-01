@@ -530,14 +530,21 @@ broski model ses_home coordinator provider/coordinator-model
 
 Broski does not change a session's selected model. Choose models in
 OpenCode's picker or pass one when creating a session; the saved coordinator
-preference is not applied automatically. Native `subagent` calls from the
-adopted assistant use the worker preference for new workers. Follow-ups keep
-the worker's saved model. An explicit model overrides either choice.
-Unavailable worker models and busy-worker switches
-fail instead of falling back. Local project leads receive the worker
-preference as optional guidance, and external services keep their own models.
-`broski model ses_home off` clears both preferences; coordinator off or
-detach also clears them.
+preference is not applied automatically.
+
+New workers that the assistant or a tracked conversation starts with OpenCode's
+`subagent` tool get the worker model, and so do the workers of those workers.
+This includes tracked conversations on other devices, even while the assistant's
+machine is offline. Follow-ups keep the worker's model. A model named in the call
+always wins. Conversations that aren't tracked stay as they are.
+
+If the worker model isn't available on a device, no worker starts and the call
+says why. The same happens on a device that has an assistant but hasn't been told
+the worker model since its plugin was updated.
+
+`broski model ses_home off` clears both preferences; coordinator off or detach
+also clears them. After `detach`, other devices keep the last worker model: run
+`broski model ses_home off` first, while they are connected.
 
 ## Verify locally
 

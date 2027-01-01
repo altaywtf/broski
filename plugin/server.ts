@@ -2,32 +2,16 @@ import type { Plugin } from "@opencode/plugin"
 import { Effect, Schema } from "effect"
 import { projectStatuses } from "./status"
 import { withObserved } from "./links"
-import { device } from "./device"
-import { type Policy, run, policy, sources, local, runtime } from "./access"
+import { device, leadOf } from "./device"
+import { type Policy, run, policy, sources, local, runtime, workersOf } from "./access"
 import { outgoing, sendMessage } from "./messages"
 import { deviceOptions, subscribe } from "./monitor"
 import { handoff, lead, send } from "./handoff"
 import { executionAt, hold, inspect, refresh, refreshSnapshot } from "./refresh"
-import { lookup, notAdopted, resolveOwner, root, storeFailureMessage } from "./tracked"
+import { lookup, notAdopted, root, storeFailureMessage } from "./tracked"
 
 const routing = (p?: Policy | null) => p && p.active !== false && (p.worker || p.coordinator) ? p : undefined
-const managed = (p: Policy, id: string) => p.projects.find(project => project.source === id)
-const isOwner = async (p: Policy, id: string) => Effect.runPromise(Effect.gen(function*() {
-  const endpoint = yield* local()
-  if (!endpoint || !(yield* root(endpoint, p.id))) return false
-  const project = managed(p,id)
-  return p.id === id || !!(project && (yield* resolveOwner(endpoint, project)))
-}).pipe(Effect.timeout("2 seconds"), Effect.catch(() => Effect.succeed(false))))
-
-const callerRoot = async (ctx: Plugin.Context, p: Policy, id: string) => {
-  for (let depth = 0; depth < 32; depth++) {
-    if (id === p.id || managed(p,id)) return id
-    const session = await ctx.session.get({ sessionID: id })
-    if (!session.parentID || session.fork || session.time.archived !== undefined) return
-    id = session.parentID
-  }
-  throw Error("Broski: cannot establish worker ancestry.")
-}
+const managed = (p: Policy, id: string) => p.projects.some(project => project.source === id)
 const sessionAdmin = (tool: string) => /^opencode[._]session[._]/.test(tool)
 const managedWorker = async (ctx: Plugin.Context, p: Policy, id: string) => {
   for (let depth = 0; depth < 32; depth++) {
@@ -88,35 +72,16 @@ export default (exe: string): Plugin.Plugin => ({
       if (policy && sessionAdmin(tool) && await managedWorker(ctx, policy, sessionID).catch(() => true))
         throw Error("Broski: management and cross-session tools are unavailable to worker descendants. Return the result to your parent session; do not prompt other sessions.")
       const p = routing(policy)
-      if (p && tool === "subagent") {
-        const parent = await callerRoot(ctx,p,sessionID)
-        if (parent === p.id) {
-          if (!current || !await isOwner(p,parent) || event.info?.name !== tool || !event.input || typeof event.input !== "object")
-            throw Error("Broski: worker route unavailable.")
-          const input = event.input
-          const explicit = "model" in input && input.model
-          const resume = "sessionID" in input && typeof input.sessionID === "string" && input.sessionID
-          // A follow-up keeps the existing worker's saved model unless the caller explicitly requests one.
-          const model = explicit || (resume ? undefined : p.worker)
-          if (model !== undefined && (typeof model !== "string" || !modelRef(model)))
-            throw Error("Broski: configure a worker model before delegating.")
-          if (resume) {
-            const child = await ctx.session.get({ sessionID: resume })
-            if (child.id !== resume || child.parentID !== sessionID || child.fork !== undefined || child.time.archived !== undefined)
-              throw Error("Broski: cannot switch a running or mismatched worker. Leave the existing turn alone.")
-            if (model !== undefined) {
-              const ref = modelRef(model)!
-              const switching = child.model?.providerID !== ref.providerID || child.model.id !== ref.id || child.model.variant !== ref.variant
-              if (switching) {
-                const endpoint = await Effect.runPromise(local())
-                if (!endpoint || await Effect.runPromise(executionAt(endpoint, child.id)) !== "idle")
-                  throw Error("Broski: cannot switch a running or mismatched worker. Leave the existing turn alone.")
-              }
-            }
-          }
-          event.input = model === undefined ? input : { ...input, model }
-        }
-      }
+      const input = event.input
+      if (!p || tool !== "subagent" || typeof input !== "object" || !input || !("sessionID" in input) || typeof input.sessionID !== "string" || !input.sessionID) return
+      if (await leadOf(ctx, sessionID, [p.id, ...p.projects.map(({ source }) => source)]) !== p.id) return
+      const child = await ctx.session.get({ sessionID: input.sessionID })
+      const ref = "model" in input && typeof input.model === "string" ? modelRef(input.model) : undefined
+      const switching = ref && (child.model?.providerID !== ref.providerID || child.model.id !== ref.id || child.model.variant !== ref.variant)
+      const endpoint = switching ? await Effect.runPromise(local()) : undefined
+      if (child.parentID !== sessionID || child.fork !== undefined || child.time.archived !== undefined ||
+        (switching && (!endpoint || await Effect.runPromise(executionAt(endpoint, child.id)) !== "idle")))
+        throw Error("Broski: cannot switch a running or mismatched worker. Leave the existing turn alone.")
     })
     // A previous match may route a generic warning, never authorize a read.
     let lastMatch: string | undefined
@@ -225,7 +190,7 @@ export default (exe: string): Plugin.Plugin => ({
       const current = await load()
       const policy = current === undefined ? known : current
       const guidance = !worker && !text && await Effect.runPromise(
-        lead(exe, event.sessionID, event.tools.subagent ? policy?.worker ?? undefined : undefined).pipe(
+        lead(exe, event.sessionID).pipe(
           Effect.timeout("4 seconds"), Effect.catch(() => Effect.succeed(undefined)),
         ),
       )
@@ -238,7 +203,11 @@ export default (exe: string): Plugin.Plugin => ({
       if (taken) event.system.push({ type: "text",
         text: `Broski: another assistant, on ${taken}, gets the messages from at least one device instead of you. Tell your owner once. If you should get them, they can run broski adopt ${event.sessionID} on this machine.` })
     })
-    const dispose = await device(ctx, () => runtime.monitor?.collect?.())
+    const dispose = await device(ctx, () => runtime.monitor?.collect?.(), async () => {
+      const current = await load()
+      const p = current === undefined ? known : current
+      return p ? workersOf(p, [p.id, ...p.projects.map(({ source }) => source)]) : undefined
+    })
     const stop = subscribe(exe, devices)
     return async () => {
       stop()

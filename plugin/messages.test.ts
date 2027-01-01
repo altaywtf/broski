@@ -62,7 +62,7 @@ test("a plugin that finishes loading asks to be collected from", async () => {
   const steps: string[] = []
   await install({
     rpc: { register: async () => (steps.push("ready"), { events: { emit: async () => {} }, dispose: async () => {} }) },
-    tool: { transform: async () => {} }, session: { hook: async () => {} },
+    tool: { transform: async () => {}, hook: async () => {} }, session: { hook: async () => {} },
   } as unknown as Plugin.Context, () => steps.push("collect"))
   expect(steps).toEqual(["ready", "collect"])
 })

@@ -13,7 +13,7 @@ import { hostTag } from "../desktop/host.js"
 import { conversationLink, conversationMarkdown, conversationName, readLink } from "./links"
 import { clientFor, type Binding } from "./service"
 import {
-  independent, info, local, policy, read, run, runtime, sessionID, sessionProblem, sources, type Call, type Target,
+  independent, info, local, policy, read, run, runtime, sessionID, sessionProblem, sources, workersOf, type Call, type Target,
 } from "./access"
 
 const messageID = Schema.String.check(Schema.isPattern(/^msg_\w+$/u))
@@ -51,6 +51,8 @@ export const collectMessages = Effect.fnUntraced(function*(exe: string, home: st
   const adopted = adoption.adopted ?? 0
   const taken = runtime.taken ??= new Map()
   const { here, client } = yield* localClient
+  // This machine reads its own store instead.
+  const leads = device && ((yield* run(exe, "--sources", home).pipe(Effect.flatMap(Schema.decodeUnknownEffect(sources)))) ?? []).map(({ source }) => source)
   const box = (device ? clientFor(device) : client).rpc(mailbox)
   while (true) {
     const assistant = yield* independent(here, home)
@@ -58,7 +60,7 @@ export const collectMessages = Effect.fnUntraced(function*(exe: string, home: st
     const collected = yield* Effect.tryPromise(signal => box.collect({
       assistant: conversationName(assistant.title, "the assistant"), adopted,
       // The rest can change with the network.
-      host: hostname().split(".")[0],
+      host: hostname().split(".")[0], ...leads && { workers: workersOf(adoption, leads) },
     }, { signal })).pipe(Effect.flatMap(Schema.decodeUnknownEffect(waiting)))
     if (collected.taken !== undefined) {
       // The owner and the model both read this name, and another device supplies it.

@@ -246,7 +246,7 @@ const save = Effect.fnUntraced(function*(exe: string, grant: Grant, message: str
   return { saved: true }
 })
 
-export const lead = Effect.fnUntraced(function*(exe: string, id: string, worker?: string) {
+export const lead = Effect.fnUntraced(function*(exe: string, id: string) {
   const initial = yield* lookup(exe, id)
   if (!initial || initial.source !== id) return
   const checked = yield* active(initial)
@@ -258,11 +258,8 @@ export const lead = Effect.fnUntraced(function*(exe: string, id: string, worker?
   // The synthetic turn can start before the sender records --admitted.
   const delivered = grant.handoff && (yield* localDelivery(endpoint, grant, grant.receipt))
   if (delivered && (yield* lookup(exe, id))?.revision !== grant.revision) return
-  const preference = worker
-    ? `\nWorker model preference for native subagents: ${JSON.stringify(worker)}. Pass it as the model argument when delegating if available and appropriate; you choose the model.`
-    : ""
   return `You lead this tracked project. Keep routine progress and evidence here. Never prompt the assistant as the user. Normal child-agent callbacks stay native. Respect real user steering, approvals and stops.
-${delivered ? `The assistant handed off this task. Continue within existing authorization only. Task data: ${JSON.stringify(grant.handoff)}` : "Tracking alone assigns no new work."}${preference}`
+${delivered ? `The assistant handed off this task. Continue within existing authorization only. Task data: ${JSON.stringify(grant.handoff)}` : "Tracking alone assigns no new work."}`
 })
 
 const sendRemote = async (exe: string, ctx: Plugin.Context, call: Call, target: typeof source.Type, name: string) => {
