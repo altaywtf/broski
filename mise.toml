@@ -2,24 +2,39 @@
 bun = "1.5.0"
 "github:anomalyco/blood" = "0.0.30"
 
-[tasks.setup]
-description = "Fetch Blood dependencies, build pinned SQLite and install locked plugin dependencies"
+[tasks.setup-cli]
+description = "Fetch Blood dependencies and build pinned SQLite"
 run = """
 blood pkg fetch
 blood run lab/setup_sqlite.blood
-bun install --cwd plugin --frozen-lockfile --ignore-scripts
 """
+
+[tasks.setup-plugin]
+description = "Install locked plugin dependencies"
+run = "bun install --cwd plugin --frozen-lockfile --ignore-scripts"
+
+[tasks.setup]
+description = "Set up the CLI and the plugin"
+depends = ["setup-cli", "setup-plugin"]
+
+[tasks.verify-plugin]
+description = "Check and test the OpenCode plugin"
+wait_for = ["setup-plugin"]
+run = ["bun run --cwd plugin check", "bun run --cwd plugin test"]
 
 [tasks.verify]
 description = "Check the CLI and OpenCode plugin after setup"
+depends = ["verify-cli", "verify-plugin"]
+
+[tasks.verify-cli]
+description = "Check, test and build the CLI"
+wait_for = ["setup-cli"]
 shell = "bash -euo pipefail -c"
 run = '''
 if test -e .git; then blood run lab/check_tools.blood; fi
 blood check
 blood lint
 blood test
-bun run --cwd plugin check
-bun run --cwd plugin test
 blood build -o broski
 bun test lab/store.test.ts
 bun test desktop/open.test.ts

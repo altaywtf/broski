@@ -13,15 +13,32 @@ must read it after switching back. Keep both trusted archives for
 
 ## How releases work
 
-Every push to `main` is tested. Wax then reads the Conventional Commits since
-the last release. A `feat`, a `fix` or a breaking change publishes a new
-version, so merging one is the approval to release. Before 1.0, a breaking
-change counts as a minor bump.
+A commit on `main` whose subject starts with `release:` starts a release.
+Any other push publishes nothing. To release, push an empty one, or ask an
+agent to:
+
+```sh
+git fetch origin main
+git push origin "$(git commit-tree -S -p origin/main -m 'release: broski' 'origin/main^{tree}'):refs/heads/main"
+```
+
+**Agents:** never push a `release:` commit, or title a pull request `release:`,
+unless the user asks for a release.
+
+Wax picks the version from the Conventional Commits since the last release.
+It needs a `feat`, a `fix` or a breaking change. Without one, the run says so
+and ends green. Before 1.0, a breaking change counts as a minor bump. The quick
+checks and the package test run on the release commit. Nothing is published
+unless they pass.
 
 - `main` keeps the version `0.0.0`. [stamp.sh](stamp.sh) sets the real one in
-  the build. Builds that aren't released are `0.0.1`.
-- Pushes to `main` take turns. If `main` has moved on, Wax leaves the release
-  to the newer run, which includes the same changes.
+  the build.
+- Don't merge until the tag exists. If `main` moves before that, nothing is
+  published and the run fails. Push a new `release:` commit, which includes the
+  same changes.
+- Releases take turns.
+- A squashed `release:` pull request hides the `feat` and `fix` commits inside
+  it. Merge those first.
 - If a check fails before publishing starts, use **Re-run failed jobs**.
 
 Publishing relies on immutable releases, protected `v*` tags and the
