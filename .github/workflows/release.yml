@@ -2,7 +2,7 @@ name: OpenCode companion
 
 on:
   workflow_dispatch:
-  # Only until the owner's grants accept manual runs.
+  # Undoing the switch to manual releases needs this. Remove it after the first good manual release.
   push:
     branches: [main]
 
