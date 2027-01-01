@@ -429,17 +429,21 @@ unchanged.
 
 In any conversation, say **“Tell Broski to restart the nightly build”**. Your
 adopted conversation's title works as a name too. The conversation calls
-`broski_message`, and the assistant wakes up with the message in its own words.
-The assistant can answer with `broski_reply`, which wakes the conversation that
-asked. That conversation writes to you only if you are waiting for the answer, or
-if something needs you, broke or is finished. The conversation doesn't need to be
-tracked, and messages still arrive while its task is on hold for review.
+`broski_message`, and the assistant gets the message in its own words. It can
+answer with `broski_reply`. The conversation doesn't need to be tracked, and
+messages still arrive while its task is on hold for review.
 
-In the assistant's conversation you don't see the message. You see that the
-assistant worked: “Thought”, and “Used broski_reply” if it answered. Open those
-to read more. It writes to you, in its own words, only when something needs you,
-broke or is finished. A message waits until the assistant has finished answering
-you. Only an urgent one arrives earlier, at its next step.
+The sender says whether a message needs something:
+
+- **If it does,** the reader wakes up. When it's done, it tells you what you were
+  waiting for, or what it did, in one line.
+- **If it's only good to know,** nobody wakes up and you see nothing. The reader
+  gets it the next time it works, along with any others that came in.
+
+In the assistant's conversation you don't see the message itself. You see that
+the assistant worked: “Thought”, “Used broski_reply” if it answered, and its
+line for you. A message that wakes it waits until it has finished answering you.
+Only an urgent one arrives earlier, at its next step.
 
 If something goes wrong, `opencode session export ses_home` prints the
 assistant's conversation with every message and answer in it.
