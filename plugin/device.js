@@ -29,7 +29,15 @@ const input = /** @type {const} */ ({
   properties: { message: { type: "string", minLength: 1, maxLength: 32768 } },
 })
 /** @param {string} name */
-const describe = name => `Send a message to ${name}, the user's personal assistant, also called Broski. It works in another conversation, possibly on another machine. Use this when the user asks you to tell, ask or pass something to ${name} or Broski, or when you need something only the assistant can give. Write the message in your own words and include the details: the assistant may not have read this conversation. Don't send routine progress or thanks.`
+const describe = name => `Send a message to ${name}, the user's personal assistant (also called Broski). ${name} works in its own conversation, possibly on another machine. It follows the user's other conversations and machines, can pass work on, and can answer you here.
+
+Use this when:
+- the user asks you to tell or ask ${name} or Broski something
+- you need something that another conversation or machine owns
+
+Don't use it for progress updates, thanks, or questions only the user can answer. Ask the user those yourself.
+
+Write in your own words and include the details: ${name} may not have read this conversation.`
 
 /**
  * @param {Context} ctx
