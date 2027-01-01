@@ -403,7 +403,8 @@ test("a turn's list tells busy workers and earlier checks apart", async () => {
     identity: JSON.stringify(["prj_a", "fixture-owner", T, "", "/synthetic/project"]) }))
   const h = await harness({ sources: () => sources, delayMs: 50, scenario: { brief: JSON.stringify({
     identity: "Broski, personal assistant",
-    responsibilities: ids.map((id, i) => ({ project: i + 1, session: id, task: `Task ${i}`, state: "active", execution: "idle", active_children: 1 })),
+    responsibilities: ids.map((id, i) => ({ project: i + 1, session: id, task: `Task ${i}`, state: "active", execution: "idle", active_children: 1 } as Json))
+      .concat({ project: 99, session: "ses_stopped", task: "Stopped task", state: "cancelled", execution: "unknown" }),
   }) } })
   const list = async () => {
     const text = await Effect.runPromise(refresh(h.exe, HOME, h.grants))
@@ -413,7 +414,8 @@ test("a turn's list tells busy workers and earlier checks apart", async () => {
   limits.checkMs = 75
   try {
     const partial = await list()
-    expect(partial.others).toHaveLength(14)
+    expect(partial.others).toHaveLength(15)
+    expect(partial.others).toContain("Stopped task: cancelled")
     const synced = h.calls().findLast(call => call.op === "--sync")!.input as Json[]
     const earlier = partial.others.filter(line => line.endsWith(": running (earlier check)")).length +
       partial.responsibilities.filter(row => row.earlier_check).length
@@ -421,7 +423,7 @@ test("a turn's list tells busy workers and earlier checks apart", async () => {
     expect(earlier).toBeGreaterThan(0)
   } finally { limits.checkMs = budget }
   const complete = await list()
-  expect(complete.others.every(line => line.endsWith(": running"))).toBe(true)
+  expect(complete.others.filter(line => line.endsWith(": running"))).toHaveLength(14)
   expect(complete.responsibilities.some(row => row.earlier_check)).toBe(false)
 })
 
