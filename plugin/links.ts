@@ -1,14 +1,7 @@
 // Stable conversation references and display names. Links carry only the
 // session ID, creation time and a host tag, never the raw hostname or owner.
 
-export function hostTag(hostname: string): string {
-  let h = 0x811c9dc5
-  for (let i = 0; i < hostname.length; i++) {
-    h ^= hostname.charCodeAt(i)
-    h = Math.imul(h, 0x01000193) >>> 0
-  }
-  return h.toString(16).padStart(8, "0")
-}
+import { hostTag } from "../desktop/host.js"
 
 export type ConversationLinkInput = {
   source: string

@@ -53,30 +53,52 @@ BROSKI_LAB_SLICE=1 bun plugin/fixture/companion.ts "$candidate"
   mkdir "$work/home"
   cli() { env -i HOME="$work/home" "$work/bin/broski" "$@" </dev/null; }
   mode() { if [[ $(uname -s) == Darwin ]]; then stat -f %Lp "$1"; else stat -c %a "$1"; fi; }
-  folder="$work/home/.config/opencode/plugins/broski-links"
+  plugins="$work/home/.config/opencode/plugins"
+  folder="$plugins/broski"
+  check_plugin() {
+    test "$(mode "$folder")" = 700
+    test "$(ls "$folder")" = "$(printf '%s\n' host.js index.js init.js open.js plugin.toml)"
+    for file in "$folder"/*; do
+      test "$(mode "$file")" = 600
+      [[ $(head -n 1 "$file") == *' Managed by broski setup' ]]
+    done
+    grep -Fxq 'id = "broski"' "$folder/plugin.toml"
+    grep -Fxq "version = \"$("$work/bin/broski" --version | cut -d' ' -f2)\"" "$folder/plugin.toml"
+  }
+  old_links() {
+    mkdir -m 700 "$plugins/broski-links"
+    printf '%s\n' '# Managed by broski setup' > "$plugins/broski-links/plugin.toml"
+    printf '%s\n' '// Managed by broski setup' | tee "$plugins/broski-links/init.js" > "$plugins/broski-links/open.js"
+    chmod 600 "$plugins/broski-links"/*
+  }
   cli setup >/dev/null
-  test "$(mode "$folder")" = 700
-  test "$(mode "$folder/plugin.toml")" = 600
-  test "$(mode "$folder/init.js")" = 600
-  test "$(mode "$folder/open.js")" = 600
-  test "$(head -n 1 "$folder/plugin.toml")" = '# Managed by broski setup'
-  test "$(head -n 1 "$folder/init.js")" = '// Managed by broski setup'
-  test "$(head -n 1 "$folder/open.js")" = '// Managed by broski setup'
-  snapshot=$(cat "$folder/plugin.toml" "$folder/init.js" "$folder/open.js" | shasum -a 256)
+  check_plugin
+  test "$(ls "$plugins")" = broski
+  snapshot=$(cat "$folder"/* | shasum -a 256)
+
+  old_links
   cli setup >/dev/null
-  test "$(mode "$folder")" = 700
-  test "$(mode "$folder/plugin.toml")" = 600
-  test "$(mode "$folder/init.js")" = 600
-  test "$(mode "$folder/open.js")" = 600
-  test "$(cat "$folder/plugin.toml" "$folder/init.js" "$folder/open.js" | shasum -a 256)" = "$snapshot"
+  check_plugin
+  test "$(ls "$plugins")" = broski
+  test "$(cat "$folder"/* | shasum -a 256)" = "$snapshot"
+
+  old_links
+  echo mine > "$plugins/broski-links/init.js"
+  echo mine > "$plugins/broski-links/notes.txt"
+  grep -Fq "Left $plugins/broski-links because" <<< "$(cli setup)"
+  check_plugin
+  test "$(ls "$plugins/broski-links")" = "$(printf '%s\n' init.js notes.txt)"
+  test "$(cat "$plugins/broski-links"/*)" = "$(printf 'mine\nmine')"
+  rm -r "$plugins/broski-links"
+
+  old_links
   printf '%s\n' 'unmanaged' > "$folder/init.js"
-  chmod 600 "$folder/init.js"
   status=0
   cli setup >/dev/null 2>&1 || status=$?
   test "$status" = 2
   test "$(cat "$folder/init.js")" = 'unmanaged'
-  test "$(head -n 1 "$folder/plugin.toml")" = '# Managed by broski setup'
-  echo 'PASS: setup installs managed desktop plugin files, is idempotent and refuses unmanaged files'
+  test "$(ls "$plugins/broski-links")" = "$(printf '%s\n' init.js open.js plugin.toml)"
+  echo 'PASS: setup installs one plugin, replaces the old links plugin and keeps files it did not write'
 )
 for previous in "$@"; do
   echo "Rollback target: $(shasum -a 256 "$previous")"

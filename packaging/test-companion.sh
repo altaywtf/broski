@@ -19,7 +19,7 @@ tar -tzf "$archive" | sort > "$work/layout"
 printf '%s\n' bin/ bin/broski share/ share/broski/ \
   share/broski/{LICENSE,LICENSE.effect,LICENSE.opencode,NOTICES,server.js,blood/,desktop/} \
   share/broski/blood/{LICENSE,THIRD-PARTY-NOTICES.md,UNICODE-LICENSE.txt} \
-  share/broski/desktop/{init.js,open.js,plugin.toml} | sort | diff - "$work/layout"
+  share/broski/desktop/{host.js,init.js,open.js,plugin.toml} | sort | diff - "$work/layout"
 tar -xzf "$archive" -C "$work" bin/broski
 bin=$work/bin/broski
 file "$bin"

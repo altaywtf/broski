@@ -1,7 +1,5 @@
 #!/usr/bin/env bash
 # Replace the placeholder version in a disposable checkout before building.
-# desktop/plugin.toml stays as it is: OpenCode Desktop asks people to enable
-# the plugin again whenever its files change.
 set -euo pipefail
 version=$1
 [[ $version =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || {
@@ -15,4 +13,5 @@ stamp() {
   printf '%s\n' "${text/"$old"/$new}" > "$file"
 }
 stamp package.blood 'version: "0.0.0"' "version: \"$version\""
+stamp desktop/plugin.toml 'version = "0.0.0"' "version = \"$version\""
 stamp src/companion.blood '"broski 0.0.0"' "\"broski $version\""

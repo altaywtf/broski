@@ -75,6 +75,20 @@ priv fn install_file(path: str, content: str) -> bool needs { std.sys.Fs } {
     true
 }
 
+priv fn managed(name: str) -> str {
+    if name.ends_with(".toml") { MANAGED_TOML } else { MANAGED_JS }
+}
+
+// Earlier releases kept the links in their own plugin. Removes only what setup wrote there.
+priv fn remove_links_plugin(folder: str) -> bool needs { Storage, std.sys.Fs, std.os.Libc } {
+    if !owned(folder,0o040000,true) { return false }
+    for name in ["plugin.toml", "init.js", "open.js"] {
+        if replaceable("$folder/$name",managed(name)) { std.os.unlink_quiet("$folder/$name") }
+    }
+    std.os.rmdir(folder) catch { std.os.Errno { code } => return code == std.os.ENOENT }
+    true
+}
+
 priv fn plugin_folder(path: str) -> bool needs { std.os.Libc } {
     std.os.mkdir(path,0o700) catch { std.os.Errno { code } => {
         if code != std.os.EEXIST { return false }
@@ -132,20 +146,25 @@ priv fn install_plugin(config: str) -> bool needs { Storage, std.sys.Fs, std.os.
     let prefix = std.path.parent(bin) ?? ""
     let plugin = "$prefix/share/broski/server.js"
     if prefix.is_empty() || !(std.sys.Fs.exists(plugin) ?? false) { return false }
-    let init = std.sys.Fs.read_text("$prefix/share/broski/desktop/init.js") ?? ""
-    let open = std.sys.Fs.read_text("$prefix/share/broski/desktop/open.js") ?? ""
-    let manifest = std.sys.Fs.read_text("$prefix/share/broski/desktop/plugin.toml") ?? ""
-    if !init.starts_with(MANAGED_JS) || !open.starts_with(MANAGED_JS) || !manifest.starts_with(MANAGED_TOML) { return false }
+    // OpenCode Desktop looks for the manifest, so it goes last.
+    let names = ["index.js", "host.js", "init.js", "open.js", "plugin.toml"]
+    let contents: Vec<str> = ["${MANAGED_JS}import create from ${std.json.encode(plugin)}\nexport default create(${std.json.encode(exe)})\n"]
+    for i in 1..names.len() {
+        let text = std.sys.Fs.read_text("$prefix/share/broski/desktop/${names[i]}") ?? ""
+        if !text.starts_with(managed(names[i])) { return false }
+        contents.push(text)
+    }
     std.sys.Fs.make_dir_all("$config/opencode/plugins") catch { std.sys.IoError { .. } => return false }
     let folder = "$config/opencode/plugins/broski"
-    let links = "$config/opencode/plugins/broski-links"
-    let loader = "${MANAGED_JS}import create from ${std.json.encode(plugin)}\nexport default create(${std.json.encode(exe)})\n"
-    // Check every target before writing any. The desktop manifest goes last.
-    plugin_folder(folder) && plugin_folder(links) &&
-        replaceable("$folder/index.js",MANAGED_JS) && replaceable("$links/init.js",MANAGED_JS) &&
-        replaceable("$links/open.js",MANAGED_JS) && replaceable("$links/plugin.toml",MANAGED_TOML) &&
-        install_file("$folder/index.js",loader) && install_file("$links/init.js",init) &&
-        install_file("$links/open.js",open) && install_file("$links/plugin.toml",manifest)
+    if !plugin_folder(folder) { return false }
+    // Check every target before writing any.
+    for name in names {
+        if !replaceable("$folder/$name",managed(name)) { return false }
+    }
+    for i in 0..names.len() {
+        if !install_file("$folder/${names[i]}",contents[i]) { return false }
+    }
+    true
 }
 
 priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
@@ -227,6 +246,10 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
     if setup {
         if !companion_schema() { return report("Cannot initialize store.",2)? }
         if !install_plugin(config) { return report("Store ready. Check the installed server bundle and plugin directory.",2)? }
+        let links = "$config/opencode/plugins/broski-links"
+        if !remove_links_plugin(links) {
+            std.sys.Stdio.write_out("Left $links because it holds files that setup did not write. Check them, then delete the folder.\n")?
+        }
         return report("Ready. Run broski adopt SESSION for your private OpenCode conversation.",0)?
     }
     if op == "model" && adopted(session) {

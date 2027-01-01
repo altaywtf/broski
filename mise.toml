@@ -40,14 +40,14 @@ trap 'rm -rf "$stage"' EXIT
 mkdir -p "$stage/bin" "$stage/share/broski/blood" "$stage/share/broski/desktop"
 BLOOD_CPU=generic blood build --release -o "$stage/bin/broski"
 test "$("$stage/bin/broski" --version)" = "broski $version"
-build=$(shasum -a 256 plugin/{links,projects,server,service,status}.ts plugin/bun.lock | shasum -a 256 | cut -d' ' -f1)
+build=$(shasum -a 256 plugin/{links,projects,server,service,status}.ts desktop/host.js plugin/bun.lock | shasum -a 256 | cut -d' ' -f1)
 bun build plugin/server.ts --target=node --minify --define "__BROSKI_BUILD__=\"$build\"" --outfile "$stage/share/broski/server.js" --metafile="$stage/meta.json"
 grep -qF "$build" "$stage/share/broski/server.js"
 bun -e '
   const meta = await Bun.file(process.argv[1]).json()
   for (const output of Object.values(meta.outputs)) {
     for (const name of Object.keys(output.inputs)) {
-      if (!/^plugin\/(links|projects|server|service|status)\.ts$/.test(name) && !/^plugin\/node_modules\/(@opencode\/client|effect)\/dist\//.test(name))
+      if (name !== "desktop/host.js" && !/^plugin\/(links|projects|server|service|status)\.ts$/.test(name) && !/^plugin\/node_modules\/(@opencode\/client|effect)\/dist\//.test(name))
         throw Error("Review bundled dependency and notices: " + name)
     }
   }
@@ -61,7 +61,7 @@ sed -e "s/@BLOOD@/$(blood --version | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+' | head -
   -e "s/@EFFECT@/$(jq -er .version plugin/node_modules/effect/package.json)/" packaging/NOTICES > "$stage/share/broski/NOTICES"
 if grep -E '@[A-Z]+@|(Blood|SQLite|client|Effect)  ' "$stage/share/broski/NOTICES"; then echo "Notice versions are missing" >&2; exit 1; fi
 cp plugin/node_modules/effect/LICENSE "$stage/share/broski/LICENSE.effect"
-cp desktop/{plugin.toml,init.js,open.js} "$stage/share/broski/desktop/"
+cp desktop/{plugin.toml,init.js,open.js,host.js} "$stage/share/broski/desktop/"
 (cd "$stage/share/broski" && shasum -a 256 -c -) < packaging/notices.sha256
 archive="dist/homebrew-broski/broski-$version.tar.gz"
 COPYFILE_DISABLE=1 tar -C "$stage" -czf "$archive" bin share

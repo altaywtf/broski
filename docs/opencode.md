@@ -140,7 +140,8 @@ same data and config paths when you upgrade with mise, a source build or
 an older Homebrew setup. Setup upgrades the existing store and points the
 loader at that package's CLI and plugin. New Homebrew setups record
 Homebrew's stable `opt/broski` path, so `brew upgrade` and `brew cleanup`
-keep the loader working without another setup. If an older setup recorded
+keep the loader working without another setup. Run `broski setup` anyway to
+update the [links in OpenCode Desktop](#open-conversations-from-broski). If an older setup recorded
 a versioned `Cellar/broski/<version>` path, run `broski setup` once after
 upgrading to replace it. mise removes the old version's directory after an
 upgrade, sometimes a day later, so run `broski setup` again from the new version.
@@ -156,16 +157,23 @@ package's `bin/broski setup`, restart and check the same state. This
 switches the loader without restoring a database snapshot. If state
 differs, stop and preserve both copies for investigation.
 
+Releases up to v0.2.1 install the links as a second plugin. To go back to one
+of them, delete `plugins/broski` before you run its setup. Otherwise OpenCode
+Desktop lists both.
+
+```sh
+rm -r "${XDG_CONFIG_HOME:-$HOME/.config}/opencode/plugins/broski"
+```
+
 ## Uninstall
 
 1. Stop OpenCode, including any background service and OpenCode Desktop.
 2. To remove your adoption and every tracked task, run `broski detach`. Skip
    this if you plan to come back.
-3. Remove both plugins:
+3. Remove the plugin:
 
    ```sh
    rm -r "${XDG_CONFIG_HOME:-$HOME/.config}/opencode/plugins/broski"
-   rm -r "${XDG_CONFIG_HOME:-$HOME/.config}/opencode/plugins/broski-links"
    ```
 
 4. Remove the package the way you installed it:
@@ -182,8 +190,8 @@ can't undo this without a backup. Conversations stay in OpenCode.
 ## Adopt and follow
 
 As the local owner, run `broski setup` once. It creates
-`$XDG_DATA_HOME/broski` (default `~/.local/share/broski`) and installs a
-loader in `$XDG_CONFIG_HOME/opencode/plugins/broski` (default
+`$XDG_DATA_HOME/broski` (default `~/.local/share/broski`) and installs the
+plugin in `$XDG_CONFIG_HOME/opencode/plugins/broski` (default
 `~/.config/opencode/plugins/broski`). From OpenCode's command palette use
 **Copy session ID**, then replace `ses_home` with the private session ID and
 `ses_project` with an independent project session ID:
@@ -239,12 +247,15 @@ root session; forked history can still copy messages already delivered.
 
 ## Open conversations from Broski
 
-`broski setup` installs a small desktop plugin in
-`$XDG_CONFIG_HOME/opencode/plugins/broski-links` (default
-`~/.config/opencode/plugins/broski-links`). OpenCode Desktop reads it on the
-next launch and asks once **Enable plugin "Broski links"?** The plugin
-requests no privileged capabilities. The prompt returns when the plugin's
-files change.
+The Broski plugin has a desktop part that opens these links. OpenCode Desktop
+reads it on the next launch and asks **Enable plugin "Broski"?** It requests no
+privileged capabilities. The prompt returns when the plugin's files change,
+which includes its version, so expect it after you run `broski setup` from a
+new release.
+
+Releases up to v0.2.1 kept this part in `plugins/broski-links`. Setup removes
+that folder. If it holds files that setup didn't write, setup leaves those and
+tells you.
 
 The assistant writes conversation names as links. When you click one, the
 plugin asks the servers connected in OpenCode Desktop for their hostname, then

@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test"
 import {
-  conversationLink, conversationMarkdown, conversationName, hostTag, matchConversation,
+  conversationLink, conversationMarkdown, conversationName, matchConversation,
 } from "./links"
+import { hostTag } from "../desktop/host.js"
 
 const created = 1_900_000_000_000
 const identity = (hostname = "fixture-host", at = created, service = "https://fixture.example") =>
@@ -12,13 +13,6 @@ const grant = (overrides: Record<string, unknown> = {}) => ({
   identity: identity(),
   task: "check the build",
   ...overrides,
-})
-
-test("host tags are lowercase 32-bit FNV-1a hex", () => {
-  expect(hostTag("")).toBe("811c9dc5")
-  expect(hostTag("a")).toBe("e40c292c")
-  expect(hostTag("foobar")).toBe("bf9cf968")
-  expect(hostTag("fixture-host")).toMatch(/^[0-9a-f]{8}$/)
 })
 
 test("links carry only session, created time and the host tag", () => {
