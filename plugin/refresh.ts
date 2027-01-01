@@ -277,8 +277,8 @@ const assistantSnapshot = (brief: string, grants: readonly (typeof source.Type)[
       typeof row.task === "string" ? row.task : grant?.task,
     )
     const conversation = conversationMarkdown(name, grant && grantLink(grant))
-    // Without a grant it is a stopped project, which no check changes.
-    const earlier = !!grant && !checkedNow.has(grant.source)
+    // No check changes a stopped project.
+    const earlier = row.state !== "cancelled" && !(grant && checkedNow.has(grant.source))
     if (!full.has(row)) {
       const status = row.verified_outcome ? "verified" : row.state !== "active" ? row.state
         : Number(row.active_children) > 0 ? "running" : row.execution
