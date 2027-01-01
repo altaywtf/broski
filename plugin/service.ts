@@ -75,7 +75,7 @@ function connect(endpoint: Endpoint, lifetime: AbortSignal, clocks: WeakMap<Abor
   const guarded = (async (resource, init) => {
     const url = new URL(typeof resource === "string" || resource instanceof URL ? resource : resource.url)
     if (url.origin !== origin || url.username || url.password || !url.pathname.startsWith("/api/") ||
-        (init?.method !== "GET" && !(init?.method === "POST" && /^\/api\/(session\/ses_[\w-]+\/synthetic|rpc\/broski\/(collect|delivered))$/.test(url.pathname))))
+        (init?.method !== "GET" && !(init?.method === "POST" && /^\/api\/(session\/ses_[\w-]+\/synthetic|rpc\/broski\/(collect|delivered|note))$/.test(url.pathname))))
       throw Error("Unexpected OpenCode route")
     const signals = [lifetime]
     if (init?.signal) signals.push(init.signal)

@@ -190,6 +190,11 @@ test("a long handoff turn follows the history cursor and stops at the newest inp
   }) as typeof fetch
   const allowed = () => Effect.runPromise(currentBrief(LOCAL, HOME, "msg_0"))
   expect(await allowed()).toBe(true)
+  older.unshift({ ...user, type: "synthetic", id: "msg_note", metadata: { broski: { note: true } } })
+  expect(await allowed()).toBe(true)
+  older.pop()
+  expect(await allowed()).toBe(false)
+  older.push(user)
   older.unshift({ ...user, type: "synthetic", id: "msg_unrelated" })
   expect(await allowed()).toBe(false)
 })

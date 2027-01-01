@@ -28,6 +28,7 @@ const history = Schema.Struct({
 })
 const directMessage = Schema.Struct({ data: Schema.Struct({ id: messageID, type: Schema.String }) })
 const callback = Schema.Struct({ source: Schema.Literal("subagent"), childID: sessionID, state: Schema.Literal("completed") })
+const note = Schema.Struct({ broski: Schema.Struct({ note: Schema.Literal(true) }) })
 const childResult = Schema.Struct({ data: Schema.Tuple([Schema.Struct({
   type: Schema.Literal("assistant"), time: Schema.Struct({ created: Schema.Int, completed: Schema.Int }),
   content: Schema.Array(Schema.Unknown),
@@ -706,6 +707,8 @@ export const currentBrief = Effect.fnUntraced(function*(endpoint: Endpoint, send
     )
     if (!next && (page.data[0]?.id !== message || page.data[0].type !== "assistant")) return false
     for (const item of page.data) {
+      // A note joins a turn without starting one, so it neither adds to the owner's instruction nor ends it.
+      if (item.type === "synthetic" && Schema.is(note)(item.metadata)) continue
       if (item.id === message) {
         if (assistantAt !== undefined) return false
         assistantAt = item.time.created

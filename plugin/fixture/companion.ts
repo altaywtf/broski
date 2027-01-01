@@ -161,7 +161,7 @@ const server = Effect.fnUntraced(function*(dir: string, env: Record<string, stri
       }
       assert(output.includes("Fixture alert"))
       assert(output.includes("wait for permission"))
-      for (const hidden of ["Message from", "the check failed", "the disk is failing", "<!--"]) assert(!output.includes(hidden), `the owner sees: ${hidden}`)
+      for (const hidden of ["Message from", "the check failed", "the disk is failing"]) assert(!output.includes(hidden), `the owner sees: ${hidden}`)
       console.log("PASS: stock TUI shows the assistant's alert and nothing of a message")
     } finally {
       view.kill("SIGKILL")
@@ -405,7 +405,7 @@ const directHandoffProof = async (api: API, home: string, cli: (...args: string[
   const before = await snapshot()
   const requestStart = requests.length
   handoffAction = blocked(blockedName)
-  handoffFollowups = [{ name: "broski_message", arguments: JSON.stringify({ message: `finished ${label}` }) }]
+  handoffFollowups = [{ name: "broski_message", arguments: JSON.stringify({ message: `finished ${label}`, wake: true }) }]
   tool = { name: "broski_handoff", arguments: JSON.stringify({ conversation: lead }) }
   await api(`session/${home}/prompt`, { text: `hand off ${label}` })
   await wait(api, home)
@@ -658,7 +658,7 @@ const workerRoles = async (api: API, home: string, cli: (...args: string[]) => s
 
   const homeBefore = await syntheticMessages(api, home)
   const lead = await spawn(trackedProject, "lead-spawn-check", "lead message probe", "lead-child-message", [
-    { name: "broski_message", arguments: JSON.stringify({ message: "denied worker message" }) },
+    { name: "broski_message", arguments: JSON.stringify({ message: "denied worker message", wake: true }) },
     relay(target, "denied lead child relay"),
   ], true)
   await settleChild(lead.child)
@@ -684,7 +684,7 @@ const workerRoles = async (api: API, home: string, cli: (...args: string[]) => s
 }
 
 const say = async (api: API, id: string, message: string, urgent?: boolean) => {
-  tool = { name: "broski_message", arguments: JSON.stringify({ message, urgent }) }
+  tool = { name: "broski_message", arguments: JSON.stringify({ message, urgent, wake: true }) }
   await api(`session/${id}/synthetic`, { text: "private-project-input" })
   await wait(api, id)
 }
@@ -789,8 +789,9 @@ const messaging = async (api: API, owner: API, cli: (...args: string[]) => strin
     title, model: { providerID: "fixture", id: "dummy" }, permissions,
   })).id
   const home = await create(api, "Juno")
-  const say = async (target: API, id: string, ...messages: string[]) => {
-    tool = messages.map(message => ({ name: "broski_message", arguments: JSON.stringify({ message }) }))
+  const say = async (target: API, id: string, ...messages: (string | { note: string })[]) => {
+    tool = messages.map(message => ({ name: "broski_message", arguments: JSON.stringify(
+      typeof message === "string" ? { message, wake: true } : { message: message.note, wake: false }) }))
     await target(`session/${id}/prompt`, { text: "tell Juno" })
     await wait(target, id)
     return JSON.stringify(await target(`session/${id}/message?type=assistant&limit=2&order=desc`))
@@ -819,7 +820,7 @@ const messaging = async (api: API, owner: API, cli: (...args: string[]) => strin
   await turn(api, home, "which tools")
   assert.equal(offered.at(-1), false, "the assistant was offered a message to itself")
 
-  const answer = { name: "broski_reply", arguments: JSON.stringify({ to: note.id, message: "restarted it" }) }
+  const answer = { name: "broski_reply", arguments: JSON.stringify({ to: note.id, message: "restarted it", wake: true }) }
   before = requests.length
   for (const text of ["answer it", "answer it again"]) {
     tool = answer
@@ -832,8 +833,8 @@ const messaging = async (api: API, owner: API, cli: (...args: string[]) => strin
   assert.equal(answers[0].description, "Juno answered")
   assert(answers[0].text.endsWith("\n\nrestarted it"))
   for (const [text, tool, writer] of [[note.text, `broski_reply with to: ${note.id}`, "that conversation"], [answers[0].text, "broski_message", "the assistant"]])
-    assert(text.includes(`use ${tool}.`) && text.includes(`never thank or address ${writer} here`) && text.includes("Otherwise write exactly <!-- -->"), text)
-  tool = { name: "broski_reply", arguments: JSON.stringify({ to: "msg_unknown", message: "nobody" }) }
+    assert(text.includes(`use ${tool}.`) && text.includes(`never thank, ask or address ${writer}.`) && !text.includes("<!--"), text)
+  tool = { name: "broski_reply", arguments: JSON.stringify({ to: "msg_unknown", message: "nobody", wake: true }) }
   await api(`session/${home}/prompt`, { text: "answer nobody" })
   await wait(api, home)
   assert(JSON.stringify(await api(`session/${home}/message?type=assistant&limit=2&order=desc`)).includes("Nothing was sent"))
@@ -841,7 +842,7 @@ const messaging = async (api: API, owner: API, cli: (...args: string[]) => strin
 
   // The assistant's machine sleeps. Both messages wait, then arrive in order.
   link.down()
-  tool = { name: "broski_reply", arguments: JSON.stringify({ to: note.id, message: "sent while offline" }) }
+  tool = { name: "broski_reply", arguments: JSON.stringify({ to: note.id, message: "sent while offline", wake: true }) }
   await api(`session/${home}/prompt`, { text: "answer while the device is offline" })
   await wait(api, home)
   assert(JSON.stringify(await api(`session/${home}/message?type=assistant&limit=2&order=desc`)).includes("Sending exactly the same answer again is safe"))
@@ -869,9 +870,10 @@ const messaging = async (api: API, owner: API, cli: (...args: string[]) => strin
 
   // OpenCode unloads folders nobody uses, and the plugin with them.
   await link.unload()
-  assert((await say(owner, sender, "nobody was here")).includes("Delivered to Juno"), "collection stopped with the last folder")
+  assert((await say(owner, sender, { note: "left overnight" }, "nobody was here")).includes("Delivered to Juno"), "collection stopped with the last folder")
   assert(await arrived(6))
   await wait(api, home)
+  assert(requests.at(-1)!.includes("left overnight"), "a note was lost while the plugin loaded")
   console.log("PASS: a message arrives after OpenCode unloads every folder on the assistant's machine")
 
   const local = await create(api, "Local Sender")
@@ -881,7 +883,7 @@ const messaging = async (api: API, owner: API, cli: (...args: string[]) => strin
   const denied = await create(owner, "Denied Sender", [{ action: "broski_message", resource: "*", effect: "deny" }])
   await say(owner, denied, "should not arrive")
   const asked = await create(owner, "Asked Sender", [{ action: "broski_message", resource: "*", effect: "ask" }])
-  tool = { name: "broski_message", arguments: JSON.stringify({ message: "rejected by the user" }) }
+  tool = { name: "broski_message", arguments: JSON.stringify({ message: "rejected by the user", wake: true }) }
   await owner(`session/${asked}/prompt`, { text: "tell Juno" })
   await owner(await permission(owner, asked), { decision: "reject" })
   await wait(owner, asked)
@@ -890,6 +892,40 @@ const messaging = async (api: API, owner: API, cli: (...args: string[]) => strin
   assert(!JSON.stringify(await received()).match(/should not arrive|rejected by the user/))
   await wait(api, home)
   console.log("PASS: local messages, denied and rejected permissions")
+
+  // Notes start no turn, in either direction. The next one reads them all.
+  const notes = async (target: API, id: string) => (await syntheticMessages(target, id)).filter(({ text }) => /\n\n(first|second|busy|reply) note$/.test(text))
+  before = requests.length
+  assert((await say(owner, sender, { note: "first note" }, { note: "second note" })).includes("to read the next time it works"))
+  await wait(api, home)
+  assert.equal(requests.length, before + 2, "a note woke the assistant")
+  const read = await turn(api, home, "what is new")
+  assert.equal(requests.length, before + 3)
+  assert(read.indexOf("first note") > 0 && read.indexOf("first note") < read.indexOf("second note"))
+  for (const text of ["inform it", "inform it again"]) {
+    tool = { name: "broski_reply", arguments: JSON.stringify({ to: note.id, message: "reply note", wake: false }) }
+    before = requests.length
+    await api(`session/${home}/prompt`, { text })
+    await wait(api, home)
+    await wait(owner, sender)
+    assert.equal(requests.length, before + 2, "a note woke the conversation")
+    assert(requests.at(-1)!.includes("to read the next time it works"), requests.at(-1)!.slice(-260))
+    assert((await turn(owner, sender, "what is new")).includes("reply note"))
+  }
+  assert.equal((await notes(owner, sender)).length, 1)
+
+  // One that arrives during the last step doesn't add another.
+  const finish = await pauseTurn(api, home, "answer the owner")
+  before = requests.length
+  await say(owner, sender, { note: "busy note" })
+  finish()
+  await wait(api, home)
+  assert.equal(requests.length, before + 2, "a note prolonged the answer")
+  assert((await turn(api, home, "anything else")).includes("busy note"))
+  const noted = await notes(api, home)
+  assert.equal(noted.length, 3)
+  assert(noted.every(({ text, description }) => description === undefined && text.startsWith("Note from ") && !text.includes("broski_reply")))
+  console.log("PASS: notes wake nobody, arrive together on the next turn and never repeat")
 
   // The store was copied to another machine, which connects to the same device.
   const { adopted } = JSON.parse(cli("--coordinator")) as { adopted: number }
