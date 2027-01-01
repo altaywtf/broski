@@ -2,7 +2,7 @@ import type { Plugin } from "@opencode/plugin"
 import { Effect, Schema } from "effect"
 import { projectStatuses } from "./status"
 import { withObserved } from "./links"
-import { device } from "./device.js"
+import { device } from "./device"
 import { type Policy, run, policy, sources, local, runtime } from "./access"
 import { reply, sendReply } from "./messages"
 import { deviceOptions, subscribe } from "./monitor"
@@ -40,6 +40,10 @@ const managedWorker = async (ctx: Plugin.Context, p: Policy, id: string) => {
   }
   throw Error("Broski: cannot establish worker ancestry.")
 }
+
+// The same schema tells the model what to send and checks what it sent.
+const strict = { onExcessProperty: "error" } as const
+const inputOf = (schema: Schema.Constraint) => Schema.toJsonSchemaDocument(schema, strict).schema
 
 const modelRef = (value: string) => {
   const match = /^([^/#\s]+)\/([^#\s]+)(?:#([^#\s]+))?$/.exec(value)
@@ -120,17 +124,17 @@ export default (exe: string): Plugin.Plugin => ({
     await ctx.tool.transform(editor => {
       editor.add({
         name: "broski_reply",
-        input: { type: "object", properties: { to: { type: "string", pattern: "^msg_\\w+$" }, message: { type: "string", minLength: 1, maxLength: 32768 } }, required: ["to", "message"], additionalProperties: false },
+        input: inputOf(reply),
         description: "Answer a conversation that sent you a message. Copy the ID it gives for the answer. This wakes that conversation, on any device.",
         options: { codemode: false, permission: "broski_message" },
-        execute: (input, call) => sendReply(exe,ctx,call, Schema.decodeUnknownSync(reply)(input, { onExcessProperty: "error" })),
+        execute: (input, call) => sendReply(exe,ctx,call, Schema.decodeUnknownSync(reply)(input, strict)),
       })
       editor.add({
         name: "broski_handoff",
-        input: { type: "object", properties: { conversation: { type: "string", minLength: 1, maxLength: 512 } }, required: ["conversation"], additionalProperties: false },
+        input: inputOf(handoff),
         description: "Send the tracked assignment directly to its lead once. Use the conversation link from the snapshot, copied exactly, and check delivery evidence separately.",
         options: { codemode: false, permission: "broski_handoff" },
-        execute: (input, call) => send(exe,ctx,call, Schema.decodeUnknownSync(handoff)(input, { onExcessProperty: "error" })),
+        execute: (input, call) => send(exe,ctx,call, Schema.decodeUnknownSync(handoff)(input, strict)),
       })
     })
     await ctx.tool.transform(editor => {

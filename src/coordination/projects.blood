@@ -109,7 +109,7 @@ priv fn project_sources() -> Option<str> needs { Storage } {
             AND r.source=projects.source AND r.identity=coalesce(project_status.identity,'')
             AND r.owner=projects.owner AND r.assignment=projects.task),''),
         'receipts',json((SELECT json_group_array(json_object('id',receipt,'kind',kind,'observed',a.observed)) FROM admissions a WHERE a.revision=projects.revision)),
-        -- A plugin loaded before an upgrade still requires 'pending'.
+        -- Until v0.5.0: plugins up to v0.3.0 require 'pending' and can stay loaded through an upgrade.
         'pending',0,
         'follow',EXISTS(SELECT 1 FROM follow_up f WHERE f.revision=projects.revision AND f.marker IS NOT f.shown
             AND (f.action IS NOT NULL OR (projects.owner='' AND EXISTS(
@@ -140,6 +140,8 @@ priv fn notice_route(source: str) -> Option<str> needs { Storage } {
         WHERE projects.revision=?1 AND ?2=0 AND verified IS NULL"#,revision,0)
 }
 
+// Until v0.5.0: plugins up to v0.3.0 can stay loaded through an upgrade and still send other kinds.
+// Without kind and topic, those reports would be saved as handoffs.
 @derive(std.Json)
 priv struct ProjectNotice {
     revision: i64

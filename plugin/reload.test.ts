@@ -240,7 +240,7 @@ let buildCounter = 0
 async function newBuild(root: string, id = "fixture-new", fault?: { file: string, at: string, then: string }): Promise<NewBuild> {
   const dir = join(root, `new-${++buildCounter}`)
   mkdirSync(dir)
-  for (const file of readdirSync(PLUGIN).filter(name => /\.[jt]s$/.test(name) && !name.endsWith(".test.ts"))) {
+  for (const file of readdirSync(PLUGIN).filter(name => name.endsWith(".ts") && !name.endsWith(".test.ts"))) {
     copyFileSync(join(PLUGIN, file), join(dir, file))
   }
   mkdirSync(join(dir, "../desktop"), { recursive: true })

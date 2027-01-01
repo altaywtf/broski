@@ -1810,7 +1810,7 @@ const statusPath = Effect.fnUntraced(function*(dir: string, env: Record<string,s
   configureFixture(peer)
   // The other machine has only the device plugin: no CLI and no store.
   mkdirSync(`${peer}/config/opencode/plugins/broski`, { recursive: true })
-  copyFileSync(join(import.meta.dir, "../device.js"), `${peer}/config/opencode/plugins/broski/index.js`)
+  copyFileSync(join(import.meta.dir, "../device.ts"), `${peer}/config/opencode/plugins/broski/index.ts`)
   mkdirSync(`${peer}/other`, { recursive: true })
   const openssl = Bun.which("openssl")
   assert(openssl, "openssl required for isolated HTTPS fixture")

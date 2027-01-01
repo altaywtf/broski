@@ -831,7 +831,7 @@ export const lead = Effect.fnUntraced(function*(exe: string, id: string, worker?
 ${delivered ? `The assistant handed off this task. Continue within existing authorization only. Task data: ${JSON.stringify(grant.handoff)}` : "Tracking alone assigns no new work."}${preference}`
 })
 
-export const handoff = Schema.Struct({ conversation: Schema.String.check(Schema.isMaxLength(512)) })
+export const handoff = Schema.Struct({ conversation: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(512)) })
 export const send = async (exe: string, ctx: Plugin.Context, call: Call, action: typeof handoff.Type) => {
   const unavailable = { content: "No new delivery confirmed. Keep the update here. Do not retry or prompt another session." }
   const resolve = Effect.gen(function*() {

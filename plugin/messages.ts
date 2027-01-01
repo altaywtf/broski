@@ -7,12 +7,12 @@ import { Service } from "@opencode/client/service"
 import type { Plugin } from "@opencode/plugin"
 import { Effect, Option, Schema } from "effect"
 import { createHash } from "node:crypto"
-import { mailbox } from "./device.js"
+import { body, mailbox } from "./device"
 import { conversationLink, conversationMarkdown, conversationName } from "./links"
 import { clientFor, type Binding } from "./service"
 import { independent, local, policy, run, runtime, sources, type Call } from "./access"
 
-const messageID = Schema.String.check(Schema.isPattern(/^msg_\w+$/))
+const messageID = Schema.String.check(Schema.isPattern(/^msg_\w+$/u))
 const waiting = Schema.Struct({ messages: Schema.Array(Schema.Unknown) })
 const entry = Schema.decodeUnknownOption(Schema.Struct({
   key: Schema.String, id: messageID, text: Schema.String, urgent: Schema.optional(Schema.Boolean),
@@ -64,7 +64,7 @@ export const collectMessages = Effect.fnUntraced(function*(exe: string, home: st
 
 export const reply = Schema.Struct({
   to: messageID,
-  message: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(32768)),
+  message: Schema.String.check(Schema.isMinLength(body.minLength), Schema.isMaxLength(body.maxLength)),
 })
 export const sendReply = async (exe: string, ctx: Plugin.Context, call: Call, { to, message }: typeof reply.Type) => {
   const found = await Effect.runPromise(Effect.gen(function*() {

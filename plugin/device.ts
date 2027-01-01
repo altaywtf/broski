@@ -1,15 +1,15 @@
-// @ts-check
 // The part of Broski that every device runs. It imports nothing but Node, so
 // OpenCode can load it straight from the repository, without the CLI or store.
 
+import type { Plugin } from "@opencode/plugin"
 import { hostname } from "node:os"
 import { setTimeout as delay } from "node:timers/promises"
 
-/** @typedef {import("@opencode/plugin").Plugin.Context} Context */
-
-const text = /** @type {const} */ ({ type: "string" })
+const text = { type: "string" } as const
+/** The text of a message, in either direction. */
+export const body = { type: "string", minLength: 1, maxLength: 32768 } as const
 /** What the assistant's machine calls on each device. */
-export const mailbox = /** @type {const} */ ({
+export const mailbox = {
   id: "broski",
   methods: {
     collect: {
@@ -22,17 +22,16 @@ export const mailbox = /** @type {const} */ ({
     },
   },
   events: { message: { schema: { type: "object" } } },
-})
+} as const
 
-const input = /** @type {const} */ ({
+const input = {
   type: "object", additionalProperties: false, required: ["message"],
   properties: {
-    message: { type: "string", minLength: 1, maxLength: 32768 },
+    message: body,
     urgent: { type: "boolean", description: "Interrupt what the assistant is doing. Only when waiting would cause harm." },
   },
-})
-/** @param {string} name */
-const describe = name => `Send a message to ${name}, the user's personal assistant (also called Broski). ${name} works in its own conversation, possibly on another machine. It follows the user's other conversations and machines, can pass work on, and can answer you here.
+} as const
+const describe = (name: string) => `Send a message to ${name}, the user's personal assistant (also called Broski). ${name} works in its own conversation, possibly on another machine. It follows the user's other conversations and machines, can pass work on, and can answer you here.
 
 Use this when:
 - the user asks you to tell or ask ${name} or Broski something
@@ -42,21 +41,18 @@ Don't use it for progress updates or thanks. Don't ask it about the user either:
 
 Write in your own words and include the details: ${name} may not have read this conversation.`
 
-/**
- * @param {Context} ctx
- * @param {() => void} [sent] Called for each new message, besides the event.
- */
-export async function device(ctx, sent = () => {}) {
+/** `sent` is called for each new message, besides the event. */
+export async function device(ctx: Plugin.Context, sent = () => {}) {
   const rpc = await ctx.rpc.register(mailbox, {
     async collect(request) {
-      const { assistant } = /** @type {{ assistant: string }} */ (request)
+      const { assistant } = request as { assistant: string }
       // An assistant that has collected here can be written to from now on.
       if (await ctx.storage.get("assistant") !== assistant) await ctx.storage.set("assistant", assistant)
       const { entries } = await ctx.storage.scan({ prefix: "outbox/", limit: 20 })
-      return { messages: entries.map(({ key, value }) => ({ .../** @type {object} */ (value), key })) }
+      return { messages: entries.map(({ key, value }) => ({ ...value as object, key })) }
     },
     async delivered(request) {
-      const { keys } = /** @type {{ keys: string[] }} */ (request)
+      const { keys } = request as { keys: string[] }
       for (const key of keys) if (key.startsWith("outbox/")) await ctx.storage.remove(key)
       return {}
     },
@@ -69,7 +65,7 @@ export async function device(ctx, sent = () => {}) {
     name: "broski_message", input, description: describe("the assistant"),
     options: { codemode: false, permission: "broski_message" },
     async execute(request, call) {
-      const { message, urgent = false } = /** @type {{ message: string, urgent?: boolean }} */ (request)
+      const { message, urgent = false } = request as { message: string, urgent?: boolean }
       const session = await ctx.session.get({ sessionID: call.sessionID })
       if (session.parentID) throw Error("Broski: a subagent can't message the assistant. Return this to your parent conversation.")
       const name = await assistant()
@@ -106,4 +102,4 @@ export async function device(ctx, sent = () => {}) {
   return () => rpc.dispose()
 }
 
-export default { id: "broski", setup: (/** @type {Context} */ ctx) => device(ctx) }
+export default { id: "broski", setup: (ctx: Plugin.Context) => device(ctx) }

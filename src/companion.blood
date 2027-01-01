@@ -11,6 +11,7 @@ priv struct ProjectOwner {
     label: str
 }
 
+// kind and topic can go with the ones in ProjectNotice.
 @derive(std.Json)
 priv struct Admission {
     revision: i64
