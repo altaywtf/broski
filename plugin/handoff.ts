@@ -262,9 +262,146 @@ export const lead = Effect.fnUntraced(function*(exe: string, id: string, worker?
 ${delivered ? `The assistant handed off this task. Continue within existing authorization only. Task data: ${JSON.stringify(grant.handoff)}` : "Tracking alone assigns no new work."}${preference}`
 })
 
+const sendRemote = async (exe: string, ctx: Plugin.Context, call: Call, target: typeof source.Type, name: string) => {
+  if (!target.owner || !target.task)
+    return { content: refusalMessage("remote-target", name) }
+  if (target.receipts?.some(receipt => receipt.kind === "handoff"))
+    return { content: refusalMessage("already-admitted", name) }
+  if (target.remote_handoff === "attempted")
+    return { content: refusalMessage("already-reserved", name) }
+  if (target.remote_handoff === "paused")
+    return { content: refusalMessage("paused", name) }
+  const held = holdReason(target)
+  if (held) return { content: refusalMessage(held, name) }
+  await ctx.permission.assert({
+    sessionID: call.sessionID, agent: call.agent, action: "broski_handoff",
+    resources: [target.source], save: [],
+    source: { type: "tool", messageID: call.messageID, id: call.id },
+  })
+  const prepare = Effect.gen(function*() {
+    const problem = (refusal: RefusalReason) => ({ refusal })
+    const here = yield* local().pipe(Effect.catch(() => Effect.succeed(undefined)))
+    if (!here || !(yield* root(here, call.sessionID).pipe(Effect.catch(() => Effect.succeed(false)))))
+      return problem("assistant-unavailable")
+    // The store watcher owns connection setup and the first pin. Enrollment
+    // in this turn can race both. Only re-read the local grant, never retry a send.
+    let identity = target.identity
+    for (let delay = 50; !identity && delay <= 1600; delay *= 2) {
+      yield* Effect.sleep(delay)
+      const grants = yield* Schema.decodeUnknownEffect(sources)(yield* run(exe, "--sources", call.sessionID))
+      const current = grants?.find(g => g.revision === target.revision && g.source === target.source)
+      if (!current) return problem("untracked")
+      if (current.owner !== target.owner || current.task !== target.task) return problem("remote-changed")
+      if (current.remote_handoff === "paused") return problem("paused")
+      if (current.remote_handoff === "attempted")
+        return problem(current.receipts?.some(receipt => receipt.kind === "handoff") ? "already-admitted" : "already-reserved")
+      identity = current.identity
+    }
+    if (!identity) return problem("remote-unverified")
+    const remoteGrant = { source: target.source, revision: target.revision, since: target.since,
+      generation: target.generation, identity, owner: target.owner, acknowledged: target.acknowledged }
+    if (!(yield* currentBrief(here,call.sessionID,call.messageID).pipe(Effect.catch(() => Effect.succeed(false)))))
+      return problem("stale-step")
+    yield* settleOwner(remoteGrant)
+    const before = yield* checkOwner(here, remoteGrant)
+    if (!("endpoint" in before)) {
+      const refusal = before.refusal === "remote-registration"
+        ? yield* remoteProblem(here, remoteGrant).pipe(Effect.catch(() => Effect.succeed("remote-registration" as const)))
+        : before.refusal
+      return problem(refusal)
+    }
+    const endpoint = before.endpoint
+    if (!endpoint.remote) return problem("remote-target")
+    const client = clientFor(endpoint.remote)
+    const check = yield* collect(endpoint, remoteGrant).pipe(
+      Effect.map(result => ({ result })),
+      Effect.catch(error => Effect.succeed({ reason: errorReason(error) })),
+    )
+    if ("reason" in check) return problem(check.reason)
+    const refusal = collectRefusal(check.result, target, endpoint)
+    if (refusal) return problem(refusal)
+    const after = yield* checkOwner(here, remoteGrant, undefined, endpoint.remote.clock)
+    if (!("endpoint" in after)) return problem(after.refusal)
+    if (endpoint.remote.clock?.reason) return problem("clock")
+    if (after.identity !== before.identity || after.directory !== before.directory ||
+        after.instance !== before.instance || after.endpoint.url !== endpoint.url)
+      return problem("remote-changed")
+    return { endpoint: after.endpoint, client, identity: after.identity }
+  })
+  const prepared = await Effect.runPromise(prepare.pipe(
+    Effect.timeout("5 seconds"),
+    Effect.catch(error => Effect.succeed({ refusal: errorReason(error) as RefusalReason })),
+  ), { signal: call.signal })
+  if ("refusal" in prepared) return { content: refusalMessage(prepared.refusal, name) }
+  const endpoint = prepared.endpoint
+  if (!endpoint || call.signal.aborted)
+    return { content: refusalMessage("aborted", name) }
+  const ready = () => !call.signal.aborted && !!endpoint.remote && clientFor(endpoint.remote) === prepared.client
+  const consumed = await Effect.runPromise(run(exe, "--handoff-remote", target.source, JSON.stringify({
+    revision: target.revision, message: call.messageID,
+    home: call.sessionID, identity: prepared.identity, owner: target.owner, assignment: target.task,
+  }), ready).pipe(
+    Effect.timeout("5 seconds"),
+    Effect.map(value => ({ value })),
+    Effect.catch(error => Effect.succeed({ failure: error })),
+  ))
+  if ("failure" in consumed)
+    return { content: refusalMessage(reservationFailureReason(consumed.failure, call.signal.aborted), name) }
+  let assignment = ""
+  try { assignment = Schema.decodeUnknownSync(remoteAssignment)(consumed.value).assignment } catch {}
+  if (!assignment)
+    return { content: `Broski: remote handoff for ${name} was reserved but the saved assignment was unavailable. Check broski brief; do not retry. Do not dispatch a worker.` }
+  const text = handoffText(assignment)
+  const id = handoffID(call.messageID,target.revision)
+  try {
+    if (!ready()) throw Error("Service changed")
+    const receipt = await prepared.client.session.synthetic({
+      sessionID: target.source, id, text, description: localHandoff.description, delivery: "steer",
+    }, { signal: call.signal })
+    if (receipt.type !== "synthetic" || receipt.sessionID !== target.source || receipt.id !== id || receipt.payload.text !== text)
+      throw Error("Unexpected remote receipt")
+    await Effect.runPromise(admit(exe, target.source, target.revision, call.messageID, receipt.id).pipe(Effect.timeout("5 seconds")))
+    return { content: "Signal admitted. Receipt and action unconfirmed." }
+  } catch {
+    return { content: `Broski: handoff for ${name} was reserved but delivery is unconfirmed. Check broski brief and both sessions; do not retry or dispatch a worker.` }
+  }
+}
+
+const sendLocal = async (exe: string, ctx: Plugin.Context, call: Call, grant: Grant, name: string) => {
+  if (grant.handoff) return { content: refusalMessage(grant.receipt ? "already-admitted" : "already-reserved", name) }
+  const early = await Effect.runPromise(active(grant).pipe(
+    Effect.timeout("5 seconds"),
+    Effect.catch(error => Effect.succeed({ reason: errorReason(error) as RefusalReason })),
+  ))
+  if ("reason" in early) return { content: refusalMessage(early.reason, name) }
+  await ctx.permission.assert({
+    sessionID: call.sessionID, agent: call.agent, action: "broski_handoff", resources: [grant.source],
+    source: { type: "tool", messageID: call.messageID, id: call.id },
+  })
+  let reserving = false
+  const saved = await Effect.runPromise(save(exe, grant, call.messageID, () => { reserving = true }).pipe(
+    Effect.timeout("5 seconds"),
+    Effect.catch(error => Effect.succeed({ saved: false as const,
+      reason: reserving ? "reservation-unknown" as const : errorReason(error) })),
+  ), { signal: call.signal })
+  if (!saved.saved) return { content: refusalMessage(saved.reason, name) }
+  if (call.signal.aborted)
+    return { content: `Broski: handoff for ${name} was reserved but not sent. Check broski brief; do not retry. Do not dispatch a worker.` }
+  // Reserve before sending. An ambiguous failure must never start a second turn.
+  try {
+    const id = handoffID(call.messageID, grant.revision)
+    const receipt = await ctx.session.synthetic({ id, sessionID: grant.source, delivery: "steer", ...localHandoff })
+    if (receipt.type !== "synthetic" || receipt.sessionID !== grant.source || receipt.id !== id)
+      return { content: "No new delivery confirmed. Keep the update here. Do not retry or prompt another session." }
+    await Effect.runPromise(admitLocal(exe, grant, call.messageID, receipt.id))
+    return { content: "Signal admitted. Receipt and action unconfirmed." }
+  } catch {
+    return { content: `Broski: handoff for ${name} was reserved but delivery is unconfirmed. Check broski brief and the conversation session; do not retry or dispatch a worker.` }
+  }
+}
+
 export const handoff = Schema.Struct({ conversation: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(512)) })
 export const send = async (exe: string, ctx: Plugin.Context, call: Call, action: typeof handoff.Type) => {
-  const unavailable = { content: "No new delivery confirmed. Keep the update here. Do not retry or prompt another session." }
   const resolve = Effect.gen(function*() {
     const grants = yield* Schema.decodeUnknownEffect(sources)(yield* run(exe, "--sources", call.sessionID))
     if (!grants)
@@ -290,140 +427,7 @@ export const send = async (exe: string, ctx: Plugin.Context, call: Call, action:
   ))
   if ("failure" in resolved) return { content: refusalMessage(resolved.failure) }
   if ("denied" in resolved) return { content: resolved.denied }
-  if ("remote" in resolved) {
-    const target = resolved.remote
-    const name = resolved.name
-    if (!target || !target.owner || !target.task)
-      return { content: refusalMessage("remote-target", name) }
-    if (target.receipts?.some(receipt => receipt.kind === "handoff"))
-      return { content: refusalMessage("already-admitted", name) }
-    if (target.remote_handoff === "attempted")
-      return { content: refusalMessage("already-reserved", name) }
-    if (target.remote_handoff === "paused")
-      return { content: refusalMessage("paused", name) }
-    const held = holdReason(target)
-    if (held) return { content: refusalMessage(held, name) }
-    await ctx.permission.assert({
-      sessionID: call.sessionID, agent: call.agent, action: "broski_handoff",
-      resources: [target.source], save: [],
-      source: { type: "tool", messageID: call.messageID, id: call.id },
-    })
-    const prepare = Effect.gen(function*() {
-      const problem = (refusal: RefusalReason) => ({ refusal })
-      const here = yield* local().pipe(Effect.catch(() => Effect.succeed(undefined)))
-      if (!here || !(yield* root(here, call.sessionID).pipe(Effect.catch(() => Effect.succeed(false)))))
-        return problem("assistant-unavailable")
-      // The store watcher owns connection setup and the first pin. Enrollment
-      // in this turn can race both. Only re-read the local grant, never retry a send.
-      let identity = target.identity
-      for (let delay = 50; !identity && delay <= 1600; delay *= 2) {
-        yield* Effect.sleep(delay)
-        const grants = yield* Schema.decodeUnknownEffect(sources)(yield* run(exe, "--sources", call.sessionID))
-        const current = grants?.find(g => g.revision === target.revision && g.source === target.source)
-        if (!current) return problem("untracked")
-        if (current.owner !== target.owner || current.task !== target.task) return problem("remote-changed")
-        if (current.remote_handoff === "paused") return problem("paused")
-        if (current.remote_handoff === "attempted")
-          return problem(current.receipts?.some(receipt => receipt.kind === "handoff") ? "already-admitted" : "already-reserved")
-        identity = current.identity
-      }
-      if (!identity) return problem("remote-unverified")
-      const remoteGrant = { source: target.source, revision: target.revision, since: target.since,
-        generation: target.generation, identity, owner: target.owner, acknowledged: target.acknowledged }
-      if (!(yield* currentBrief(here,call.sessionID,call.messageID).pipe(Effect.catch(() => Effect.succeed(false)))))
-        return problem("stale-step")
-      yield* settleOwner(remoteGrant)
-      const before = yield* checkOwner(here, remoteGrant)
-      if (!("endpoint" in before)) {
-        const refusal = before.refusal === "remote-registration"
-          ? yield* remoteProblem(here, remoteGrant).pipe(Effect.catch(() => Effect.succeed("remote-registration" as const)))
-          : before.refusal
-        return problem(refusal)
-      }
-      const endpoint = before.endpoint
-      if (!endpoint.remote) return problem("remote-target")
-      const client = clientFor(endpoint.remote)
-      const check = yield* collect(endpoint, remoteGrant).pipe(
-        Effect.map(result => ({ result })),
-        Effect.catch(error => Effect.succeed({ reason: errorReason(error) })),
-      )
-      if ("reason" in check) return problem(check.reason)
-      const refusal = collectRefusal(check.result, target, endpoint)
-      if (refusal) return problem(refusal)
-      const after = yield* checkOwner(here, remoteGrant, undefined, endpoint.remote.clock)
-      if (!("endpoint" in after)) return problem(after.refusal)
-      if (endpoint.remote.clock?.reason) return problem("clock")
-      if (after.identity !== before.identity || after.directory !== before.directory ||
-          after.instance !== before.instance || after.endpoint.url !== endpoint.url)
-        return problem("remote-changed")
-      return { endpoint: after.endpoint, client, identity: after.identity }
-    })
-    const prepared = await Effect.runPromise(prepare.pipe(
-      Effect.timeout("5 seconds"),
-      Effect.catch(error => Effect.succeed({ refusal: errorReason(error) as RefusalReason })),
-    ), { signal: call.signal })
-    if ("refusal" in prepared) return { content: refusalMessage(prepared.refusal, name) }
-    const endpoint = prepared.endpoint
-    if (!endpoint || call.signal.aborted)
-      return { content: refusalMessage("aborted", name) }
-    const ready = () => !call.signal.aborted && !!endpoint.remote && clientFor(endpoint.remote) === prepared.client
-    const consumed = await Effect.runPromise(run(exe, "--handoff-remote", target.source, JSON.stringify({
-      revision: target.revision, message: call.messageID,
-      home: call.sessionID, identity: prepared.identity, owner: target.owner, assignment: target.task,
-    }), ready).pipe(
-      Effect.timeout("5 seconds"),
-      Effect.map(value => ({ value })),
-      Effect.catch(error => Effect.succeed({ failure: error })),
-    ))
-    if ("failure" in consumed)
-      return { content: refusalMessage(reservationFailureReason(consumed.failure, call.signal.aborted), name) }
-    let assignment = ""
-    try { assignment = Schema.decodeUnknownSync(remoteAssignment)(consumed.value).assignment } catch {}
-    if (!assignment)
-      return { content: `Broski: remote handoff for ${name} was reserved but the saved assignment was unavailable. Check broski brief; do not retry. Do not dispatch a worker.` }
-    const text = handoffText(assignment)
-    const id = handoffID(call.messageID,target.revision)
-    try {
-      if (!ready()) throw Error("Service changed")
-      const receipt = await prepared.client.session.synthetic({
-        sessionID: target.source, id, text, description: localHandoff.description, delivery: "steer",
-      }, { signal: call.signal })
-      if (receipt.type !== "synthetic" || receipt.sessionID !== target.source || receipt.id !== id || receipt.payload.text !== text)
-        throw Error("Unexpected remote receipt")
-      await Effect.runPromise(admit(exe, target.source, target.revision, call.messageID, receipt.id).pipe(Effect.timeout("5 seconds")))
-      return { content: "Signal admitted. Receipt and action unconfirmed." }
-    } catch {
-      return { content: `Broski: handoff for ${name} was reserved but delivery is unconfirmed. Check broski brief and both sessions; do not retry or dispatch a worker.` }
-    }
-  }
-  const { local: grant, name } = resolved
-  if (grant.handoff) return { content: refusalMessage(grant.receipt ? "already-admitted" : "already-reserved", name) }
-  const early = await Effect.runPromise(active(grant).pipe(
-    Effect.timeout("5 seconds"),
-    Effect.catch(error => Effect.succeed({ reason: errorReason(error) as RefusalReason })),
-  ))
-  if ("reason" in early) return { content: refusalMessage(early.reason, name) }
-  await ctx.permission.assert({
-    sessionID: call.sessionID, agent: call.agent, action: "broski_handoff", resources: [grant.source],
-    source: { type: "tool", messageID: call.messageID, id: call.id },
-  })
-  let reserving = false
-  const saved = await Effect.runPromise(save(exe, grant, call.messageID, () => { reserving = true }).pipe(
-    Effect.timeout("5 seconds"),
-    Effect.catch(error => Effect.succeed({ saved: false as const,
-      reason: reserving ? "reservation-unknown" as const : errorReason(error) })),
-  ), { signal: call.signal })
-  if (!saved.saved) return { content: refusalMessage(saved.reason, name) }
-  if (call.signal.aborted)
-    return { content: `Broski: handoff for ${name} was reserved but not sent. Check broski brief; do not retry. Do not dispatch a worker.` }
-  // Reserve before sending. An ambiguous failure must never start a second turn.
-  try {
-    const id = handoffID(call.messageID, grant.revision)
-    const receipt = await ctx.session.synthetic({ id, sessionID: grant.source, delivery: "steer", ...localHandoff })
-    if (receipt.type !== "synthetic" || receipt.sessionID !== grant.source || receipt.id !== id) return unavailable
-    await Effect.runPromise(admitLocal(exe, grant, call.messageID, receipt.id))
-    return { content: "Signal admitted. Receipt and action unconfirmed." }
-  } catch {
-    return { content: `Broski: handoff for ${name} was reserved but delivery is unconfirmed. Check broski brief and the conversation session; do not retry or dispatch a worker.` }
-  }
+  return resolved.remote
+    ? sendRemote(exe, ctx, call, resolved.remote, resolved.name)
+    : sendLocal(exe, ctx, call, resolved.local, resolved.name)
 }
