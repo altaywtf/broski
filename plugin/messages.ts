@@ -179,8 +179,12 @@ export const sendMessage = async (exe: string, ctx: Plugin.Context, call: Call, 
   }).pipe(
     Effect.timeout("15 seconds"),
     Effect.catch(() => Effect.succeed({
-      content: `Broski: ${name} can't be reached, so delivery isn't confirmed. Its device may be offline${wake ? "" : " or have an older Broski plugin"}. ${
-        answering ? "Sending exactly the same answer again is safe." : sending ? "It may have arrived, so check before you send it again." : "Nothing was sent."}`,
+      content: [
+        sending
+          ? `Broski: ${name} can't be reached, so delivery isn't confirmed. Its device may be offline${wake ? "" : " or have an older Broski plugin"}.`
+          : `Broski: ${name} can't be reached. Its device may be offline. Nothing was sent.`,
+        ...answering ? ["Sending exactly the same answer again is safe."] : sending ? ["It may have arrived, so check before you send it again."] : [],
+      ].join(" "),
     })),
   ), { signal: call.signal })
 }
