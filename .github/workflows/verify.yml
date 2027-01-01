@@ -3,7 +3,6 @@ on:
   # release.yml calls this, so a release waits for it.
   workflow_call:
   pull_request:
-    paths-ignore: [README.md, docs/*.md, assets/icon.png, assets/banner.png]
   workflow_dispatch:
 permissions:
   contents: read
@@ -11,7 +10,7 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
-  lab:
+  verify:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
