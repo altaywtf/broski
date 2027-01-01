@@ -1883,7 +1883,8 @@ printf '%s\n' "$pw"
       }
       if (req.method !== "GET" && !(req.method === "POST" && /\/synthetic$|^\/api\/rpc\/broski\//.test(url.pathname)))
         return new Response(null, { status: 405 })
-      traffic.push(`${req.method} ${url.pathname}${url.search}`)
+      // Messages are collected in the background, apart from the project checks counted here.
+      if (!url.pathname.startsWith("/api/rpc/")) traffic.push(`${req.method} ${url.pathname}${url.search}`)
       if (disconnected) return new Response(null, { status: 503 })
       if (req.headers.get("authorization") !== expectedAuth)
         return Response.json({ _tag: "UnauthorizedError" }, { status: 401 })
