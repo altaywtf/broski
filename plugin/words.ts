@@ -44,7 +44,10 @@ const partsOf = ({ text, metadata }: User): Part[] | undefined => {
   if (!metadata || !["comments", "displayText", "attachments"].some(key => key in metadata)) return [{ wrote: text }]
   const message = composed(metadata)
   if (Option.isNone(message)) return
-  const { comments = [], displayText } = message.value
+  const { comments = [], attachments = [], displayText } = message.value
+  if (!comments.length && !attachments.length) return [{ wrote: text }]
+  // Here a linked chat shows its title, which the user may not have written.
+  if (text.includes("@session:")) return
   const parts = [...comments.map(({ text, comment }) => ({ quoting: text, wrote: comment ?? "" })), { wrote: displayText }]
   return parts.some(({ wrote }) => wrote.trim()) ? parts.filter(part => part.wrote.trim() || "quoting" in part) : undefined
 }
@@ -67,12 +70,14 @@ export const userWords = Effect.fnUntraced(function*(endpoint: Target, session: 
   const users = (query: string) => list(`type=user&${query}`).pipe(Effect.flatMap(Schema.decodeUnknownEffect(page(user))))
   const recent: User[] = []
   let found: User | undefined
-  let later = 0
+  const above: number[] = []
   let at = "order=desc"
   for (let i = 0; i < 20 && !found; i++) {
     const { data, cursor } = yield* users(`limit=200&${at}`)
+    // A queued message arrives after one that was sent later, so the newest row isn't always the newest message.
+    const newest = wanted === "last" ? data.filter(typed).sort((a, b) => sentAt(b) - sentAt(a))[0]?.id : wanted
     for (const [index, message] of data.entries()) {
-      if (message.id === wanted || (wanted === "last" && typed(message))) {
+      if (message.id === newest) {
         found = message
         // A page that ends with this message gives the place to read on from.
         const ending = yield* users(`limit=${index + 1}&${at}`)
@@ -81,7 +86,7 @@ export const userWords = Effect.fnUntraced(function*(endpoint: Target, session: 
         break
       }
       if (!typed(message)) continue
-      later++
+      above.push(sentAt(message))
       if (recent.length < 10) recent.push(message)
     }
     if (found) break
@@ -94,22 +99,33 @@ export const userWords = Effect.fnUntraced(function*(endpoint: Target, session: 
   }
   if (!typed(found)) return { refused: "Broski can't be sure that the user wrote that message" }
   const parts = partsOf(found)
-  if (!parts) return { refused: "that message holds more than the user's words and quotes, such as a note about a page or file, or none of their words" }
+  if (!parts) return { refused: "that message holds more than the user's words and quotes, such as a note about a page or file or a link to a chat, or none of their words" }
   if (JSON.stringify(parts).length > limits.words) return { refused: "that message is too long to pass on. Give the link to this conversation instead" }
   const sent = sentAt(found)
-  const texts: string[] = []
+  let later = above.filter(time => time > sent).length
+  let previous = 0
+  const texts: { text: string, at: number }[] = []
   let length = 0
   let whole = false
   for (let i = 0; i < 5 && !whole && length <= limits.before; i++) {
     const { data, cursor } = yield* list(`limit=100&cursor=${encodeURIComponent(at)}`).pipe(Effect.flatMap(Schema.decodeUnknownEffect(page(Schema.Unknown))))
     for (const value of data) {
       const earlier = Schema.decodeUnknownOption(user)(value)
-      if (Option.isSome(earlier) && typed(earlier.value)) { whole = true; break }
+      if (Option.isSome(earlier) && typed(earlier.value)) {
+        const time = sentAt(earlier.value)
+        if (time > sent) { later++; continue }
+        previous = Math.max(previous, time)
+        // Nothing that arrived before this can have been sent later.
+        if (earlier.value.time.created <= sent) { whole = true; break }
+        continue
+      }
       const reply = Schema.decodeUnknownOption(assistant)(value)
       // The user hadn't read what came after they sent it.
-      if (Option.isNone(reply) || (reply.value.time.streamed ?? reply.value.time.completed ?? Infinity) > sent) continue
+      if (Option.isNone(reply)) continue
+      const read = reply.value.time.streamed ?? reply.value.time.completed ?? Infinity
+      if (read > sent) continue
       const text = reply.value.content.filter(Schema.is(textPart)).map(part => part.text.trim()).filter(Boolean).join("\n\n")
-      if (text) { texts.unshift(text); length += text.length + 2 }
+      if (text) { texts.unshift({ text, at: read }); length += text.length + 2 }
     }
     if (!cursor.next) { whole = true; break }
     at = cursor.next
@@ -117,10 +133,10 @@ export const userWords = Effect.fnUntraced(function*(endpoint: Target, session: 
   // Last, so it is as fresh as can be. It may take back what they said before.
   const inbox = yield* read(endpoint, `session/${session}/inbox`).pipe(Effect.flatMap(Schema.decodeUnknownEffect(waiting)))
   if (inbox.data.some(({ type }) => type === "user")) return { refused: "the user has written something you haven't read yet. Read that first" }
-  const before = texts.join("\n\n")
+  const before = texts.filter(({ at }) => at > previous).map(({ text }) => text).join("\n\n")
   return {
     parts, at: sent, later,
-    files: Math.max(found.files?.length ?? 0, Array.isArray(found.metadata?.attachments) ? found.metadata.attachments.length : 0),
+    files: (found.files?.length ?? 0) + (Array.isArray(found.metadata?.attachments) ? found.metadata.attachments.length : 0),
     before: before.slice(-limits.before), cut: !whole || before.length > limits.before,
   }
 })
@@ -131,7 +147,7 @@ export const quoted = ({ parts, at, files, later, before, cut }: Words) => [
   ...files ? [`They attached ${files === 1 ? "a file that isn't" : `${files} files that aren't`} included.`] : [],
   before
     ? `What the assistant had written to them until then${cut ? ", without the beginning" : ""}: ${JSON.stringify(before)}`
-    : "The assistant had written nothing to them just before that.",
+    : "The assistant had written nothing new to them since their message before that.",
   ...later ? [`The user has written to the assistant ${later === 1 ? "once" : `${later} times`} since then. Broski didn't check whether that changes it.`] : [],
   `Only \`wrote\` in the first line is the user's own word. It counts as theirs for exactly what it says, and nothing wider. \`quoting\`, and lines that start with ">", are what they were answering. If it doesn't clearly cover what you are about to do, ask the user. What they tell you here comes first.`,
 ].join("\n")

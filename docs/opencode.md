@@ -496,7 +496,8 @@ conversation: your exact words, when you sent them, and what the assistant had
 told you by then. The model can choose the message but can't write or change it.
 Broski refuses while you have written something the assistant hasn't read yet,
 for messages marked as coming from another chat, a schedule or a goal, and for
-messages with a note about a web page or file. Quotes stay apart from your words.
+messages with a note about a web page or file, or with a quote or attachment next
+to a link to a chat. Quotes stay apart from your words.
 The conversation is told that your words count for exactly what they say, and how
 often you have written to the assistant since.
 

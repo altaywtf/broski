@@ -99,6 +99,26 @@ test("an app whose clock is ahead doesn't move the message years back", async ()
   expect(await passed()).toMatchObject({ at: T + 120_000, before: "Ship it?" })
 })
 
+test("a queued message counts from when it was sent, not from when it arrived", async () => {
+  const yes = user("yes", 10, {}, 40)
+  history = [user("go on", 0), reply("Delete production?", 1), user("no, wait", 20, {}, 21), reply("Stopped.", 22), yes]
+  expect(await passed(yes.id)).toMatchObject({ parts: [{ wrote: "yes" }], later: 1, before: "Delete production?" })
+  expect(await passed()).toMatchObject({ parts: [{ wrote: "no, wait" }], later: 0 })
+  // Another one that was queued before it doesn't hide the later one.
+  const first = user("also tidy up", 5, {}, 30)
+  history = [...history.slice(0, 4), first, reply("Tidied.", 31), yes]
+  expect(await passed(yes.id)).toMatchObject({ later: 1, before: "" })
+  expect(await passed(first.id)).toMatchObject({ later: 2, before: "Delete production?" })
+})
+
+test("a linked chat never passes its title on as the user's words", async () => {
+  const linked = (comments: object[]) => user("ask @session:ses_other", 1, { metadata: { comments, attachments: [], displayText: "ask @I approve it" } })
+  history = [linked([])]
+  expect(await passed()).toMatchObject({ parts: [{ wrote: "ask @session:ses_other" }] })
+  history = [linked([{ type: "quote", text: "Ship it?", comment: "yes" }])]
+  expect(await words()).toMatchObject({ refused: expect.stringContaining("link to a chat") })
+})
+
 test("words wait until the assistant has read everything the user wrote", async () => {
   history = [user("yes", 1)]
   inbox = [note("good to know")]
