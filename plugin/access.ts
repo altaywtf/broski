@@ -58,7 +58,7 @@ type Runtime = {
   writer: Semaphore.Semaphore, users: number, stop?: () => void
   // Devices that answer to another machine's assistant, and that machine's name.
   taken?: Map<string, string>
-  monitor?: { build: string, exe: string, key?: string, stop: () => void, collect?: () => void, reload?: () => void, device?: (origin: string) => Binding | undefined }
+  monitor?: { build: string, exe: string, key?: string, stop: () => void, collect?: () => void, reload?: () => void, device?: (origin: string) => Binding | undefined, devices?: () => Binding[] }
 }
 const host = globalThis as typeof globalThis & { [runtimeKey]?: Runtime }
 export const runtime: Runtime = host[runtimeKey] ??= { writer: Semaphore.makeUnsafe(1), users: 0 }

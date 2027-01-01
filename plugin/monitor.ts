@@ -236,7 +236,7 @@ function monitor(exe: string, connect: readonly Binding[]) {
       if (data) yield* read(here, `location?location[directory]=${encodeURIComponent(data.location.directory)}`)
     }).pipe(Effect.timeout("10 seconds"), Effect.ignore))
   }
-  return { stop, collect: () => messages(""), device, reload }
+  return { stop, collect: () => messages(""), device, devices: () => [...devices].map(([origin, profile]) => ({ origin, profile })), reload }
 }
 
 export function subscribe(exe: string, connect: readonly Binding[] = []) {

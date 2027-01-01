@@ -4,7 +4,7 @@ import { projectStatuses } from "./status"
 import { withObserved } from "./links"
 import { device } from "./device"
 import { type Policy, run, policy, sources, local, runtime } from "./access"
-import { reply, sendReply } from "./messages"
+import { outgoing, sendMessage } from "./messages"
 import { deviceOptions, subscribe } from "./monitor"
 import { handoff, lead, send } from "./handoff"
 import { executionAt, hold, inspect, refresh, refreshSnapshot } from "./refresh"
@@ -78,7 +78,7 @@ export default (exe: string): Plugin.Plugin => ({
         if (!access.grants) throw Error("Broski: conversation status is only available in the adopted assistant conversation.")
         return
       }
-      if (tool === "broski_handoff" || tool === "broski_reply") {
+      if (tool === "broski_handoff" || tool === "broski_send") {
         const caller = await ctx.session.get({ sessionID }).catch(() => undefined)
         if (!caller || caller.parentID || caller.fork || caller.time.archived !== undefined)
           throw Error("Broski: management tools are unavailable to worker, forked or archived sessions. Use the adopted assistant.")
@@ -122,11 +122,11 @@ export default (exe: string): Plugin.Plugin => ({
     let lastMatch: string | undefined
     await ctx.tool.transform(editor => {
       editor.add({
-        name: "broski_reply",
-        input: inputOf(reply),
-        description: "Answer a conversation that sent you a message. Copy the ID it gives for the answer. This wakes that conversation, on any device.",
+        name: "broski_send",
+        input: inputOf(outgoing),
+        description: "Send a message to one of the user's conversations, on any connected device: answer one that wrote to you, or start with its link. It doesn't assign tracked work; use broski_handoff for that.",
         options: { codemode: false, permission: "broski_message" },
-        execute: (input, call) => sendReply(exe,ctx,call, Schema.decodeUnknownSync(reply)(input, strict)),
+        execute: (input, call) => sendMessage(exe,ctx,call, Schema.decodeUnknownSync(outgoing)(input, strict)),
       })
       editor.add({
         name: "broski_handoff",
@@ -220,7 +220,7 @@ export default (exe: string): Plugin.Plugin => ({
       ))
       if (worker || !text) delete event.tools.broski_projects
       if (worker || !text || text === hold) delete event.tools.broski_handoff
-      if (worker || !text) delete event.tools.broski_reply
+      if (worker || !text) delete event.tools.broski_send
       if (text) delete event.tools.broski_message
       const current = await load()
       const policy = current === undefined ? known : current

@@ -430,7 +430,7 @@ unchanged.
 In any conversation, say **“Tell Broski to restart the nightly build”**. Your
 adopted conversation's title works as a name too. The conversation calls
 `broski_message`, and the assistant gets the message in its own words. It can
-answer with `broski_reply`. The conversation doesn't need to be tracked, and
+answer with `broski_send`. The conversation doesn't need to be tracked, and
 messages still arrive while its task is on hold for review.
 
 The sender says whether a message needs something:
@@ -441,7 +441,7 @@ The sender says whether a message needs something:
   gets it the next time it works, along with any others that came in.
 
 In the assistant's conversation you don't see the message itself. You see that
-the assistant worked: “Thought”, “Used broski_reply” if it answered, and its
+the assistant worked: “Thought”, “Used broski_send” if it answered, and its
 line for you. A message that wakes it waits until it has finished answering you.
 Only an urgent one arrives earlier, at its next step.
 
@@ -478,6 +478,11 @@ it is asleep or offline, messages wait on the device and arrive once when it
 reconnects. After OpenCode restarts there, Broski starts when you first open or
 use a conversation. The conversation is told whether its message was delivered
 or is still waiting.
+
+The assistant can also write first, to any conversation it has a link for, such
+as one it tracks or one that wrote to it before. The conversation must be open,
+not a subagent's, and on this machine or a connected device. It sees that the
+message comes from the assistant. This doesn't hand over tracked work.
 
 A message is that conversation's request. It isn't an instruction from you,
 grants no permissions and can't authorize a handoff. Subagents can't send
