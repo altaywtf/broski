@@ -23,14 +23,20 @@ export const mailbox = {
       input: { type: "object", properties: { keys: { type: "array", items: text } }, required: ["keys"] },
       output: { type: "object" },
     },
+    /** Keeps a note for a conversation here until it next works. Starting a turn would make it write something. */
+    note: {
+      input: { type: "object", properties: { session: text, id: text, text }, required: ["session", "id", "text"] },
+      output: { type: "object" },
+    },
   },
   events: { message: { schema: { type: "object" } } },
 } as const
 
 const input = {
-  type: "object", additionalProperties: false, required: ["message"],
+  type: "object", additionalProperties: false, required: ["message", "wake"],
   properties: {
     message: body,
+    wake: { type: "boolean", description: "True if the assistant must answer or act. False if it's only good to know: it then reads this the next time it works." },
     urgent: { type: "boolean", description: "Interrupt what the assistant is doing. Only when waiting would cause harm." },
   },
 } as const
@@ -65,6 +71,13 @@ export async function device(ctx: Plugin.Context, sent = () => {}) {
       for (const key of keys) if (key.startsWith("outbox/")) await ctx.storage.remove(key)
       return {}
     },
+    async note(request) {
+      const { session, id, text } = request as { session: string, id: string, text: string }
+      // One that was already read can come again after a lost response.
+      const known = await Promise.all(["note", "noted"].map(kind => ctx.storage.get(`${kind}/${session}/${id}`)))
+      if (known.every(value => value === undefined)) await ctx.storage.set(`note/${session}/${id}`, { text, at: Date.now() })
+      return {}
+    },
   })
   const assistant = async () => {
     const name = await ctx.storage.get("assistant")
@@ -74,7 +87,9 @@ export async function device(ctx: Plugin.Context, sent = () => {}) {
     name: "broski_message", input, description: describe("the assistant"),
     options: { codemode: false, permission: "broski_message" },
     async execute(request, call) {
-      const { message, urgent = false } = request as { message: string, urgent?: boolean }
+      const { message, urgent = false, wake } = request as { message: string, urgent?: boolean, wake?: boolean }
+      // A question that wakes nobody would never be answered, so there is no default.
+      if (wake === undefined) throw Error("Broski: set wake to true if the assistant must answer or act, or to false if it's only good to know. Nothing was sent.")
       const session = await ctx.session.get({ sessionID: call.sessionID })
       if (session.parentID) throw Error("Broski: a subagent can't message the assistant. Return this to your parent conversation.")
       const name = await assistant()
@@ -86,13 +101,15 @@ export async function device(ctx: Plugin.Context, sent = () => {}) {
       // The ID stays with the message, so OpenCode accepts it once however often it is delivered.
       const key = `outbox/${Date.now()}-${call.messageID}-${call.id}`
       await ctx.storage.set(key, {
-        id: `${call.messageID}_${call.id.replace(/[^A-Za-z0-9]/g, "")}`, text: message, urgent,
+        id: `${call.messageID}_${call.id.replace(/[^A-Za-z0-9]/g, "")}`, text: message, urgent, wake: wake || urgent,
         session: session.id, title: session.title ?? "", created: session.time.created, host: hostname(),
       })
       sent()
       await rpc.events.emit("message", {})
       for (let i = 0; i < 20 && !call.signal.aborted; i++) {
-        if (await ctx.storage.get(key) === undefined) return { content: `Delivered to ${await assistant()}. Any answer arrives here as a message.` }
+        if (await ctx.storage.get(key) === undefined) return { content: wake || urgent
+          ? `Delivered to ${await assistant()}. Any answer arrives here as a message.`
+          : `Delivered to ${await assistant()}, to read the next time it works.` }
         await delay(250)
       }
       return { content: `Saved for ${name}, whose machine hasn't picked it up yet. It is delivered when that machine is reachable. Don't send it again. Any answer arrives here as a message.` }
@@ -105,6 +122,19 @@ export async function device(ctx: Plugin.Context, sent = () => {}) {
     const session = name && await ctx.session.get({ sessionID: event.sessionID }).catch(() => undefined)
     if (!name || !session || session.parentID) delete event.tools.broski_message
     else tool.description = describe(name)
+  })
+  await ctx.session.hook("experimental.step", async event => {
+    const saved = async (kind: string) => (await ctx.storage.scan({ prefix: `${kind}/${event.sessionID}/`, limit: 50 })).entries
+    try {
+      const notes = (await saved("note")).map(({ key, value }) => ({ key, ...value as { text: string, at: number } }))
+      for (const { key, text } of notes.sort((a, b) => a.at - b.at)) {
+        await ctx.storage.set(key.replace("note/", "noted/"), Date.now())
+        await ctx.storage.remove(key)
+        event.messages.push({ text, metadata: { broski: { note: true } } })
+      }
+      if (notes.length) for (const { key, value } of await saved("noted"))
+        if (Date.now() - Number(value) > 86_400_000) await ctx.storage.remove(key)
+    } catch { /* The rest waits for the next step. */ }
   })
   // Lets a connected assistant introduce itself as soon as the plugin is installed.
   await rpc.events.emit("message", {})
