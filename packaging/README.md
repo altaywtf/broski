@@ -19,13 +19,7 @@ Start a release yourself, or ask an agent to:
 gh workflow run release.yml --ref main
 ```
 
-This releases the newest commit on `main` at that moment. It works once the
-[owner's grants](https://github.com/altaywtf/.github/blob/main/release/authority.json)
-for Broski name `workflow_dispatch`. While they name `push`, a commit on `main`
-whose subject starts with `release:` starts the release instead.
-
-**Agents:** never start a release, push a `release:` commit or title a pull
-request `release:`, unless the user asks for a release.
+This releases the newest commit on `main` at that moment.
 
 Wax picks the version from the Conventional Commits since the last release.
 It needs a `feat`, a `fix` or a breaking change. Without one, the run says so

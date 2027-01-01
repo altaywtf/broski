@@ -2,9 +2,6 @@ name: OpenCode companion
 
 on:
   workflow_dispatch:
-  # Only until the owner's grants accept manual runs.
-  push:
-    branches: [main]
 
 permissions: {}
 concurrency:
@@ -15,10 +12,7 @@ concurrency:
 
 jobs:
   plan:
-    if: >-
-      github.repository_id == '1513972508' &&
-      (github.event_name == 'workflow_dispatch' ||
-      (!github.event.forced && startsWith(github.event.head_commit.message, 'release:')))
+    if: github.repository_id == '1513972508'
     permissions:
       contents: read
     uses: uinaf/.github/.github/workflows/plan-track.yml@a1933ca6522773e0e8c030c00a10f2324b91e792 # v7.1.0
