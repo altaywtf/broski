@@ -648,3 +648,16 @@ test("coordinator mode takes no directory and keeps one saved by an older versio
   cli(["coordinator", home, "on"])
   expect(JSON.parse(cli(["--coordinator"]))).toMatchObject({ active: true, memory: "/synthetic/memory" })
 })
+
+test("adopting again is newer, keeps tracked tasks and leaves a refused adoption alone", () => {
+  const adopted = () => JSON.parse(cli(["--coordinator"])).adopted as number
+  const first = adopted()
+  expect(first).toBeGreaterThan(1_700_000_000)
+  cli(["track", "ses_project", "keep this task"])
+  cli(["adopt", home])
+  expect(adopted()).toBeGreaterThan(first)
+  expect(rows()).toHaveLength(1)
+  const second = adopted()
+  cli(["adopt", "ses_other"], undefined, 2)
+  expect(adopted()).toBe(second)
+})

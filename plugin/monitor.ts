@@ -89,7 +89,7 @@ function monitor(exe: string, connect: readonly Binding[]) {
         const home = config?.id
         const grants = home ? Schema.decodeUnknownSync(sources)(await Effect.runPromise(run(exe,"--sources",home), { signal })) : []
         const external = (grants ?? []).filter(g => g.owner)
-        const key = JSON.stringify([home,external.map(g => [g.revision,g.owner,g.attempt,g.receipts?.map(r => r.id)])])
+        const key = JSON.stringify([home,config?.adopted,external.map(g => [g.revision,g.owner,g.attempt,g.receipts?.map(r => r.id)])])
         const changed = previous !== key || invalidated
         if (changed) {
           invalidated = false
@@ -152,6 +152,7 @@ function monitor(exe: string, connect: readonly Binding[]) {
           assistant = home
           devices.clear()
           for (const [origin, { profile }] of targets) devices.set(origin, profile)
+          for (const origin of runtime.taken?.keys() ?? []) if (origin && !devices.has(origin)) runtime.taken?.delete(origin)
           reconcileServices(watching ? targets : new Map(), (origin, root) => {
             if (root) dirty.add(root)
             else for (const [source, service] of bindings) if (service === origin) dirty.add(source)
