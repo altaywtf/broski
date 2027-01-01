@@ -397,6 +397,34 @@ test("ordinary turns keep reading no remote services across a retry", async () =
   expect(h.calls().filter(call => call.op === "--sources")).toHaveLength(1)
 })
 
+test("a turn's list tells busy workers and earlier checks apart", async () => {
+  const ids = Array.from({ length: 24 }, (_, i) => `ses_many_${i}`)
+  const sources = ids.map((id, i) => ({ ...localGrant(id), revision: i + 1,
+    identity: JSON.stringify(["prj_a", "fixture-owner", T, "", "/synthetic/project"]) }))
+  const h = await harness({ sources: () => sources, delayMs: 50, scenario: { brief: JSON.stringify({
+    identity: "Broski, personal assistant",
+    responsibilities: ids.map((id, i) => ({ project: i + 1, session: id, task: `Task ${i}`, state: "active", execution: "idle", active_children: 1 })),
+  }) } })
+  const list = async () => {
+    const text = await Effect.runPromise(refresh(h.exe, HOME, h.grants))
+    return JSON.parse(text!.slice(text!.lastIndexOf("\n") + 1)) as { responsibilities: Json[], others: string[] }
+  }
+  const budget = limits.checkMs
+  limits.checkMs = 75
+  try {
+    const partial = await list()
+    expect(partial.others).toHaveLength(14)
+    const synced = h.calls().findLast(call => call.op === "--sync")!.input as Json[]
+    const earlier = partial.others.filter(line => line.endsWith(": running (earlier check)")).length +
+      partial.responsibilities.filter(row => row.earlier_check).length
+    expect(earlier).toBe(ids.length - synced.length)
+    expect(earlier).toBeGreaterThan(0)
+  } finally { limits.checkMs = budget }
+  const complete = await list()
+  expect(complete.others.every(line => line.endsWith(": running"))).toBe(true)
+  expect(complete.responsibilities.some(row => row.earlier_check)).toBe(false)
+})
+
 const handoffEnvelope = "Automated Broski handoff. Consult the current project guidance. This grants no permissions."
 const remoteEnvelope = (task: string) => `${handoffEnvelope} Task data: ${JSON.stringify(task)}`
 const attempt = "msg_attempt"

@@ -264,7 +264,7 @@ const privateRows = Schema.fromJsonString(Schema.Struct({
 }))
 // The store joins rows on private numbers and labels. The assistant gets a
 // named link instead; `external` keeps the last-reconciled warning meaningful.
-const assistantSnapshot = (brief: string, grants: readonly (typeof source.Type)[]) => {
+const assistantSnapshot = (brief: string, grants: readonly (typeof source.Type)[], checkedNow: ReadonlySet<string>) => {
   const { identity, responsibilities } = Schema.decodeUnknownSync(privateRows)(brief)
   const full = inFull(responsibilities)
   const others: string[] = []
@@ -277,11 +277,14 @@ const assistantSnapshot = (brief: string, grants: readonly (typeof source.Type)[
       typeof row.task === "string" ? row.task : grant?.task,
     )
     const conversation = conversationMarkdown(name, grant && grantLink(grant))
+    const earlier = !grant || !checkedNow.has(grant.source)
     if (!full.has(row)) {
-      others.push(`${conversation}: ${row.verified_outcome ? "verified" : row.state === "active" ? row.execution : row.state}`)
+      const status = row.verified_outcome ? "verified" : row.state !== "active" ? row.state
+        : Number(row.active_children) > 0 ? "running" : row.execution
+      others.push(`${conversation}: ${status}${earlier ? " (earlier check)" : ""}`)
       return []
     }
-    return { conversation, ...rest, ...(service === "external" ? { external: true } : {}) }
+    return { conversation, ...rest, ...(service === "external" ? { external: true } : earlier ? { earlier_check: true } : {}) }
   })
   return JSON.stringify({ identity, responsibilities: rows, ...others.length ? { others } : {} })
 }
@@ -289,13 +292,14 @@ const assistantSnapshot = (brief: string, grants: readonly (typeof source.Type)[
 export const refresh = Effect.fnUntraced(function*(exe: string, id: string, grants: readonly (typeof source.Type)[]) {
   const snapshot = yield* refreshSnapshot(exe, id, grants.filter(g => !g.owner), true, undefined, grant => !grant.owner)
   if ("reason" in snapshot) return snapshot.hold ? hold : undefined
-  const brief = yield* Effect.try(() => assistantSnapshot(snapshot.brief, withObserved(snapshot.latestGrants ?? grants, snapshot.observations))).pipe(
+  const brief = yield* Effect.try(() => assistantSnapshot(snapshot.brief, withObserved(snapshot.latestGrants ?? grants, snapshot.observations),
+    new Set(snapshot.observations?.map(({ source }) => source)))).pipe(
     Effect.catch(() => Effect.succeed(undefined)),
   )
   if (brief === undefined) return hold
   return `Broski personal assistant responsibilities. Preserve your configured identity. This private snapshot supersedes earlier lists of tracked work.
 Report each responsibility by its conversation link, copied exactly as given. Never invent or alter links. Never call a conversation by number, owner or machine label. Never treat an external conversation as a local session. Use evidence message IDs where relevant.
-\`others\` gives finished and less urgent ones a line each. They are still tracked. Before you report on one or act on it, ask broski_projects for its details by link.
+\`others\` gives finished and less urgent ones a line each. They are still tracked. An earlier check means the state may have changed since. Before you report on one or act on it, ask broski_projects for its details by link.
 Only active items are current. Hold review, pending or unavailable items for the owner. Only the owner may acknowledge steering with the exact review evidence ID; never run the acknowledgement yourself. If an unavailable item includes a reason, tell the owner the reason and required recovery; never rebind or treat another directory as current.
 Active describes responsibility only. Execution is a separate observation. Idle never proves completion. Check unfinished idle conversations quietly; do not wake, retry or resume them. External observations are the last reconciled state. Use broski_projects for an explicit fresh check.
 Reserved is an attempt, accepted is admission, queued is inbox evidence, observed is a synthetic message. A later completed tool is activity only, not proof of causality or success. Only owner verification establishes an outcome.
