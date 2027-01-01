@@ -5,36 +5,32 @@ on:
     branches: [main]
 
 permissions: {}
+concurrency:
+  # Releases take turns.
+  group: release-main
+  cancel-in-progress: false
+  queue: max
 
 jobs:
   plan:
-    if: github.repository_id == '1513972508' && !github.event.forced
+    if: >-
+      github.repository_id == '1513972508' && !github.event.forced &&
+      startsWith(github.event.head_commit.message, 'release:')
     permissions:
       contents: read
     uses: uinaf/.github/.github/workflows/plan-track.yml@d8657f12433ae91a85544a61f482270d31c9f44d # v6.7.0
 
-  # A waiting run is the release button. A newer merge replaces it.
-  approve:
-    needs: plan
-    if: needs.plan.outputs.version != ''
-    permissions:
-      actions: read
-      contents: read
-    uses: uinaf/.github/.github/workflows/approve-release.yml@256eefd9139c7d12c51c72d16e3616e06e17874f # v6.11.0
-    with:
-      environment: release-approval
-      version: ${{ needs.plan.outputs.version }}
-      notes-id: ${{ needs.plan.outputs.notes-id }}
-
   # The same checks run on pull requests from verify.yml.
   verify:
-    needs: approve
+    needs: plan
+    if: needs.plan.outputs.version != ''
     permissions:
       contents: read
     uses: ./.github/workflows/verify.yml
 
   build:
-    needs: [plan, approve]
+    needs: plan
+    if: needs.plan.outputs.version != ''
     permissions:
       contents: read
     runs-on: macos-latest
@@ -166,6 +162,26 @@ jobs:
       binding: ${{ needs.plan.outputs.binding }}
       notes-id: ${{ needs.plan.outputs.notes-id }}
       artifact-id: ${{ needs.build.outputs.artifact }}
+
+  # Wax reports success when main moved before the tag, although it published nothing.
+  unreleased:
+    needs: [plan, publish]
+    if: >-
+      !cancelled() && needs.plan.result == 'success' && (needs.plan.outputs.version == '' ||
+      (needs.publish.result == 'success' && needs.publish.outputs.state != 'complete'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Say why nothing was released
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          if [[ -z $VERSION ]]; then
+            echo "::notice::Nothing to release: no feat, fix or breaking change since the last release."
+            exit 0
+          fi
+          echo "::error::$VERSION was NOT released. Main moved before its tag was created. Push a new release commit, unless a newer one is queued."
+          exit 1
 
   # Fails unless the shared tap ends up installing this version.
   formula:
