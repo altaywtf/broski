@@ -5,17 +5,19 @@
 import { OpenCode } from "@opencode/client"
 import { Service } from "@opencode/client/service"
 import type { Plugin } from "@opencode/plugin"
-import { Effect, Schema } from "effect"
+import { Effect, Option, Schema } from "effect"
 import { createHash } from "node:crypto"
 import { mailbox } from "./device.js"
 import { conversationLink, conversationMarkdown, conversationName } from "./links"
 import { clientFor, type Binding } from "./service"
 import { independent, local, policy, run, runtime, sources, type Call } from "./projects"
 
-const waiting = Schema.Struct({ messages: Schema.Array(Schema.Struct({
-  key: Schema.String, id: Schema.String, text: Schema.String, urgent: Schema.Boolean,
+const messageID = Schema.String.check(Schema.isPattern(/^msg_\w+$/))
+const waiting = Schema.Struct({ messages: Schema.Array(Schema.Unknown) })
+const entry = Schema.decodeUnknownOption(Schema.Struct({
+  key: Schema.String, id: messageID, text: Schema.String, urgent: Schema.optional(Schema.Boolean),
   session: Schema.String, title: Schema.String, created: Schema.Number, host: Schema.String,
-})) })
+}))
 // OpenCode asks again after a turn without text. An empty comment counts as text and shows nothing.
 const nothing = "<!-- -->"
 // Saved on the delivered message, where the model can't see or change it.
@@ -38,9 +40,11 @@ export const collectMessages = Effect.fnUntraced(function*(exe: string, home: st
   while (true) {
     const assistant = yield* independent(here, home)
     if (!assistant) return yield* Effect.fail(Error("Assistant unavailable"))
-    const { messages } = yield* Effect.tryPromise(signal => box.collect({
+    const collected = yield* Effect.tryPromise(signal => box.collect({
       assistant: conversationName(assistant.title, "the assistant"),
     }, { signal })).pipe(Effect.flatMap(Schema.decodeUnknownEffect(waiting)))
+    // An entry that can't be read stays on its device and doesn't hold up the others.
+    const messages = collected.messages.flatMap(value => Option.toArray(entry(value)))
     if (!messages.length) return
     for (const { id, text, urgent, session, title, created, host } of messages) {
       const name = conversationName(title, "Untitled conversation")
@@ -59,7 +63,7 @@ export const collectMessages = Effect.fnUntraced(function*(exe: string, home: st
 }, Effect.timeout("60 seconds"))
 
 export const reply = Schema.Struct({
-  to: Schema.String.check(Schema.isPattern(/^msg_\w+$/)),
+  to: messageID,
   message: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(32768)),
 })
 export const sendReply = async (exe: string, ctx: Plugin.Context, call: Call, { to, message }: typeof reply.Type) => {
