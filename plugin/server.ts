@@ -178,10 +178,17 @@ export default (exe: string): Plugin.Plugin => ({
               const problem = model !== null && await modelProblem(ctx, model)
               if (problem) throw Error(`Broski: nothing was saved. ${model} can't be the ${role} model on this machine: ${problem}.`)
             }
+            await ctx.permission.assert({
+              sessionID: call.sessionID, agent: call.agent, action: "broski_models", resources: changes.map(({ role }) => role),
+              source: { type: "tool", messageID: call.messageID, id: call.id },
+            })
+            // The answer can take a while, and another conversation may be adopted by then.
+            current = await owned()
             await Effect.runPromise(run(exe, "model", call.sessionID, "", undefined, changes.flatMap(({ role, model }) => [role, model ?? "off"])).pipe(
               Effect.mapError(error => Error(`Broski: nothing was saved. ${storeFailureMessage(error)}`)),
             ))
-            current = await owned()
+            // Not read back: if that failed, a saved change would look like a failed one.
+            for (const { role, model } of changes) current = { ...current, [role]: model }
           }
           return { content: JSON.stringify({
             worker: current.worker, coordinator: current.coordinator,

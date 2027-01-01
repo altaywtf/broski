@@ -1494,6 +1494,30 @@ const routes = async (api: API, cli: (...args:string[]) => string, dir: string) 
   cli("detach")
   await models(home,{ worker:"fixture/dummy#craft" })
   assert(!menus.at(-1)?.includes("broski_models"))
+  // OpenCode's permission decides about a change, not about looking.
+  const guarded = async (effect: string) => {
+    const id = idOf(await api("session", { model:{ providerID:"fixture", id:"dummy" },
+      permissions:[{ action:"broski_models", resource:"worker", effect }] })).id
+    cli("adopt",id)
+    cli("coordinator",id,"on")
+    return id
+  }
+  const asking = await guarded("ask")
+  assert(shown(await models(asking)).includes('{"worker":null,"coordinator":null}'))
+  for (const [decision, worker] of [["reject", null], ["once", "fixture/dummy#craft"]] as const) {
+    tool = { name:"broski_models", arguments:JSON.stringify({ worker:"fixture/dummy#craft" }) }
+    await api(`session/${asking}/prompt`, { text:"change it" })
+    const request = await permission(api,asking)
+    assert.equal(saved().worker,null)
+    await api(request,{ decision })
+    await wait(api,asking)
+    assert.equal(saved().worker,worker)
+  }
+  cli("detach")
+  const denied = await guarded("deny")
+  await models(denied,{ worker:"fixture/dummy#craft" })
+  assert.equal(saved().worker,null)
+  cli("detach")
   console.log("PASS: completed native models, independent selection, workers of leads, override, unavailable and unrelated")
 }
 
