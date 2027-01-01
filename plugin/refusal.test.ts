@@ -35,11 +35,11 @@ type State = {
 const localIdentity = JSON.stringify(["local", "fixture-local", T, "prj_target", "/synthetic/project"])
 const localSources = (extra: Json = {}) => [{
   source: TARGET, revision: 1, since: T - 1000, generation: 0, identity: localIdentity,
-  task: "Target task", title: "Target", acknowledged: null, pending: 0, follow: 0, ...extra,
+  task: "Target task", title: "Target", pending: 0, follow: 0, ...extra,
 }]
 const localRoute = (extra: Json = {}) => ({
   home: HOME, source: TARGET, revision: 1, since: T - 1000, generation: 0, identity: localIdentity,
-  task: "Target task", title: "Target", acknowledged: null, handoff: null, ...extra,
+  task: "Target task", title: "Target", handoff: null, ...extra,
 })
 
 const fakeCli = `#!${process.execPath}
@@ -232,7 +232,7 @@ async function harness(options: { local?: boolean; remote?: boolean; connectRemo
       source: REMOTE, revision: 1, since: T - 1000, generation: 0, identity: remoteIdentity,
       owner: JSON.stringify({ file: ownerFile, host: "fixture-owner", created: String(T),
         directory: "/synthetic/remote", label: "owner" }),
-      task: "Remote task", title: "Remote", acknowledged: null, pending: 0, follow: 0, remote_handoff: "", ...extra,
+      task: "Remote task", title: "Remote", pending: 0, follow: 0, remote_handoff: "", ...extra,
     }]
     const reconnect = async (changed = () => {}) => {
       const endpoint = await Service.discover({ file: ownerFile })
@@ -336,7 +336,7 @@ describe("local refusal reasons", () => {
       h.state.inbox = [{ id: "msg_inbox" }]
       h.state.jobs = [{ sessionID: TARGET }]
     } },
-    { name: "review", fragment: "has newer input", setup: h => {
+    { name: "review", fragment: "hasn't answered yet", setup: h => {
       h.state.userMessages = [{ id: "msg_review", type: "user", text: "look", time: { created: T + 1 } }]
     } },
     { name: "cancelled", fragment: "was cancelled", setup: h => {
@@ -355,10 +355,6 @@ describe("local refusal reasons", () => {
         location: { directory: "/synthetic/project" }, time: { created: T } }
     } },
     { name: "history unreadable", fragment: "could not be read", setup: h => { h.state.inbox = "malformed" } },
-    { name: "history incomplete", fragment: "history for Target is incomplete", setup: h => {
-      h.setSources(localSources({ acknowledged: "msg_ack" }))
-      h.setRoute(localRoute({ acknowledged: "msg_ack" }))
-    } },
     { name: "assistant unavailable", fragment: "adopted assistant session is unavailable", setup: h => {
       h.state.sessions[HOME] = { id: HOME, projectID: "prj_home",
         location: { directory: "/synthetic/home" }, time: { created: T, archived: T + 1 } }
@@ -442,7 +438,7 @@ describe("local refusal reasons", () => {
     expect(second.permissions).toHaveLength(0)
   })
 
-  for (const [hold, fragment] of [["review", "has newer input"], ["completed", "already has a verified outcome"], [undefined, "changed or was replaced"]] as const) {
+  for (const [hold, fragment] of [["review", "hasn't answered yet"], ["completed", "already has a verified outcome"], [undefined, "changed or was replaced"]] as const) {
     test(`a tracked conversation on ${hold ?? "an unnamed"} hold is never called untracked`, async () => {
       const held = () => localSources().map(item => ({ ...item, ...(hold ? { hold } : {}) }))
       const early = await harness()
@@ -475,7 +471,7 @@ describe("local refusal reasons", () => {
         h.state.userMessages = [{ id: "msg_review", type: "user", text: "new owner input", time: { created: T + 1 } }]
       },
     })
-    expectRefusal(result.content, "Target", "has newer input")
+    expectRefusal(result.content, "Target", "hasn't answered yet")
     expect(permissions).toHaveLength(1)
     expect(synthetics).toHaveLength(0)
     expect(h.calls().filter(call => call.op === "--notice")).toHaveLength(0)
@@ -535,7 +531,7 @@ describe("local refusal reasons", () => {
   test("local CLI classification reasons map to their own refusals", async () => {
     const cases: [string, string][] = [
       ["cancelled", "was cancelled"],
-      ["review", "has newer input"],
+      ["review", "hasn't answered yet"],
       ["completed", "verified outcome"],
       ["changed", "changed or was replaced"],
     ]
@@ -613,7 +609,7 @@ describe("remote refusal reasons", () => {
   const live: { name: string; fragment: string; setup: (h: Harness) => void }[] = [
     { name: "inbox", fragment: "waiting in its inbox", setup: h => { h.state.remoteInbox = [{ id: "msg_inbox" }] } },
     { name: "background", fragment: "background job is running", setup: h => { h.state.remoteJobs = [{ sessionID: REMOTE }] } },
-    { name: "review", fragment: "has newer input", setup: h => {
+    { name: "review", fragment: "hasn't answered yet", setup: h => {
       h.state.remoteUserMessages = [{ id: "msg_review", type: "user", text: "look", time: { created: T + 1 } }]
     } },
     { name: "cancelled", fragment: "was cancelled", setup: h => {
@@ -707,7 +703,7 @@ describe("remote refusal reasons", () => {
     h.setSources(h.remoteSources())
     const cases: [string, string][] = [
       ["cancelled", "was cancelled"],
-      ["review", "has newer input"],
+      ["review", "hasn't answered yet"],
       ["completed", "verified outcome"],
       ["changed", "changed or was replaced"],
     ]

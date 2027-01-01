@@ -210,7 +210,7 @@ export default (exe: string): Plugin.Plugin => ({
         const grant = grants?.find(g => g.revision === route.revision && !g.owner && g.source === event.sessionID)
         if (!grant) return
         const update = yield* inspect(endpoint,route.home,grant)
-        if ("latest" in update && "deliveries" in update && update.latest === (grant.acknowledged ?? "") && !update.cancel) {
+        if ("latest" in update && "deliveries" in update && !update.latest && !update.cancel) {
           const observed = update.action || update.deliveries.some(delivery => delivery.state === "observed" &&
             (grant.receipts ?? []).some(receipt => receipt.kind === "handoff" && receipt.id === delivery.id))
           if (observed) yield* run(exe,"--observe",route.home,JSON.stringify([update]))

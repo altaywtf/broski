@@ -78,10 +78,10 @@ const remoteProblem = Effect.fnUntraced(function*(here: Endpoint, grant: Pick<ty
 })
 
 type Collected = Effect.Success<ReturnType<typeof collect>>
-const collectRefusal = (result: Collected, grant: Pick<typeof source.Type, "acknowledged">, endpoint: Target): RefusalReason | undefined => {
+const collectRefusal = (result: Collected, endpoint: Target): RefusalReason | undefined => {
   if ("latest" in result) {
     if (result.cancel) return "cancelled"
-    if (result.latest !== (grant.acknowledged ?? "")) return "review"
+    if (result.latest) return "review"
     return
   }
   if ("background" in result) {
@@ -92,7 +92,7 @@ const collectRefusal = (result: Collected, grant: Pick<typeof source.Type, "ackn
   }
   if (endpoint.remote?.clock?.reason) return "clock"
   const reason = "reason" in result ? result.reason ?? "" : ""
-  if (reason.includes("acknowledged message") || reason.includes("too close to enrollment")) return "history-incomplete"
+  if (reason.includes("too close to enrollment")) return "history-incomplete"
   return "history-unreadable"
 }
 
@@ -116,7 +116,7 @@ const active = Effect.fnUntraced(function*(grant: Grant): Effect.fn.Return<Activ
     Effect.catch(error => Effect.succeed({ reason: errorReason(error) })),
   )
   if ("reason" in check) return { reason: check.reason }
-  const refusal = collectRefusal(check.result, grant, endpoint)
+  const refusal = collectRefusal(check.result, endpoint)
   if (refusal) return { reason: refusal }
   const after = yield* checkOwner(endpoint, grant)
   if (!("endpoint" in after)) return { reason: after.refusal }
@@ -299,7 +299,7 @@ const sendRemote = async (exe: string, ctx: Plugin.Context, call: Call, target: 
     }
     if (!identity) return problem("remote-unverified")
     const remoteGrant = { source: target.source, revision: target.revision, since: target.since,
-      generation: target.generation, identity, owner: target.owner, acknowledged: target.acknowledged }
+      generation: target.generation, identity, owner: target.owner }
     if (!(yield* currentBrief(here,call.sessionID,call.messageID).pipe(Effect.catch(() => Effect.succeed(false)))))
       return problem("stale-step")
     yield* settleOwner(remoteGrant)
@@ -318,7 +318,7 @@ const sendRemote = async (exe: string, ctx: Plugin.Context, call: Call, target: 
       Effect.catch(error => Effect.succeed({ reason: errorReason(error) })),
     )
     if ("reason" in check) return problem(check.reason)
-    const refusal = collectRefusal(check.result, target, endpoint)
+    const refusal = collectRefusal(check.result, endpoint)
     if (refusal) return problem(refusal)
     const after = yield* checkOwner(here, remoteGrant, undefined, endpoint.remote.clock)
     if (!("endpoint" in after)) return problem(after.refusal)

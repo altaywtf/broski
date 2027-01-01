@@ -49,7 +49,6 @@ priv fn set_model(role: str, model: str) -> bool needs { Storage } {
 
 priv fn companion_command(name: str) -> bool {
     match name {
-        "acknowledge" => true
         "setup" | "adopt" | "coordinator" | "model" | "track" | "handoff-remote" | "verify-outcome" | "untrack" | "brief" | "detach" | "--coordinator" | "--sources" | "--refresh" | "--sync" | "--observe" | "--route" | "--notice" | "--admitted" | "--handoff-remote" | "--follow" | "--version" => true
         _ => false
     }
@@ -341,16 +340,6 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
         if enabled == 0 { return report("Remote handoff already authorized for this task.",0)? }
         return report("Expected a current external project with a verified service and root. Refresh it in the adopted conversation first.",2)?
     }
-    if op == "acknowledge" && args.len() == 3 && sdk_id(args[2],"msg_") {
-        // Keep the hold until a new inspection confirms this is still the latest input.
-        if companion_schema() && Storage.step(r#"UPDATE projects SET acknowledged=?2,generation=generation+1
-            WHERE source=?1 AND latest=?2 AND coverage='current' AND cancelled IS NULL
-            AND NOT EXISTS(SELECT 1 FROM project_status s WHERE s.revision=projects.revision AND verified IS NOT NULL)
-            RETURNING 1"#,session,args[2]) == 1 {
-            return report("Acknowledged. Refresh the project to confirm no newer input.",0)?
-        }
-        return report("Expected the current review message. Refresh and check broski brief.",2)?
-    }
     if op == "verify-outcome" && args.len() == 3 && sdk_id(args[2],"msg_") {
         if execute("BEGIN IMMEDIATE") && Storage.step(r#"UPDATE project_status SET verified=?2,verified_at=CAST(unixepoch('subsec')*1000 AS INTEGER)
             WHERE action=?2 AND verified IS NULL AND revision IN
@@ -368,7 +357,7 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
             FROM project_notices JOIN projects USING(revision) WHERE source=?1 AND revision=?2->>'revision'
             AND message=?2->>'message' AND kind=?2->>'kind' AND topic=?2->>'topic'
             AND kind='handoff' AND cancelled IS NULL
-            AND (latest IS NULL OR latest=acknowledged)
+            AND latest IS NULL
             AND NOT EXISTS(SELECT 1 FROM project_status s WHERE s.revision=projects.revision AND verified IS NOT NULL)
             ON CONFLICT(revision,kind,topic) DO UPDATE SET receipt=excluded.receipt WHERE admissions.receipt=excluded.receipt
               AND EXISTS(SELECT 1 FROM remote_handoffs r
