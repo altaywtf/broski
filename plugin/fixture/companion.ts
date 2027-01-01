@@ -46,6 +46,8 @@ const startProvider = () => Bun.serve({
     menus.push(body.tools?.map(t => t.function.name) ?? [])
     const last = JSON.stringify(body.messages.at(-1))
     if (last.includes("</background-result>") && last.includes('"role":"user"')) callbackArrived?.()
+    // A turn that fails leaves the user without an answer.
+    if (last.includes("(unanswered)")) return new Response(null, { status: 400 })
     const targeted = toolFor && last.includes(toolFor.text) ? toolFor.value : undefined
     if (targeted !== undefined) toolFor = undefined
     const handoff = last.includes("Automated Broski handoff. Consult") && last.includes('"role":"user"')
@@ -1591,7 +1593,7 @@ const worktrees = Effect.fnUntraced(function*(dir: string, env: Record<string,st
     assert.equal(status().state, "active")
     assert.equal(identity(), pinned)
     await move(first.directory)
-    const evidence = idOf(await api(`session/${project}/prompt`, { text: "worktree evidence" })).id
+    const evidence = idOf(await api(`session/${project}/prompt`, { text: "worktree evidence (unanswered)" })).id
     await wait(api, project)
     await turn(api, home, "worktree review")
     assert.equal(status().state, "review")
@@ -1634,21 +1636,18 @@ const worktrees = Effect.fnUntraced(function*(dir: string, env: Record<string,st
     assert.equal(status().state, "review")
     const revisionOf = () => sourceRows(cli, home).find(row => row.source === project)!.revision
     const revision = revisionOf()
-    cli("acknowledge", project, evidence)
-    assert.equal(status().state, "review")
-    const newer = idOf(await api(`session/${project}/prompt`, { text: "newer steering" })).id
+    const newer = idOf(await api(`session/${project}/prompt`, { text: "newer steering (unanswered)" })).id
     await wait(api, project)
-    await turn(api, home, "stale acknowledgement")
+    await turn(api, home, "still unanswered")
+    assert.equal(status().state, "review")
     assert.equal(status().evidence, newer)
-    assert.throws(() => cli("acknowledge", project, evidence))
-    cli("acknowledge", project, newer)
-    await turn(api, home, "resume reviewed work")
+    await turn(api, project, "answered steering")
+    await turn(api, home, "the lead has answered")
     assert.equal(status().state, "active")
+    assert.equal(status().evidence, null)
     assert.equal(revisionOf(), revision)
     assert.equal(status().conversation, "Worktree Project")
     assert.equal(identity(), pinned)
-    await turn(api, home, "acknowledged steering stays current")
-    assert.equal(status().state, "active")
     const cancel = idOf(await api(`session/${project}/prompt`, { text: "Broski: cancel" })).id
     await wait(api, project)
     await turn(api, home, "cancellation in worktree")
@@ -1748,7 +1747,7 @@ const across = Effect.fnUntraced(function*(dir: string, env: Record<string,strin
 
     const p5 = await local("held handoff")
     await observeHandoff(p5.id, p5.revision)
-    await turn(api, p5.id, "new steering")
+    await turn(api, p5.id, "new steering (unanswered)")
     await none("held handoff check")
     assert.equal(statusOf(p5.id)?.state, "review")
     cli("untrack", p5.id)
@@ -2448,7 +2447,7 @@ printf '%s\n' "$pw"
       await until(() => stored()?.state === "unavailable" && other()?.execution === "unknown")
       const latest = list(await api(`session/${home}/message?type=user&order=desc&limit=1`))[0]
       await api(`session/${home}/revert/stage`, { messageID: idOf(latest).id, files: false })
-      const steering = await ownerPrompt(external.id, "hold this during outage")
+      const steering = await ownerPrompt(external.id, "hold this during outage (unanswered)")
       const queued = idOf(await owner(`session/${external.id}/synthetic`, {
         text: "pending during outage", delivery: "queue", resume: false,
       })).id
@@ -3502,7 +3501,6 @@ const lab = Effect.gen(function*() {
           }
           const input = await turn(api, home, "check the assignment")
           assert(input.includes(marker) && input.includes('\\"state\\":\\"active\\"'))
-          assert.equal(input.includes('\\"handoff_state\\":'), installed("brief").includes('"handoff_state":'))
           assert.equal(JSON.parse(installed("--sources", home))[0].source, project)
         })
       }))
@@ -3615,7 +3613,7 @@ const lab = Effect.gen(function*() {
       const queued = idOf(await api(`session/${project}/prompt`, { text: "wait", resume: false }))
       assert((await turn(api, home, "pending input")).includes(state("pending")))
       await api(`session/${project}/inbox/${queued.id}`, undefined, "DELETE")
-      assert(!(await turn(api, project, "sensitive-project-correction")).includes("You lead this tracked project"))
+      assert(!(await turn(api, project, "sensitive-project-correction (unanswered)")).includes("You lead this tracked project"))
       const corrected = await turn(api, home, "check for corrections")
       assert(corrected.includes(state("review")) && !corrected.includes("sensitive-project-correction"))
       await turn(api, home)

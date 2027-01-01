@@ -5,7 +5,7 @@
 <h1 align="center">Broski</h1>
 
 Track OpenCode projects from one private conversation.
-Broski remembers one task per session across restarts and flags new user messages for review.
+Broski remembers one task per session across restarts and waits while a session still owes you an answer.
 
 ## Quickstart
 

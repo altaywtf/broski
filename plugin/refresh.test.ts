@@ -22,7 +22,7 @@ const GENERIC = "Broski could not complete the private store request."
 const ENV = ["HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CONFIG_HOME"] as const
 type Json = Record<string, unknown>
 type Call = { op: string; id: string; input?: unknown }
-type Evidence = { source: string; receipt: string; text: string; description?: string; created: number; user?: string }
+type Evidence = { source: string; receipt: string; text: string; description?: string; created: number; user?: string; transcript?: Json[] }
 
 const fakeCli = `#!${process.execPath}
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs"
@@ -184,6 +184,11 @@ async function harness(options: {
           return json({ data: evidence.user
             ? [{ id: evidence.user, type: "user", text: "steer", time: { created: evidence.created } }]
             : [], cursor: {} })
+        }
+        if (url.pathname === `/api/session/${evidence.source}/message`) {
+          const rows = evidence.transcript ?? []
+          const from = Number(url.searchParams.get("cursor") ?? 0)
+          return json({ data: rows.slice(from, from + 50), cursor: rows.length > from + 50 ? { next: String(from + 50) } : {} })
         }
         if (url.pathname === `/api/session/${evidence.source}/message/${evidence.receipt}`) {
           return json({ data: {
@@ -434,6 +439,34 @@ const remoteEnvelope = (task: string) => `${handoffEnvelope} Task data: ${JSON.s
 const attempt = "msg_attempt"
 const receipt = `${attempt}_handoff_1`
 const steer = "msg_steer"
+const steering: Json = { id: steer, type: "user", text: "steer", time: { created: T } }
+const reply = (extra: Json = {}): Json => ({ id: "msg_reply", type: "assistant", finish: "stop", time: { created: T, completed: T }, content: [{ type: "text", text: "Done." }], ...extra })
+const work = (count: number) => Array.from({ length: count }, (_, i) => reply({ id: `msg_work_${i}`, finish: "tool-calls" }))
+
+for (const remote of [false, true]) test(`a ${remote ? "remote" : "local"} lead is on hold until it has finished a turn that answers the user`, async () => {
+  const source = remote ? A : L
+  const evidence: Evidence = { source, receipt, text: "", created: T, user: steer, transcript: [] }
+  const h = await harness({
+    sources: owner => [{ ...(remote ? remoteGrant(owner, A) : localGrant(L)), since: T - 10000 }],
+    scenario: {}, evidence, connectRemote: remote,
+  })
+  const latest = async (transcript: Json[]) => {
+    evidence.transcript = transcript
+    const result = await Effect.runPromise(refreshSnapshot(h.exe, HOME, h.grants))
+    if (!("brief" in result)) throw Error(JSON.stringify(result))
+    expect(result.observations?.[0]).toMatchObject({ coverage: "current" })
+    return (result.observations![0] as Json).latest
+  }
+  expect(await latest([steering, reply()])).toBe(steer)
+  expect(await latest([reply({ finish: "tool-calls" }), steering])).toBe(steer)
+  expect(await latest([reply({ finish: "error", error: { message: "stopped" } }), steering])).toBe(steer)
+  expect(await latest([reply({ time: { created: T } }), steering])).toBe(steer)
+  expect(await latest([reply({ content: [{ type: "text", text: " " }] }), steering])).toBe(steer)
+  expect(await latest([...work(60), steering, reply()])).toBe(steer)
+  expect(await latest([reply(), steering])).toBe("")
+  expect(await latest([...work(60), reply(), ...work(3), steering])).toBe("")
+  expect(await latest([reply({ finish: "error", error: {} }), reply(), steering])).toBe("")
+})
 
 async function failedReceiptCheck(h: Awaited<ReturnType<typeof harness>>, source: string) {
   const first = await Effect.runPromise(refreshSnapshot(h.exe, HOME, h.grants, true))
@@ -442,7 +475,7 @@ async function failedReceiptCheck(h: Awaited<ReturnType<typeof harness>>, source
   const firstSyncs = h.calls().filter(call => call.op === "--sync")
   expect(firstSyncs).toHaveLength(1)
   const firstUpdate = (firstSyncs[0]!.input as Json[])[0]!
-  expect(firstUpdate).toMatchObject({ source, coverage: "current", latest: steer, execution: "idle" })
+  expect(firstUpdate).toMatchObject({ source, coverage: "current", latest: "", execution: "idle" })
   expect(firstUpdate.deliveries ?? []).not.toContainEqual(expect.objectContaining({ id: receipt }))
   const firstAdmitted = h.calls().filter(call => call.op === "--admitted")
   expect(firstAdmitted).toHaveLength(1)
@@ -455,16 +488,16 @@ async function failedReceiptCheck(h: Awaited<ReturnType<typeof harness>>, source
   const syncs = h.calls().filter(call => call.op === "--sync")
   expect(syncs).toHaveLength(2)
   const secondUpdate = (syncs[1]!.input as Json[])[0]!
-  expect(secondUpdate).toMatchObject({ source, coverage: "current", latest: steer })
+  expect(secondUpdate).toMatchObject({ source, coverage: "current", latest: "" })
   expect(secondUpdate.deliveries).toContainEqual(expect.objectContaining({ id: receipt, state: "observed" }))
   expect(h.calls().filter(call => call.op === "--admitted")).toHaveLength(2)
 }
 
 test("a failed local receipt write still saves the current check and retries next time", async () => {
   const h = await harness({
-    sources: () => [{ ...localGrant(L), since: T - 10000, acknowledged: steer, attempt, task: "Fixture task" }],
+    sources: () => [{ ...localGrant(L), since: T - 10000, attempt, task: "Fixture task" }],
     scenario: { mode: "ok", admittedFailures: 1, route: "null" },
-    evidence: { source: L, receipt, text: handoffEnvelope, description: "Broski · handoff", created: T, user: steer },
+    evidence: { source: L, receipt, text: handoffEnvelope, description: "Broski · handoff", created: T, user: steer, transcript: [reply(), steering] },
   })
   await failedReceiptCheck(h, L)
 })
@@ -472,9 +505,9 @@ test("a failed local receipt write still saves the current check and retries nex
 test("a failed external receipt write still saves the current check and retries next time", async () => {
   const task = "Fixture task"
   const h = await harness({
-    sources: owner => [{ ...remoteGrant(owner, A), since: T - 10000, acknowledged: steer, attempt, task }],
+    sources: owner => [{ ...remoteGrant(owner, A), since: T - 10000, attempt, task }],
     scenario: { mode: "ok", admittedFailures: 1, route: "null" },
-    evidence: { source: A, receipt, text: remoteEnvelope(task), description: "Broski · handoff", created: T, user: steer },
+    evidence: { source: A, receipt, text: remoteEnvelope(task), description: "Broski · handoff", created: T, user: steer, transcript: [reply(), steering] },
     connectRemote: true,
   })
   await failedReceiptCheck(h, A)

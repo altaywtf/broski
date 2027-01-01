@@ -167,11 +167,6 @@ test("notice refusals report their machine reason without writing", () => {
   result = runCli(["--notice", review], reviewNotice, 2)
   expect(reasonOf(result)).toBe("review")
   expect({ sources: sources(), rows: rows() }).toEqual(before)
-  cli(["acknowledge", review, "msg_review"])
-  before = { sources: sources(), rows: rows() }
-  result = runCli(["--notice", review], reviewNotice, 2)
-  expect(reasonOf(result)).toBe("review")
-  expect({ sources: sources(), rows: rows() }).toEqual(before)
 
   const cancelled = "ses_notice_cancelled"
   cli(["track", cancelled, "Cancel"])
@@ -258,11 +253,6 @@ test("remote handoff refusals report their machine reason without writing", () =
 
   const review = setup("ses_remote_review")
   sync(review.source, { latest: "msg_review" })
-  before = { sources: sources(), rows: rows() }
-  result = attempt(review)
-  expect(reasonOf(result)).toBe("review")
-  expect({ sources: sources(), rows: rows() }).toEqual(before)
-  cli(["acknowledge", review.source, "msg_review"])
   before = { sources: sources(), rows: rows() }
   result = attempt(review)
   expect(reasonOf(result)).toBe("review")
@@ -436,41 +426,53 @@ test("a missing or corrupt store returns its reason without waiting for locks", 
   }
 })
 
-test("acknowledgement requires fresh matching steering and never rearms a spent handoff", () => {
+test("a hold ends when a check finds no unanswered message, and never rearms a spent handoff", () => {
   const source = "ses_review"
   cli(["track", source, "Finish the build"])
   const [{ revision }] = sources()
   const notice = { revision, kind: "handoff", topic: "general", message: "msg_original" }
   cli(["--notice", source], notice)
   cli(["--admitted", source], { ...notice, receipt: "msg_received" })
-  const update = (latest: string, cancel = "") => ({
-    source, revision, generation: sources()[0].generation, coverage: "current", latest, cancel,
+  const update = (latest: string, cancel = "", coverage = "current") => ({
+    source, revision, generation: sources()[0].generation, coverage, latest, cancel,
   })
-  const refresh = (latest: string, cancel = "") => cli(["--sync", home], [update(latest, cancel)])
-  const acknowledge = (id: string, code = 0) => cli(["acknowledge", source, id], undefined, code)
+  const refresh = (...input: Parameters<typeof update>) => cli(["--sync", home], [update(...input)])
   refresh("msg_first")
-  const stale = update("msg_first")
-  acknowledge("msg_wrong", 2)
-  acknowledge("msg_first")
-  expect(rows()[0].state).toBe("review")
-  cli(["--sync", home], [stale], 2)
+  const stale = update("")
   refresh("msg_new")
   expect(rows()[0]).toMatchObject({ state: "review", evidence: "msg_new" })
-  acknowledge("msg_first", 2)
-  acknowledge("msg_new")
-  refresh("msg_new")
-  refresh("msg_new")
-  expect(rows()[0]).toMatchObject({ state: "active", session: source, handoff_state: "accepted" })
+  // An older check can't end the hold, and neither can one that couldn't read the history.
+  cli(["--sync", home], [stale], 2)
+  for (const coverage of ["pending", "unavailable"]) {
+    refresh("", "", coverage)
+    expect(rows()[0].state).toBe(coverage)
+    expect(sources()[0].hold).toBe("review")
+  }
+  refresh("")
+  expect(rows()[0]).toMatchObject({ state: "active", evidence: null, session: source, handoff_state: "accepted" })
   expect(rows()[0].reports[0].receipt).toBe("msg_received")
   cli(["--notice", source], { ...notice, message: "msg_duplicate" }, 2)
-  refresh("msg_last")
-  acknowledge("msg_last")
   refresh("msg_last", "msg_cancel")
   expect(rows()[0].state).toBe("cancelled")
-  acknowledge("msg_last", 2)
 })
 
-test("a lost handoff receipt is accepted after acknowledged steering without rearming the handoff", () => {
+test("a hold saved by an earlier version ends the same way", () => {
+  const source = "ses_earlier"
+  cli(["track", source, "Earlier hold"])
+  const db = new Database(`${root}/data/broski/broski.db`, { readwrite: true })
+  try {
+    db.run("ALTER TABLE projects ADD COLUMN acknowledged TEXT")
+    db.run("UPDATE projects SET coverage='current',latest='msg_steer',acknowledged='msg_steer' WHERE source=?", [source])
+  } finally {
+    db.close()
+  }
+  expect(rows()[0].state).toBe("review")
+  const [{ revision, generation }] = sources()
+  cli(["--sync", home], [{ source, revision, generation, coverage: "current" }])
+  expect(rows()[0].state).toBe("active")
+})
+
+test("a lost handoff receipt is accepted while the user waits for an answer, without rearming the handoff", () => {
   const source = "ses_lost_receipt"
   cli(["track", source, "Recover lost receipt"])
   const notice = { revision: JSON.parse(cli(["--route", source])).revision, kind: "handoff", topic: "general", message: "msg_original" }
@@ -481,13 +483,11 @@ test("a lost handoff receipt is accepted after acknowledged steering without rea
   cli(["--notice", source], notice)
   expect(sources()[0].attempt).toBe(notice.message)
   cli(["--sync", home], [update("msg_steer")])
-  cli(["acknowledge", source, "msg_steer"])
   const before = { sources: sources(), rows: rows() }
   expect(rows()[0]).toMatchObject({ state: "review", evidence: "msg_steer", handoff_state: "reserved" })
   cli(["--admitted", source], { ...notice, revision: notice.revision + 1, receipt }, 2)
   expect(sources()).toEqual(before.sources)
   expect(rows()).toEqual(before.rows)
-  // latest still equals acknowledged until the next refresh clears it.
   cli(["--admitted", source], { ...notice, receipt })
   expect(rows()[0].handoff_state).toBe("accepted")
   const after = { sources: sources(), rows: rows() }
@@ -497,7 +497,7 @@ test("a lost handoff receipt is accepted after acknowledged steering without rea
   cli(["--admitted", source], { ...notice, receipt: "msg_other" }, 2)
   expect(sources()).toEqual(after.sources)
   expect(rows()).toEqual(after.rows)
-  cli(["--sync", home], [update("msg_steer")])
+  cli(["--sync", home], [update("")])
   expect(rows()[0]).toMatchObject({ state: "active", handoff_state: "accepted" })
   expect(JSON.parse(cli(["--route", source]))).toMatchObject({ attempt: notice.message, receipt })
   expect(rows()[0].reports).toContainEqual(expect.objectContaining({ kind: "handoff", receipt }))
@@ -506,7 +506,7 @@ test("a lost handoff receipt is accepted after acknowledged steering without rea
   expect(sources()[0].receipts.map((row: { id: string }) => row.id)).toEqual([receipt])
 })
 
-test("handoff admission refuses unacknowledged steering, cancelled and unreserved conversations without changes", () => {
+test("handoff admission refuses cancelled and unreserved conversations without changes", () => {
   const source = "ses_refuse_receipt"
   cli(["track", source, "Refuse stale receipt"])
   const notice = { revision: JSON.parse(cli(["--route", source])).revision, kind: "handoff", topic: "general", message: "msg_original" }
@@ -520,11 +520,6 @@ test("handoff admission refuses unacknowledged steering, cancelled and unreserve
     expect(sources()).toEqual(before.sources)
     expect(rows()).toEqual(before.rows)
   }
-  cli(["--sync", home], [update("msg_older")])
-  cli(["acknowledge", source, "msg_older"])
-  cli(["--sync", home], [update("msg_newer")])
-  unchanged(() => cli(["--admitted", source], { ...notice, receipt: "msg_received" }, 2))
-  expect(rows()[0]).toMatchObject({ state: "review", evidence: "msg_newer", handoff_state: "reserved" })
   cli(["--sync", home], [update("msg_cancel", "msg_cancel")])
   unchanged(() => cli(["--admitted", source], { ...notice, receipt: "msg_received" }, 2))
   expect(rows()[0].state).toBe("cancelled")
