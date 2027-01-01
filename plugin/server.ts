@@ -2,9 +2,11 @@ import type { Plugin } from "@opencode/plugin"
 import { Effect, Schema } from "effect"
 import { projectStatuses } from "./status"
 import { withObserved } from "./links"
+import { device } from "./device.js"
+import { reply, sendReply } from "./messages"
 import {
-  type Policy, run, policy, sources, resolveOwner, local, executionAt, handoff, report, lookup,
-  refreshSnapshot, root, inspect, refresh, lead, hold, subscribe, send, storeFailureMessage, notAdopted,
+  type Policy, run, policy, sources, resolveOwner, local, executionAt, handoff, lookup,
+  refreshSnapshot, root, inspect, refresh, lead, hold, runtime, subscribe, send, storeFailureMessage, notAdopted,
 } from "./projects"
 
 const routing = (p?: Policy | null) => p && p.active !== false && (p.worker || p.coordinator) ? p : undefined
@@ -70,10 +72,10 @@ export default (exe: string): Plugin.Plugin => ({
         if (!access.grants) throw Error("Broski: conversation status is only available in the adopted assistant conversation.")
         return
       }
-      if (tool === "broski_handoff" || tool === "broski_report") {
+      if (tool === "broski_handoff" || tool === "broski_reply") {
         const caller = await ctx.session.get({ sessionID }).catch(() => undefined)
         if (!caller || caller.parentID || caller.fork || caller.time.archived !== undefined)
-          throw Error("Broski: management tools are unavailable to worker, forked or archived sessions. Use the adopted assistant or the tracked project lead.")
+          throw Error("Broski: management tools are unavailable to worker, forked or archived sessions. Use the adopted assistant.")
       }
       const current = await load()
       const policy = current === undefined ? known : current
@@ -114,10 +116,11 @@ export default (exe: string): Plugin.Plugin => ({
     let lastMatch: string | undefined
     await ctx.tool.transform(editor => {
       editor.add({
-        name: "broski_report", input: report,
-        description: "Report once per kind and topic per task. Choose the closest topic. Decision and critical wake the assistant (four urgent reports total per task).",
-        options: { codemode: false, permission: "broski_report" },
-        execute: (input, call) => send(exe,ctx,call, Schema.decodeUnknownSync(report)(input, { onExcessProperty: "error" })),
+        name: "broski_reply",
+        input: { type: "object", properties: { to: { type: "string", pattern: "^msg_\\w+$" }, message: { type: "string", minLength: 1, maxLength: 32768 } }, required: ["to", "message"], additionalProperties: false },
+        description: "Answer a conversation that sent you a message. Copy the ID it gives for the answer. This wakes that conversation, on any device.",
+        options: { codemode: false, permission: "broski_message" },
+        execute: (input, call) => sendReply(exe,ctx,call, Schema.decodeUnknownSync(reply)(input, { onExcessProperty: "error" })),
       })
       editor.add({
         name: "broski_handoff",
@@ -181,23 +184,17 @@ export default (exe: string): Plugin.Plugin => ({
       await Effect.runPromise(observe.pipe(Effect.timeout("2 seconds"),Effect.catch(() => Effect.void)))
     })
     await ctx.session.hook("experimental.step", async event => {
-      const take = Effect.gen(function*() {
+      const follow = Effect.gen(function*() {
         const grants = yield* Schema.decodeUnknownEffect(sources)(yield* run(exe, "--sources", event.sessionID))
-        if (!grants?.some(g => g.pending || g.follow)) return
+        if (!grants?.some(g => g.follow)) return
         const endpoint = yield* local()
         if (!endpoint || !(yield* root(endpoint, event.sessionID))) return
-        if (grants.some(g => g.follow)) {
-          const fresh = yield* refresh(exe,event.sessionID,grants)
-          if (fresh && fresh !== hold) {
-            const notes = yield* run(exe,"--follow",event.sessionID).pipe(Effect.catch(() => Effect.succeed("")))
-            if (notes) event.messages.push({text:`Automated Broski follow-up for coordinator only. No owner alert or retry. Check the current snapshot: ${notes}`})
-          }
-        }
-        if (grants.some(g => g.pending)) return yield* run(exe, "--take", event.sessionID)
+        const fresh = yield* refresh(exe,event.sessionID,grants)
+        if (!fresh || fresh === hold) return
+        const notes = yield* run(exe,"--follow",event.sessionID)
+        if (notes) event.messages.push({text:`Automated Broski follow-up for coordinator only. No owner alert or retry. Check the current snapshot: ${notes}`})
       })
-      if (await Effect.runPromise(take.pipe(Effect.timeout("20 seconds"), Effect.catch(() => Effect.succeed(undefined))))) {
-        event.messages.push({ text: "Automated Broski update. Consult the active snapshot privately. No reply requested." })
-      }
+      await Effect.runPromise(follow.pipe(Effect.timeout("20 seconds"), Effect.catch(() => Effect.void)))
     })
     const snapshot = Effect.fnUntraced(function*(id: string) {
       const grants = yield* Schema.decodeUnknownEffect(sources)(yield* run(exe, "--sources", id))
@@ -217,20 +214,26 @@ export default (exe: string): Plugin.Plugin => ({
       ))
       if (worker || !text) delete event.tools.broski_projects
       if (worker || !text || text === hold) delete event.tools.broski_handoff
+      if (worker || !text) delete event.tools.broski_reply
+      if (text) delete event.tools.broski_message
       const current = await load()
       const policy = current === undefined ? known : current
-      const guidance = !worker && !text && event.tools.broski_report && await Effect.runPromise(
+      const guidance = !worker && !text && await Effect.runPromise(
         lead(exe, event.sessionID, event.tools.subagent ? policy?.worker ?? undefined : undefined).pipe(
           Effect.timeout("4 seconds"), Effect.catch(() => Effect.succeed(undefined)),
         ),
       )
-      if (worker || !guidance) delete event.tools.broski_report
       if (worker && policy && await managedWorker(ctx, policy, event.sessionID).catch(() => true)) {
         for (const name of Object.keys(event.tools)) if (sessionAdmin(name)) delete event.tools[name]
       }
       const instruction = text || guidance
       if (instruction) event.system.push({ type: "text", text: instruction })
     })
-    return subscribe(exe)
+    const dispose = await device(ctx, () => runtime.monitor?.collect?.())
+    const stop = subscribe(exe)
+    return async () => {
+      stop()
+      await dispose()
+    }
   },
 })

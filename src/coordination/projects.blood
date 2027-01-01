@@ -39,6 +39,8 @@ priv fn companion_schema() -> bool needs { Storage } {
         PRIMARY KEY(revision,kind,topic),
         FOREIGN KEY(revision,kind,topic) REFERENCES project_notices ON DELETE CASCADE
     ) STRICT"#) &&
+    // Other devices whose conversations can message the assistant.
+    execute("CREATE TABLE IF NOT EXISTS devices(origin TEXT PRIMARY KEY, profile TEXT NOT NULL) STRICT") &&
     execute("CREATE TABLE IF NOT EXISTS paused_handoffs(revision INTEGER PRIMARY KEY REFERENCES projects ON DELETE CASCADE) STRICT") &&
     execute(r#"CREATE TABLE IF NOT EXISTS remote_handoffs(
         revision INTEGER PRIMARY KEY REFERENCES projects ON DELETE CASCADE,
@@ -76,7 +78,7 @@ priv fn companion_schema() -> bool needs { Storage } {
 }
 
 priv fn companion_schema_current() -> bool needs { Storage } {
-    Storage.step("SELECT count(*) FROM sqlite_schema WHERE name IN ('companion','coordinator','model_routes','projects','project_notices','project_status','admissions','remote_handoffs','paused_handoffs','follow_up')","","") == 10 &&
+    Storage.step("SELECT count(*) FROM sqlite_schema WHERE name IN ('companion','coordinator','model_routes','projects','project_notices','project_status','admissions','remote_handoffs','paused_handoffs','devices','follow_up')","","") == 11 &&
     Storage.step("SELECT count(*) FROM pragma_table_info('projects') WHERE name IN ('owner','generation','acknowledged','title')","","") == 4 &&
     Storage.step("SELECT count(*) FROM pragma_table_info('project_status') WHERE name IN ('reason','background','active_children','total_children')","","") == 4
 }
@@ -109,7 +111,8 @@ priv fn project_sources() -> Option<str> needs { Storage } {
             AND r.source=projects.source AND r.identity=coalesce(project_status.identity,'')
             AND r.owner=projects.owner AND r.assignment=projects.task),''),
         'receipts',json((SELECT json_group_array(json_object('id',receipt,'kind',kind,'observed',a.observed)) FROM admissions a WHERE a.revision=projects.revision)),
-        'pending',verified IS NULL AND EXISTS(SELECT 1 FROM project_notices n WHERE n.revision=projects.revision AND pending=1),
+        -- A plugin loaded before an upgrade still requires 'pending'.
+        'pending',0,
         'follow',EXISTS(SELECT 1 FROM follow_up f WHERE f.revision=projects.revision AND f.marker IS NOT f.shown
             AND (f.action IS NOT NULL OR (projects.owner='' AND EXISTS(
                 SELECT 1 FROM project_notices n JOIN admissions a USING(revision,kind,topic)
@@ -153,29 +156,25 @@ priv enum NoticeResult {
     Invalid,
     Busy,
     Unreadable,
-    Duplicate,
     Reserved,
     Admitted,
     Cancelled,
     Review,
     Completed,
     Changed,
-    Limit,
 }
 
 priv fn record_notice(source: str, notice: ProjectNotice) -> NoticeResult needs { Storage } {
-    if !sdk_id(notice.message,"msg_") { return .Invalid }
+    if !sdk_id(notice.message,"msg_") || notice.kind != "handoff" || notice.topic != "general" { return .Invalid }
     let begin = Storage.step("BEGIN IMMEDIATE","","")
     if begin == -2 { return .Busy }
     if begin != 0 { return .Unreadable }
     let payload = std.json.encode(notice)
     let inserted = Storage.step(r#"INSERT INTO project_notices
-        SELECT revision,?2->>'kind',?2->>'topic',?2->>'message',(?2->>'kind') IN ('milestone','blocker')
+        SELECT revision,'handoff','general',?2->>'message',0
         FROM projects WHERE source=?1 AND revision=(?2->>'revision') AND cancelled IS NULL AND latest IS NULL
         AND owner=''
         AND NOT EXISTS(SELECT 1 FROM project_status s WHERE s.revision=projects.revision AND verified IS NOT NULL)
-        AND ((?2->>'kind') NOT IN ('decision','critical') OR
-            (SELECT count(*) FROM project_notices n WHERE n.revision=projects.revision AND kind IN ('decision','critical'))<4)
         ON CONFLICT DO NOTHING RETURNING 1"#,source,payload)
     if inserted == -2 {
         let _ = execute("ROLLBACK")
@@ -196,12 +195,10 @@ priv fn record_notice(source: str, notice: ProjectNotice) -> NoticeResult needs 
             WHEN EXISTS(SELECT 1 FROM projects p JOIN project_status s USING(revision)
                 WHERE p.source=?1 AND p.revision=CAST(?2->>'revision' AS INTEGER) AND s.verified IS NOT NULL) THEN 4
             WHEN EXISTS(SELECT 1 FROM project_notices n WHERE n.revision=CAST(?2->>'revision' AS INTEGER)
-                AND n.kind=?2->>'kind' AND n.topic=?2->>'topic') THEN
-                CASE WHEN ?2->>'kind'='handoff' AND EXISTS(SELECT 1 FROM admissions a
+                AND n.kind='handoff') THEN
+                CASE WHEN EXISTS(SELECT 1 FROM admissions a
                     WHERE a.revision=CAST(?2->>'revision' AS INTEGER) AND a.kind='handoff'
                       AND a.topic='general' AND a.receipt IS NOT NULL) THEN 5 ELSE 6 END
-            WHEN (?2->>'kind') IN ('decision','critical') AND (SELECT count(*) FROM project_notices n
-                WHERE n.revision=CAST(?2->>'revision' AS INTEGER) AND n.kind IN ('decision','critical'))>=4 THEN 7
             ELSE 1 END"#,source,payload)
         let _ = execute("ROLLBACK")
         if code == -2 { return .Busy }
@@ -210,24 +207,18 @@ priv fn record_notice(source: str, notice: ProjectNotice) -> NoticeResult needs 
         if code == 3 { return .Review }
         if code == 4 { return .Completed }
         if code == 5 { return .Admitted }
-        if code == 6 {
-            if notice.kind == "handoff" { return .Reserved }
-            return .Duplicate
-        }
-        if code == 7 { return .Limit }
+        if code == 6 { return .Reserved }
         return .Changed
     }
-    if notice.kind == "handoff" {
-        let reset = Storage.step(r#"UPDATE project_status SET action=NULL,action_seen=NULL
-            WHERE revision=(SELECT revision FROM projects WHERE source=?1)"#,source,"")
-        if reset == -2 {
-            let _ = execute("ROLLBACK")
-            return .Busy
-        }
-        if reset != 0 {
-            let _ = execute("ROLLBACK")
-            return .Unreadable
-        }
+    let reset = Storage.step(r#"UPDATE project_status SET action=NULL,action_seen=NULL
+        WHERE revision=(SELECT revision FROM projects WHERE source=?1)"#,source,"")
+    if reset == -2 {
+        let _ = execute("ROLLBACK")
+        return .Busy
+    }
+    if reset != 0 {
+        let _ = execute("ROLLBACK")
+        return .Unreadable
     }
     let commit = Storage.step("COMMIT","","")
     if commit == -2 { return .Busy }
@@ -397,8 +388,7 @@ priv fn companion_brief(include_private: bool) -> Option<str> needs { Storage } 
     // them before the assistant sees a row; `broski brief` never prints them.
     let scope = if include_private { 1 } else { 0 }
     // 24 rows at 4 KiB each (2x escaped tasks, names up to 800 bytes), plus 8 active rows
-    // with up to 3 KiB of escaped reason and 21 reports each (16 quiet, 4
-    // urgent, 1 handoff; <768 bytes with three 128-byte IDs). Allow framing
+    // with up to 3 KiB of escaped reason and one handoff each. Allow framing
     // inside 256 KiB, reserving the final byte for the CLI newline.
     read_record_bounded(r#"SELECT json_object('identity','Broski, personal assistant','responsibilities',
         json_group_array(json(CASE WHEN ?1=1 THEN record
@@ -430,11 +420,11 @@ priv fn companion_brief(include_private: bool) -> Option<str> needs { Storage } 
         'reports',json(CASE WHEN coverage IN ('current','pending') AND cancelled IS NULL AND latest IS NULL AND verified IS NULL THEN
             (SELECT json_group_array(json_object('kind',kind,'topic',topic,'message',message,
                 'delivery',CASE WHEN a.observed IS NOT NULL THEN 'observed' WHEN queued IS NOT NULL THEN 'queued'
-                    WHEN accepted IS NOT NULL THEN 'accepted' WHEN kind IN ('milestone','blocker') THEN 'quiet' ELSE 'reserved' END,
+                    WHEN accepted IS NOT NULL THEN 'accepted' ELSE 'reserved' END,
                 'receipt',receipt,'accepted_ms',accepted,'queued_ms',queued,'observed_ms',a.observed,
                 'action',a.action,'action_seen_ms',a.action_seen))
                 FROM project_notices n LEFT JOIN admissions a USING(revision,kind,topic)
-                WHERE n.revision=projects.revision AND (coverage='current' OR receipt IS NOT NULL)) END)) AS record
+                WHERE n.revision=projects.revision AND n.kind='handoff' AND (coverage='current' OR receipt IS NOT NULL)) END)) AS record
         FROM projects LEFT JOIN project_status USING(revision) WHERE ?2=0 AND (cancelled IS NULL OR revision IN (
             SELECT revision FROM projects WHERE cancelled IS NOT NULL ORDER BY checked DESC,revision DESC LIMIT 16
         )))"#,scope,0,256 * 1024 - 1)
@@ -574,10 +564,6 @@ priv fn reconcile_projects(updates: Vec<ProjectUpdate>, partial: bool) -> Reconc
         if project == -2 { return .Busy }
         if project != 1 { return .ProjectChanged }
     }
-    let notices = Storage.step(r#"UPDATE project_notices SET pending=0 WHERE pending=1
-        AND revision IN (SELECT revision FROM projects WHERE latest IS NOT NULL OR cancelled IS NOT NULL)"#,"","")
-    if notices == -2 { return .Busy }
-    if notices != 0 { return .Unreadable }
     let commit = Storage.step("COMMIT","","")
     if commit == -2 { return .Busy }
     if commit != 0 { return .Unreadable }

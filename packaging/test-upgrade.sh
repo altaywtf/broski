@@ -148,8 +148,8 @@ cli --refresh ses_home >/dev/null <<'JSON'
 ]
 JSON
 if test "$full" = yes; then
-  cli --notice ses_active <<< '{"revision":1,"kind":"decision","topic":"general","message":"msg_report"}'
-  cli --admitted ses_active <<< '{"revision":1,"kind":"decision","topic":"general","message":"msg_report","receipt":"msg_received"}'
+  cli --notice ses_active <<< '{"revision":1,"kind":"handoff","topic":"general","message":"msg_report"}'
+  cli --admitted ses_active <<< '{"revision":1,"kind":"handoff","topic":"general","message":"msg_report","receipt":"msg_received"}'
   sqlite3 "$db" "UPDATE project_status SET identity=json_array('local','fixture',1,'proj_fixture','/project') WHERE revision=2"
   seed_remote
 fi

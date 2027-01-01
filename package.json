@@ -1,0 +1,8 @@
+{
+  "name": "broski",
+  "description": "The part of Broski that other devices install as an OpenCode plugin",
+  "type": "module",
+  "license": "MIT",
+  "exports": { "./server": "./plugin/device.js" },
+  "files": ["plugin/device.js"]
+}

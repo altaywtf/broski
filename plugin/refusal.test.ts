@@ -265,7 +265,7 @@ async function harness(options: { local?: boolean; remote?: boolean; connectRemo
 type Harness = Awaited<ReturnType<typeof harness>>
 
 async function run(h: Harness, options: {
-  action?: { conversation: string } | { kind: "milestone" | "blocker" | "decision" | "critical"; topic?: string }
+  action?: { conversation: string }
   onPermission?: () => Promise<void> | void
   deny?: boolean
   messageID?: string
@@ -292,7 +292,7 @@ async function run(h: Harness, options: {
   const call = { sessionID: HOME, agent: "build", messageID, id: "call_fixture",
     signal: new AbortController().signal }
   const result = await send(h.exe, ctx as never, call as never,
-    (options.action ?? { conversation: h.defaultConversation }) as never)
+    options.action ?? { conversation: h.defaultConversation })
   return { result: { ...result, content: result.content ?? "" }, permissions, synthetics }
 }
 

@@ -119,7 +119,7 @@ Use the printed path in place of `broski` below. A source build reports
 version `0.0.0`.
 
 After [adoption](#adopt-and-follow), you can [follow remote projects](#follow-work-on-another-service),
-[hand off tasks](#handoffs-and-reports) or [enable coordinator mode](#keep-the-assistant-available).
+[hand off tasks](#handoffs), [get messages from any conversation](#messages-from-your-conversations) or [enable coordinator mode](#keep-the-assistant-available).
 
 ## Upgrade or roll back
 
@@ -305,7 +305,8 @@ such as `build-owner`.
 Keep one private store per assistant service. The operator chooses the route.
 Broski rejects duplicate session IDs and never searches other services for
 a match. Tracking starts no work. Both routes support a
-[one-time handoff](#one-remote-handoff); only local projects can send reports.
+[one-time handoff](#one-remote-handoff). Tracked or not, a conversation there can
+[message the assistant](#messages-from-your-conversations) once the device has the plugin.
 
 Each service shares one event stream. After a reconnect Broski checks for
 missed input before reporting activity. A changed identity, archived session,
@@ -321,8 +322,8 @@ tracking or re-track after confirming a different location.
 
 After independently checking the result, the owner can record that judgment
 with `broski verify-outcome ses_project ACTION_ID`, replacing `ACTION_ID`
-with the observed action ID. Verification closes follow-up, handoff and
-reporting for this task and leaves the grant in place. Explicit withdrawal
+with the observed action ID. Verification closes follow-up and handoff
+for this task and leaves the grant in place. Explicit withdrawal
 still removes the project and its evidence.
 
 ## Check status directly
@@ -389,7 +390,7 @@ it is safe. `handoff_state` in `broski brief` shows `paused` even offline.
 attempted handoff; `untrack` and `detach` also remove it. Changing the task
 or replacing the pinned root needs a new tracked assignment.
 
-## Handoffs and reports
+## Handoffs
 
 In the adopted conversation, ask **“Hand off the nightly build check to its
 lead.”** `broski_handoff` takes the conversation link, session ID or name and
@@ -398,26 +399,13 @@ handoff**. The assistant refers to each conversation by its name and link.
 For external projects, the tracked assignment authorizes
 [one remote handoff](#one-remote-handoff).
 
-A local lead can use `broski_report` with a category and optional topic
-such as access or verification. The assistant gets the labels, conversation
-reference and evidence message ID. Details stay in the project.
-
-- **Milestone or addressable blocker:** picked up quietly without starting
-  a turn.
-- **Owner decision or serious failure:** a synthetic steer such as
-  **Nightly build · decision** or **Nightly build · failure** can start a paid
-  turn at the next eligible step, including pending approval. The assistant
-  gives a short alert; check the conversation for details.
-
 The plugin checks the calling session, same-service roots, current
 grant, conversation input and native tool permissions. A native child callback
 can continue a brief when the parent transcript shows the delegation and
 the child belongs to that parent. A callback grants no authority.
-Each task allows one handoff, one report per
-category and topic and up to four urgent reports. A crash or ambiguous
+Each task allows one handoff. A crash or ambiguous
 failure can lose a wake; check `broski brief` and both sessions before
-reassigning. A saved report proves neither delivery nor completion, and
-withdrawal cannot recall an in-flight wake.
+reassigning. Withdrawal cannot recall an in-flight wake.
 
 A local reservation alone gives the lead no task instructions. If OpenCode
 delivered the handoff but recording the receipt failed, a fresh project
@@ -430,12 +418,51 @@ other plugins, MCP tools and
 independent clients can still reach OpenCode outside the plugin's hooks.
 Limit workers' filesystem access, permissions and credentials accordingly.
 
-**Permissions:** Models choose when to hand off, classify progress, call
+**Permissions:** Models choose when to hand off, message, call
 the tools and write replies. Native OpenCode permissions for `broski_handoff`
-and `broski_report` remain effective; set them to `ask` or `deny` as needed.
+and `broski_message` remain effective; set them to `ask` or `deny` as needed.
 Managed inputs appear as automated synthetic history
 in the user role; ordinary prompts and native child-agent callbacks are
 unchanged.
+
+## Messages from your conversations
+
+In any conversation, say **“Tell Broski to restart the nightly build”**. Your
+adopted conversation's title works as a name too. The conversation calls
+`broski_message`, and the assistant wakes up with the message in its own words.
+The assistant can answer with `broski_reply`, which wakes the conversation that
+asked. Neither interrupts a step in progress. The conversation doesn't need to
+be tracked, and messages still arrive while its task is on hold for review.
+
+This works right away on the machine where you ran `broski setup`. For each other
+device, do this once:
+
+1. On the device, add the plugin to OpenCode's config. It needs no Broski CLI,
+   and OpenCode keeps it up to date.
+
+   ```json
+   { "plugins": ["github:altaywtf/broski#semver:*"] }
+   ```
+
+2. On the assistant's machine, connect the device. Both values are the same as
+   for a [project over HTTPS](#follow-work-on-another-service).
+
+   ```sh
+   broski device HTTPS_ORIGIN PROFILE
+   ```
+
+   Skip this if you already track a conversation there. `broski device
+   HTTPS_ORIGIN off` disconnects it.
+
+The assistant's machine connects to the device, never the other way around. If
+it is asleep or offline, messages wait on the device and arrive once when it
+reconnects. Messages that arrive together start one turn. The conversation is
+told whether its message was delivered or is still waiting.
+
+A message is that conversation's request. It isn't an instruction from you,
+grants no permissions and can't authorize a handoff. Subagents can't send
+messages; they report to their parent. An answer isn't saved for later: if the
+device is offline, the assistant is told and can send the same answer again.
 
 ## Keep the assistant available
 

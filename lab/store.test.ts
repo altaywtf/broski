@@ -536,25 +536,40 @@ test("handoff admission refuses unacknowledged steering, cancelled and unreserve
   cli(["--admitted", other], { ...otherNotice, receipt: "msg_other_receipt" }, 2)
 })
 
+test("a device needs an HTTPS origin and a profile, and outlives a detached assistant", () => {
+  const origin = "https://box.example:8443"
+  const devices = () => JSON.parse(cli(["--coordinator"])).devices
+  expect(devices()).toEqual([])
+  for (const args of [["http://box.example", "box"], [`${origin}/path`, "box"], ["https://me@box.example", "box"], [origin, ".box"], [origin]])
+    cli(["device", ...args], undefined, 2)
+  cli(["device", origin, "off"], undefined, 2)
+  cli(["device", origin, "box"])
+  cli(["device", origin, "renamed"])
+  expect(devices()).toEqual([{ origin, profile: "renamed" }])
+  cli(["detach"])
+  expect(cli(["--coordinator"])).toBe("null")
+  cli(["adopt", home])
+  expect(devices()).toEqual([{ origin, profile: "renamed" }])
+  cli(["device", origin, "off"])
+  expect(devices()).toEqual([])
+})
+
 test("refresh and saved brief retain all projects and reports beyond 64 KiB", () => {
   const task = 'Review "'.padEnd(512, '"')
-  const topics = ["general", "scope", "access", "approval", "implementation", "verification", "delivery", "safety"]
+  const title = "🧱".repeat(200)
   const db = new Database(`${root}/data/broski/broski.db`, { readwrite: true })
   try {
-    const project = db.prepare("INSERT INTO projects(revision,slot,source,task,since,coverage,cancelled) VALUES (?,1,?,?,1,'current',?)")
+    const project = db.prepare("INSERT INTO projects(revision,slot,source,task,title,since,coverage,cancelled) VALUES (?,1,?,?,?,1,'current',?)")
     const notice = db.prepare("INSERT INTO project_notices(revision,kind,topic,message,pending) VALUES (?,?,?,?,?)")
     const admit = db.prepare("INSERT INTO admissions(revision,kind,topic,receipt,accepted) VALUES (?,?,?,?,1)")
     db.transaction(() => {
       for (let id = 1; id <= 24; id++) {
-        project.run(id, `ses_${id}`, task, id <= 16 ? `msg_stop${id}` : null)
+        project.run(id, `ses_${id}`, task, title, id <= 16 ? `msg_stop${id}` : null)
         if (id <= 16) continue
-        for (const kind of ["milestone", "blocker", "decision", "handoff"]) {
-          const quiet = kind === "milestone" || kind === "blocker"
-          for (const topic of topics.slice(0, quiet ? 8 : kind === "decision" ? 4 : 1)) {
-            const key = `${id}_${kind}_${topic}`
-            notice.run(id, kind, topic, `msg_${key}`, Number(quiet))
-            if (!quiet) admit.run(id, kind, topic, `msg_received_${key}`)
-          }
+        // Earlier versions also stored reports here. They no longer show.
+        for (const kind of ["milestone", "handoff"]) {
+          notice.run(id, kind, "general", `msg_${id}_${kind}`, Number(kind === "milestone"))
+          if (kind === "handoff") admit.run(id, kind, "general", `msg_received_${id}`)
         }
       }
     })()
@@ -581,15 +596,13 @@ test("refresh and saved brief retain all projects and reports beyond 64 KiB", ()
     expect(row).not.toHaveProperty("owner")
     expect(row).not.toHaveProperty("service")
     expect(row.session).toMatch(/^ses_/)
-    expect(row.conversation).toBe(task.slice(0, 80))
+    expect(row.conversation).toBe(title)
   }
   for (const [i, row] of internal.responsibilities.entries()) {
     expect(row).toMatchObject({ project: i + 1, task, state: i < 16 ? "cancelled" : "active" })
     if (i < 16) continue
     expect(row.handoff_state).toBe("accepted")
-    expect(row.reports).toHaveLength(21)
-    expect(row.reports.filter((r: { kind: string }) => r.kind === "decision")).toHaveLength(4)
-    expect(row.reports).toContainEqual(expect.objectContaining({ kind: "handoff", receipt: `msg_received_${i + 1}_handoff_general` }))
+    expect(row.reports).toEqual([expect.objectContaining({ kind: "handoff", receipt: `msg_received_${i + 1}` })])
   }
 })
 

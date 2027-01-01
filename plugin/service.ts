@@ -75,7 +75,7 @@ function connect(endpoint: Endpoint, lifetime: AbortSignal, clocks: WeakMap<Abor
   const guarded = (async (resource, init) => {
     const url = new URL(typeof resource === "string" || resource instanceof URL ? resource : resource.url)
     if (url.origin !== origin || url.username || url.password || !url.pathname.startsWith("/api/") ||
-        (init?.method !== "GET" && !(init?.method === "POST" && /^\/api\/session\/ses_[\w-]+\/synthetic$/.test(url.pathname))))
+        (init?.method !== "GET" && !(init?.method === "POST" && /^\/api\/(session\/ses_[\w-]+\/synthetic|rpc\/broski\/(collect|delivered))$/.test(url.pathname))))
       throw Error("Unexpected OpenCode route")
     const signals = [lifetime]
     if (init?.signal) signals.push(init.signal)
@@ -125,8 +125,9 @@ export const settled = async (binding: Binding, signal: AbortSignal) => current(
 export function rememberChildren(binding: Binding, root: string, children: Set<string>) {
   return current().rememberChildren(binding, root, children)
 }
-export function reconcileServices(targets: Map<string, Target>, changed: (origin: string, root?: string) => void) {
-  return current().reconcileServices(targets, changed)
+export function reconcileServices(targets: Map<string, Target>, changed: (origin: string, root?: string) => void,
+  messages: (origin: string) => void = () => {}) {
+  return current().reconcileServices(targets, changed, messages)
 }
 
 function pool(id: string) {
@@ -167,7 +168,7 @@ function pool(id: string) {
   }
 
   function reconcileServices(targets: Map<string, Target>,
-    changed: (origin: string, root?: string) => void) {
+    changed: (origin: string, root?: string) => void, messages: (origin: string) => void = () => {}) {
     for (const [origin, service] of services) {
       const next = targets.get(origin)
       if (next && next.profile === service.profile && next.endpoint?.auth?.username === service.endpoint?.auth?.username &&
@@ -220,13 +221,16 @@ function pool(id: string) {
               types: ["session.created","session.deleted","session.moved","session.archived","session.unarchived",
                 "session.execution.started","session.execution.succeeded","session.execution.failed","session.execution.interrupted",
                 "session.inbox.enqueued","session.inbox.delivered","session.inbox.cancelled","session.synthetic",
-                "session.revert.staged","session.revert.cleared","session.tool.success","experimental.job.updated"] })) {
+                "session.revert.staged","session.revert.cleared","session.tool.success","experimental.job.updated","rpc.broski.message"] })) {
               if (scope.aborted) break
               if (event.type === "server.connected") {
                 service.connected = true
                 connectedAt = Date.now()
                 activity()
                 changed(origin)
+                messages(origin)
+              } else if (event.type === "rpc.broski.message") {
+                messages(origin)
               } else if (service.connected) {
                 const id = event.type === "experimental.job.updated" ? event.data.info.sessionID : event.data.sessionID
                 if (service.roots.has(id)) changed(origin, id)
