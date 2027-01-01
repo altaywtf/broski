@@ -21,8 +21,6 @@ gh workflow run release.yml --ref main
 
 This releases the newest commit on `main` at that moment.
 
-**Agents:** never start a release unless the user asks for one.
-
 Wax picks the version from the Conventional Commits since the last release.
 It needs a `feat`, a `fix` or a breaking change. Without one, the run says so
 and ends green. Before 1.0, a breaking change counts as a minor bump. The quick
