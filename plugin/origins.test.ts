@@ -213,7 +213,8 @@ for (const directory of ["C:\\My Repo\\src", "d:/My Repo/src"]) {
 
 test("HTTPS refuses relative paths, UNC and device names in registrations, sessions and links", async () => {
   const { a, input } = await single(51001, "ses_windows")
-  for (const path of ["C:", "C:repo", "1:/repo", "repo", "\\repo", "\\\\host\\share", "//host/share", "\\\\?\\C:\\repo"]) {
+  for (const path of ["C:", "C:repo", "1:/repo", "repo", "\\repo", "\\\\host\\share", "//host/share",
+    "/\\host\\share", "\\/host/share", "\\\\?\\C:\\repo", "/\\.\\C:\\repo"]) {
     a.session.location.directory = path
     expect(grantLink(grant(a))).toBeUndefined()
     expect(await observe(grant(a))).toMatchObject({ coverage: "unavailable" })

@@ -23,7 +23,8 @@ for path in 'C:\My Repo\src' 'd:/My Repo/src' '/project'; do
   cli untrack ses_test
   if [[ "$path" != /* ]]; then reject "$file" fixture 1 "$path" peer; fi
 done
-for path in 'C:' 'C:repo' '1:/repo' 'repo' '\repo' '\\host\share' '//host/share' '\\?\C:\repo'; do
+for path in 'C:' 'C:repo' '1:/repo' 'repo' '\repo' '\\host\share' '//host/share' \
+  '/\host\share' '\/host/share' '\\?\C:\repo' '/\.\C:\repo'; do
   reject "$origin" fixture 1 "$path" remote fixture
 done
 reject 'C:\service.json' fixture 1 /project peer

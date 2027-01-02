@@ -33,7 +33,7 @@ priv fn profile_name(value: str) -> bool {
 }
 
 priv fn https_directory(value: str) -> bool {
-    if value.starts_with("/") { return !value.starts_with("//") }
+    if value.starts_with("/") { return !value.starts_with("//") && !value.starts_with("/\\") }
     if value.len() < 3 { return false }
     let drive = value.byte(0)
     ((drive >= 65 && drive <= 90) || (drive >= 97 && drive <= 122)) &&

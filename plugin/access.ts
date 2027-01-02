@@ -122,7 +122,7 @@ export const remoteOrigin = (value: string) => {
 // The remote service owns the spelling of its paths. Never resolve them on this host.
 export const projectDirectory = (path: string, service?: string) =>
   service && remoteOrigin(service)
-    ? /^\/(?!\/)|^[A-Za-z]:[\\/]/.test(path)
+    ? /^\/(?![\\/])|^[A-Za-z]:[\\/]/.test(path)
     : path.startsWith("/")
 
 export const read = (endpoint: Target, path: string, trace?: ReadTrace) => Effect.tryPromise({
