@@ -303,14 +303,14 @@ export default (exe: string): Plugin.Plugin => ({
         try {
           const events = ctx.event.subscribe({
             types: ["session.archived", "session.unarchived", "session.moved",
-              "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"], signal,
+              "session.idle", "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"], signal,
           })
           // A lifecycle event may have been lost while the stream was down.
           if (retry) for (const project of (await load())?.projects ?? [])
             runtime.monitor?.localChange?.(project.source)
           for await (const event of events) {
             retry = 0
-            runtime.monitor?.localChange?.(event.data.sessionID, event.type.startsWith("session.execution."))
+            runtime.monitor?.localChange?.(event.data.sessionID, event.type === "session.idle" || event.type.startsWith("session.execution."))
           }
         } catch { /* Reconnect unless the plugin was disposed. */ }
         await delay(Math.min(30000, 1000 * 2 ** retry++), undefined, { signal }).catch(() => {})

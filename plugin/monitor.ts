@@ -190,7 +190,8 @@ function monitor(exe: string, connect: readonly Binding[]) {
           for (const item of checks) {
             const grant = fresh?.find(g => g.revision === item.revision && g.ready?.request === item.ready!.request)
             if (!grant?.ready || superseded(grant.source) || signal.aborted) continue
-            await dispatchReady(exe, home, grant, grant.ready, signal)
+            // A refused or uncertain delivery must not tear down other devices' streams.
+            await dispatchReady(exe, home, grant, grant.ready, signal).catch(() => {})
           }
         }
         retry = 0
