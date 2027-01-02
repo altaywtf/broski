@@ -541,6 +541,9 @@ test("changed anchor, adopted user input, missing request and missing readiness 
       h.homeMessages().push({ id: "msg_device", type: "synthetic", text: "stop", time: { created: T + 400 } })
       h.homeMessages().push(replyMsg("msg_answer", T + 500))
     } },
+    { name: "home-device-note", mutate: h => h.homeMessages().push({
+      id: "msg_note", type: "synthetic", metadata: { broski: { note: true } }, time: { created: T + 400 },
+    }) },
     { name: "home-interrupted", mutate: h => h.homeMessages().push({ id: "msg_idle", type: "idle", outcome: "interrupted", time: { created: T + 450 } }) },
     { name: "home-tool-failed", mutate: h => { h.homeMessages()[1].content[0].state.status = "error" } },
     { name: "home-inbox", mutate: h => h.local.inbox.push({ id: "msg_wait", sessionID: HOME }) },
@@ -601,10 +604,11 @@ test("remote clock ambiguity and stale grant evidence refuse and withdraw", asyn
   } finally { stale.close() }
 })
 
-test("a later assistant reply in the adopted session is allowed", async () => {
+test("the internal follow-up and final assistant reply are allowed", async () => {
   const h = await harness()
   try {
     const ready = h.arm(readyItem())
+    h.homeMessages().push({ id: "msg_status", type: "synthetic", metadata: { broski: { followUp: true } }, time: { created: T + 350 } })
     h.homeMessages().push(replyMsg("msg_home_reply", T + 400))
     await dispatchReady(h.exe, h.home, h.grant, ready, AbortSignal.timeout(5000))
     expect(h.posts()).toHaveLength(1)

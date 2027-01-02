@@ -187,9 +187,12 @@ function monitor(exe: string, connect: readonly Binding[]) {
         localDirty.clear()
         if (!home || (!selected.length && !checks.length)) continue
         const superseded = (source: string) => invalidated || (externalIDs.has(source) ? dirty : localDirty).has(source)
+        const running = new Set<string>()
         if (selected.length) {
           const result = await Effect.runPromise(refreshSnapshot(exe,home,selected,true,superseded), { signal })
           if ("reason" in result && result.hold) throw Error("Snapshot changed")
+          if ("observations" in result) for (const row of result.observations ?? [])
+            if ("execution" in row && row.execution === "running") running.add(row.source)
         }
         if (checks.length) {
           // Registration itself runs inside an assistant turn. Its final refresh
@@ -207,7 +210,7 @@ function monitor(exe: string, connect: readonly Binding[]) {
           for (const item of checks) {
             deferred.delete(item.source)
             const grant = fresh?.find(g => g.revision === item.revision && g.ready?.request === item.ready!.request)
-            if (!grant?.ready || superseded(grant.source) || signal.aborted) continue
+            if (!grant?.ready || running.has(grant.source) || superseded(grant.source) || signal.aborted) continue
             // A refused or uncertain delivery must not tear down other devices' streams.
             await dispatchReady(exe, home, grant, grant.ready, signal).catch(() => {})
           }

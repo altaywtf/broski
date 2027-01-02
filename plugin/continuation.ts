@@ -143,6 +143,8 @@ const probe = async (exe: string, home: string, input: typeof source.Type, expec
   }
 }
 
+const followUp = Schema.Struct({ broski: Schema.Struct({ followUp: Schema.Literal(true) }) })
+
 const homeUnchanged = async ({ here, grant }: Probe, home: string, ready: Ready, signal: AbortSignal) => {
   const conversation = grantLink(grant)
   if (!conversation) throw new EvidenceError("Missing conversation link.")
@@ -169,6 +171,9 @@ const homeUnchanged = async ({ here, grant }: Probe, home: string, ready: Ready,
       if (message.type === "idle" && message.outcome !== "succeeded" ||
           message.type === "assistant" && (message.error || !message.time.completed))
         throw new EvidenceError("Adopted session did not finish successfully.")
+      // The step hook appends its own status snapshot during registration.
+      // Device messages, including quiet notes, are separate input.
+      if (message.type === "synthetic" && Schema.is(followUp)(message.metadata)) continue
       if (message.type === "user" || message.type === "synthetic") throw new EvidenceError("Newer input in the adopted session.")
     }
     const next = page.cursor?.next ?? undefined

@@ -246,7 +246,10 @@ export default (exe: string): Plugin.Plugin => ({
         const fresh = yield* refresh(exe,event.sessionID,grants)
         if (!fresh || fresh === hold) return
         const notes = yield* run(exe,"--follow",event.sessionID)
-        if (notes) event.messages.push({text:`Automated Broski follow-up for coordinator only. No owner alert or retry. Check the current snapshot: ${notes}`})
+        if (notes) event.messages.push({
+          text: `Automated Broski follow-up for coordinator only. No owner alert or retry. Check the current snapshot: ${notes}`,
+          metadata: { broski: { followUp: true } },
+        })
       })
       await Effect.runPromise(follow.pipe(Effect.timeout("20 seconds"), Effect.catch(() => Effect.void)))
     })
