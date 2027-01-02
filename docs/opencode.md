@@ -329,6 +329,8 @@ key and `step: null`. `broski coordinator ses_home off` disables continuation
 for all assignments. Neither operation retracts a delivery already claimed.
 If the service stops after claiming a step, check the lead's history.
 Broski won't retry an uncertain delivery.
+Before rolling back to an older plugin, turn coordinator mode off and
+check that no steps remain armed. Re-enable it after verifying the store.
 
 ### One remote handoff
 

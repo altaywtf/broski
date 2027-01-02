@@ -222,6 +222,13 @@ JSON
   cli --sync ses_fresh >/dev/null <<'JSON'
 [{"source":"ses_first","revision":1,"generation":2,"identity":"fixture","coverage":"archived"}]
 JSON
+  cli coordinator ses_fresh on
+  cli --sync ses_fresh >/dev/null <<'JSON'
+[{"source":"ses_second","revision":3,"generation":0,"identity":"fixture","coverage":"current","execution":"idle","active_children":0,"total_children":0}]
+JSON
+  step='{"source":"ses_second","revision":3,"generation":1,"identity":"fixture","step":"Run tests","anchor":"msg_ready","key":"verify","request":"msg_owner","advance":false}'
+  cli --ready ses_fresh <<< "$step" >/dev/null
+  cli coordinator ses_fresh off
   for pair in old new; do
     install_pair "$pair"
     cli --sources ses_fresh | jq -e 'any(.[]; .source=="ses_second") and all(.[]; .source!="ses_first")' >/dev/null
@@ -230,6 +237,10 @@ JSON
       cli --coordinator | jq -e 'all(.projects[]; .source!="ses_first")' >/dev/null
     fi
   done
+  cli coordinator ses_fresh on
+  refuse --claim-ready ses_fresh <<< "$step"
+  refuse --ready ses_fresh <<< "$step"
+  cli --sources ses_fresh | jq -e 'all(.[]; .ready==null)' >/dev/null
   cli brief | tail -n +2 | jq -e 'any(.responsibilities[];
     .session=="ses_first" and .task=="Before rollback" and .state=="archived" and .evidence=="msg_review")' >/dev/null
   test "$(sqlite3 -readonly "$db" "SELECT count(*) FROM remote_handoffs WHERE state='attempted'")" = 1
@@ -238,6 +249,7 @@ JSON
 )
 echo "PASS: a fresh candidate store accepts writes from the previous package and reopens"
 echo "PASS: archived assignments stay inactive on rollback and retain evidence after upgrade"
+echo "PASS: disabled continuation cannot be restored after rollback and re-upgrade"
 echo "PASS: a saved conversation title survives new, old and new with the old CLI still working"
 echo "PASS: pause survives rollback and refresh; only the current assignment can be reserved once"
 echo "PASS: packaged upgrade and rollback, loader imports, holds, history and preferences (old coordinator: $full)"

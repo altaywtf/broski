@@ -239,12 +239,9 @@ const sourceRows = (cli: (...args: string[]) => string, home: string) =>
     receipts: Schema.optional(Schema.Array(Schema.Struct({ id: Schema.String }))),
     ready: Schema.optional(Schema.NullOr(Schema.Struct({
       step: Schema.String, key: Schema.String, anchor: Schema.String, request: Schema.String,
-      advance: Schema.Union([Schema.Int, Schema.Boolean]),
+      advance: Schema.Boolean,
     }))),
-  })))(JSON.parse(cli("--sources", home))).map(row => ({
-    ...row,
-    ready: row.ready ? { ...row.ready, advance: Boolean(row.ready.advance) } : row.ready,
-  })) as SourceRow[]
+  })))(JSON.parse(cli("--sources", home))) as readonly SourceRow[]
 const readyOf = (cli: (...args: string[]) => string, home: string, source: string) =>
   sourceRows(cli, home).find(row => row.source === source)?.ready
 const linkOf = (cli: (...args: string[]) => string, home: string, source: string) => {
@@ -3747,7 +3744,7 @@ const continuationLocal = Effect.fnUntraced(function*(dir: string, env: Record<s
         title, model: { providerID: "fixture", id: "dummy" }, location: { directory: dir }, permissions,
       })).id
       home = await create("Glitch", [{ action: "broski_continue", resource: "*", effect: "allow" }])
-      const names = ["Busy Lead", "Idle Lead", "Withdraw Lead", "Wrong Key Lead", "Blocked Lead", "Last Tool Lead", "Home Change Lead", "Lead Change Lead"]
+      const names = ["Busy Lead", "Idle Lead", "Withdraw Lead", "Disabled Lead", "Wrong Key Lead", "Blocked Lead", "Last Tool Lead", "Home Change Lead", "Lead Change Lead"]
       const leads = Object.fromEntries(await Promise.all(names.map(async name => [name, await create(name)]))) as Record<string, string>
       tracked = Object.values(leads)
       cli("adopt", home)
@@ -3894,6 +3891,23 @@ const continuationLocal = Effect.fnUntraced(function*(dir: string, env: Record<s
         assert.equal(requests.length, beforeRelease + 1, "withdrawn continuation added model turns")
         assert.equal(list(await api(`session/${home}/message?limit=100`)).length, homeCount, "Glitch took another turn")
         console.log("PASS: local step:null withdraws an armed continuation before readiness")
+      }
+
+      {
+        const lead = leads["Disabled Lead"]
+        const release = await startBarrier(lead, "verify-disabled", [
+          shell("touch disabled-work"), readyTool(),
+        ], "Ready for verification.", "disabled-work")
+        const known = await syntheticIDs(api, lead)
+        await register(lead, key, step, "register before disabling", "One step registered.")
+        assertArmed(lead, true)
+        cli("coordinator", home, "off")
+        cli("coordinator", home, "on")
+        assert(!readyOf(cli, home, lead))
+        release()
+        await wait(api, lead)
+        await expectNoContinuation(lead, known, "coordinator disabled")
+        console.log("PASS: re-enabling coordinator mode does not restore an armed step")
       }
 
       // Wrong readiness key.
@@ -4112,20 +4126,9 @@ printf '%s\n' "$pw"
     const create = async (api: API, title: string, permissions?: unknown[], directory = dir) => idOf(await api("session", {
       title, model: { providerID: "fixture", id: "dummy" }, location: { directory }, permissions,
     })).id
-    // Create the adopted home before pre-pinning the remote grants, then restart
-    // the main service so normal remote turns start from a pinned store.
-    yield* Effect.scoped(Effect.gen(function*() {
-      const temp = yield* server(dir, mainEnv, [proxy.port!])
-      yield* Effect.tryPromise(async () => {
-        home = await create(temp, "Glitch", [{ action: "broski_continue", resource: "*", effect: "allow" }])
-        await temp.kill()
-      })
-    }))
-    const remoteSession = Schema.decodeUnknownSync(Schema.Struct({
-      projectID: Schema.String, location: Schema.Struct({ directory: Schema.String }),
-      time: Schema.Struct({ created: Schema.Int }), title: Schema.optional(Schema.NullOr(Schema.String)),
-    }))
+    const main = yield* server(dir, mainEnv, [proxy.port!])
     const { busyLead, idleLead } = yield* Effect.tryPromise(async () => {
+      home = await create(main, "Glitch", [{ action: "broski_continue", resource: "*", effect: "allow" }])
       const busy = await owner("session", {
         title: "Remote Busy Lead", model: { providerID: "fixture", id: "dummy" }, location: { directory: peer },
       })
@@ -4137,29 +4140,12 @@ printf '%s\n' "$pw"
       cli("setup")
       cli("adopt", home)
       cli("track", busyLead, "Keep the remote busy work moving", origin, hostname(), String(createdSession(busy).time.created),
-        peer, "Remote Busy Owner", fixtureProfile)
+        peer, "busy-owner", fixtureProfile)
       cli("track", idleLead, "Keep the remote idle work moving", origin, hostname(), String(createdSession(idle).time.created),
-        peer, "Remote Idle Owner", fixtureProfile)
+        peer, "idle-owner", fixtureProfile)
       cli("coordinator", home, "on")
-      const prepin = async (lead: string) => {
-        const row = sourceRows(cli, home).find(item => item.source === lead)
-        assert(row, `Missing remote grant for ${lead}`)
-        const info = remoteSession(await owner(`session/${lead}`))
-        const identity = JSON.stringify([origin, hostname(), info.time.created, info.projectID, info.location.directory])
-        const update = {
-          source: lead, revision: row.revision, generation: row.generation, coverage: "current", identity,
-          execution: "idle", active_children: 0, total_children: 0, title: info.title ?? "Remote Lead",
-        }
-        execFileSync(`${dir}/bin/broski`, ["--sync", home], {
-          env, cwd: dir, input: JSON.stringify([update]), encoding: "utf8", timeout: 5000,
-        })
-        assert.equal(sourceRows(cli, home).find(item => item.source === lead)?.identity, identity)
-      }
-      await prepin(busyLead)
-      await prepin(idleLead)
       return { busyLead, idleLead }
     })
-    const main = yield* server(dir, mainEnv, [proxy.port!])
     yield* Effect.tryPromise(async () => {
       const until = async (test: () => boolean, label: string) => {
         assert(await poll(300, 50, test), `Missing ${label}`)
@@ -4212,8 +4198,9 @@ printf '%s\n' "$pw"
         return fresh[0]
       }
       await turn(main, home, "pin remote tracked work")
-      await Bun.sleep(2500)
-      console.log("PASS: remote owner loads the full candidate plugin and pre-pins via CLI --sources/--sync")
+      await until(() => [busyLead, idleLead].every(lead =>
+        sourceRows(cli, home).find(row => row.source === lead)?.identity), "remote identity pins")
+      console.log("PASS: HTTPS observer pins both remote leads")
 
       const busyMarker = "verify-remote-busy-work"
       const release = await startBarrier(busyLead, busyMarker, [
@@ -4221,6 +4208,14 @@ printf '%s\n' "$pw"
         readyTool(),
       ], "Ready for verification.", "remote-busy-work")
       await until(() => briefRow(cli, busyLead).execution === "running", "remote running status")
+      // Let the initial connection and the execution-start refresh both settle.
+      // A concurrent generation change must invalidate the registration.
+      let generation = -1
+      assert(await poll(20, 500, () => {
+        const row = sourceRows(cli, home).find(row => row.source === busyLead)!
+        if (row.generation === generation) return true
+        generation = row.generation
+      }), "remote busy snapshot never settled")
       const busyKnown = await syntheticIDs(owner, busyLead)
       const homeBefore = list(await main(`session/${home}/message?limit=100`)).length
       await register(busyLead, key, step, "register the remote busy lead step", "One step registered.")
