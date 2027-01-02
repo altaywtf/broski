@@ -132,7 +132,7 @@ priv fn ready_key(value: str) -> bool {
 priv fn valid_ready(ready: Ready) -> bool {
     sdk_id(ready.source,"ses_") && ready.revision > 0 && ready.generation >= 0 &&
     !ready.identity.is_empty() && ready.identity.len() <= 2048 &&
-    valid_text(ready.step) && ready.step.len() <= 512 &&
+    valid_text(ready.step) && ready.step.len() <= 512 && !ready.step.contains("\n") && !ready.step.contains("\t") &&
     sdk_id(ready.anchor,"msg_") && sdk_id(ready.request,"msg_") && ready_key(ready.key)
 }
 

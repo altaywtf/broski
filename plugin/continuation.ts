@@ -142,7 +142,7 @@ const probe = async (exe: string, home: string, input: typeof source.Type, expec
   }
 }
 
-const homeUnchanged = async (here: Endpoint, home: string, request: string, signal: AbortSignal) => {
+const homeUnchanged = async (here: Endpoint, home: string, ready: Ready, signal: AbortSignal) => {
   const client = clientAt(here)
   if (await checked(executionAt(here, home), signal) !== "idle")
     throw new EvidenceError("Adopted session is not idle.")
@@ -155,10 +155,16 @@ const homeUnchanged = async (here: Endpoint, home: string, request: string, sign
     }, { signal }))
     if (!page || !Array.isArray(page.data)) throw new EvidenceError("Adopted history is unavailable.")
     for (const message of page.data) {
-      if (message.id === request) {
-        if (message.type !== "assistant") throw new EvidenceError("Ready request is not an assistant message.")
+      if (message.id === ready.request) {
+        if (message.type !== "assistant" || !message.time.completed || message.error ||
+            !message.content.some(part => part.type === "tool" && part.name === "broski_continue" &&
+              part.state.status === "completed" && part.state.input.key === ready.key && part.state.input.step === ready.step))
+          throw new EvidenceError("Continuation registration did not complete.")
         return
       }
+      if (message.type === "idle" && message.outcome !== "succeeded" ||
+          message.type === "assistant" && (message.error || !message.time.completed))
+        throw new EvidenceError("Adopted session did not finish successfully.")
       if (message.type === "user") throw new EvidenceError("Newer user input in the adopted session.")
     }
     const next = page.cursor?.next ?? undefined
@@ -170,7 +176,7 @@ const homeUnchanged = async (here: Endpoint, home: string, request: string, sign
 }
 
 const verifyReady = async (result: Probe, home: string, ready: Ready, signal: AbortSignal, requireIdle: boolean) => {
-  await homeUnchanged(result.here, home, ready.request, signal)
+  await homeUnchanged(result.here, home, ready, signal)
   if (result.execution === "running") {
     if (requireIdle) throw new EvidenceError("Lead is still running.")
     return

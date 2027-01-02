@@ -12,7 +12,9 @@ test "continuation input requires message ids, bounded step and key, and flags" 
     ready.step = ""
     assert !valid_ready(ready)
     ready.step = "a\nb"
-    assert valid_ready(ready)
+    assert !valid_ready(ready)
+    ready.step = "a\tb"
+    assert !valid_ready(ready)
     ready.step = "a\rb"
     assert !valid_ready(ready)
     ready.step = "Next step"

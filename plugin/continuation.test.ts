@@ -142,7 +142,9 @@ async function harness(options: { remote?: boolean } = {}): Promise<Harness> {
   local.sessions.set(HOME, sessionInfo(HOME, "prj_home", "/synthetic/home"))
   local.messages.set(HOME, [
     { id: "msg_home_start", type: "user", text: "start", time: { created: T + 50 } },
-    { id: "msg_request", type: "assistant", time: { created: T + 150 }, content: [{ type: "text", text: "asked" }] },
+    { id: "msg_request", type: "assistant", time: { created: T + 150, completed: T + 160 }, content: [{
+      type: "tool", name: "broski_continue", state: { status: "completed", input: { key: KEY, step: "Run the approved tests" } },
+    }] },
   ])
   const remote = options.remote ? fixture("owner", REMOTE_ORIGIN, false, process.pid + 5000) : undefined
   const leadFixture = remote ?? local
@@ -520,6 +522,8 @@ test("changed anchor, adopted user input, missing request and missing readiness 
     { name: "changed-anchor", mutate: h => h.leadMessages().push(replyMsg("msg_new", T + 500)) },
     { name: "home-user-input", mutate: h => h.homeMessages().push({ id: "msg_home_user", type: "user", text: "wait", time: { created: T + 500 } }) },
     { name: "home-active", mutate: h => h.local.active.add(HOME) },
+    { name: "home-interrupted", mutate: h => h.homeMessages().push({ id: "msg_idle", type: "idle", outcome: "interrupted", time: { created: T + 450 } }) },
+    { name: "home-tool-failed", mutate: h => { h.homeMessages()[1].content[0].state.status = "error" } },
     { name: "home-inbox", mutate: h => h.local.inbox.push({ id: "msg_wait", sessionID: HOME }) },
     { name: "home-user-after-reply", mutate: h => {
       h.homeMessages().push({ id: "msg_home_user", type: "user", text: "wait", time: { created: T + 400 } })
