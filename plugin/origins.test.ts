@@ -4,6 +4,7 @@ import { deviceOptions } from "./monitor"
 import { currentBrief } from "./handoff"
 import { inspect } from "./refresh"
 import { grantLink, parseIdentity } from "./links"
+import { resolveOwnerState } from "./tracked"
 import { clientFor, reconcileServices } from "./service"
 
 const T = 1_900_000_000_000
@@ -215,10 +216,13 @@ test("HTTPS refuses relative paths, UNC and device names in registrations, sessi
   const { a, input } = await single(51001, "ses_windows")
   for (const path of ["C:", "C:repo", "1:/repo", "repo", "\\repo", "\\\\host\\share", "//host/share",
     "/\\host\\share", "\\/host/share", "\\\\?\\C:\\repo", "/\\.\\C:\\repo"]) {
+    const badOwner = JSON.stringify({ ...JSON.parse(input.owner!), directory: path })
+    const invalid = { ...input, identity: "", owner: badOwner }
+    expect(await Effect.runPromise(resolveOwnerState(LOCAL, invalid))).toMatchObject({ refusal: "remote-registration" })
     a.session.location.directory = path
     expect(grantLink(grant(a))).toBeUndefined()
-    expect(await observe(grant(a))).toMatchObject({ coverage: "unavailable" })
-    expect(await observe(input)).toMatchObject({ coverage: "unavailable" })
+    expect(await Effect.runPromise(resolveOwnerState(LOCAL, input))).toMatchObject({ refusal: "changed" })
+    a.session.location.directory = "/synthetic/a"
   }
 })
 

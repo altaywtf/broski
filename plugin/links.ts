@@ -2,7 +2,7 @@
 // session ID, creation time and a host tag, never the raw hostname or owner.
 
 import { hostTag } from "../desktop/host.js"
-import { projectDirectory } from "./access"
+import { projectDirectory } from "./project-directory"
 
 export type ConversationLinkInput = {
   source: string
