@@ -260,7 +260,8 @@ export const inspectOwner = Effect.fnUntraced(function*(here: Endpoint, grant: P
       Effect.catch(() => Effect.succeed(undefined)),
     )
     if (verified === undefined) return ownerFailure("service-unavailable", "OpenCode service unavailable or timed out.")
-    if (!verified) return ownerFailure("moved")
+    // A mismatched enrollment directory alone doesn't establish a move.
+    if (!verified) return ownerFailure(pins ? "moved" : "changed")
   }
   return { endpoint, identity, directory, instance: record?.id, title: capTitle(data.title ?? ""),
     created: data.time.created, archived: data.time.archived }
