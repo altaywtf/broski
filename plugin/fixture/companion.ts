@@ -27,6 +27,7 @@ let callbackArrived: (() => void) | undefined
 type Tool = { name: string, arguments: string }
 let tool: Tool | Tool[] | undefined
 let toolFor: { text: string; value: Tool | Tool[] } | undefined
+let toolReply: { marker: string; text: string } | undefined
 let handoffAction: Tool | undefined
 let handoffFollowups: Tool[] = []
 const workerScripts: Record<string, Tool | Tool[]> = {}
@@ -69,11 +70,16 @@ const startProvider = () => Bun.serve({
     hold = undefined
     await pause?.()
     const asked = JSON.stringify(body.messages.at(-1)).includes("It is a request from that conversation")
+    let content = asked ? "Fixture alert: check the build." : "ok"
+    if (!args && toolReply && !last.includes('"role":"user"') && history.includes(toolReply.marker)) {
+      content = toolReply.text
+      toolReply = undefined
+    }
     const delta = args
       ? { role: "assistant", tool_calls: [args].flat().map((fn, index) => ({
         index, id: `call_${requests.length}_${index}`, type: "function", function: fn,
       })) }
-      : { role: "assistant", content: asked ? "Fixture alert: check the build." : "ok" }
+      : { role: "assistant", content }
     const reply = { id: "chatcmpl-test", object: "chat.completion.chunk", created: 123, model: "dummy",
       choices: [{ index: 0, delta, finish_reason: args ? "tool_calls" : "stop" }] }
     return new Response(`data: ${JSON.stringify(reply)}\n\ndata: [DONE]\n\n`, { headers: { "Content-Type": "text/event-stream" } })
@@ -3626,6 +3632,52 @@ const handoffAcross = Effect.fnUntraced(function*(dir: string, env: Record<strin
   }))
 })
 
+// Baseline continuation scenario: a tracked lead does work, ends with a ready
+// next step, and must stay idle while the adopted home (Glitch) gets no turn.
+// The lead is stimulated only through the supported synthetic endpoint.
+const continuationBaseline = Effect.fnUntraced(function*(dir: string, env: Record<string, string>, cli: (...args: string[]) => string) {
+  yield* Effect.scoped(Effect.gen(function*() {
+    const api = yield* server(dir, env)
+    yield* Effect.tryPromise(async () => {
+      const create = async (title: string) => idOf(await api("session", {
+        title, model: { providerID: "fixture", id: "dummy" }, location: { directory: dir },
+      })).id
+      const home = await create("Glitch")
+      const lead = await create("Nightly build")
+      const stimulus = "finish the tracked work"
+      const readyNextStep = "Ready for the next step: run the verification suite."
+      cli("adopt", home)
+      cli("track", lead, "Keep the nightly build moving")
+      const before = requests.length
+      try {
+        tool = shell("touch continuation-work")
+        toolReply = { marker: stimulus, text: readyNextStep }
+        await api(`session/${lead}/synthetic`, { text: stimulus })
+        await wait(api, lead)
+      } finally {
+        tool = undefined
+        toolReply = undefined
+      }
+      assert(existsSync(`${dir}/continuation-work`), "the lead did no work")
+      const leadTranscript = JSON.stringify(await api(`session/${lead}/message?limit=100`))
+      assert(leadTranscript.includes(readyNextStep), leadTranscript.slice(-600))
+      assert.equal(requests.length, before + 2, "work turn did not stop after the stated next step")
+      await eventually(() => {
+        const row = briefRow(cli, lead)
+        return row.state === "active" && row.execution === "idle"
+      }, "idle tracked lead")
+      await Bun.sleep(1000)
+      assert.equal(requests.length, before + 2, "a ready tracked lead was continued after going idle")
+      assert.equal((await syntheticMessages(api, lead)).length, 1, "the lead received another synthetic input")
+      assert.equal((await userMessages(api, lead)).length, 0, "the lead received user input")
+      const active = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Unknown))(await api("session/active"))
+      assert(!Object.hasOwn(active, lead), "the tracked lead is still running")
+      assert.equal(list(await api(`session/${home}/message?limit=100`)).length, 0, "Glitch had a turn")
+      console.log("PASS: continuation baseline keeps a ready tracked lead idle and Glitch without a turn")
+    })
+  }))
+})
+
 const lab = Effect.gen(function*() {
   const dir = yield* Effect.acquireRelease(
     Effect.sync(() => realpathSync(mkdtempSync(join(tmpdir(), "companion-")))),
@@ -3681,7 +3733,8 @@ const lab = Effect.gen(function*() {
   }
   if (process.env.BROSKI_LAB_SLICE) {
     cli("setup")
-    yield* statusPath(dir,env,cli)
+    if (process.env.BROSKI_LAB_SLICE === "continuation") yield* continuationBaseline(dir,env,cli)
+    else yield* statusPath(dir,env,cli)
     return
   }
   const marker = "check the synthetic build"
