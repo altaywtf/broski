@@ -5,7 +5,7 @@ import { Service, type Endpoint } from "@opencode/client/service"
 import { Effect, Schema } from "effect"
 import {
   CliFailure, independent, info, messageID, ownerSpec, profileName, projectDirectory, read, ReadFailure, registered,
-  RemoteReadError, remoteOrigin, run, session, sessionID, sessionProblem, source, type ReadTrace,
+  RemoteReadError, remoteOrigin, run, session, sessionID, sessionRoot, source, type ReadTrace,
   type StoreProblem, type Target,
 } from "./access"
 import { ServiceClock, settled } from "./service"
@@ -88,7 +88,7 @@ const refusalText: Record<RefusalReason, (name: string) => string> = {
   review: name => `Broski: ${name} has a message from the user that it hasn't answered yet. The hold ends by itself once it has; no handoff was sent. Do not dispatch a worker.`,
   cancelled: name => `Broski: the assignment for ${name} was cancelled. Leave it stopped; no handoff was sent. Do not dispatch a worker.`,
   completed: name => `Broski: the assignment for ${name} already has a verified outcome. Track a new task for more work; no handoff was sent. Do not dispatch a worker.`,
-  archived: name => `Broski: ${name} is archived. Reopen the conversation or re-track it; no handoff was sent. Do not dispatch a worker.`,
+  archived: name => `Broski: ${name} is archived. Leave it stopped; no handoff was sent. Do not dispatch a worker.`,
   moved: name => `Broski: ${name} moved to another directory or project. Re-track it after confirming the new location; no handoff was sent. Do not dispatch a worker.`,
   changed: name => `Broski: ${name} changed or was replaced since it was tracked. Refresh the adopted conversation or re-track it; no handoff was sent. Do not dispatch a worker.`,
   untracked: name => `Broski: ${name} is no longer an active tracked conversation for this session. Refresh the adopted conversation or re-track it; no handoff was sent. Do not dispatch a worker.`,
@@ -210,7 +210,7 @@ export const settleOwner = Effect.fnUntraced(function*(grant: Pick<typeof source
   if (origin) yield* Effect.tryPromise(signal => settled({ origin, profile: spec.file ? "" : spec.profile ?? "" }, signal))
 }, Effect.catch(() => Effect.void))
 export const ownerFailure = (refusal: RefusalReason, reason = "") => ({ reason, refusal })
-export const resolveOwnerState = Effect.fnUntraced(function*(here: Endpoint, grant: Pick<typeof source.Type,"source"|"identity"|"owner">,
+export const inspectOwner = Effect.fnUntraced(function*(here: Endpoint, grant: Pick<typeof source.Type,"source"|"identity"|"owner">,
   trace?: ReadTrace, clock?: ServiceClock) {
   const spec = grant.owner ? yield* Schema.decodeUnknownEffect(ownerSpec)(grant.owner) : undefined
   const remote = spec?.endpoint && spec.profile && !spec.file ? remoteOrigin(spec.endpoint) : undefined
@@ -241,22 +241,36 @@ export const resolveOwnerState = Effect.fnUntraced(function*(here: Endpoint, gra
       (record ? server.pid !== record.pid : !spec ? server.pid !== process.pid : false) ||
       (spec && (server.hostname !== spec.host || (record ? server.version !== record.version : false))))
     return ownerFailure(spec ? "remote-registration" : "changed")
-  const checked = yield* sessionProblem(endpoint, grant.source, trace)
-  if (!("data" in checked)) return ownerFailure(checked.reason)
-  const data = checked.data
+  const data = yield* sessionRoot(endpoint, grant.source, trace)
+  if (!data) return ownerFailure("changed")
   if (spec && spec.created !== String(data.time.created)) return ownerFailure("changed")
   const pins = grant.identity ? parseIdentity(grant.identity) : undefined
   if (grant.identity && (!pins || pins[0] !== service || pins[1] !== server.hostname ||
-      pins[2] !== data.time.created || pins[3] !== data.projectID)) return ownerFailure("changed")
-  if (pins && spec && spec.directory !== pins[4]) return ownerFailure("moved")
+      pins[2] !== data.time.created)) return ownerFailure("changed")
+  if (pins && spec && spec.directory !== pins[4]) return ownerFailure("changed")
+  if (pins && pins[3] !== data.projectID)
+    return ownerFailure(pins[4] === data.location.directory ? "changed" : "moved")
   const pinnedDirectory = pins?.[4] ?? spec?.directory ?? data.location.directory
   // Enrollment already records the external root, even before the first refresh.
   const identity = JSON.stringify([service, server.hostname, data.time.created, data.projectID, pinnedDirectory])
   if (identity.length > 2048 || (grant.identity && grant.identity !== identity)) return ownerFailure("changed")
   const directory = data.location.directory
-  if (pinnedDirectory !== directory &&
-      !(yield* worktreeMoved(endpoint, pinnedDirectory, data, trace).pipe(Effect.catch(() => Effect.succeed(false))))) return ownerFailure("moved")
-  return { endpoint, identity, directory, instance: record?.id, title: capTitle(data.title ?? "") }
+  if (pinnedDirectory !== directory) {
+    const verified = yield* worktreeMoved(endpoint, pinnedDirectory, data, trace).pipe(
+      Effect.catch(() => Effect.succeed(undefined)),
+    )
+    if (verified === undefined) return ownerFailure("service-unavailable", "OpenCode service unavailable or timed out.")
+    // A mismatched enrollment directory alone doesn't establish a move.
+    if (!verified) return ownerFailure(pins ? "moved" : "changed")
+  }
+  return { endpoint, identity, directory, instance: record?.id, title: capTitle(data.title ?? ""),
+    created: data.time.created, archived: data.time.archived }
+})
+
+// Only reconciliation may use an archived root. All handoff checks still refuse it.
+export const resolveOwnerState = Effect.fnUntraced(function*(...args: Parameters<typeof inspectOwner>) {
+  const owner = yield* inspectOwner(...args)
+  return "archived" in owner && owner.archived !== undefined ? ownerFailure("archived") : owner
 })
 
 // The plugin's session.context stops at compaction. Only the history API can

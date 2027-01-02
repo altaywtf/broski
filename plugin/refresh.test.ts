@@ -7,6 +7,7 @@ import { join } from "node:path"
 import { sources } from "./access"
 import { limits, refresh, refreshSnapshot } from "./refresh"
 import { reconcileServices } from "./service"
+import { movedReason, projectStatuses } from "./status"
 
 const T = 1_900_000_000_000
 const HOME = "ses_fixture_home"
@@ -104,6 +105,7 @@ async function harness(options: {
   scenario: Json
   connectRemote?: boolean
   delayMs?: number
+  archivedAt?: (source: string) => number | undefined
   evidence?: Evidence
 }) {
   const root = mkdtempSync(join(tmpdir(), "broski-refresh-"))
@@ -177,7 +179,11 @@ async function harness(options: {
       if (url.pathname === `/api/session/${HOME}`) return json(session(HOME, "prj_home", "/synthetic/home"))
       if (options.delayMs) await Bun.sleep(options.delayMs)
       const match = /^\/api\/session\/(ses_[^/]+)$/.exec(url.pathname)
-      if (match) return json(session(match[1]!, `prj_${match[1]}`, "/synthetic/project"))
+      if (match) {
+        const result = session(match[1]!, `prj_${match[1]}`, "/synthetic/project")
+        Object.assign(result.data.time, { archived: options.archivedAt?.(match[1]!) })
+        return json(result)
+      }
       if (options.evidence) {
         const evidence = options.evidence
         if (url.pathname === `/api/session/${evidence.source}/message` && url.searchParams.get("type") === "user") {
@@ -254,6 +260,20 @@ async function harness(options: {
     throw error
   }
 }
+
+test("a retried batch confirms the archive again even if the grant is unchanged", async () => {
+  const local = { ...localGrant(L), identity: JSON.stringify(["local", "fixture-local", T, `prj_${L}`, "/synthetic/project"]) }
+  let reads = 0
+  const h = await harness({
+    sources: () => [local],
+    nextSources: () => [local, { ...localGrant(L2), revision: 2 }],
+    scenario: { mode: "list-once" },
+    archivedAt: id => id === L && ++reads <= 2 ? T + 1 : undefined,
+  })
+  await Effect.runPromise(refreshSnapshot(h.exe, HOME, h.grants))
+  const writes = h.calls().filter(call => call.op === "--refresh")
+  expect(writes.map(call => (call.input as Json[]).find(row => row.source === L)?.coverage)).toEqual(["archived", "current"])
+})
 
 test("a project list change retries once and reuses unchanged observations", async () => {
   const h = await harness({
@@ -400,6 +420,19 @@ test("ordinary turns keep reading no remote services across a retry", async () =
   expect(h.reads()).toBe(0)
   expect(h.calls().filter(call => call.op === "--sync")).toHaveLength(2)
   expect(h.calls().filter(call => call.op === "--sources")).toHaveLength(1)
+})
+
+test("archive history stays out of active status and a move is distinct from an outage", async () => {
+  const history = JSON.stringify({ identity: "Broski", responsibilities: [
+    { project: 1, task: "Old task", state: "archived", execution: "unknown" },
+    { project: 2, task: "Moved task", state: "unavailable", execution: "unknown", reason: movedReason },
+    { project: 3, task: "Offline task", state: "unavailable", execution: "unknown", reason: "OpenCode service unavailable or timed out." },
+  ] })
+  expect(projectStatuses(history, []).projects.map(row => row.status)).toEqual(["moved", "offline"])
+  const h = await harness({ sources: () => [], scenario: { brief: history } })
+  const text = await Effect.runPromise(refresh(h.exe, HOME, h.grants))
+  expect(text).toContain("Moved task")
+  expect(text).not.toContain("Old task")
 })
 
 test("a turn's list tells busy workers and earlier checks apart", async () => {

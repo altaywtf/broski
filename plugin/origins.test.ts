@@ -207,8 +207,13 @@ for (const directory of ["C:\\My Repo\\src", "d:/My Repo/src"]) {
     a.worktree = { root: directory, directory: `${directory}-branch` }
     a.session.location.directory = a.worktree.directory
     expect(await observe(pinned)).toMatchObject(current)
+    for (const path of ["/api/location", "/api/worktree"]) {
+      a.failures.set(path, 503)
+      expect(await observe(pinned)).toMatchObject({ coverage: "unavailable", reason: "OpenCode service unavailable or timed out." })
+      a.failures.delete(path)
+    }
     a.worktree.directory += "-other"
-    expect(await observe(pinned)).toMatchObject({ coverage: "unavailable" })
+    expect(await observe(pinned)).toMatchObject({ coverage: "unavailable", reason: expect.stringContaining("moved") })
   })
 }
 
@@ -224,6 +229,43 @@ test("HTTPS refuses relative paths, UNC and device names in registrations, sessi
     expect(await Effect.runPromise(resolveOwnerState(LOCAL, input))).toMatchObject({ refusal: "changed" })
     a.session.location.directory = "/synthetic/a"
   }
+})
+
+test("an archive needs two matching reads of the pinned service and root, without reading history", async () => {
+  const { a, input } = await single(51001, "ses_archive")
+  const archived = { ...a.session.time, archived: T + 1 }
+  a.session.time = archived
+  a.requests.length = 0
+  expect(await observe(input)).toEqual({
+    source: input.source, revision: 1, generation: 0, coverage: "archived", identity: input.identity,
+  })
+  expect(a.requests).toEqual(["GET /api/info", "GET /api/session/ses_archive", "GET /api/info", "GET /api/session/ses_archive"])
+  for (const identity of ["", "invalid", input.identity.replace(a.origin, "https://other.example")]) {
+    expect(await observe({ ...input, identity })).toMatchObject({ coverage: "unavailable" })
+  }
+  for (const time of [{ ...archived, created: T - 1 }, { ...archived, archived: 0 }, { ...archived, archived: T - 1 }]) {
+    a.session.time = time
+    expect(await observe(input)).toMatchObject({ coverage: "unavailable" })
+  }
+  a.session.time = archived
+  a.session.projectID = "prj_other"
+  a.session.location.directory = "/other/repo"
+  expect(await observe(input)).toMatchObject({ coverage: "unavailable", reason: expect.stringContaining("moved") })
+})
+
+test("an archive withdrawn during confirmation cannot retire a project", async () => {
+  const { a, input } = await single(51001, "ses_restored")
+  const active = a.session
+  const archived = { ...active.time, archived: T + 1 }
+  a.session = { ...active, time: archived }
+  const transport = globalThis.fetch
+  globalThis.fetch = (async (...args: Parameters<typeof fetch>) => {
+    const response = await transport(...args)
+    if (a.requests.at(-1) === "GET /api/session/ses_restored") a.session = active
+    return response
+  }) as typeof fetch
+  expect(await observe(input)).toMatchObject({ coverage: "unavailable" })
+  expect(await observe(input)).toMatchObject({ coverage: "current" })
 })
 
 test("a long handoff turn follows the history cursor and stops at the newest input", async () => {

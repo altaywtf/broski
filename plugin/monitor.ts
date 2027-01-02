@@ -41,6 +41,7 @@ function monitor(exe: string, connect: readonly Binding[]) {
   const lifetime = new AbortController()
   const { signal } = lifetime
   const dirty = new Set<string>()
+  const localDirty = new Set<string>()
   const bindings = new Map<string,string>()
   const devices = new Map<string,string>()
   // One collection per device at a time. True asks for another afterwards.
@@ -162,11 +163,16 @@ function monitor(exe: string, connect: readonly Binding[]) {
           }, messages)
           for (const origin of ["", ...devices.keys()]) messages(origin)
         }
+        // Re-read pinned local sessions on startup as well as on lifecycle hints.
+        // A local event must never select an external grant with the same ID.
+        const selected = (grants ?? []).filter(g => g.owner ? changed || dirty.has(g.source)
+          : g.identity && (!previous || localDirty.has(g.source)))
         previous = key
-        const selected = external.filter(g => changed || dirty.has(g.source))
+        const externalIDs = new Set(external.map(g => g.source))
         dirty.clear()
+        localDirty.clear()
         if (!home || !selected.length) continue
-        const superseded = (source: string) => invalidated || dirty.has(source)
+        const superseded = (source: string) => invalidated || (externalIDs.has(source) ? dirty : localDirty).has(source)
         const result = await Effect.runPromise(refreshSnapshot(exe,home,selected,true,superseded), { signal })
         if ("reason" in result && result.hold) throw Error("Snapshot changed")
         retry = 0
@@ -236,7 +242,11 @@ function monitor(exe: string, connect: readonly Binding[]) {
       if (data) yield* read(here, `location?location[directory]=${encodeURIComponent(data.location.directory)}`)
     }).pipe(Effect.timeout("10 seconds"), Effect.ignore))
   }
-  return { stop, collect: () => messages(""), device, devices: () => [...devices].map(([origin, profile]) => ({ origin, profile })), reload }
+  const localChange = (id: string) => {
+    localDirty.add(id)
+    schedule()
+  }
+  return { stop, localChange, collect: () => messages(""), device, devices: () => [...devices].map(([origin, profile]) => ({ origin, profile })), reload }
 }
 
 export function subscribe(exe: string, connect: readonly Binding[] = []) {

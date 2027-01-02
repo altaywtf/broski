@@ -9,10 +9,10 @@ import {
 } from "./access"
 import { clientFor, rememberChildren } from "./service"
 import { conversationMarkdown, conversationName, grantLink, withObserved } from "./links"
-import { inFull } from "./status"
+import { inFull, movedReason } from "./status"
 import {
   admit, admitLocal, cliProblem, collect, genericStoreProblem, handoffID, handoffText, localDelivery, notAdopted,
-  resolveOwnerState, settleOwner, storeFailureMessage, storeProblemText, syntheticMessage,
+  inspectOwner, settleOwner, storeFailureMessage, storeProblemText, syntheticMessage,
 } from "./tracked"
 
 const directMessage = Schema.Struct({ data: Schema.Struct({ id: messageID, type: Schema.String }) })
@@ -112,10 +112,27 @@ const observeMessages = Effect.fnUntraced(function*(endpoint: Target, id: string
 })
 
 export const inspect = Effect.fnUntraced(function*(here: Endpoint, home: string, grant: typeof source.Type, trace?: ReadTrace, exe?: string) {
-  const unavailable = { source: grant.source, revision: grant.revision, generation: grant.generation, coverage: "unavailable", reason: "" }
-  const owner = yield* resolveOwnerState(here, grant, trace)
-  if ("reason" in owner) return { ...unavailable, reason: owner.reason }
+  const assignment = { source: grant.source, revision: grant.revision, generation: grant.generation }
+  const unavailable = { ...assignment, coverage: "unavailable", reason: "" }
+  const refused = (failure: { refusal: string, reason: string }) => ({ ...unavailable,
+    reason: failure.refusal === "moved" ? movedReason : failure.reason })
+  const owner = yield* inspectOwner(here, grant, trace)
+  if ("reason" in owner) return refused(owner)
   const { endpoint, identity } = owner
+  const confirm = Effect.fnUntraced(function*() {
+    const after = yield* inspectOwner(here, grant, trace, endpoint.remote?.clock)
+    if ("reason" in after) return refused(after)
+    if (after.identity !== identity || owner.directory !== after.directory ||
+        owner.instance !== after.instance || endpoint.url !== after.endpoint.url || owner.archived !== after.archived)
+      return unavailable
+    if (endpoint.remote?.clock?.reason) return { ...unavailable, reason: endpoint.remote.clock.reason }
+  })
+  if (owner.archived !== undefined) {
+    if (!grant.identity || !Number.isSafeInteger(owner.archived) || owner.archived < owner.created)
+      return { ...unavailable, reason: "Archive could not be confirmed against a previous check." }
+    const failure = yield* confirm()
+    return failure ?? { ...assignment, identity, coverage: "archived" }
+  }
   const result = yield* collect(endpoint, grant, trace)
   const reserved = grant.attempt && handoffID(grant.attempt, grant.revision)
   const current = "latest" in result && !result.latest && !result.cancel
@@ -136,10 +153,8 @@ export const inspect = Effect.fnUntraced(function*(here: Endpoint, home: string,
   const children = active
     ? yield* childrenAt(endpoint, grant.source, active, trace).pipe(Effect.catch(() => Effect.succeed("unknown" as const)))
     : "unknown" as const
-  const after = yield* resolveOwnerState(here, grant, trace, endpoint.remote?.clock)
-  if ("reason" in after || after.identity !== identity || owner.directory !== after.directory ||
-      owner.instance !== after.instance || endpoint.url !== after.endpoint.url) return unavailable
-  if (endpoint.remote?.clock?.reason) return { ...unavailable, reason: endpoint.remote.clock.reason }
+  const failure = yield* confirm()
+  if (failure) return failure
   const deliveries = observed?.deliveries ?? []
   if (exe && delivered && grant.attempt) {
     // Without its receipt the check is still valid; the next one tries again.
@@ -251,6 +266,9 @@ export const refreshSnapshot = Effect.fnUntraced(function*(exe: string, id: stri
       if (!latest.list) return { reason: notAdopted, hold: true }
       latestGrants = latest.list
       currentGrants = latest.list.filter(wanted)
+      // A different assignment can invalidate the batch while an archive is
+      // being undone. Confirm irreversible retirements again before retrying.
+      for (const [key, update] of cache) if (update.coverage === "archived") cache.delete(key)
       if (superseded && !currentGrants.length) return { reason: "Newer evidence pending.", hold: false }
       continue
     }
@@ -268,7 +286,8 @@ const said = (row: Record<string, unknown>) => Object.fromEntries(Object.entries
 // The store joins rows on private numbers and labels. The assistant gets a
 // named link instead; `external` keeps the last-reconciled warning meaningful.
 const assistantSnapshot = (brief: string, grants: readonly (typeof source.Type)[], checkedNow: ReadonlySet<string>) => {
-  const { identity, responsibilities } = Schema.decodeUnknownSync(privateRows)(brief)
+  const { identity, responsibilities: history } = Schema.decodeUnknownSync(privateRows)(brief)
+  const responsibilities = history.filter(row => row.state !== "archived")
   const full = inFull(responsibilities)
   const others: string[] = []
   const rows = responsibilities.flatMap(row => {
@@ -283,7 +302,7 @@ const assistantSnapshot = (brief: string, grants: readonly (typeof source.Type)[
     // No check changes a stopped project.
     const earlier = row.state !== "cancelled" && !(grant && checkedNow.has(grant.source))
     if (!full.has(row)) {
-      const status = row.verified_outcome ? "verified" : row.state !== "active" ? row.state
+      const status = row.reason === movedReason ? "moved" : row.verified_outcome ? "verified" : row.state !== "active" ? row.state
         : Number(row.active_children) > 0 ? "running" : row.execution
       others.push(`${conversation}: ${status}${earlier ? " (earlier check)" : ""}`)
       return []

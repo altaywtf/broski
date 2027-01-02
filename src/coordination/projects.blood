@@ -416,24 +416,27 @@ priv fn companion_brief(include_private: bool) -> Option<str> needs { Storage } 
         'outstanding',cancelled IS NULL AND verified IS NULL,
         'intervention',CASE WHEN EXISTS(SELECT 1 FROM follow_up f WHERE f.revision=projects.revision) THEN 'follow-up' END,
         'missing',(SELECT missing FROM follow_up f WHERE f.revision=projects.revision),
-        'state',CASE WHEN cancelled IS NOT NULL THEN 'cancelled'
+        'state',CASE WHEN coverage='archived' THEN 'archived'
+                     WHEN cancelled IS NOT NULL THEN 'cancelled'
                      WHEN coverage<>'current' THEN coverage
                      WHEN latest IS NOT NULL THEN 'review' ELSE 'active' END,
-        'evidence',CASE WHEN coverage='current' THEN coalesce(cancelled,latest) END,
+        'evidence',CASE WHEN coverage='archived' THEN latest WHEN coverage='current' THEN coalesce(cancelled,latest) END,
         'reason',CASE WHEN coverage IN ('unavailable','pending') THEN coalesce(reason,'') ELSE '' END,
         'background',coalesce(background,0),
         'active_children',CASE WHEN active_children>=0 THEN active_children ELSE 'unknown' END,
         'total_children',CASE WHEN total_children>=0 THEN total_children ELSE 'unknown' END,
-        'reports',json(CASE WHEN coverage IN ('current','pending') AND cancelled IS NULL AND latest IS NULL AND verified IS NULL THEN
+        'reports',json(CASE WHEN (coverage='archived' OR (coverage IN ('current','pending') AND cancelled IS NULL)) AND latest IS NULL AND verified IS NULL THEN
             (SELECT json_group_array(json_object('kind',kind,'topic',topic,'message',message,
                 'delivery',CASE WHEN a.observed IS NOT NULL THEN 'observed' WHEN queued IS NOT NULL THEN 'queued'
                     WHEN accepted IS NOT NULL THEN 'accepted' ELSE 'reserved' END,
                 'receipt',receipt,'accepted_ms',accepted,'queued_ms',queued,'observed_ms',a.observed,
                 'action',a.action,'action_seen_ms',a.action_seen))
                 FROM project_notices n LEFT JOIN admissions a USING(revision,kind,topic)
-                WHERE n.revision=projects.revision AND n.kind='handoff' AND (coverage='current' OR receipt IS NOT NULL)) END)) AS record
-        FROM projects LEFT JOIN project_status USING(revision) WHERE ?2=0 AND (cancelled IS NULL OR revision IN (
-            SELECT revision FROM projects WHERE cancelled IS NOT NULL ORDER BY checked DESC,revision DESC LIMIT 16
+                WHERE n.revision=projects.revision AND n.kind='handoff' AND (coverage IN ('current','archived') OR receipt IS NOT NULL)) END)) AS record
+        FROM projects LEFT JOIN project_status USING(revision) WHERE ?2=0 AND (
+            cancelled IS NULL OR (?1=0 AND coverage='archived') OR revision IN (
+            SELECT revision FROM projects WHERE cancelled IS NOT NULL AND coverage<>'archived'
+            ORDER BY checked DESC,revision DESC LIMIT 16
         )))"#,scope,0)
 }
 
@@ -477,6 +480,10 @@ priv fn valid_update(update: ProjectUpdate) -> bool {
         "current" => (update.latest.is_empty() || sdk_id(update.latest,"msg_")) &&
             (update.cancel.is_empty() || (sdk_id(update.cancel,"msg_") && !update.latest.is_empty()))
         "pending" | "unavailable" => update.cancel.is_empty() && update.latest.is_empty()
+        "archived" => !update.identity.is_empty() && update.identity.len() <= 2048 &&
+            update.cancel.is_empty() && update.latest.is_empty() && update.action.is_empty() &&
+            update.deliveries.is_empty() && update.title.is_empty() && update.execution == "unknown" &&
+            update.active_children == -1 && update.total_children == -1
         _ => false
     }
 }
@@ -515,6 +522,19 @@ priv fn reconcile_projects(updates: Vec<ProjectUpdate>, partial: bool) -> Reconc
         if current < 0 { return .Unreadable }
         if current == 0 || current == 3 { return .ListChanged }
         if current == 2 || current == 4 { return .ProjectChanged }
+        if update.coverage == "archived" {
+            // Share the inactive guard with cancellations, including on rollback to older CLIs.
+            // A marker outside the msg_ namespace cannot be mistaken for user evidence.
+            let retired = Storage.step(r#"UPDATE projects SET checked=CAST(unixepoch('subsec')*1000 AS INTEGER),
+                coverage='archived', cancelled='archived', generation=generation+1
+                WHERE revision=(?1->>'revision') AND EXISTS(SELECT 1 FROM project_status s
+                    WHERE s.revision=projects.revision AND s.identity=(?1->>'identity'))
+                RETURNING 1"#,encoded,"")
+            if retired == -2 { return .Busy }
+            if retired < 0 { return .Unreadable }
+            if retired != 1 { return .ProjectChanged }
+            continue
+        }
         let status = Storage.step(r#"INSERT INTO project_status(revision,identity,execution,observed,action,action_seen,reason,background,active_children,total_children)
             VALUES(?1->>'revision',?1->>'identity',?1->>'execution',
                 CASE WHEN ?1->>'execution'<>'unknown' THEN CAST(unixepoch('subsec')*1000 AS INTEGER) END,

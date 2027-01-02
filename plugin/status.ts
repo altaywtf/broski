@@ -17,9 +17,11 @@ const age = (timestamp: number | null, now: number) =>
   timestamp === null ? null : Math.max(0, now - timestamp)
 
 const serviceUnavailable = "OpenCode service unavailable or timed out."
+export const movedReason = "Conversation moved to another project or directory. Confirm its location before tracking it again."
 const handoffStates = new Set(["paused", "reserved", "accepted", "queued", "observed"])
 
 function projectStatus(state: string, execution: string, reason: string, verified: string | null, background: boolean, activeChildren: number | "unknown") {
+  if (state === "unavailable" && reason === movedReason) return "moved"
   if (verified) return "verified"
   if (state === "cancelled") return "stopped"
   if (state === "unavailable") {
@@ -57,7 +59,8 @@ export function projectStatuses(brief: string, sources: readonly StatusSource[],
     throw Error("Malformed project snapshot")
   }
   if (!record(parsed) || !Array.isArray(parsed.responsibilities)) throw Error("Malformed project snapshot")
-  const rows = only ? parsed.responsibilities.filter(raw => record(raw) && typeof raw.session === "string" && only.has(raw.session)) : parsed.responsibilities
+  const rows = parsed.responsibilities.filter(raw => !record(raw) || (raw.state !== "archived" &&
+    (!only || (typeof raw.session === "string" && only.has(raw.session)))))
   const full = inFull(rows.filter(record))
   const others: Record<string, number> = {}
   const projects = rows.flatMap(raw => {

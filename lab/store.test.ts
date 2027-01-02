@@ -665,6 +665,206 @@ test("follow-up notes identify the session without its private number or task te
   }])
 })
 
+test("archived history neither competes with nor inherits the cancellation limit", () => {
+  using db = new Database(`${root}/data/broski/broski.db`, { readwrite: true })
+  const insert = db.prepare("INSERT INTO projects(slot,source,task,since,coverage,cancelled) VALUES (1,?,'Test',1,?,?)")
+  for (let i = 0; i < 17; i++) {
+    insert.run(`ses_stop${i}`, "current", `msg_stop${i}`)
+    insert.run(`ses_archived${i}`, "archived", "archived")
+  }
+  const history = rows()
+  expect(history.filter((row: { state: string }) => row.state === "archived")).toHaveLength(17)
+  expect(history.filter((row: { state: string }) => row.state === "cancelled")).toHaveLength(16)
+  expect(JSON.parse(cli(["--refresh", home], [])).responsibilities).toHaveLength(16)
+})
+
+test("archived retirement preserves evidence, history and status and leaves no grant or route", () => {
+  const source = "ses_archive_active"
+  const reviewSource = "ses_archive_review"
+  cli(["track", source, "Archive the build"])
+  cli(["track", reviewSource, "Archive the review"])
+  const find = (grantSource: string) => sources().find((row: { source: string }) => row.source === grantSource)!
+  const sourceGrant = find(source)
+  const reviewGrant = find(reviewSource)
+
+  const notice = { revision: sourceGrant.revision, kind: "handoff", topic: "general", message: "msg_original" }
+  cli(["--notice", source], notice)
+  cli(["--admitted", source], { ...notice, receipt: "msg_received" })
+  cli(["--sync", home], [{
+    source, revision: sourceGrant.revision, generation: sourceGrant.generation,
+    identity: "fixture", coverage: "current", title: "Archive build", execution: "idle",
+    action: "msg_action", deliveries: [{ id: "msg_received", state: "observed", action: "msg_action" }],
+    active_children: 0, total_children: 1,
+  }])
+  cli(["--sync", home], [{
+    source: reviewSource, revision: reviewGrant.revision, generation: reviewGrant.generation,
+    identity: "fixture", coverage: "current", title: "Archive review", latest: "msg_wait",
+  }])
+  expect(rows().find((row: { session: string }) => row.session === source)).toMatchObject({
+    state: "active", action: "msg_action", handoff_state: "observed",
+    reports: [expect.objectContaining({ receipt: "msg_received", action: "msg_action" })],
+  })
+
+  const active = find(source)
+  const review = find(reviewSource)
+  cli(["--sync", home], [
+    { source, revision: active.revision, generation: active.generation, coverage: "archived", identity: "fixture" },
+    { source: reviewSource, revision: review.revision, generation: review.generation, coverage: "archived", identity: "fixture" },
+  ])
+  expect(sources()).toEqual([])
+  expect(JSON.parse(cli(["--route", source]))).toBeNull()
+  expect(JSON.parse(cli(["--route", reviewSource]))).toBeNull()
+  expect(JSON.parse(cli(["--coordinator"])).projects).toEqual([])
+  expect(JSON.parse(cli(["--refresh", home], [])).responsibilities).toEqual([])
+  const archived = rows()
+  expect(archived.find((row: { session: string }) => row.session === source)).toMatchObject({
+    state: "archived", outstanding: 0, conversation: "Archive build", execution: "idle",
+    action: "msg_action", handoff_state: "observed", evidence: null,
+    active_children: 0, total_children: 1,
+    reports: [expect.objectContaining({ receipt: "msg_received", action: "msg_action" })],
+  })
+  expect(archived.find((row: { session: string }) => row.session === reviewSource)).toMatchObject({
+    state: "archived", outstanding: 0, conversation: "Archive review", evidence: "msg_wait",
+  })
+  expect(archived.find((row: { session: string }) => row.session === source).observed_ms)
+    .not.toBeNull()
+
+  const unchanged = { sources: sources(), rows: rows() }
+  let result = runCli(["--notice", source], { ...notice, message: "msg_after" }, 2)
+  expect(reasonOf(result)).toBe("cancelled")
+  expect({ sources: sources(), rows: rows() }).toEqual(unchanged)
+
+  const archivedAt = active.generation + 1
+  result = runCli(["--sync", home], [{
+    source, revision: active.revision, generation: archivedAt, coverage: "current", identity: "fixture",
+  }], 2)
+  expect(reasonOf(result)).toBe("project-list-changed")
+  result = runCli(["--sync", home], [{
+    source, revision: active.revision, generation: active.generation, coverage: "current", identity: "fixture",
+  }], 2)
+  expect(reasonOf(result)).toBe("project-changed")
+  expect({ sources: sources(), rows: rows() }).toEqual(unchanged)
+
+  cli(["track", source, "Fresh task"], undefined, 2)
+  cli(["untrack", source])
+  cli(["track", source, "Fresh task"])
+  const fresh = find(source)
+  expect(fresh.task).toBe("Fresh task")
+  expect(fresh.revision).toBeGreaterThan(active.revision)
+  expect(fresh.generation).toBe(0)
+  expect(rows().find((row: { session: string }) => row.session === source)).toMatchObject({
+    state: "unchecked", handoff_state: null, reports: null,
+  })
+  expect(rows().find((row: { session: string }) => row.session === reviewSource).state).toBe("archived")
+  cli(["--sync", home], [{
+    source, revision: fresh.revision, generation: fresh.generation, coverage: "current", identity: "fixture",
+  }])
+  expect(rows().find((row: { session: string }) => row.session === source).state).toBe("active")
+  cli(["untrack", reviewSource])
+  cli(["track", reviewSource, "Deliberate task"])
+  expect(find(reviewSource).task).toBe("Deliberate task")
+  expect(rows().some((row: { session: string }) => row.state === "archived")).toBe(false)
+})
+
+test("archived updates require the exact existing pin and current revision and generation", () => {
+  const source = "ses_archive_guard"
+  cli(["track", source, "Guard the archive"])
+  const [grant] = sources()
+  const unchanged = { sources: sources(), rows: rows() }
+  let result = runCli(["--sync", home], [{
+    source, revision: grant.revision, generation: grant.generation,
+    coverage: "archived", identity: "fixture",
+  }], 2)
+  expect(reasonOf(result)).toBe("project-changed")
+  expect({ sources: sources(), rows: rows() }).toEqual(unchanged)
+
+  cli(["--sync", home], [{
+    source, revision: grant.revision, generation: grant.generation, coverage: "current", identity: "fixture",
+  }])
+  const pinned = sources()[0]
+  const archive = (extra: Record<string, unknown> = {}) => ({
+    source, revision: pinned.revision, generation: pinned.generation,
+    coverage: "archived", identity: "fixture", ...extra,
+  })
+  const refused = (update: Record<string, unknown>, reason: string) => {
+    const before = { sources: sources(), rows: rows() }
+    const failed = runCli(["--sync", home], [update], 2)
+    expect(reasonOf(failed)).toBe(reason)
+    expect({ sources: sources(), rows: rows() }).toEqual(before)
+  }
+  refused(archive({ identity: "" }), "invalid-data")
+  refused(archive({ identity: "other" }), "project-changed")
+  refused(archive({ generation: pinned.generation - 1 }), "project-changed")
+  refused(archive({ revision: pinned.revision + 1 }), "project-list-changed")
+  for (const extra of [
+    { latest: "msg_latest" }, { cancel: "msg_stop" }, { reason: "moved" },
+    { action: "msg_action" }, { title: "Title" }, { execution: "idle" },
+    { background: true }, { active_children: 1 }, { deliveries: [{ id: "msg_receipt", state: "observed" }] },
+  ]) refused(archive(extra), "invalid-data")
+  refused(archive({ coverage: "moved" }), "invalid-data")
+
+  cli(["--sync", home], [archive()])
+  expect(sources()).toEqual([])
+  expect(rows()[0]).toMatchObject({ state: "archived" })
+
+  const cancelled = "ses_archive_cancelled"
+  cli(["track", cancelled, "Already stopped"])
+  const cancelledGrant = sources().find((row: { source: string }) => row.source === cancelled)!
+  cli(["--sync", home], [{
+    source: cancelled, revision: cancelledGrant.revision, generation: cancelledGrant.generation,
+    coverage: "current", identity: "fixture", latest: "msg_stop", cancel: "msg_stop",
+  }])
+  const before = { sources: sources(), rows: rows() }
+  result = runCli(["--sync", home], [{
+    source: cancelled, revision: cancelledGrant.revision, generation: cancelledGrant.generation + 1,
+    coverage: "archived", identity: "fixture",
+  }], 2)
+  expect(reasonOf(result)).toBe("project-list-changed")
+  expect({ sources: sources(), rows: rows() }).toEqual(before)
+})
+
+test("moved projects stay unavailable with the plugin's reason", () => {
+  const source = "ses_moved"
+  cli(["track", source, "Follow the move"])
+  const [grant] = sources()
+  const reason = "The tracked conversation moved to another directory. Re-track it after confirming the new location."
+  cli(["--sync", home], [{
+    source, revision: grant.revision, generation: grant.generation, coverage: "current", identity: "fixture",
+  }])
+  const current = sources()[0]
+  cli(["--sync", home], [{
+    source, revision: current.revision, generation: current.generation,
+    coverage: "unavailable", reason, identity: "fixture",
+  }])
+  expect(rows()[0]).toMatchObject({ state: "unavailable", reason, outstanding: 1 })
+  expect(sources()[0].source).toBe(source)
+  const moved = sources()[0]
+  cli(["--sync", home], [{
+    source, revision: moved.revision, generation: moved.generation, coverage: "current", identity: "fixture",
+  }])
+  expect(rows()[0]).toMatchObject({ state: "active", reason: "" })
+})
+
+test("a stale second archive update rolls back the first project's archive", () => {
+  cli(["track", "ses_archive_first", "First"])
+  cli(["track", "ses_archive_second", "Second"])
+  const initial = sources()
+  cli(["--refresh", home], initial.map((grant: {
+    source: string, revision: number, generation: number,
+  }) => ({
+    source: grant.source, revision: grant.revision, generation: grant.generation,
+    coverage: "current", identity: "fixture",
+  })))
+  const before = { sources: sources(), rows: rows() }
+  const [first, second] = before.sources
+  const result = runCli(["--refresh", home], [
+    { source: first.source, revision: first.revision, generation: first.generation, coverage: "archived", identity: "fixture" },
+    { source: second.source, revision: second.revision, generation: second.generation + 1, coverage: "archived", identity: "fixture" },
+  ], 2)
+  expect(reasonOf(result)).toBe("project-changed")
+  expect({ sources: sources(), rows: rows() }).toEqual(before)
+})
+
 test("coordinator mode takes no directory and keeps one saved by an older version", () => {
   expect(cli(["coordinator", home, "on", root], undefined, 2)).toContain("Usage: broski")
   cli(["coordinator", home, "on"])

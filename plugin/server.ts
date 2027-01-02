@@ -1,4 +1,5 @@
 import type { Plugin } from "@opencode/plugin"
+import { setTimeout as delay } from "node:timers/promises"
 import { Effect, Schema } from "effect"
 import { detailLimit, projectStatuses } from "./status"
 import { matchConversation, withObserved } from "./links"
@@ -274,7 +275,29 @@ export default (exe: string): Plugin.Plugin => ({
       return p ? workersOf(p, [p.id, ...p.projects.map(({ source }) => source)]) : undefined
     })
     const stop = subscribe(exe, devices)
+    const lifecycle = new AbortController()
+    // Events only request a check. The service's current session record is authoritative.
+    const watch = async (signal: AbortSignal) => {
+      let retry = 0
+      while (!signal.aborted) {
+        try {
+          const events = ctx.event.subscribe({
+            types: ["session.archived", "session.unarchived", "session.moved"], signal,
+          })
+          // A lifecycle event may have been lost while the stream was down.
+          if (retry) for (const project of (await load())?.projects ?? [])
+            runtime.monitor?.localChange?.(project.source)
+          for await (const event of events) {
+            retry = 0
+            runtime.monitor?.localChange?.(event.data.sessionID)
+          }
+        } catch { /* Reconnect unless the plugin was disposed. */ }
+        await delay(Math.min(30000, 1000 * 2 ** retry++), undefined, { signal }).catch(() => {})
+      }
+    }
+    if (ctx.event) void watch(lifecycle.signal)
     return async () => {
+      lifecycle.abort()
       stop()
       await dispose()
     }

@@ -49,6 +49,52 @@ test "only pending work can carry background activity" {
     assert valid_update(update)
 }
 
+test "only minimal archive updates with a pinned identity can retire a project" {
+    let update = ProjectUpdate { source: "ses_example", revision: 1, generation: 0, coverage: "archived",
+        identity: "[\"local\",\"host\",1,\"prj\",\"/project\"]" }
+    assert valid_update(update)
+    update.identity = ""
+    assert !valid_update(update)
+    update.identity = "[\"local\",\"host\",1,\"prj\",\"/project\"]"
+    update.coverage = "moved"
+    assert !valid_update(update)
+    update.coverage = "archived"
+    update.latest = "msg_latest"
+    assert !valid_update(update)
+    update.latest = ""
+    update.cancel = "msg_stop"
+    assert !valid_update(update)
+    update.cancel = ""
+    update.reason = "moved"
+    assert !valid_update(update)
+    update.reason = ""
+    update.action = "msg_action"
+    assert !valid_update(update)
+    update.action = ""
+    update.deliveries = [NoticeDelivery { id: "msg_receipt", state: "observed" }]
+    assert !valid_update(update)
+    update.deliveries = []
+    update.title = "Title"
+    assert !valid_update(update)
+    update.title = ""
+    update.execution = "idle"
+    assert !valid_update(update)
+    update.execution = "unknown"
+    update.active_children = 1
+    assert !valid_update(update)
+    update.active_children = -1
+    update.total_children = 1
+    assert !valid_update(update)
+    update.total_children = -1
+    let long: Vec<str> = []
+    for i in 0..65 { long.push("0123456789abcdef0123456789abcdef") }
+    update.identity = std.text.join(long, "")
+    assert !valid_update(update)
+    update.identity = "[\"local\",\"host\",1,\"prj\",\"/project\"]"
+    update.coverage = "current"
+    assert valid_update(update)
+}
+
 test "remote handoff attempts require the exact adopted assignment fields" {
     let attempt = RemoteAttempt { revision: 1, message: "msg_example", owner: "{}",
         identity: "[]", assignment: "Check the build", home: "ses_home" }
@@ -72,6 +118,14 @@ test "remote handoff attempts require the exact adopted assignment fields" {
     assert !valid_remote_attempt(attempt)
     attempt.assignment = "Check the build"
     assert valid_remote_attempt(attempt)
+}
+
+test "moved projects remain unavailable with the plugin's reason" {
+    let update = ProjectUpdate { source: "ses_example", revision: 1, generation: 0, coverage: "unavailable",
+        reason: "The conversation moved to another directory." }
+    assert valid_update(update)
+    update.coverage = "moved"
+    assert !valid_update(update)
 }
 
 test "active children are bounded or unknown" {
