@@ -71,137 +71,11 @@ priv fn companion_schema() -> bool needs { Storage } {
         LEFT JOIN admissions a ON a.revision=p.revision AND a.kind='handoff'
         WHERE p.cancelled IS NULL AND p.latest IS NULL AND p.coverage='current'
             AND s.execution='idle' AND s.verified IS NULL"#) &&
-    execute(r#"CREATE TABLE IF NOT EXISTS ready(
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        revision INTEGER NOT NULL, source TEXT NOT NULL,
-        generation INTEGER NOT NULL, identity TEXT NOT NULL,
-        step TEXT NOT NULL, anchor TEXT NOT NULL, request TEXT NOT NULL UNIQUE,
-        key TEXT NOT NULL, advance INTEGER NOT NULL CHECK(advance IN (0,1)),
-        state TEXT NOT NULL CHECK(state IN ('armed','withdrawn','claimed','invalidated')) DEFAULT 'armed',
-        reason TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, ended_at INTEGER,
-        UNIQUE(revision,anchor)
-    ) STRICT"#) &&
-    execute("CREATE UNIQUE INDEX IF NOT EXISTS ready_armed_revision ON ready(revision) WHERE state='armed'") &&
-    execute(r#"CREATE VIEW IF NOT EXISTS ready_valid AS
-        SELECT r.id
-        FROM ready r
-        JOIN projects p ON p.revision=r.revision AND p.source=r.source
-        JOIN project_status s ON s.revision=p.revision
-        WHERE r.state='armed'
-            AND EXISTS(SELECT 1 FROM companion)
-            AND EXISTS(SELECT 1 FROM coordinator WHERE slot=1)
-            AND p.cancelled IS NULL AND p.coverage='current' AND p.latest IS NULL
-            AND s.verified IS NULL AND s.identity<>'' AND s.identity=r.identity
-            AND s.execution IN ('idle','running')
-            AND s.active_children=0 AND s.total_children>=0
-            AND NOT EXISTS(SELECT 1 FROM paused_handoffs ph WHERE ph.revision=p.revision)
-            AND NOT EXISTS(SELECT 1 FROM project_notices n LEFT JOIN admissions a
-                ON a.revision=n.revision AND a.kind=n.kind AND a.topic=n.topic
-                WHERE n.revision=p.revision AND (n.pending<>0 OR a.receipt IS NULL OR a.observed IS NULL))
-            AND NOT EXISTS(SELECT 1 FROM remote_handoffs rm
-                WHERE rm.revision=p.revision AND rm.state='attempted'
-                    AND NOT EXISTS(SELECT 1 FROM project_notices n JOIN admissions a USING(revision,kind,topic)
-                        WHERE n.revision=rm.revision AND n.kind='handoff' AND n.topic='general'
-                            AND a.receipt IS NOT NULL AND a.observed IS NOT NULL))"#) &&
-    execute(r#"CREATE TRIGGER IF NOT EXISTS ready_projects_update AFTER UPDATE ON projects
-        BEGIN
-            UPDATE ready SET state='invalidated', reason='changed', ended_at=CAST(unixepoch('subsec')*1000 AS INTEGER)
-            WHERE state='armed' AND revision=NEW.revision
-                AND NOT EXISTS(SELECT 1 FROM ready_valid v WHERE v.id=ready.id);
-        END"#) &&
-    execute(r#"CREATE TRIGGER IF NOT EXISTS ready_projects_delete AFTER DELETE ON projects
-        BEGIN
-            UPDATE ready SET state='invalidated', reason='removed', ended_at=CAST(unixepoch('subsec')*1000 AS INTEGER)
-            WHERE state='armed' AND revision=OLD.revision;
-        END"#) &&
-    execute(r#"CREATE TRIGGER IF NOT EXISTS ready_status_insert AFTER INSERT ON project_status
-        BEGIN
-            UPDATE ready SET state='invalidated', reason='changed', ended_at=CAST(unixepoch('subsec')*1000 AS INTEGER)
-            WHERE state='armed' AND revision=NEW.revision
-                AND NOT EXISTS(SELECT 1 FROM ready_valid v WHERE v.id=ready.id);
-        END"#) &&
-    execute(r#"CREATE TRIGGER IF NOT EXISTS ready_status_update AFTER UPDATE ON project_status
-        BEGIN
-            UPDATE ready SET state='invalidated', reason='changed', ended_at=CAST(unixepoch('subsec')*1000 AS INTEGER)
-            WHERE state='armed' AND revision=NEW.revision
-                AND NOT EXISTS(SELECT 1 FROM ready_valid v WHERE v.id=ready.id);
-        END"#) &&
-    execute(r#"CREATE TRIGGER IF NOT EXISTS ready_status_delete AFTER DELETE ON project_status
-        BEGIN
-            UPDATE ready SET state='invalidated', reason='changed', ended_at=CAST(unixepoch('subsec')*1000 AS INTEGER)
-            WHERE state='armed' AND revision=OLD.revision;
-        END"#) &&
-    execute(r#"CREATE TRIGGER IF NOT EXISTS ready_coordinator_delete AFTER DELETE ON coordinator
-        BEGIN
-            UPDATE ready SET state='invalidated', reason='coordinator-off', ended_at=CAST(unixepoch('subsec')*1000 AS INTEGER)
-            WHERE state='armed';
-        END"#) &&
-    execute(r#"CREATE TRIGGER IF NOT EXISTS ready_companion_delete AFTER DELETE ON companion
-        BEGIN
-            UPDATE ready SET state='invalidated', reason='detached', ended_at=CAST(unixepoch('subsec')*1000 AS INTEGER)
-            WHERE state='armed';
-        END"#) &&
-    execute(r#"CREATE TRIGGER IF NOT EXISTS ready_paused_insert AFTER INSERT ON paused_handoffs
-        BEGIN
-            UPDATE ready SET state='invalidated', reason='paused', ended_at=CAST(unixepoch('subsec')*1000 AS INTEGER)
-            WHERE state='armed' AND revision=NEW.revision;
-        END"#) &&
-    execute(r#"CREATE TRIGGER IF NOT EXISTS ready_notices_insert AFTER INSERT ON project_notices
-        BEGIN
-            UPDATE ready SET state='invalidated', reason='changed', ended_at=CAST(unixepoch('subsec')*1000 AS INTEGER)
-            WHERE state='armed' AND revision=NEW.revision
-                AND NOT EXISTS(SELECT 1 FROM ready_valid v WHERE v.id=ready.id);
-        END"#) &&
-    execute(r#"CREATE TRIGGER IF NOT EXISTS ready_notices_update AFTER UPDATE ON project_notices
-        BEGIN
-            UPDATE ready SET state='invalidated', reason='changed', ended_at=CAST(unixepoch('subsec')*1000 AS INTEGER)
-            WHERE state='armed' AND revision=NEW.revision
-                AND NOT EXISTS(SELECT 1 FROM ready_valid v WHERE v.id=ready.id);
-        END"#) &&
-    execute(r#"CREATE TRIGGER IF NOT EXISTS ready_notices_delete AFTER DELETE ON project_notices
-        BEGIN
-            UPDATE ready SET state='invalidated', reason='changed', ended_at=CAST(unixepoch('subsec')*1000 AS INTEGER)
-            WHERE state='armed' AND revision=OLD.revision;
-        END"#) &&
-    execute(r#"CREATE TRIGGER IF NOT EXISTS ready_admissions_insert AFTER INSERT ON admissions
-        BEGIN
-            UPDATE ready SET state='invalidated', reason='changed', ended_at=CAST(unixepoch('subsec')*1000 AS INTEGER)
-            WHERE state='armed' AND revision=NEW.revision
-                AND NOT EXISTS(SELECT 1 FROM ready_valid v WHERE v.id=ready.id);
-        END"#) &&
-    execute(r#"CREATE TRIGGER IF NOT EXISTS ready_admissions_update AFTER UPDATE ON admissions
-        BEGIN
-            UPDATE ready SET state='invalidated', reason='changed', ended_at=CAST(unixepoch('subsec')*1000 AS INTEGER)
-            WHERE state='armed' AND revision=NEW.revision
-                AND NOT EXISTS(SELECT 1 FROM ready_valid v WHERE v.id=ready.id);
-        END"#) &&
-    execute(r#"CREATE TRIGGER IF NOT EXISTS ready_admissions_delete AFTER DELETE ON admissions
-        BEGIN
-            UPDATE ready SET state='invalidated', reason='changed', ended_at=CAST(unixepoch('subsec')*1000 AS INTEGER)
-            WHERE state='armed' AND revision=OLD.revision;
-        END"#) &&
-    execute(r#"CREATE TRIGGER IF NOT EXISTS ready_remote_insert AFTER INSERT ON remote_handoffs
-        BEGIN
-            UPDATE ready SET state='invalidated', reason='changed', ended_at=CAST(unixepoch('subsec')*1000 AS INTEGER)
-            WHERE state='armed' AND revision=NEW.revision
-                AND NOT EXISTS(SELECT 1 FROM ready_valid v WHERE v.id=ready.id);
-        END"#) &&
-    execute(r#"CREATE TRIGGER IF NOT EXISTS ready_remote_update AFTER UPDATE ON remote_handoffs
-        BEGIN
-            UPDATE ready SET state='invalidated', reason='changed', ended_at=CAST(unixepoch('subsec')*1000 AS INTEGER)
-            WHERE state='armed' AND revision=NEW.revision
-                AND NOT EXISTS(SELECT 1 FROM ready_valid v WHERE v.id=ready.id);
-        END"#) &&
-    execute(r#"CREATE TRIGGER IF NOT EXISTS ready_remote_delete AFTER DELETE ON remote_handoffs
-        BEGIN
-            UPDATE ready SET state='invalidated', reason='changed', ended_at=CAST(unixepoch('subsec')*1000 AS INTEGER)
-            WHERE state='armed' AND revision=OLD.revision
-                AND NOT EXISTS(SELECT 1 FROM ready_valid v WHERE v.id=ready.id);
-        END"#)
+    ready_schema()
 }
 
 priv fn companion_schema_current() -> bool needs { Storage } {
-    Storage.step("SELECT count(*) FROM sqlite_schema WHERE name IN ('companion','coordinator','model_routes','projects','project_notices','project_status','admissions','remote_handoffs','paused_handoffs','follow_up','ready','ready_valid','ready_armed_revision','ready_projects_update','ready_projects_delete','ready_status_insert','ready_status_update','ready_status_delete','ready_coordinator_delete','ready_companion_delete','ready_paused_insert','ready_notices_insert','ready_notices_update','ready_notices_delete','ready_admissions_insert','ready_admissions_update','ready_admissions_delete','ready_remote_insert','ready_remote_update','ready_remote_delete')","","") == 30 &&
+    Storage.step("SELECT count(*) FROM sqlite_schema WHERE name IN ('companion','coordinator','model_routes','projects','project_notices','project_status','admissions','remote_handoffs','paused_handoffs','follow_up','ready','ready_assignments','ready_armed_revision','ready_revision_key','ready_projects_update','ready_projects_delete','ready_status_update','ready_coordinator_delete','ready_paused_insert','ready_notices_insert')","","") == 20 &&
     Storage.step("SELECT count(*) FROM pragma_table_info('projects') WHERE name IN ('owner','generation','title')","","") == 3 &&
     Storage.step("SELECT count(*) FROM pragma_table_info('project_status') WHERE name IN ('reason','background','active_children','total_children')","","") == 4
 }
@@ -247,7 +121,9 @@ priv fn project_sources() -> Option<str> needs { Storage } {
             AND r.owner=projects.owner AND r.assignment=projects.task),''),
         'ready',json((SELECT json_object('step',r.step,'anchor',r.anchor,'request',r.request,
             'key',r.key,'advance',CASE WHEN r.advance=1 THEN json('true') ELSE json('false') END)
-            FROM ready r JOIN ready_valid v ON v.id=r.id WHERE r.revision=projects.revision)),
+            FROM ready r JOIN ready_assignments a ON a.source=r.source AND a.revision=r.revision AND a.identity=r.identity
+            WHERE r.revision=projects.revision AND r.state='armed'
+              AND r.created_at >= CAST(unixepoch('subsec')*1000 AS INTEGER) - 86400000)),
         'receipts',json((SELECT json_group_array(json_object('id',receipt,'kind',kind,'observed',a.observed)) FROM admissions a WHERE a.revision=projects.revision)),
         -- Until v0.5.0: plugins up to v0.3.0 require 'pending' and can stay loaded through an upgrade.
         'pending',0,

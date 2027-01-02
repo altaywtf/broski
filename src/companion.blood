@@ -395,18 +395,17 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
     }
     if (op == "--ready" || op == "--withdraw" || op == "--claim-ready") && args.len() == 2 {
         if !companion_schema() { return report_reason("Cannot upgrade store. Run broski setup.","store-unreadable",2)? }
-        if !adopted(session) { return report(COMPANION_USAGE,2)? }
         if op == "--ready" || op == "--claim-ready" {
             let ready = std.json.decode_bytes<Ready>(batch.view_of()) catch {
                 std.json.Bad { .. } => return report_reason("Invalid continuation.","invalid-data",2)?
             }
-            if op == "--ready" { return report_ready(register_ready(ready))? }
-            return report_ready(claim_ready(ready))?
+            if op == "--ready" { return report_ready(register_ready(session, ready))? }
+            return report_ready(claim_ready(session, ready))?
         }
         let withdrawal = std.json.decode_bytes<ReadyWithdrawal>(batch.view_of()) catch {
             std.json.Bad { .. } => return report_reason("Invalid continuation.","invalid-data",2)?
         }
-        return report_ready(withdraw_ready(withdrawal))?
+        return report_ready(withdraw_ready(session, withdrawal))?
     }
     if op == "--notice" && args.len() == 2 {
         let notice = std.json.decode_bytes<ProjectNotice>(batch.view_of()) catch {

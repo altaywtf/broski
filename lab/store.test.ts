@@ -1066,6 +1066,16 @@ test("holds, cancellation, archive and completion invalidate armed continuations
   result = runCli(["--claim-ready", home], archiveReady, 2)
   expect(reasonOf(result)).toBe("cancelled")
 
+  const downgraded = "ses_continue_downgrade"
+  trackIdle(downgraded)
+  const downReady = readyInput(downgraded, { anchor: "msg_down_anchor", request: "msg_down_request", key: "down_key" })
+  expect(cli(["--ready", home], downReady)).toBe("saved")
+  syncSource(downgraded, { coverage: "unavailable", reason: "offline" })
+  expect(sourceRow(downgraded).ready).toBeNull()
+  syncSource(downgraded)
+  expect(sourceRow(downgraded).ready).toBeNull()
+  expect(runCli(["--claim-ready", home], { ...downReady, generation: sourceRow(downgraded).generation }, 2).status).toBe(2)
+
   const completed = "ses_continue_completed"
   trackIdle(completed)
   const doneReady = readyInput(completed, { anchor: "msg_done_anchor", request: "msg_done_request" })
@@ -1192,15 +1202,14 @@ test("old schema upgrades safely and older writers still invalidate armed contin
   const legacy = new Database(`${root}/data/broski/broski.db`, { readwrite: true })
   try {
     for (const trigger of [
-      "ready_projects_update", "ready_projects_delete", "ready_status_insert", "ready_status_update",
-      "ready_status_delete", "ready_coordinator_delete", "ready_companion_delete", "ready_paused_insert",
-      "ready_notices_insert", "ready_notices_update", "ready_notices_delete", "ready_admissions_insert",
-      "ready_admissions_update", "ready_admissions_delete", "ready_remote_insert", "ready_remote_update",
-      "ready_remote_delete",
-    ]) legacy.run(`DROP TRIGGER ${trigger}`)
-    legacy.run("DROP VIEW ready_valid")
-    legacy.run("DROP INDEX ready_armed_revision")
-    legacy.run("DROP TABLE ready")
+      "ready_projects_update", "ready_projects_delete", "ready_status_update",
+      "ready_coordinator_delete", "ready_paused_insert", "ready_notices_insert",
+    ]) legacy.run(`DROP TRIGGER IF EXISTS ${trigger}`)
+    legacy.run("DROP VIEW IF EXISTS ready_assignments")
+    legacy.run("DROP VIEW IF EXISTS ready_valid")
+    legacy.run("DROP INDEX IF EXISTS ready_armed_revision")
+    legacy.run("DROP INDEX IF EXISTS ready_revision_key")
+    legacy.run("DROP TABLE IF EXISTS ready")
   } finally {
     legacy.close()
   }
@@ -1209,4 +1218,151 @@ test("old schema upgrades safely and older writers still invalidate armed contin
   const next = readyInput(source, { anchor: "msg_upgrade_anchor", request: "msg_upgrade_request" })
   expect(cli(["--ready", home], next)).toBe("saved")
   expect(sourceRow(source).ready).toMatchObject({ anchor: next.anchor, request: next.request })
+})
+
+test("a key cannot be re-registered for the same revision with a later anchor and different request", () => {
+  cli(["coordinator", home, "on"])
+  const busy = "ses_continue_key_busy"
+  cli(["track", busy, "Busy step"])
+  const grant = sourceRow(busy)
+  cli(["--sync", home], [{
+    source: busy, revision: grant.revision, generation: grant.generation, identity: "fixture",
+    coverage: "current", execution: "running", active_children: 0, total_children: 0,
+  }])
+  const busyReady = readyInput(busy, {
+    step: "Busy next step", anchor: "msg_busy_anchor", request: "msg_busy_request",
+    key: "same_key", advance: true,
+  })
+  expect(cli(["--ready", home], busyReady)).toBe("saved")
+  const idle = syncSource(busy)
+  expect(cli(["--claim-ready", home], { ...busyReady, generation: idle.generation })).toBe("saved")
+  expect(sourceRow(busy).ready).toBeNull()
+  let result = runCli(["--ready", home], readyInput(busy, {
+    step: "Later retry step", anchor: "msg_later_anchor", request: "msg_different_request",
+    key: "same_key", advance: false,
+  }), 2)
+  expect(reasonOf(result)).toBe("reserved")
+  expect(sourceRow(busy).ready).toBeNull()
+
+  const withdrawn = "ses_continue_key_withdrawn"
+  trackIdle(withdrawn)
+  const first = readyInput(withdrawn, { anchor: "msg_w_anchor1", request: "msg_w_req1", key: "withdraw_key" })
+  expect(cli(["--ready", home], first)).toBe("saved")
+  expect(cli(["--withdraw", home], { source: withdrawn, revision: first.revision })).toBe("saved")
+  result = runCli(["--ready", home], {
+    ...first, anchor: "msg_w_anchor2", request: "msg_w_req2", step: "Later withdrawn step",
+  }, 2)
+  expect(reasonOf(result)).toBe("reserved")
+  expect(sourceRow(withdrawn).ready).toBeNull()
+})
+
+test("armed readiness expires after its bounded interval and terminal values are erased", () => {
+  cli(["coordinator", home, "on"])
+  const source = "ses_continue_expiry"
+  trackIdle(source)
+  const ready = readyInput(source, { step: "expires after a day" })
+  expect(cli(["--ready", home], ready)).toBe("saved")
+  const path = `${root}/data/broski/broski.db`
+  {
+    const db = new Database(path, { readwrite: true })
+    try {
+      db.run("UPDATE ready SET created_at=0 WHERE request=?", [ready.request])
+    } finally {
+      db.close()
+    }
+  }
+  expect(sourceRow(source).ready).toBeNull()
+  let result = runCli(["--claim-ready", home], ready, 2)
+  expect(reasonOf(result)).toBe("reserved")
+  {
+    const db = new Database(path, { readwrite: true })
+    try {
+      const row = db.query("SELECT state, reason, step, identity, request, anchor, key FROM ready WHERE request=?").get(ready.request) as Record<string, unknown>
+      expect(row).toMatchObject({
+        state: "invalidated", reason: "expired", step: "", identity: "",
+        request: ready.request, anchor: ready.anchor, key: ready.key,
+      })
+      db.run("UPDATE ready SET created_at=0 WHERE request=?", [ready.request])
+    } finally {
+      db.close()
+    }
+  }
+
+  const fresh = { ...ready, anchor: "msg_expiry_anchor2", request: "msg_expiry_request2", key: "expiry_key2" }
+  expect(cli(["--ready", home], fresh)).toBe("saved")
+  {
+    const db = new Database(path, { readwrite: true })
+    try {
+      db.run("UPDATE ready SET created_at=0 WHERE request=?", [fresh.request])
+    } finally {
+      db.close()
+    }
+  }
+  expect(sourceRow(source).ready).toBeNull()
+  const third = { ...ready, anchor: "msg_expiry_anchor3", request: "msg_expiry_request3", key: "expiry_key3" }
+  expect(cli(["--ready", home], third)).toBe("saved")
+  expect(sourceRow(source).ready).toMatchObject({ request: third.request, key: third.key })
+
+  const scrubbed = "ses_continue_scrub"
+  trackIdle(scrubbed)
+  const claimReady = readyInput(scrubbed, {
+    step: "secret claim step", anchor: "msg_scrub_claim_anchor",
+    request: "msg_scrub_claim_request", key: "scrub_claim_key",
+  })
+  expect(cli(["--ready", home], claimReady)).toBe("saved")
+  expect(cli(["--claim-ready", home], claimReady)).toBe("saved")
+  {
+    const db = new Database(path, { readwrite: true })
+    try {
+      const row = db.query("SELECT state, step, identity, request, anchor, key FROM ready WHERE request=?").get(claimReady.request) as Record<string, unknown>
+      expect(row).toMatchObject({
+        state: "claimed", step: "", identity: "",
+        request: claimReady.request, anchor: claimReady.anchor, key: claimReady.key,
+      })
+    } finally {
+      db.close()
+    }
+  }
+
+  const untracked = "ses_continue_scrub_untrack"
+  trackIdle(untracked)
+  const untrackReady = readyInput(untracked, {
+    step: "secret untrack step", anchor: "msg_scrub_untrack_anchor",
+    request: "msg_scrub_untrack_request", key: "scrub_untrack_key",
+  })
+  expect(cli(["--ready", home], untrackReady)).toBe("saved")
+  cli(["untrack", untracked])
+  {
+    const db = new Database(path, { readwrite: true })
+    try {
+      const row = db.query("SELECT state, step, identity, request, anchor, key FROM ready WHERE request=?").get(untrackReady.request) as Record<string, unknown>
+      expect(row).toMatchObject({
+        state: "invalidated", step: "", identity: "",
+        request: untrackReady.request, anchor: untrackReady.anchor, key: untrackReady.key,
+      })
+    } finally {
+      db.close()
+    }
+  }
+
+  const detached = "ses_continue_scrub_detach"
+  trackIdle(detached)
+  const detachReady = readyInput(detached, {
+    step: "secret detach step", anchor: "msg_scrub_detach_anchor",
+    request: "msg_scrub_detach_request", key: "scrub_detach_key",
+  })
+  expect(cli(["--ready", home], detachReady)).toBe("saved")
+  cli(["detach"])
+  {
+    const db = new Database(path, { readwrite: true })
+    try {
+      const row = db.query("SELECT state, step, identity, request, anchor, key FROM ready WHERE request=?").get(detachReady.request) as Record<string, unknown>
+      expect(row).toMatchObject({
+        state: "invalidated", step: "", identity: "",
+        request: detachReady.request, anchor: detachReady.anchor, key: detachReady.key,
+      })
+    } finally {
+      db.close()
+    }
+  }
 })
