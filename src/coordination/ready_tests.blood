@@ -1,0 +1,50 @@
+namespace broski
+
+test "continuation input requires message ids, bounded step and key, and flags" {
+    let ready = Ready { source: "ses_example", revision: 1, generation: 0, identity: "fixture",
+        step: "Next step", anchor: "msg_anchor", request: "msg_request", key: "done_key-1", advance: false }
+    assert valid_ready(ready)
+    ready.key = ""
+    assert !valid_ready(ready)
+    ready.key = "bad key"
+    assert !valid_ready(ready)
+    ready.key = "done_key-1"
+    ready.step = ""
+    assert !valid_ready(ready)
+    ready.step = "a\nb"
+    assert valid_ready(ready)
+    ready.step = "a\rb"
+    assert !valid_ready(ready)
+    ready.step = "Next step"
+    ready.anchor = "ses_wrong"
+    assert !valid_ready(ready)
+    ready.anchor = "msg_anchor"
+    ready.request = "msg_other"
+    assert valid_ready(ready)
+    ready.request = ""
+    assert !valid_ready(ready)
+    ready.request = "msg_request"
+    ready.revision = 0
+    assert !valid_ready(ready)
+    ready.revision = 1
+    ready.generation = -1
+    assert !valid_ready(ready)
+    ready.generation = 0
+    ready.identity = ""
+    assert !valid_ready(ready)
+    ready.identity = "fixture"
+    ready.advance = true
+    assert valid_ready(ready)
+}
+
+test "continuation withdrawal accepts an optional message request" {
+    let withdrawal = ReadyWithdrawal { source: "ses_example", revision: 1 }
+    assert valid_withdrawal(withdrawal)
+    withdrawal.request = "msg_request"
+    assert valid_withdrawal(withdrawal)
+    withdrawal.request = "ses_wrong"
+    assert !valid_withdrawal(withdrawal)
+    withdrawal.request = ""
+    withdrawal.revision = 0
+    assert !valid_withdrawal(withdrawal)
+}
