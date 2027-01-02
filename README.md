@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/banner.png" width="100%" alt="Broski, an OpenCode companion" />
+  <img src="assets/banner.webp" width="100%" alt="Broski, an OpenCode companion" />
 </p>
 
 <h1 align="center">Broski</h1>
