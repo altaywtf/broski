@@ -3,6 +3,8 @@ import { Effect } from "effect"
 import { deviceOptions } from "./monitor"
 import { currentBrief } from "./handoff"
 import { inspect } from "./refresh"
+import { grantLink, parseIdentity } from "./links"
+import { resolveOwnerState } from "./tracked"
 import { clientFor, reconcileServices } from "./service"
 
 const T = 1_900_000_000_000
@@ -29,6 +31,7 @@ type Fixture = {
   jobs: Message[]
   failures: Map<string, number>
   requests: string[]
+  worktree?: { root: string; directory: string }
   offset: number | null
 }
 type Grant = Parameters<typeof inspect>[2]
@@ -96,6 +99,15 @@ const install = (...list: Fixture[]) => {
         },
       })
       return new Response(stream, { headers: { "content-type": "text/event-stream" } })
+    }
+    if (service.worktree && url.pathname === "/api/location") {
+      const directory = url.searchParams.get("location[directory]")
+      return json({ directory, project: {
+        id: service.session.projectID, directory, canonical: service.worktree.root,
+      } })
+    }
+    if (service.worktree && url.pathname === "/api/worktree") {
+      return json([{ directory: service.worktree.directory, strategy: "git" }])
     }
     if (url.pathname === "/api/session/active") {
       return json({ data: service.active ? { [service.session.id]: { type: "running" } } : {} })
@@ -176,6 +188,42 @@ afterEach(() => {
   setSystemTime()
   reconcileServices(new Map(), () => {})
   globalThis.fetch = originalFetch
+})
+
+for (const directory of ["C:\\My Repo\\src", "d:/My Repo/src"]) {
+  test(`HTTPS refresh and links keep the exact pin across verified moves: ${directory}`, async () => {
+    const a = fixture("windows", 51001, sessionInfo("ses_windows", "prj_fixture", directory, T))
+    await connect(a)
+    const pinned = grant(a)
+    const current = { coverage: "current", identity: pinned.identity }
+    expect(await observe(grant(a, { identity: "" }))).toMatchObject(current)
+    expect(await observe(pinned)).toMatchObject(current)
+    expect(grantLink(pinned)).toStartWith("broski://conversation/ses_windows?")
+    for (const service of ["local", "1:2", "http://127.0.0.1:1234"]) {
+      expect(parseIdentity(pinned.identity.replace(a.origin, service))).toBeUndefined()
+    }
+    a.session.location.directory = directory.toLowerCase()
+    expect(await observe(pinned)).toMatchObject({ coverage: "unavailable" })
+    a.worktree = { root: directory, directory: `${directory}-branch` }
+    a.session.location.directory = a.worktree.directory
+    expect(await observe(pinned)).toMatchObject(current)
+    a.worktree.directory += "-other"
+    expect(await observe(pinned)).toMatchObject({ coverage: "unavailable" })
+  })
+}
+
+test("HTTPS refuses relative paths, UNC and device names in registrations, sessions and links", async () => {
+  const { a, input } = await single(51001, "ses_windows")
+  for (const path of ["C:", "C:repo", "1:/repo", "repo", "\\repo", "\\\\host\\share", "//host/share",
+    "/\\host\\share", "\\/host/share", "\\\\?\\C:\\repo", "/\\.\\C:\\repo"]) {
+    const badOwner = JSON.stringify({ ...JSON.parse(input.owner!), directory: path })
+    const invalid = { ...input, identity: "", owner: badOwner }
+    expect(await Effect.runPromise(resolveOwnerState(LOCAL, invalid))).toMatchObject({ refusal: "remote-registration" })
+    a.session.location.directory = path
+    expect(grantLink(grant(a))).toBeUndefined()
+    expect(await Effect.runPromise(resolveOwnerState(LOCAL, input))).toMatchObject({ refusal: "changed" })
+    a.session.location.directory = "/synthetic/a"
+  }
 })
 
 test("a long handoff turn follows the history cursor and stops at the newest input", async () => {

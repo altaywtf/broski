@@ -32,6 +32,14 @@ priv fn profile_name(value: str) -> bool {
     true
 }
 
+priv fn https_directory(value: str) -> bool {
+    if value.starts_with("/") { return !value.starts_with("//") && !value.starts_with("/\\") }
+    if value.len() < 3 { return false }
+    let drive = value.byte(0)
+    ((drive >= 65 && drive <= 90) || (drive >= 97 && drive <= 122)) &&
+        value.byte(1) == 58 && (value.byte(2) == 47 || value.byte(2) == 92)
+}
+
 priv fn model_reference(value: str) -> bool {
     if value.len()>256 || !valid_text(value) || value.contains(" ") || value.contains("\n") || value.contains("\t") ||
         value.starts_with("/") || value.ends_with("#") { return false }
@@ -290,12 +298,12 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
     if op == "track" && (args.len() == 3 || args.len() == 8 || args.len() == 9) {
         let owner = ""
         if args.len() == 8 || args.len() == 9 {
-            if !valid_text(args[4]) || !valid_text(args[5]) || !args[6].starts_with("/") ||
+            if !valid_text(args[4]) || !valid_text(args[5]) ||
                 args[7]=="local" || args[7].contains("ses_") || args[7].len()>40 || !sdk_id("id_${args[7]}","id_") {
                 return report(COMPANION_USAGE,2)?
             }
             if args.len() == 8 {
-                if !args[3].starts_with("/") || !args[3].ends_with("/service.json") || !owned(args[3],0o100000,false) {
+                if !args[6].starts_with("/") || !args[3].starts_with("/") || !args[3].ends_with("/service.json") || !owned(args[3],0o100000,false) {
                     return report(COMPANION_USAGE,2)?
                 }
                 owner = std.json.encode(ProjectOwner { file: args[3].clone(), endpoint: "", profile: "",
@@ -305,7 +313,7 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
                 if !args[3].starts_with("https://") || args[3].len()>512 || !valid_text(args[3]) ||
                     origin_parts.len() != 3 || origin_parts[2].is_empty() ||
                     args[3].contains("@") || args[3].contains("?") || args[3].contains("#") ||
-                    !profile_name(args[8]) {
+                    !https_directory(args[6]) || !profile_name(args[8]) {
                     return report(COMPANION_USAGE,2)?
                 }
                 owner = std.json.encode(ProjectOwner { file: "", endpoint: args[3].clone(), profile: args[8].clone(),

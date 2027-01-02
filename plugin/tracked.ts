@@ -4,7 +4,7 @@
 import { Service, type Endpoint } from "@opencode/client/service"
 import { Effect, Schema } from "effect"
 import {
-  CliFailure, independent, info, messageID, ownerSpec, profileName, read, ReadFailure, registered,
+  CliFailure, independent, info, messageID, ownerSpec, profileName, projectDirectory, read, ReadFailure, registered,
   RemoteReadError, remoteOrigin, run, session, sessionID, sessionProblem, source, type ReadTrace,
   type StoreProblem, type Target,
 } from "./access"
@@ -180,7 +180,7 @@ const worktreeInventory = Schema.Array(Schema.Struct({
 }))
 // Keep the original pin. Prove the live worktree against it on every use.
 const worktreeMoved = Effect.fnUntraced(function*(endpoint: Target, old: string, data: typeof session.Type["data"], trace?: ReadTrace) {
-  if (!old.startsWith("/") || old === data.location.directory) return false
+  if (!projectDirectory(old, endpoint.remote?.origin) || old === data.location.directory) return false
   const directory = data.location.directory
   const at = (path: string) => read(endpoint, `location?location[directory]=${encodeURIComponent(path)}`, trace).pipe(
     Effect.flatMap(Schema.decodeUnknownEffect(locationInfo)),
@@ -219,7 +219,7 @@ export const resolveOwnerState = Effect.fnUntraced(function*(here: Endpoint, gra
   let service: string
   if (spec && remote) {
     if (!profileName.test(spec.profile ?? "") || !spec.host ||
-        !spec.directory.startsWith("/") || spec.directory.length > 1024) return ownerFailure("remote-registration")
+        !projectDirectory(spec.directory, remote) || spec.directory.length > 1024) return ownerFailure("remote-registration")
     endpoint = { url: remote, remote: { origin: remote, profile: spec.profile!, clock: clock ?? new ServiceClock() } }
     service = remote
   } else if (spec) {
