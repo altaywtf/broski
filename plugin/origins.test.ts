@@ -251,7 +251,8 @@ test("an archive needs two matching reads of the pinned service and root, withou
 test("an archive withdrawn during confirmation cannot retire a project", async () => {
   const { a, input } = await single(51001, "ses_restored")
   const active = a.session
-  a.session = { ...active, time: { ...active.time, ...{ archived: T + 1 } } }
+  const archived = { ...active.time, archived: T + 1 }
+  a.session = { ...active, time: archived }
   const transport = globalThis.fetch
   globalThis.fetch = (async (...args: Parameters<typeof fetch>) => {
     const response = await transport(...args)

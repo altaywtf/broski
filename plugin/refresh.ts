@@ -266,6 +266,9 @@ export const refreshSnapshot = Effect.fnUntraced(function*(exe: string, id: stri
       if (!latest.list) return { reason: notAdopted, hold: true }
       latestGrants = latest.list
       currentGrants = latest.list.filter(wanted)
+      // A different assignment can invalidate the batch while an archive is
+      // being undone. Confirm irreversible retirements again before retrying.
+      for (const [key, update] of cache) if (update.coverage === "archived") cache.delete(key)
       if (superseded && !currentGrants.length) return { reason: "Newer evidence pending.", hold: false }
       continue
     }

@@ -433,8 +433,10 @@ priv fn companion_brief(include_private: bool) -> Option<str> needs { Storage } 
                 'action',a.action,'action_seen_ms',a.action_seen))
                 FROM project_notices n LEFT JOIN admissions a USING(revision,kind,topic)
                 WHERE n.revision=projects.revision AND n.kind='handoff' AND (coverage IN ('current','archived') OR receipt IS NOT NULL)) END)) AS record
-        FROM projects LEFT JOIN project_status USING(revision) WHERE ?2=0 AND (cancelled IS NULL OR revision IN (
-            SELECT revision FROM projects WHERE cancelled IS NOT NULL ORDER BY checked DESC,revision DESC LIMIT 16
+        FROM projects LEFT JOIN project_status USING(revision) WHERE ?2=0 AND (
+            cancelled IS NULL OR (?1=0 AND coverage='archived') OR revision IN (
+            SELECT revision FROM projects WHERE cancelled IS NOT NULL AND coverage<>'archived'
+            ORDER BY checked DESC,revision DESC LIMIT 16
         )))"#,scope,0)
 }
 

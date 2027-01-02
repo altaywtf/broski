@@ -702,6 +702,7 @@ test("archived retirement preserves evidence, history and status and leaves no g
   expect(JSON.parse(cli(["--route", source]))).toBeNull()
   expect(JSON.parse(cli(["--route", reviewSource]))).toBeNull()
   expect(JSON.parse(cli(["--coordinator"])).projects).toEqual([])
+  expect(JSON.parse(cli(["--refresh", home], [])).responsibilities).toEqual([])
   const archived = rows()
   expect(archived.find((row: { session: string }) => row.session === source)).toMatchObject({
     state: "archived", outstanding: 0, conversation: "Archive build", execution: "idle",

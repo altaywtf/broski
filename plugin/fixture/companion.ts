@@ -8,6 +8,7 @@ import { join } from "node:path"
 import { Database } from "bun:sqlite"
 import { replayStatus } from "./status"
 import { conversationLink, conversationMarkdown } from "../links"
+import { movedReason } from "../status"
 import { dependencies } from "../package.json"
 
 const supported = dependencies["@opencode/client"]
@@ -206,7 +207,6 @@ type SourceRow = Record<string, any> & { source: string; revision: number; ident
 const briefRows = (cli: (...args: string[]) => string) => readBrief(cli).responsibilities as BriefRow[]
 const briefRow = (cli: (...args: string[]) => string, session: string): BriefRow =>
   briefRows(cli).find(row => row.session === session)!
-import { movedReason } from "../status"
 const sourceRows = (cli: (...args: string[]) => string, home: string) =>
   Schema.decodeUnknownSync(Schema.Array(Schema.Struct({
     source: Schema.String, revision: Schema.Int, identity: Schema.String, generation: Schema.Int,
