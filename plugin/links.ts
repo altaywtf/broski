@@ -2,6 +2,7 @@
 // session ID, creation time and a host tag, never the raw hostname or owner.
 
 import { hostTag } from "../desktop/host.js"
+import { projectDirectory } from "./access"
 
 export type ConversationLinkInput = {
   source: string
@@ -47,7 +48,7 @@ export const parseIdentity = (value?: string | null): PinnedIdentity | undefined
     const parts: unknown = JSON.parse(value)
     if (Array.isArray(parts) && parts.length === 5 &&
         typeof parts[0] === "string" && typeof parts[1] === "string" && typeof parts[2] === "number" &&
-        typeof parts[3] === "string" && typeof parts[4] === "string" && parts[4].startsWith("/"))
+        typeof parts[3] === "string" && typeof parts[4] === "string" && projectDirectory(parts[4], parts[0]))
       return parts as PinnedIdentity
   } catch {}
 }

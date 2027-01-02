@@ -119,6 +119,12 @@ export const remoteOrigin = (value: string) => {
     return url.origin
   } catch {}
 }
+// The remote service owns the spelling of its paths. Never resolve them on this host.
+export const projectDirectory = (path: string, service?: string) =>
+  service && remoteOrigin(service)
+    ? /^\/(?!\/)|^[A-Za-z]:[\\/]/.test(path)
+    : path.startsWith("/")
+
 export const read = (endpoint: Target, path: string, trace?: ReadTrace) => Effect.tryPromise({
   try: async signal => {
     if (trace) { trace.operation = readLabel(path); trace.started = Date.now() }
@@ -142,7 +148,7 @@ export const sessionProblem = Effect.fnUntraced(function*(endpoint: Target, id: 
   Effect.fn.Return<{ data: typeof session.Type["data"] } | { reason: "changed" | "archived" }, unknown> {
   const { data } = yield* Schema.decodeUnknownEffect(session)(yield* read(endpoint, `session/${id}`, trace))
   if (data.id !== id || data.fork !== undefined || data.parentID !== undefined || (!observing && data.revert !== undefined) ||
-      !(data.time.created > 0 && data.projectID && data.location.directory.startsWith("/"))) return { reason: "changed" }
+      !(data.time.created > 0 && data.projectID && projectDirectory(data.location.directory, endpoint.remote?.origin))) return { reason: "changed" }
   if (data.time.archived !== undefined) return { reason: "archived" }
   return { data }
 })

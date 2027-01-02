@@ -257,7 +257,10 @@ Avoid `local` and any label containing `ses_`.
   `service.json`. Its directory is part of the service identity. Never point
   it at a clone or another installation.
 - **HTTPS:** Use an exact `https://host:port` origin without a path, query
-  or credentials. `PROFILE` names a profile in `$HOME/.config/fnox/config.toml`.
+  or credentials. For Windows projects, copy `location.directory` exactly,
+  including case and separators. Quote it in your shell, for example
+  `'C:\My Repo'` or `'C:/My Repo'`. Drive-relative paths, UNC shares and
+  device paths are unsupported. `PROFILE` names a profile in `$HOME/.config/fnox/config.toml`.
   Set `OPENCODE_PASSWORD` in one encrypted profile per origin. The service
   needs the same `$HOME` and `fnox` on its `PATH` to connect and reconnect.
   The client keeps credentials in memory, verifies TLS and refuses redirects.
