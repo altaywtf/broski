@@ -323,7 +323,7 @@ export const refresh = Effect.fnUntraced(function*(exe: string, id: string, gran
   )
   if (brief === undefined) return hold
   return `Broski personal assistant responsibilities. Your own identity and instructions stay. This list replaces earlier ones.
-Keep this work moving. When an active lead is idle and its work isn't finished, give it the next step with broski_send, within what the user already approved. Idle doesn't mean done. Write to that lead only, never as the user. Check what is missing first, and don't repeat a request or move work to another conversation on your own.
+Keep this work moving within what the user already approved. Check what is missing before sending a next step. Idle alone never means ready. When you and a lead agree on an explicit readiness key, use broski_continue once with its link, key and approved step. The lead must call broski_ready with that key as its last tool when ready. Never also send the step yourself. Write to that lead only, never as the user. Don't repeat requests or move work to another conversation on your own.
 Use broski_handoff to hand a tracked task to its lead once. Never repeat one that is paused or already has a handoff state, and never start one because of a notification alone. Reserved means it may not have arrived. Accepted, queued and observed say how far it got, not that the work succeeded.
 Call each conversation by its link, copied exactly. Never use a number, an owner or a machine instead, and never treat an external one as a local session.
 States:

@@ -10,6 +10,8 @@ import { deviceOptions, subscribe } from "./monitor"
 import { handoff, lead, send } from "./handoff"
 import { executionAt, hold, inspect, refresh, refreshSnapshot } from "./refresh"
 import { lookup, notAdopted, root, storeFailureMessage } from "./tracked"
+import { readinessKey, readyReceipt } from "./readiness"
+import { continuation, scheduleStep } from "./schedule"
 
 const routing = (p?: Policy | null) => p && p.active !== false && (p.worker || p.coordinator) ? p : undefined
 const managed = (p: Policy, id: string) => p.projects.some(project => project.source === id)
@@ -77,7 +79,8 @@ export default (exe: string): Plugin.Plugin => ({
         if (!access.grants) throw Error("Broski: conversation status is only available in the adopted assistant conversation.")
         return
       }
-      if (tool === "broski_handoff" || tool === "broski_send" || tool === "broski_models") {
+      if (tool === "broski_handoff" || tool === "broski_send" || tool === "broski_models" ||
+          tool === "broski_continue" || tool === "broski_ready") {
         const caller = await ctx.session.get({ sessionID }).catch(() => undefined)
         if (!caller || caller.parentID || caller.fork || caller.time.archived !== undefined)
           throw Error("Broski: management tools are unavailable to worker, forked or archived sessions. Use the adopted assistant.")
@@ -101,6 +104,21 @@ export default (exe: string): Plugin.Plugin => ({
     // A previous match may route a generic warning, never authorize a read.
     let lastMatch: string | undefined
     await ctx.tool.transform(editor => {
+      const ready = Schema.Struct({ key: readinessKey })
+      editor.add({
+        name: "broski_ready",
+        input: inputOf(ready),
+        description: "As your last tool of this turn, confirm readiness for the agreed key of one approved next step. Never signal when blocked, finished, awaiting approval or uncertain. This records a signal only.",
+        options: { codemode: false },
+        execute: async input => ({ content: readyReceipt(Schema.decodeUnknownSync(ready)(input, strict).key) }),
+      })
+      editor.add({
+        name: "broski_continue",
+        input: inputOf(continuation),
+        description: "Register one already approved step for a tracked lead by exact link. Use the key agreed with the lead for its final broski_ready call. Pass step: null to withdraw the pending step. Never register based on idleness alone.",
+        options: { codemode: false, permission: "broski_continue" },
+        execute: (input, call) => scheduleStep(exe, ctx, call, Schema.decodeUnknownSync(continuation)(input, strict)),
+      })
       editor.add({
         name: "broski_send",
         input: inputOf(outgoing),
@@ -255,6 +273,8 @@ export default (exe: string): Plugin.Plugin => ({
       if (text) delete event.tools.broski_message
       const current = await load()
       const policy = current === undefined ? known : current
+      if (worker || !text || text === hold || !current?.active || current.id !== event.sessionID) delete event.tools.broski_continue
+      if (worker || text || !caller || caller.fork || caller.time.archived !== undefined) delete event.tools.broski_ready
       const guidance = !worker && !text && await Effect.runPromise(
         lead(exe, event.sessionID).pipe(
           Effect.timeout("4 seconds"), Effect.catch(() => Effect.succeed(undefined)),
@@ -282,14 +302,15 @@ export default (exe: string): Plugin.Plugin => ({
       while (!signal.aborted) {
         try {
           const events = ctx.event.subscribe({
-            types: ["session.archived", "session.unarchived", "session.moved"], signal,
+            types: ["session.archived", "session.unarchived", "session.moved",
+              "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"], signal,
           })
           // A lifecycle event may have been lost while the stream was down.
           if (retry) for (const project of (await load())?.projects ?? [])
             runtime.monitor?.localChange?.(project.source)
           for await (const event of events) {
             retry = 0
-            runtime.monitor?.localChange?.(event.data.sessionID)
+            runtime.monitor?.localChange?.(event.data.sessionID, event.type.startsWith("session.execution."))
           }
         } catch { /* Reconnect unless the plugin was disposed. */ }
         await delay(Math.min(30000, 1000 * 2 ** retry++), undefined, { signal }).catch(() => {})

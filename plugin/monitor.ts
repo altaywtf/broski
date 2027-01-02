@@ -10,6 +10,7 @@ import {
   independent, local, ownerSpec, policy, profileName, read, registered, remoteOrigin, run, runtime, source, sources,
 } from "./access"
 import { collectMessages } from "./messages"
+import { dispatchReady } from "./continuation"
 import { refreshSnapshot } from "./refresh"
 import { build, clientFor, installPool, poolBuild, reconcileServices, type Binding } from "./service"
 
@@ -42,6 +43,7 @@ function monitor(exe: string, connect: readonly Binding[]) {
   const { signal } = lifetime
   const dirty = new Set<string>()
   const localDirty = new Set<string>()
+  let armed = new Map<string, string>()
   const bindings = new Map<string,string>()
   const devices = new Map<string,string>()
   // One collection per device at a time. True asks for another afterwards.
@@ -167,14 +169,30 @@ function monitor(exe: string, connect: readonly Binding[]) {
         // A local event must never select an external grant with the same ID.
         const selected = (grants ?? []).filter(g => g.owner ? changed || dirty.has(g.source)
           : g.identity && (!previous || localDirty.has(g.source)))
+        const ready = config?.active && home && watching ? (grants ?? []).filter(g => g.ready) : []
+        const checks = ready.filter(g => armed.get(g.source) !== g.ready!.request ||
+          selected.some(item => item.revision === g.revision))
+        armed = new Map(ready.map(g => [g.source, g.ready!.request]))
         previous = key
         const externalIDs = new Set(external.map(g => g.source))
         dirty.clear()
         localDirty.clear()
-        if (!home || !selected.length) continue
+        if (!home || (!selected.length && !checks.length)) continue
         const superseded = (source: string) => invalidated || (externalIDs.has(source) ? dirty : localDirty).has(source)
-        const result = await Effect.runPromise(refreshSnapshot(exe,home,selected,true,superseded), { signal })
-        if ("reason" in result && result.hold) throw Error("Snapshot changed")
+        if (selected.length) {
+          const result = await Effect.runPromise(refreshSnapshot(exe,home,selected,true,superseded), { signal })
+          if ("reason" in result && result.hold) throw Error("Snapshot changed")
+        }
+        if (checks.length) {
+          // Refresh can revoke a step or change its generation. Never transfer it
+          // to another assignment, even if the session ID has been reused.
+          const fresh = Schema.decodeUnknownSync(sources)(await Effect.runPromise(run(exe,"--sources",home), { signal }))
+          for (const item of checks) {
+            const grant = fresh?.find(g => g.revision === item.revision && g.ready?.request === item.ready!.request)
+            if (!grant?.ready || superseded(grant.source) || signal.aborted) continue
+            await dispatchReady(exe, home, grant, grant.ready, signal)
+          }
+        }
         retry = 0
       }
     } catch {
@@ -242,7 +260,8 @@ function monitor(exe: string, connect: readonly Binding[]) {
       if (data) yield* read(here, `location?location[directory]=${encodeURIComponent(data.location.directory)}`)
     }).pipe(Effect.timeout("10 seconds"), Effect.ignore))
   }
-  const localChange = (id: string) => {
+  const localChange = (id: string, completion = false) => {
+    if (completion && !armed.has(id)) return
     localDirty.add(id)
     schedule()
   }

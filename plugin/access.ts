@@ -22,6 +22,9 @@ export const source = Schema.Struct({
   identity: Schema.String, owner: Schema.optional(Schema.String),
   remote_handoff: Schema.optional(Schema.String), hold: Schema.optional(Schema.String),
   receipts: Schema.optional(Schema.Array(receipt)),
+  ready: Schema.optional(Schema.NullOr(Schema.Struct({
+    key: Schema.String, step: Schema.String, anchor: messageID, request: messageID, advance: Schema.Boolean,
+  }))),
 })
 export const sources = Schema.fromJsonString(Schema.NullOr(Schema.Array(Schema.Struct({ ...source.fields, follow: Schema.Int }))))
 export const info = Schema.Struct({ pid: Schema.Int, hostname: Schema.String, version: Schema.String })
@@ -60,7 +63,7 @@ type Runtime = {
   writer: Semaphore.Semaphore, users: number, stop?: () => void
   // Devices that answer to another machine's assistant, and that machine's name.
   taken?: Map<string, string>
-  monitor?: { build: string, exe: string, key?: string, stop: () => void, collect?: () => void, reload?: () => void, localChange?: (id: string) => void, device?: (origin: string) => Binding | undefined, devices?: () => Binding[] }
+  monitor?: { build: string, exe: string, key?: string, stop: () => void, collect?: () => void, reload?: () => void, localChange?: (id: string, completion?: boolean) => void, device?: (origin: string) => Binding | undefined, devices?: () => Binding[] }
 }
 const host = globalThis as typeof globalThis & { [runtimeKey]?: Runtime }
 export const runtime: Runtime = host[runtimeKey] ??= { writer: Semaphore.makeUnsafe(1), users: 0 }

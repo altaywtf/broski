@@ -302,6 +302,30 @@ and the assignment neither cancelled nor already verified. Verification
 ends follow-up and handoff but keeps access. Untracking removes the
 project and its evidence.
 
+### Continue one approved step
+
+With coordinator mode on, the adopted assistant can arrange for a lead
+to resume once while the assistant is idle. Both services need the updated
+plugin. For example, if you already approved a build and its tests:
+
+1. Agree on a key such as `build-passed`. Tell the lead to call
+   `broski_ready` with that key as its last tool only if the build passes
+   and the tests can proceed. Skip it on failure, a blocker or an approval
+   request.
+2. Ask the assistant to use `broski_continue` with the exact conversation
+   link, the same key and the step `Run the approved tests`. It can do this
+   during the build or after the lead signals readiness.
+3. Broski checks the same turn for a successful finish and the matching
+   tool call. It checks the assignment and pending work again before sending
+   a synthetic message. Idle status, a text reply or a missing verified
+   outcome alone cannot start a turn.
+
+To withdraw a pending step, use `broski_continue` with the same link and
+key and `step: null`. `broski coordinator ses_home off` disables continuation
+for all assignments. Neither operation retracts a delivery already claimed.
+If the service stops after claiming a step, check the lead's history.
+Broski won't retry an uncertain delivery.
+
 ### One remote handoff
 
 Both external routes support [handoffs](#handoffs) to stock OpenCode without
