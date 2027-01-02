@@ -27,6 +27,15 @@ let callbackArrived: (() => void) | undefined
 type Tool = { name: string, arguments: string }
 let tool: Tool | Tool[] | undefined
 let toolFor: { text: string; value: Tool | Tool[] } | undefined
+let toolReply: { marker: string; text: string } | undefined
+type TurnScript = {
+  marker: string
+  tools: Tool[]
+  reply: string
+  seen: number
+  barrier?: { at: number; started: () => void; wait: Promise<void> }
+}
+let turnScript: TurnScript | undefined
 let handoffAction: Tool | undefined
 let handoffFollowups: Tool[] = []
 const workerScripts: Record<string, Tool | Tool[]> = {}
@@ -54,6 +63,9 @@ const startProvider = () => Bun.serve({
     const handoff = last.includes("Automated Broski handoff. Consult") && last.includes('"role":"user"')
     const scripted = last.includes('"role":"user"') && !last.includes("background-result")
       ? Object.entries(workerScripts).find(([key]) => last.includes(key))?.[1] : undefined
+    const script = turnScript && history.includes(turnScript.marker) ? turnScript : undefined
+    if (script) script.seen++
+    const scriptArgs = script?.tools.shift()
     let args: Tool | Tool[] | undefined
     if (handoff && handoffAction) {
       args = handoffAction
@@ -61,19 +73,29 @@ const startProvider = () => Bun.serve({
     } else if (handoffFollowups.length && !last.includes('"role":"user"') && history.includes("You lead this tracked project")) {
       args = handoffFollowups.shift()
     } else {
-      args = scripted ?? (last.includes("worker-build-probe") && last.includes('"role":"user"') && !last.includes("background-result")
+      args = scriptArgs ?? scripted ?? (last.includes("worker-build-probe") && last.includes('"role":"user"') && !last.includes("background-result")
         ? blocked("worker") : targeted ?? tool)
     }
     tool = undefined
-    const pause = hold
+    const scriptReply = script && !args && script.tools.length === 0 ? script.reply : undefined
+    if (scriptReply !== undefined) turnScript = undefined
+    const barrier = script?.barrier && script.barrier.at === script.seen ? script.barrier : undefined
+    if (script && barrier) script.barrier = undefined
+    const pause = hold ?? (barrier ? () => { barrier.started(); return barrier.wait } : undefined)
     hold = undefined
     await pause?.()
     const asked = JSON.stringify(body.messages.at(-1)).includes("It is a request from that conversation")
+    let content = asked ? "Fixture alert: check the build." : "ok"
+    if (!args && toolReply && !last.includes('"role":"user"') && history.includes(toolReply.marker)) {
+      content = toolReply.text
+      toolReply = undefined
+    }
+    if (scriptReply !== undefined) content = scriptReply
     const delta = args
       ? { role: "assistant", tool_calls: [args].flat().map((fn, index) => ({
         index, id: `call_${requests.length}_${index}`, type: "function", function: fn,
       })) }
-      : { role: "assistant", content: asked ? "Fixture alert: check the build." : "ok" }
+      : { role: "assistant", content }
     const reply = { id: "chatcmpl-test", object: "chat.completion.chunk", created: 123, model: "dummy",
       choices: [{ index: 0, delta, finish_reason: args ? "tool_calls" : "stop" }] }
     return new Response(`data: ${JSON.stringify(reply)}\n\ndata: [DONE]\n\n`, { headers: { "Content-Type": "text/event-stream" } })
@@ -203,7 +225,8 @@ const createdSession = Schema.decodeUnknownSync(Schema.Struct({
 }))
 const readBrief = (cli: (...args: string[]) => string) => JSON.parse(cli("brief").split("\n")[1])
 type BriefRow = Record<string, any> & { session: string; conversation: string; task: string; state: string }
-type SourceRow = Record<string, any> & { source: string; revision: number; identity: string; generation: number }
+type ReadyRow = { step: string; key: string; anchor: string; request: string; advance: boolean }
+type SourceRow = Record<string, any> & { source: string; revision: number; identity: string; generation: number; ready?: ReadyRow | null }
 const briefRows = (cli: (...args: string[]) => string) => readBrief(cli).responsibilities as BriefRow[]
 const briefRow = (cli: (...args: string[]) => string, session: string): BriefRow =>
   briefRows(cli).find(row => row.session === session)!
@@ -214,7 +237,19 @@ const sourceRows = (cli: (...args: string[]) => string, home: string) =>
     title: Schema.optional(Schema.NullOr(Schema.String)), remote_handoff: Schema.optional(Schema.String),
     attempt: Schema.optional(Schema.NullOr(Schema.String)),
     receipts: Schema.optional(Schema.Array(Schema.Struct({ id: Schema.String }))),
-  })))(JSON.parse(cli("--sources", home))) as SourceRow[]
+    ready: Schema.optional(Schema.NullOr(Schema.Struct({
+      step: Schema.String, key: Schema.String, anchor: Schema.String, request: Schema.String,
+      advance: Schema.Boolean,
+    }))),
+  })))(JSON.parse(cli("--sources", home))) as readonly SourceRow[]
+const readyOf = (cli: (...args: string[]) => string, home: string, source: string) =>
+  sourceRows(cli, home).find(row => row.source === source)?.ready
+const linkOf = (cli: (...args: string[]) => string, home: string, source: string) => {
+  const identity = sourceRows(cli, home).find(row => row.source === source)?.identity
+  assert(identity, `Missing pinned identity for ${source}`)
+  const parts = JSON.parse(identity) as [string, string, number, string, string]
+  return conversationLink({ source, created: parts[2], hostname: parts[1] })
+}
 const sessionForRevision = (cli: (...args: string[]) => string, home: string, revision: number) =>
   sourceRows(cli, home).find(row => row.revision === revision)?.source
 const hasEncodedKey = (text: string, key: string) => text.includes(`\\"${key}\\"`)
@@ -237,6 +272,22 @@ const syntheticMessages = async (api: API, id: string, query = "&limit=100&order
 const userMessages = async (api: API, id: string) => Schema.decodeUnknownSync(Schema.Array(Schema.Struct({
   id: Schema.String, text: Schema.String,
 })))(await api(`session/${id}/message?type=user&limit=100&order=desc`))
+const activeSessions = async (api: API) => Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Struct({
+  type: Schema.Literal("running"),
+})))(await api("session/active"))
+const assistantTranscript = async (api: API, id: string, limit = 6) =>
+  JSON.stringify(await api(`session/${id}/message?type=assistant&limit=${limit}&order=desc`))
+const syntheticIDs = async (api: API, id: string) =>
+  new Set((await syntheticMessages(api, id)).map(row => row.id))
+const waitNewSynthetic = async (api: API, id: string, known: Set<string>, label: string) => {
+  const fresh = await poll(240, 50, async () => {
+    const rows = (await syntheticMessages(api, id)).filter(row => !known.has(row.id))
+    return rows.length ? rows : undefined
+  })
+  assert(fresh, `Missing ${label}`)
+  await wait(api, id)
+  return fresh
+}
 const armCallback = (timeoutMs: number, message: string) => {
   const callback = Promise.withResolvers<void>()
   callbackArrived = callback.resolve
@@ -3626,6 +3677,644 @@ const handoffAcross = Effect.fnUntraced(function*(dir: string, env: Record<strin
   }))
 })
 
+// Baseline continuation scenario: a tracked lead does work, ends with a ready
+// next step, and must stay idle while the adopted home (Glitch) gets no turn.
+// The lead is stimulated only through the supported synthetic endpoint.
+const continuationBaseline = Effect.fnUntraced(function*(dir: string, env: Record<string, string>, cli: (...args: string[]) => string) {
+  yield* Effect.scoped(Effect.gen(function*() {
+    const api = yield* server(dir, env)
+    yield* Effect.tryPromise(async () => {
+      const create = async (title: string) => idOf(await api("session", {
+        title, model: { providerID: "fixture", id: "dummy" }, location: { directory: dir },
+      })).id
+      const home = await create("Glitch")
+      const lead = await create("Nightly build")
+      const stimulus = "finish the tracked work"
+      const readyNextStep = "Ready for the next step: run the verification suite."
+      cli("adopt", home)
+      cli("track", lead, "Keep the nightly build moving")
+      cli("coordinator", home, "on")
+      const before = requests.length
+      try {
+        tool = shell("touch continuation-work")
+        toolReply = { marker: stimulus, text: readyNextStep }
+        await api(`session/${lead}/synthetic`, { text: stimulus })
+        await wait(api, lead)
+      } finally {
+        tool = undefined
+        toolReply = undefined
+      }
+      assert(existsSync(`${dir}/continuation-work`), "the lead did no work")
+      const leadTranscript = JSON.stringify(await api(`session/${lead}/message?limit=100`))
+      assert(leadTranscript.includes(readyNextStep), leadTranscript.slice(-600))
+      assert.equal(requests.length, before + 2, "work turn did not stop after the stated next step")
+      assert(sourceRows(cli, home).some(row => row.source === lead), "tracked lead grant is missing")
+      const active = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Struct({
+        type: Schema.Literal("running"),
+      })))(await api("session/active"))
+      assert(!Object.hasOwn(active, lead), "the tracked lead is still running")
+      await Bun.sleep(1000)
+      assert.equal(requests.length, before + 2, "a ready tracked lead was continued after going idle")
+      assert.equal((await syntheticMessages(api, lead)).length, 1, "the lead received another synthetic input")
+      assert.equal((await userMessages(api, lead)).length, 0, "the lead received user input")
+      const stillActive = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Struct({
+        type: Schema.Literal("running"),
+      })))(await api("session/active"))
+      assert(!Object.hasOwn(stillActive, lead), "the tracked lead started another turn")
+      assert.equal(list(await api(`session/${home}/message?limit=100`)).length, 0, "Glitch had a turn")
+      cli("untrack", lead)
+      cli("detach")
+      console.log("PASS: continuation baseline keeps a ready tracked lead idle and Glitch without a turn")
+    })
+  }))
+})
+
+const continuationLocal = Effect.fnUntraced(function*(dir: string, env: Record<string, string>, cli: (...args: string[]) => string) {
+  const key = "verify"
+  const step = "Run the verification suite"
+  const readyTool = (keyValue = key): Tool => ({ name: "broski_ready", arguments: JSON.stringify({ key: keyValue }) })
+  let home = ""
+  let tracked: string[] = []
+  let busyLead = ""
+  let busySynthetics = 0
+  yield* Effect.scoped(Effect.gen(function*() {
+    const api = yield* server(dir, env)
+    yield* Effect.tryPromise(async () => {
+      const create = async (title: string, permissions?: unknown[]) => idOf(await api("session", {
+        title, model: { providerID: "fixture", id: "dummy" }, location: { directory: dir }, permissions,
+      })).id
+      home = await create("Glitch", [{ action: "broski_continue", resource: "*", effect: "allow" }])
+      const names = ["Busy Lead", "Idle Lead", "Withdraw Lead", "Disabled Lead", "Wrong Key Lead", "Blocked Lead", "Last Tool Lead", "Home Change Lead", "Lead Change Lead"]
+      const leads = Object.fromEntries(await Promise.all(names.map(async name => [name, await create(name)]))) as Record<string, string>
+      tracked = Object.values(leads)
+      cli("adopt", home)
+      for (const lead of tracked) cli("track", lead, "Keep the tracked work moving")
+      cli("coordinator", home, "on")
+      await turn(api, home, "pin tracked work")
+      for (const lead of tracked) assert(sourceRows(cli, home).find(row => row.source === lead)?.identity, "missing pinned grant")
+      busyLead = leads["Busy Lead"]
+
+      const register = async (lead: string, keyValue: string, stepValue: string | null, text: string, expected: string) => {
+        const conversation = linkOf(cli, home, lead)
+        tool = { name: "broski_continue", arguments: JSON.stringify({ conversation, key: keyValue, step: stepValue }) }
+        const before = requests.length
+        try {
+          await api(`session/${home}/prompt`, { text })
+          await wait(api, home)
+        } finally {
+          tool = undefined
+        }
+        assert(requests.length >= before + 2, "continuation tool turn did not finish")
+        const transcript = await assistantTranscript(api, home)
+        assert(transcript.includes('"name":"broski_continue"') && transcript.includes('"status":"completed"'), transcript.slice(-800))
+        assert(transcript.includes(expected), transcript.slice(-800))
+        await Bun.sleep(100)
+        return transcript
+      }
+      const assertArmed = (lead: string, advance: boolean) => {
+        const ready = readyOf(cli, home, lead)
+        assert(ready, "continuation was not armed")
+        assert.equal(ready.key, key)
+        assert.equal(ready.step, step)
+        assert.equal(ready.advance, advance)
+        assert.match(ready.anchor, /^msg_/)
+        assert.match(ready.request, /^msg_/)
+        return ready
+      }
+      const quiet = (ms = 1200) => Bun.sleep(ms)
+      const startBarrier = async (lead: string, marker: string, tools: Tool[], reply: string, work: string) => {
+        const started = Promise.withResolvers<void>()
+        const finish = Promise.withResolvers<void>()
+        turnScript = {
+          marker, tools, reply, seen: 0,
+          barrier: { at: 2, started: () => started.resolve(), wait: finish.promise },
+        }
+        await api(`session/${lead}/synthetic`, { text: marker })
+        await Promise.race([started.promise, Bun.sleep(4000).then(() => { throw Error("Lead barrier never started") })])
+        assert(existsSync(`${dir}/${work}`), "barrier waited for a completed shell tool")
+        assert(Object.hasOwn(await activeSessions(api), lead), "lead is not running at the barrier")
+        assert.equal((await userMessages(api, lead)).length, 0)
+        return finish.resolve
+      }
+      const finishReady = async (lead: string, known: Set<string>) => {
+        const fresh = await waitNewSynthetic(api, lead, known, "automatic continuation")
+        assert.equal(fresh.length, 1, "more than one automatic continuation")
+        assert(fresh[0].text.includes("Automated Broski ready-work signal") && fresh[0].text.includes(step), fresh[0].text)
+        assert.equal((await userMessages(api, lead)).length, 0, "lead was woken by a user prompt")
+        assert.equal((await syntheticMessages(api, lead)).length, 2, "lead received unexpected synthetic input")
+        assert(!readyOf(cli, home, lead), "claimed continuation is still armed")
+        return fresh[0]
+      }
+      const expectNoContinuation = async (lead: string, known: Set<string>, label: string) => {
+        await eventually(() => !readyOf(cli, home, lead), `${label} continuation cleared`)
+        await quiet()
+        const rows = (await syntheticMessages(api, lead)).filter(row => !known.has(row.id))
+        assert.equal(rows.length, 0, `${label} started a continuation`)
+        assert.equal((await userMessages(api, lead)).length, 0, `${label} used a user prompt on the lead`)
+      }
+
+      // Positive: register while the lead is running, finish the owner turn first,
+      // then release the lead. Only the lead gets one automatic synthetic turn.
+      {
+        const lead = leads["Busy Lead"]
+        const marker = "verify-busy-lead-work"
+        const release = await startBarrier(lead, marker, [
+          shell("touch busy-lead-work"),
+          readyTool(),
+        ], "Ready for verification.", "busy-lead-work")
+        const known = await syntheticIDs(api, lead)
+        const knownHome = list(await api(`session/${home}/message?limit=100`)).length
+        await register(lead, key, step, "register the busy lead step", "One step registered.")
+        assertArmed(lead, true)
+        assert.equal(briefRow(cli, lead).execution, "running", "store did not retain the running lead while armed")
+        assert(Object.hasOwn(await activeSessions(api), lead), "lead left the barrier before release")
+        assert(!Object.hasOwn(await activeSessions(api), home), "Glitch was active during registration")
+        const homeCount = list(await api(`session/${home}/message?limit=100`)).length
+        assert(homeCount > knownHome, "registration did not record a Glitch turn")
+        const beforeRelease = requests.length
+        release()
+        const automatic = await finishReady(lead, known)
+        assert(automatic.text.includes(step), automatic.text)
+        assert.equal(requests.length, beforeRelease + 2, "completion added unexpected model turns")
+        assert.equal(list(await api(`session/${home}/message?limit=100`)).length, homeCount, "Glitch took another turn")
+        assert(!Object.hasOwn(await activeSessions(api), home), "Glitch was active during completion")
+        assert(!Object.hasOwn(await activeSessions(api), lead), "lead stayed active after completion")
+        const leadTranscript = await assistantTranscript(api, lead, 10)
+        assert(leadTranscript.includes('"name":"broski_ready"') && leadTranscript.includes("Ready for verify. This signal grants no permission."),
+          leadTranscript.slice(-800))
+        busySynthetics = (await syntheticMessages(api, lead)).length
+        console.log("PASS: local continuation registered while running dispatches one step with Glitch idle")
+      }
+
+      // Registered while idle after the lead's ready reply.
+      {
+        const lead = leads["Idle Lead"]
+        const marker = "verify-idle-lead-ready"
+        turnScript = { marker, tools: [readyTool()], reply: "Ready for verification.", seen: 0 }
+        try {
+          await api(`session/${lead}/synthetic`, { text: marker })
+          await wait(api, lead)
+        } finally {
+          turnScript = undefined
+        }
+        const known = await syntheticIDs(api, lead)
+        assert.equal(known.size, 1)
+        const before = requests.length
+        await register(lead, key, step, "register the idle ready lead", "One step registered.")
+        const homeCount = list(await api(`session/${home}/message?limit=100`)).length
+        const automatic = await finishReady(lead, known)
+        assert(automatic.text.includes(step), automatic.text)
+        assert.equal(requests.length, before + 3, "idle registration added unexpected model turns")
+        assert(!Object.hasOwn(await activeSessions(api), home), "Glitch was active during idle continuation")
+        assert.equal(list(await api(`session/${home}/message?limit=100`)).length, homeCount, "Glitch took another turn")
+        console.log("PASS: local continuation registered idle after a ready reply dispatches one step")
+      }
+
+      // Withdrawal with step:null before the lead completes.
+      {
+        const lead = leads["Withdraw Lead"]
+        const marker = "verify-withdraw-lead"
+        const release = await startBarrier(lead, marker, [
+          shell("touch withdraw-lead-work"),
+          readyTool(),
+        ], "Ready for verification.", "withdraw-lead-work")
+        const known = await syntheticIDs(api, lead)
+        await register(lead, key, step, "register the withdrawn step", "One step registered.")
+        assertArmed(lead, true)
+        await register(lead, key, null, "withdraw the pending step", "Pending step withdrawn.")
+        assert(!readyOf(cli, home, lead), "withdrawal left the step armed")
+        const homeCount = list(await api(`session/${home}/message?limit=100`)).length
+        const beforeRelease = requests.length
+        release()
+        await wait(api, lead)
+        await expectNoContinuation(lead, known, "withdrawal")
+        assert.equal(requests.length, beforeRelease + 1, "withdrawn continuation added model turns")
+        assert.equal(list(await api(`session/${home}/message?limit=100`)).length, homeCount, "Glitch took another turn")
+        console.log("PASS: local step:null withdraws an armed continuation before readiness")
+      }
+
+      {
+        const lead = leads["Disabled Lead"]
+        const release = await startBarrier(lead, "verify-disabled", [
+          shell("touch disabled-work"), readyTool(),
+        ], "Ready for verification.", "disabled-work")
+        const known = await syntheticIDs(api, lead)
+        await register(lead, key, step, "register before disabling", "One step registered.")
+        assertArmed(lead, true)
+        cli("coordinator", home, "off")
+        cli("coordinator", home, "on")
+        assert(!readyOf(cli, home, lead))
+        release()
+        await wait(api, lead)
+        await expectNoContinuation(lead, known, "coordinator disabled")
+        console.log("PASS: re-enabling coordinator mode does not restore an armed step")
+      }
+
+      // Wrong readiness key.
+      {
+        const lead = leads["Wrong Key Lead"]
+        const marker = "verify-wrong-key-lead"
+        const release = await startBarrier(lead, marker, [
+          shell("touch wrong-key-lead-work"),
+          readyTool("other"),
+        ], "Ready for something else.", "wrong-key-lead-work")
+        const known = await syntheticIDs(api, lead)
+        await register(lead, key, step, "register the wrong key check", "One step registered.")
+        assertArmed(lead, true)
+        const beforeRelease = requests.length
+        release()
+        await wait(api, lead)
+        await expectNoContinuation(lead, known, "wrong readiness key")
+        assert.equal(requests.length, beforeRelease + 1, "wrong readiness added model turns")
+        console.log("PASS: local wrong readiness key does not continue")
+      }
+
+      // Blocked lead without a ready tool.
+      {
+        const lead = leads["Blocked Lead"]
+        const marker = "verify-blocked-lead"
+        const release = await startBarrier(lead, marker, [
+          shell("touch blocked-lead-work"),
+        ], "Blocked: waiting for approval.", "blocked-lead-work")
+        const known = await syntheticIDs(api, lead)
+        await register(lead, key, step, "register the blocked check", "One step registered.")
+        assertArmed(lead, true)
+        const beforeRelease = requests.length
+        release()
+        await wait(api, lead)
+        await expectNoContinuation(lead, known, "blocked lead")
+        assert.equal(requests.length, beforeRelease, "blocked lead added model turns")
+        assert((await assistantTranscript(api, lead)).includes("Blocked: waiting for approval."))
+        console.log("PASS: local blocked lead does not continue")
+      }
+
+      // broski_ready must be the last tool of the turn.
+      {
+        const lead = leads["Last Tool Lead"]
+        const marker = "verify-last-tool-lead"
+        const release = await startBarrier(lead, marker, [
+          shell("touch last-tool-lead-work"),
+          readyTool(),
+          shell("touch after-ready-tool"),
+        ], "Ready, then ran another tool.", "last-tool-lead-work")
+        const known = await syntheticIDs(api, lead)
+        await register(lead, key, step, "register the last tool check", "One step registered.")
+        assertArmed(lead, true)
+        release()
+        await wait(api, lead)
+        assert(existsSync(`${dir}/after-ready-tool`), "post-ready tool did not run")
+        await expectNoContinuation(lead, known, "ready not last")
+        console.log("PASS: local ready tool must be the last tool of the turn")
+      }
+
+      // Newer owner input in Glitch after registration cancels continuation.
+      {
+        const lead = leads["Home Change Lead"]
+        const marker = "verify-home-change-lead"
+        const release = await startBarrier(lead, marker, [
+          shell("touch home-change-lead-work"),
+          readyTool("replacement"),
+        ], "Ready for verification.", "home-change-lead-work")
+        const known = await syntheticIDs(api, lead)
+        await register(lead, key, step, "register the home change check", "One step registered.")
+        const original = assertArmed(lead, true)
+        await turn(api, home, "owner changed the plan")
+        await expectNoContinuation(lead, known, "newer owner input while running")
+        assert(Object.hasOwn(await activeSessions(api), lead))
+        const replacement = "Run only the approved smoke test"
+        await register(lead, "replacement", replacement, "register the revised plan", "One step registered.")
+        const revised = readyOf(cli, home, lead)
+        assert(revised && revised.anchor === original.anchor && revised.request !== original.request)
+        assert(Object.hasOwn(await activeSessions(api), lead))
+        assert.deepEqual(await syntheticIDs(api, lead), known)
+        const beforeRelease = requests.length
+        release()
+        const fresh = await waitNewSynthetic(api, lead, known, "replacement continuation")
+        assert.equal(fresh.length, 1)
+        assert(fresh[0].text.includes(replacement) && !fresh[0].text.includes(step))
+        await quiet()
+        assert.equal((await syntheticMessages(api, lead)).length, known.size + 1)
+        assert.equal(requests.length, beforeRelease + 2)
+        console.log("PASS: owner change clears a busy registration and only its replacement runs once after readiness")
+      }
+
+      // Newer pending input on the lead after registration cancels continuation.
+      {
+        const lead = leads["Lead Change Lead"]
+        const marker = "verify-lead-change-lead"
+        const release = await startBarrier(lead, marker, [
+          shell("touch lead-change-lead-work"),
+          readyTool(),
+        ], "Ready for verification.", "lead-change-lead-work")
+        const known = await syntheticIDs(api, lead)
+        await register(lead, key, step, "register the lead change check", "One step registered.")
+        assertArmed(lead, true)
+        const queued = idOf(await api(`session/${lead}/synthetic`, {
+          text: "new input while armed", delivery: "queue", resume: false,
+        })).id
+        known.add(queued)
+        assert(list(await api(`session/${lead}/inbox`)).some(row => row.id === queued))
+        release()
+        await wait(api, lead)
+        await expectNoContinuation(lead, known, "newer lead input")
+        console.log("PASS: local newer pending lead input cancels continuation")
+      }
+    })
+  }))
+  // Restart after the claimed continuation. Nothing may be sent again.
+  yield* Effect.scoped(Effect.gen(function*() {
+    const api = yield* server(dir, env)
+    yield* Effect.tryPromise(async () => {
+      const before = await syntheticMessages(api, busyLead)
+      assert.equal(before.length, busySynthetics)
+      await turn(api, home, "after continuation restart")
+      await Bun.sleep(750)
+      const after = await syntheticMessages(api, busyLead)
+      assert.equal(after.length, before.length, "restart sent a duplicate continuation")
+      assert.equal((await userMessages(api, busyLead)).length, 0, "restart used a user prompt on the lead")
+      assert(!readyOf(cli, home, busyLead), "claimed continuation returned after restart")
+      console.log("PASS: local restart after a claimed continuation sends no duplicate")
+      for (const lead of tracked) if (sourceRows(cli, home).some(row => row.source === lead)) cli("untrack", lead)
+      cli("detach")
+    })
+  }))
+})
+
+const continuationHttps = Effect.fnUntraced(function*(dir: string, env: Record<string, string>, cli: (...args: string[]) => string) {
+  const key = "verify"
+  const step = "Run the verification suite"
+  const readyTool = (keyValue = key): Tool => ({ name: "broski_ready", arguments: JSON.stringify({ key: keyValue }) })
+  const peer = `${dir}/continue-peer`
+  const remote = relocateEnv(env, dir, peer)
+  mkdirSync(peer, { recursive: true })
+  configureFixture(peer)
+  const openssl = Bun.which("openssl")
+  assert(openssl, "openssl required for isolated HTTPS fixture")
+  const tlsDir = `${dir}/continue-tls`
+  mkdirSync(tlsDir, { recursive: true })
+  const caKey = `${tlsDir}/ca.key`, ca = `${tlsDir}/ca.pem`, tlsKey = `${tlsDir}/key.pem`
+  const csr = `${tlsDir}/req.csr`, cert = `${tlsDir}/cert.pem`, ext = `${tlsDir}/ext.cnf`
+  writeFileSync(ext, "subjectAltName=DNS:localhost,IP:127.0.0.1\nextendedKeyUsage=serverAuth\n")
+  execFileSync(openssl, ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", caKey, "-out", ca, "-days", "2",
+    "-subj", "/CN=Broski Continuation Fixture CA", "-addext", "basicConstraints=critical,CA:TRUE",
+    "-addext", "keyUsage=critical,keyCertSign,cRLSign"], { stdio: "ignore" })
+  execFileSync(openssl, ["req", "-newkey", "rsa:2048", "-nodes", "-keyout", tlsKey, "-out", csr,
+    "-subj", "/CN=localhost"], { stdio: "ignore" })
+  execFileSync(openssl, ["x509", "-req", "-in", csr, "-CA", ca, "-CAkey", caKey, "-CAcreateserial",
+    "-out", cert, "-days", "2", "-extfile", ext], { stdio: "ignore" })
+  mkdirSync(`${peer}/status-tls`, { recursive: true })
+  writeFileSync(`${peer}/status-tls/ca.pem`, readFileSync(ca))
+  const fixtureProfile = "fixture-profile"
+  const fixturePassword = "fixture-remote-password"
+  const fnoxConfig = JSON.stringify({ profiles: { [fixtureProfile]: fixturePassword } })
+  const shim = String.raw`#!/bin/sh
+set -e
+[ "$#" -eq 7 ] || exit 90
+[ "$1" = "-c" ] || exit 91
+config="$2"
+[ "$3" = "-P" ] || exit 92
+profile="$4"
+[ "$5" = "--no-defaults" ] || exit 93
+[ "$6" = "get" ] || exit 94
+[ "$7" = "OPENCODE_PASSWORD" ] || exit 95
+printf '%s\n' "$*" >> "$HOME/fnox-calls.log"
+[ -z "$OPENCODE_PASSWORD" ] || exit 89
+pw=$(sed -n "s/.*\"$profile\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" "$config")
+[ -n "$pw" ] || exit 1
+printf '%s\n' "$pw"
+`
+  const installFixture = (home: string) => {
+    mkdirSync(`${home}/bin`, { recursive: true })
+    mkdirSync(`${home}/.config/fnox`, { recursive: true })
+    writeFileSync(`${home}/.config/fnox/config.toml`, fnoxConfig, { mode: 0o600 })
+    if (!existsSync(`${home}/bin/opencode`)) symlinkSync(opencode!, `${home}/bin/opencode`)
+    writeFileSync(`${home}/bin/fnox`, shim, { mode: 0o755 })
+  }
+  installFixture(dir)
+  installFixture(peer)
+  const peerEnv = { ...remote, PATH: `${peer}/bin:/usr/bin:/bin` }
+  execFileSync(`${dir}/bin/broski`, ["setup"], { env: peerEnv, cwd: peer, encoding: "utf8", timeout: 5000 })
+  assert(existsSync(`${peer}/config/opencode/plugins/broski/index.js`), "remote owner must load the full candidate plugin")
+  const ownerEnv = { ...peerEnv, NODE_EXTRA_CA_CERTS: `${peer}/status-tls/ca.pem` }
+  const mainEnv = { ...env, PATH: `${dir}/bin:/usr/bin:/bin`, NODE_EXTRA_CA_CERTS: ca,
+    OPENCODE_PASSWORD: "ambient-fixture-secret" }
+  let home = ""
+  yield* Effect.scoped(Effect.gen(function*() {
+    const owner = yield* server(peer, ownerEnv)
+    const expectedAuth = "Basic " + Buffer.from(`opencode:${fixturePassword}`).toString("base64")
+    let disconnected = false
+    let remoteReads = 0
+    let events = new AbortController()
+    const withDate = (forward: (req: Request) => Promise<Response>) => async (req: Request) => {
+      const response = await forward(req)
+      response.headers.set("date", new Date().toUTCString())
+      return response
+    }
+    const proxy = yield* Effect.acquireRelease(Effect.sync(() => Bun.serve({
+      hostname: "127.0.0.1", port: 0, idleTimeout: 60,
+      tls: { key: readFileSync(tlsKey), cert: readFileSync(cert) },
+      fetch: withDate(async req => {
+        const url = new URL(req.url)
+        if (req.method === "GET" && url.pathname !== "/api/event") remoteReads++
+        if (req.method !== "GET" && !(req.method === "POST" && /^\/api\/session\/ses_[\w-]+\/synthetic$/.test(url.pathname)))
+          return new Response(null, { status: 405 })
+        if (disconnected) return new Response(null, { status: 503 })
+        if (req.headers.get("authorization") !== expectedAuth)
+          return Response.json({ _tag: "UnauthorizedError" }, { status: 401 })
+        try {
+          if (url.pathname === "/api/event") {
+            const response = await owner.backend(url.pathname, undefined, AbortSignal.any([events.signal, req.signal]))
+            return forwardEvents(response)
+          }
+          const response = await owner.backend(url.pathname + url.search, req.method === "POST" ? await req.text() : undefined)
+          const headers = new Headers(response.headers)
+          headers.delete("content-encoding"); headers.delete("content-length"); headers.delete("transfer-encoding")
+          return new Response(await response.arrayBuffer(), { status: response.status, headers })
+        } catch {
+          return Response.json({ _tag: "ServiceUnavailableError" }, { status: 503 })
+        }
+      }),
+    })), server => Effect.sync(() => { server.stop(true) }))
+    const origin = `https://127.0.0.1:${proxy.port}`
+    const create = async (api: API, title: string, permissions?: unknown[], directory = dir) => idOf(await api("session", {
+      title, model: { providerID: "fixture", id: "dummy" }, location: { directory }, permissions,
+    })).id
+    const main = yield* server(dir, mainEnv, [proxy.port!])
+    const { busyLead, idleLead } = yield* Effect.tryPromise(async () => {
+      home = await create(main, "Glitch", [{ action: "broski_continue", resource: "*", effect: "allow" }])
+      const busy = await owner("session", {
+        title: "Remote Busy Lead", model: { providerID: "fixture", id: "dummy" }, location: { directory: peer },
+      })
+      const idle = await owner("session", {
+        title: "Remote Idle Lead", model: { providerID: "fixture", id: "dummy" }, location: { directory: peer },
+      })
+      const busyLead = idOf(busy).id
+      const idleLead = idOf(idle).id
+      cli("setup")
+      cli("adopt", home)
+      cli("track", busyLead, "Keep the remote busy work moving", origin, hostname(), String(createdSession(busy).time.created),
+        peer, "busy-owner", fixtureProfile)
+      cli("track", idleLead, "Keep the remote idle work moving", origin, hostname(), String(createdSession(idle).time.created),
+        peer, "idle-owner", fixtureProfile)
+      cli("coordinator", home, "on")
+      return { busyLead, idleLead }
+    })
+    yield* Effect.tryPromise(async () => {
+      const until = async (test: () => boolean, label: string) => {
+        assert(await poll(300, 50, test), `Missing ${label}`)
+      }
+      const register = async (lead: string, keyValue: string, stepValue: string | null, text: string, expected: string) => {
+        const conversation = linkOf(cli, home, lead)
+        tool = { name: "broski_continue", arguments: JSON.stringify({ conversation, key: keyValue, step: stepValue }) }
+        try {
+          await main(`session/${home}/prompt`, { text })
+          await wait(main, home)
+        } finally {
+          tool = undefined
+        }
+        const transcript = await assistantTranscript(main, home)
+        assert(transcript.includes('"name":"broski_continue"') && transcript.includes('"status":"completed"'), transcript.slice(-800))
+        assert(transcript.includes(expected), transcript.slice(-800))
+        await Bun.sleep(100)
+      }
+      const assertArmed = (lead: string, advance: boolean) => {
+        const ready = readyOf(cli, home, lead)
+        assert(ready, "remote continuation was not armed")
+        assert.equal(ready.key, key)
+        assert.equal(ready.step, step)
+        assert.equal(ready.advance, advance)
+        assert.match(ready.anchor, /^msg_/)
+        assert.match(ready.request, /^msg_/)
+        return ready
+      }
+      const startBarrier = async (lead: string, marker: string, tools: Tool[], reply: string, work: string) => {
+        const started = Promise.withResolvers<void>()
+        const finish = Promise.withResolvers<void>()
+        turnScript = {
+          marker, tools, reply, seen: 0,
+          barrier: { at: 2, started: () => started.resolve(), wait: finish.promise },
+        }
+        await owner(`session/${lead}/synthetic`, { text: marker })
+        await Promise.race([started.promise, Bun.sleep(4000).then(() => { throw Error("Remote lead barrier never started") })])
+        assert(existsSync(`${peer}/${work}`), "remote barrier waited for a completed shell tool")
+        assert(Object.hasOwn(await activeSessions(owner), lead), "remote lead is not running at the barrier")
+        assert.equal((await userMessages(owner, lead)).length, 0)
+        return finish.resolve
+      }
+      const finishReady = async (lead: string, known: Set<string>) => {
+        const fresh = await waitNewSynthetic(owner, lead, known, "remote automatic continuation")
+        assert.equal(fresh.length, 1, "more than one remote automatic continuation")
+        assert(fresh[0].text.includes("Automated Broski ready-work signal") && fresh[0].text.includes(step), fresh[0].text)
+        assert.equal((await userMessages(owner, lead)).length, 0, "remote lead was woken by a user prompt")
+        assert.equal((await syntheticMessages(owner, lead)).length, 2, "remote lead received unexpected synthetic input")
+        assert(!readyOf(cli, home, lead), "claimed remote continuation is still armed")
+        return fresh[0]
+      }
+      await turn(main, home, "pin remote tracked work")
+      await until(() => [busyLead, idleLead].every(lead =>
+        sourceRows(cli, home).find(row => row.source === lead)?.identity), "remote identity pins")
+      console.log("PASS: HTTPS observer pins both remote leads")
+
+      const busyMarker = "verify-remote-busy-work"
+      const release = await startBarrier(busyLead, busyMarker, [
+        shell("touch remote-busy-work"),
+        readyTool(),
+      ], "Ready for verification.", "remote-busy-work")
+      await until(() => briefRow(cli, busyLead).execution === "running", "remote running status")
+      // Let the initial connection and the execution-start refresh both settle.
+      // A concurrent generation change must invalidate the registration.
+      let generation = -1
+      assert(await poll(20, 500, () => {
+        const row = sourceRows(cli, home).find(row => row.source === busyLead)!
+        if (row.generation === generation) return true
+        generation = row.generation
+      }), "remote busy snapshot never settled")
+      const busyKnown = await syntheticIDs(owner, busyLead)
+      const homeBefore = list(await main(`session/${home}/message?limit=100`)).length
+      await register(busyLead, "original", "Run the original check", "register the original plan", "One step registered.")
+      const original = readyOf(cli, home, busyLead)!
+      assert(original && original.advance)
+      let seen = -1
+      assert(await poll(20, 500, () => {
+        if (seen === remoteReads) return true
+        seen = remoteReads
+      }), "registration checks never settled")
+      await turn(main, home, "change the original plan")
+      await until(() => !readyOf(cli, home, busyLead), "busy remote registration cleared")
+      assert.equal(remoteReads, seen, "ordinary owner turn contacted the remote lead")
+      assert.deepEqual(await syntheticIDs(owner, busyLead), busyKnown)
+      assert(Object.hasOwn(await activeSessions(owner), busyLead))
+      await register(busyLead, key, step, "register the remote busy lead step", "One step registered.")
+      const replacement = assertArmed(busyLead, true)
+      assert.equal(replacement.anchor, original.anchor)
+      assert.notEqual(replacement.request, original.request)
+      console.log("PASS: owner change clears a busy HTTPS step without remote reads and permits replacement")
+      assert.equal(briefRow(cli, busyLead).execution, "running", "store did not keep the running remote lead armed")
+      assert(Object.hasOwn(await activeSessions(owner), busyLead), "remote lead left the barrier before release")
+      assert(!Object.hasOwn(await activeSessions(main), home), "Glitch was active during remote registration")
+      const homeCount = list(await main(`session/${home}/message?limit=100`)).length
+      assert(homeCount > homeBefore, "remote registration did not record a Glitch turn")
+      const beforeRelease = requests.length
+      release()
+      const automatic = await finishReady(busyLead, busyKnown)
+      assert(automatic.text.includes(step), automatic.text)
+      assert.equal(requests.length, beforeRelease + 2, "remote completion added unexpected model turns")
+      assert.equal(list(await main(`session/${home}/message?limit=100`)).length, homeCount, "Glitch took another turn")
+      assert(!Object.hasOwn(await activeSessions(main), home), "Glitch was active during remote completion")
+      assert(!Object.hasOwn(await activeSessions(owner), busyLead), "remote lead stayed active after completion")
+      const transcript = await assistantTranscript(owner, busyLead, 10)
+      assert(transcript.includes('"name":"broski_ready"') && transcript.includes("Ready for verify. This signal grants no permission."),
+        transcript.slice(-800))
+      console.log("PASS: HTTPS continuation registered while running dispatches one step with Glitch idle")
+
+      // Reconnect the HTTPS observer; a claimed continuation must not send twice.
+      disconnected = true
+      events.abort()
+      await until(() => briefRow(cli, busyLead).state === "unavailable", "remote outage after continuation")
+      const quietBefore = await syntheticMessages(owner, busyLead)
+      const requestsBefore = requests.length
+      disconnected = false
+      events = new AbortController()
+      await until(() => briefRow(cli, busyLead).state === "active" && briefRow(cli, busyLead).execution === "idle",
+        "remote reconnect after continuation")
+      await Bun.sleep(750)
+      assert.equal((await syntheticMessages(owner, busyLead)).length, quietBefore.length, "HTTPS reconnect duplicated continuation")
+      assert.equal(requests.length, requestsBefore, "HTTPS reconnect started a model turn")
+      assert(!readyOf(cli, home, busyLead), "claimed remote continuation returned after reconnect")
+      assert.equal((await userMessages(owner, busyLead)).length, 0)
+      console.log("PASS: HTTPS reconnect after a claimed continuation sends no duplicate")
+
+      // Registered while remote lead idle after its ready reply.
+      const idleMarker = "verify-remote-idle-ready"
+      turnScript = { marker: idleMarker, tools: [readyTool()], reply: "Ready for verification.", seen: 0 }
+      try {
+        await owner(`session/${idleLead}/synthetic`, { text: idleMarker })
+        await wait(owner, idleLead)
+      } finally {
+        turnScript = undefined
+      }
+      await until(() => briefRow(cli, idleLead).state === "active" && briefRow(cli, idleLead).execution === "idle",
+        "remote idle ready lead status")
+      const idleKnown = await syntheticIDs(owner, idleLead)
+      const idleBefore = requests.length
+      const idleHome = list(await main(`session/${home}/message?limit=100`)).length
+      await register(idleLead, key, step, "register the remote idle ready lead", "One step registered.")
+      const idleHomeAfter = list(await main(`session/${home}/message?limit=100`)).length
+      assert(idleHomeAfter > idleHome, "remote idle registration did not record a Glitch turn")
+      const idleAutomatic = await finishReady(idleLead, idleKnown)
+      assert(idleAutomatic.text.includes(step), idleAutomatic.text)
+      assert.equal(requests.length, idleBefore + 3, "remote idle registration added unexpected model turns")
+      assert.equal(list(await main(`session/${home}/message?limit=100`)).length, idleHomeAfter, "Glitch took another turn")
+      assert(!Object.hasOwn(await activeSessions(main), home), "Glitch was active during remote idle continuation")
+      console.log("PASS: HTTPS continuation registered idle after a ready reply dispatches one step")
+
+      cli("untrack", busyLead)
+      cli("untrack", idleLead)
+      cli("detach")
+    })
+  }))
+})
+
 const lab = Effect.gen(function*() {
   const dir = yield* Effect.acquireRelease(
     Effect.sync(() => realpathSync(mkdtempSync(join(tmpdir(), "companion-")))),
@@ -3681,7 +4370,11 @@ const lab = Effect.gen(function*() {
   }
   if (process.env.BROSKI_LAB_SLICE) {
     cli("setup")
-    yield* statusPath(dir,env,cli)
+    if (process.env.BROSKI_LAB_SLICE === "continuation") {
+      yield* continuationBaseline(dir,env,cli)
+      yield* continuationLocal(dir,env,cli)
+      yield* continuationHttps(dir,env,cli)
+    } else yield* statusPath(dir,env,cli)
     return
   }
   const marker = "check the synthetic build"
@@ -3714,12 +4407,21 @@ const lab = Effect.gen(function*() {
       cli("setup")
       // Simulate the schema in the previous release after an in-place upgrade.
       using old = new Database(`${dir}/data/broski/broski.db`, { readwrite: true, create: false })
+      const beforeContinuations = (db: Database) => {
+        for (const { name } of db.query<{ name: string }, []>(
+          "SELECT name FROM sqlite_schema WHERE type='trigger' AND name GLOB 'ready_*'").all())
+          db.run(`DROP TRIGGER "${name}"`)
+        db.run("DROP VIEW IF EXISTS ready_assignments")
+        db.run("DROP TABLE IF EXISTS ready")
+      }
+      beforeContinuations(old)
       old.run("DROP VIEW follow_up")
       old.run("DROP TABLE project_notices")
       old.run("DROP TABLE admissions")
       old.run("DROP TABLE project_status")
       old.run("ALTER TABLE projects DROP COLUMN owner")
       assert(cli("brief").includes(marker))
+      beforeContinuations(old)
       old.run("ALTER TABLE project_status DROP COLUMN active_children")
       old.run("ALTER TABLE project_status DROP COLUMN total_children")
       assert(cli("brief").includes(marker))
@@ -3731,6 +4433,7 @@ const lab = Effect.gen(function*() {
       assert(old.query("SELECT name FROM pragma_table_info('project_status') WHERE name='background'").get())
       old.run("ALTER TABLE project_status DROP COLUMN background")
       assert(cli("brief").includes(marker))
+      beforeContinuations(old)
       old.run("ALTER TABLE projects DROP COLUMN generation")
       assert(cli("--sources",home).includes(project))
       old.run("DROP VIEW follow_up")
@@ -3744,6 +4447,7 @@ const lab = Effect.gen(function*() {
         const grants = JSON.parse(cli("--sources",home)) as Array<{source:string; revision:number; generation:number}>
         {
           using legacy = new Database(`${dir}/data/broski/broski.db`, { readwrite: true, create: false })
+          beforeContinuations(legacy)
           for (const column of columns) legacy.run(`ALTER TABLE project_status DROP COLUMN ${column}`)
         }
         const refreshed = execFileSync(`${dir}/bin/broski`, [op,home], {

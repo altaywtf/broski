@@ -302,6 +302,39 @@ and the assignment neither cancelled nor already verified. Verification
 ends follow-up and handoff but keeps access. Untracking removes the
 project and its evidence.
 
+### Continue one approved step
+
+With coordinator mode on, the adopted assistant can arrange for a lead
+to resume once while the assistant is idle. Both services need the updated
+plugin. For example, if you already approved a build and its tests:
+
+1. Agree on a fresh key such as `build-passed`. Each key works once per
+   assignment, even if withdrawn. Tell the lead to call
+   `broski_ready` with that key as its last tool only if the build passes
+   and the tests can proceed. Skip it on failure, a blocker or an approval
+   request.
+2. Ask the assistant to use `broski_continue` with the exact conversation
+   link, the same key and the step `Run the approved tests`. It can do this
+   during the build or after the lead signals readiness. Pending steps
+   expire after 24 hours.
+3. Broski checks the same turn for a successful finish and the matching
+   tool call. It checks the assignment and pending work again before sending
+   a synthetic message. Idle status, a text reply or a missing verified
+   outcome alone cannot start a turn.
+
+Check `continuation` in `broski brief`. `armed` means pending. `claimed`
+means Broski consumed the step, even if delivery couldn't be confirmed.
+To withdraw a pending step, use `broski_continue` with the same link and
+key and `step: null`. New user or device input in the adopted conversation
+also cancels the pending step. While the lead is still working, the
+assistant can register a replacement with a fresh key in a new message.
+`broski coordinator ses_home off` disables continuation
+for all assignments. Neither operation retracts a delivery already claimed.
+If the service stops after claiming a step, check the lead's history.
+Broski won't retry an uncertain delivery.
+Before rolling back to an older plugin, turn coordinator mode off and
+check that no steps remain armed. Re-enable it after verifying the store.
+
 ### One remote handoff
 
 Both external routes support [handoffs](#handoffs) to stock OpenCode without

@@ -70,11 +70,12 @@ priv fn companion_schema() -> bool needs { Storage } {
         LEFT JOIN project_notices n ON n.revision=p.revision AND n.kind='handoff'
         LEFT JOIN admissions a ON a.revision=p.revision AND a.kind='handoff'
         WHERE p.cancelled IS NULL AND p.latest IS NULL AND p.coverage='current'
-            AND s.execution='idle' AND s.verified IS NULL"#)
+            AND s.execution='idle' AND s.verified IS NULL"#) &&
+    ready_schema()
 }
 
 priv fn companion_schema_current() -> bool needs { Storage } {
-    Storage.step("SELECT count(*) FROM sqlite_schema WHERE name IN ('companion','coordinator','model_routes','projects','project_notices','project_status','admissions','remote_handoffs','paused_handoffs','follow_up')","","") == 10 &&
+    Storage.step("SELECT count(*) FROM sqlite_schema WHERE name IN ('companion','coordinator','model_routes','projects','project_notices','project_status','admissions','remote_handoffs','paused_handoffs','follow_up','ready','ready_assignments','ready_armed_revision','ready_revision_key','ready_projects_update','ready_projects_delete','ready_status_update','ready_coordinator_delete','ready_paused_insert','ready_notices_insert')","","") == 20 &&
     Storage.step("SELECT count(*) FROM pragma_table_info('projects') WHERE name IN ('owner','generation','title')","","") == 3 &&
     Storage.step("SELECT count(*) FROM pragma_table_info('project_status') WHERE name IN ('reason','background','active_children','total_children')","","") == 4
 }
@@ -118,6 +119,11 @@ priv fn project_sources() -> Option<str> needs { Storage } {
           (SELECT state FROM remote_handoffs r WHERE r.revision=projects.revision
             AND r.source=projects.source AND r.identity=coalesce(project_status.identity,'')
             AND r.owner=projects.owner AND r.assignment=projects.task),''),
+        'ready',json((SELECT json_object('step',r.step,'anchor',r.anchor,'request',r.request,
+            'key',r.key,'advance',CASE WHEN r.advance=1 THEN json('true') ELSE json('false') END)
+            FROM ready r JOIN ready_assignments a ON a.source=r.source AND a.revision=r.revision AND a.identity=r.identity
+            WHERE r.revision=projects.revision AND r.state='armed'
+              AND r.created_at >= CAST(unixepoch('subsec')*1000 AS INTEGER) - 86400000)),
         'receipts',json((SELECT json_group_array(json_object('id',receipt,'kind',kind,'observed',a.observed)) FROM admissions a WHERE a.revision=projects.revision)),
         -- Until v0.5.0: plugins up to v0.3.0 require 'pending' and can stay loaded through an upgrade.
         'pending',0,
@@ -412,6 +418,8 @@ priv fn companion_brief(include_private: bool) -> Option<str> needs { Storage } 
              WHERE n.revision=projects.revision AND n.kind='handoff'),
             (SELECT 'paused' FROM paused_handoffs WHERE revision=projects.revision)),
         'execution',coalesce(execution,'unknown'),'observed_ms',observed,
+        'continuation',(SELECT CASE WHEN r.state='armed' AND r.created_at<=unixepoch('subsec')*1000-86400000
+            THEN 'expired' ELSE r.state END FROM ready r WHERE r.revision=projects.revision ORDER BY r.id DESC LIMIT 1),
         'action',action,'action_seen_ms',action_seen,'verified_outcome',verified,'verified_ms',verified_at,
         'outstanding',cancelled IS NULL AND verified IS NULL,
         'intervention',CASE WHEN EXISTS(SELECT 1 FROM follow_up f WHERE f.revision=projects.revision) THEN 'follow-up' END,

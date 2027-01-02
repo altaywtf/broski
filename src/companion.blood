@@ -57,7 +57,7 @@ priv fn set_model(role: str, model: str) -> bool needs { Storage } {
 
 priv fn companion_command(name: str) -> bool {
     match name {
-        "setup" | "adopt" | "coordinator" | "model" | "track" | "handoff-remote" | "verify-outcome" | "untrack" | "brief" | "detach" | "--coordinator" | "--sources" | "--refresh" | "--sync" | "--observe" | "--route" | "--notice" | "--admitted" | "--handoff-remote" | "--follow" | "--version" => true
+        "setup" | "adopt" | "coordinator" | "model" | "track" | "handoff-remote" | "verify-outcome" | "untrack" | "brief" | "detach" | "--coordinator" | "--sources" | "--refresh" | "--sync" | "--observe" | "--route" | "--notice" | "--admitted" | "--handoff-remote" | "--follow" | "--ready" | "--withdraw" | "--claim-ready" | "--version" => true
         _ => false
     }
 }
@@ -198,7 +198,7 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
     if !setup && op != "brief" && op != "detach" && op != "--coordinator" && !sdk_id(session,"ses_") {
         return report(COMPANION_USAGE,2)?
     }
-    let batch = if op == "--refresh" || op == "--sync" || op == "--observe" || op == "--notice" || op == "--admitted" || op == "--handoff-remote" { std.sys.Stdio.read_all_bytes(std.u64.MAX)? } else { std.bytes.Bytes.new() }
+    let batch = if op == "--refresh" || op == "--sync" || op == "--observe" || op == "--notice" || op == "--admitted" || op == "--handoff-remote" || op == "--ready" || op == "--withdraw" || op == "--claim-ready" { std.sys.Stdio.read_all_bytes(std.u64.MAX)? } else { std.bytes.Bytes.new() }
     defer Storage.close()
     if op == "--coordinator" {
         if Storage.reader() != 1 { return report_reason(STORE_UNREADABLE, "store-unreadable", 2)? }
@@ -393,6 +393,20 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
             .Unknown => return report_reason("Remote handoff may already be reserved.","reservation-unknown",2)?,
         }
     }
+    if (op == "--ready" || op == "--withdraw" || op == "--claim-ready") && args.len() == 2 {
+        if !companion_schema() { return report_reason("Cannot upgrade store. Run broski setup.","store-unreadable",2)? }
+        if op == "--ready" || op == "--claim-ready" {
+            let ready = std.json.decode_bytes<Ready>(batch.view_of()) catch {
+                std.json.Bad { .. } => return report_reason("Invalid continuation.","invalid-data",2)?
+            }
+            if op == "--ready" { return report_ready(register_ready(session, ready))? }
+            return report_ready(claim_ready(session, ready))?
+        }
+        let withdrawal = std.json.decode_bytes<ReadyWithdrawal>(batch.view_of()) catch {
+            std.json.Bad { .. } => return report_reason("Invalid continuation.","invalid-data",2)?
+        }
+        return report_ready(withdraw_ready(session, withdrawal))?
+    }
     if op == "--notice" && args.len() == 2 {
         let notice = std.json.decode_bytes<ProjectNotice>(batch.view_of()) catch {
             std.json.Bad { .. } => return report_reason("Invalid notice.","invalid-data",2)?
@@ -448,6 +462,21 @@ priv fn companion(args: Vec<str>) -> u8 needs { Storage, std.sys.Stdio, std.sys.
         return report_reason(INVALID_DATA, "invalid-data", 2)?
     }
     report(COMPANION_USAGE,2)?
+}
+
+priv fn report_ready(result: ReadyResult) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if result is .Saved { return report("saved",0)? }
+    if result is .Invalid { return report_reason("Invalid continuation.","invalid-data",2)? }
+    if result is .Busy { return report_reason(STORE_BUSY,"busy",2)? }
+    if result is .Unreadable { return report_reason(STORE_UNREADABLE,"store-unreadable",2)? }
+    if result is .Reserved { return report_reason("Duplicate, stale or unavailable.","reserved",2)? }
+    if result is .Admitted { return report_reason("Duplicate, stale or unavailable.","admitted",2)? }
+    if result is .Cancelled { return report_reason("Duplicate, stale or unavailable.","cancelled",2)? }
+    if result is .Review { return report_reason("Duplicate, stale or unavailable.","review",2)? }
+    if result is .Completed { return report_reason("Duplicate, stale or unavailable.","completed",2)? }
+    if result is .Paused { return report_reason("Continuation paused.","paused",2)? }
+    if result is .ReservationUnknown { return report_reason("Continuation may already be reserved.","reservation-unknown",2)? }
+    report_reason("Duplicate, stale or unavailable.","changed",2)?
 }
 
 priv fn show_record(record: Option<str>) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {

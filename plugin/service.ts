@@ -219,7 +219,7 @@ function pool(id: string) {
             service.client = connect(endpoint, scope, clocks)
             for await (const event of service.client.event.subscribe({ signal: scope, onActivity: activity,
               types: ["session.created","session.deleted","session.moved","session.archived","session.unarchived",
-                "session.execution.started","session.execution.succeeded","session.execution.failed","session.execution.interrupted",
+                "session.idle","session.execution.started","session.execution.succeeded","session.execution.failed","session.execution.interrupted",
                 "session.inbox.enqueued","session.inbox.delivered","session.inbox.cancelled","session.synthetic",
                 "session.revert.staged","session.revert.cleared","session.tool.success","experimental.job.updated","rpc.broski.message"] })) {
               if (scope.aborted) break

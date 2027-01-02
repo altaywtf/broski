@@ -889,3 +889,509 @@ test("adopting again is newer, keeps tracked tasks and leaves a refused adoption
   cli(["adopt", "ses_other"], undefined, 2)
   expect(adopted()).toBe(second)
 })
+
+const sourceRow = (source: string) => sources().find((row: { source: string }) => row.source === source)!
+const syncSource = (source: string, extra: Record<string, unknown> = {}) => {
+  const grant = sourceRow(source)
+  cli(["--sync", home], [{
+    source, revision: grant.revision, generation: grant.generation,
+    identity: "fixture", coverage: "current", execution: "idle",
+    active_children: 0, total_children: 0, ...extra,
+  }])
+  return sourceRow(source)
+}
+const trackIdle = (source: string, extra: Record<string, unknown> = {}) => {
+  cli(["track", source, "Keep work moving"])
+  const grant = sourceRow(source)
+  cli(["--sync", home], [{
+    source, revision: grant.revision, generation: grant.generation,
+    identity: "fixture", coverage: "current", execution: "idle",
+    active_children: 0, total_children: 0, ...extra,
+  }])
+  return sourceRow(source)
+}
+const readyInput = (source: string, extra: Record<string, unknown> = {}) => {
+  const grant = sourceRow(source)
+  return {
+    source, revision: grant.revision, generation: grant.generation,
+    identity: grant.identity || "fixture", step: "Run the focused check next",
+    anchor: "msg_anchor", request: "msg_request", key: "lead_done_key", advance: false,
+    ...extra,
+  }
+}
+
+test("explicit continuation arms once on idle, stays private and claims only once", () => {
+  const source = "ses_continue_idle"
+  const step = "Run the focused check next"
+  cli(["coordinator", home, "on"])
+  trackIdle(source)
+  expect(sourceRow(source).ready).toBeNull()
+  expect(rows()[0]).not.toHaveProperty("ready")
+  const ready = readyInput(source)
+  expect(cli(["--ready", home], ready)).toBe("saved")
+  expect(sourceRow(source).ready).toEqual({
+    step, anchor: ready.anchor, request: ready.request, key: ready.key, advance: false,
+  })
+  expect(brief()).not.toContain(step)
+  expect(brief()).not.toContain(ready.request)
+  expect(brief()).toContain('"continuation":"armed"')
+  expect(brief()).not.toContain(ready.key)
+  expect(JSON.stringify(rows())).not.toContain(step)
+  expect(cli(["--route", source])).not.toContain(step)
+  expect(cli(["--coordinator"])).not.toContain(step)
+
+  const fresh = syncSource(source)
+  expect(fresh.generation).toBeGreaterThan(ready.generation)
+  expect(fresh.ready).not.toBeNull()
+  let result = runCli(["--claim-ready", home], ready, 2)
+  expect(reasonOf(result)).toBe("changed")
+  expect(sourceRow(source).ready).not.toBeNull()
+  result = runCli(["--ready", home], { ...ready, generation: fresh.generation, anchor: "msg_other_anchor", request: "msg_other_request" }, 2)
+  expect(reasonOf(result)).toBe("reserved")
+  expect(sourceRow(source).ready.request).toBe(ready.request)
+
+  const current = { ...ready, generation: fresh.generation }
+  expect(cli(["--claim-ready", home], current)).toBe("saved")
+  expect(brief()).toContain('"continuation":"claimed"')
+  expect(sourceRow(source).ready).toBeNull()
+  result = runCli(["--claim-ready", home], current, 2)
+  expect(reasonOf(result)).toBe("reserved")
+  result = runCli(["--ready", home], { ...current, anchor: "msg_third_anchor" }, 2)
+  expect(reasonOf(result)).toBe("reserved")
+  result = runCli(["--ready", home], { ...current, request: "msg_third_request" }, 2)
+  expect(reasonOf(result)).toBe("reserved")
+})
+
+test("one assistant message can register independent steps for different leads", () => {
+  cli(["coordinator", home, "on"])
+  for (const source of ["ses_first", "ses_second"]) {
+    trackIdle(source)
+    expect(cli(["--ready", home], readyInput(source))).toBe("saved")
+  }
+  for (const source of ["ses_first", "ses_second"]) {
+    const ready = readyInput(source)
+    expect(cli(["--claim-ready", home], ready)).toBe("saved")
+    expect(reasonOf(runCli(["--ready", home], { ...ready, anchor: "msg_later", key: "different" }, 2))).toBe("reserved")
+  }
+})
+
+test("running continuation registration advances once through idle", () => {
+  const source = "ses_continue_running"
+  const step = "Finish the running task, then continue"
+  cli(["coordinator", home, "on"])
+  cli(["track", source, "Continue running work"])
+  let grant = sourceRow(source)
+  cli(["--sync", home], [{
+    source, revision: grant.revision, generation: grant.generation, identity: "fixture",
+    coverage: "current", execution: "running", active_children: 0, total_children: 0,
+  }])
+  grant = sourceRow(source)
+  const ready = readyInput(source, { step, key: "done-after-run", advance: true })
+  expect(cli(["--ready", home], ready)).toBe("saved")
+  expect(sourceRow(source).ready).toMatchObject({ key: "done-after-run", advance: true })
+  let result = runCli(["--claim-ready", home], ready, 2)
+  expect(reasonOf(result)).toBe("changed")
+  expect(sourceRow(source).ready).not.toBeNull()
+
+  const idle = syncSource(source)
+  expect(idle.ready).toMatchObject({ step, key: "done-after-run", advance: true })
+  const current = { ...ready, generation: idle.generation }
+  expect(cli(["--claim-ready", home], current)).toBe("saved")
+  expect(sourceRow(source).ready).toBeNull()
+})
+
+test("advance must match the assignment execution at registration", () => {
+  cli(["coordinator", home, "on"])
+  const source = "ses_continue_advance"
+  cli(["track", source, "Match execution"])
+  const grant = sourceRow(source)
+  cli(["--sync", home], [{
+    source, revision: grant.revision, generation: grant.generation, identity: "fixture",
+    coverage: "current", execution: "running", active_children: 0, total_children: 0,
+  }])
+  let result = runCli(["--ready", home], readyInput(source, { advance: false }), 2)
+  expect(reasonOf(result)).toBe("changed")
+  expect(sourceRow(source).ready).toBeNull()
+  syncSource(source)
+  result = runCli(["--ready", home], readyInput(source, { advance: true }), 2)
+  expect(reasonOf(result)).toBe("changed")
+  expect(sourceRow(source).ready).toBeNull()
+})
+
+test("only a withdrawn busy step can be replaced at the same anchor with a fresh request and key", () => {
+  const source = "ses_replace"
+  cli(["coordinator", home, "on"])
+  trackIdle(source, { execution: "running" })
+  const first = readyInput(source, { advance: true })
+  expect(cli(["--ready", home], first)).toBe("saved")
+  expect(cli(["--withdraw", home], { source, revision: first.revision, request: first.request })).toBe("saved")
+  const next = { ...first, request: "msg_new", key: "new" }
+  for (const invalid of [{ ...next, key: first.key }, { ...next, request: first.request }])
+    expect(reasonOf(runCli(["--ready", home], invalid, 2))).toBe("reserved")
+  expect(cli(["--ready", home], next)).toBe("saved")
+  expect(runCli(["--withdraw", home], { source, revision: first.revision, request: first.request }, 2).status).toBe(2)
+  expect(sourceRow(source).ready.request).toBe(next.request)
+})
+
+test("withdrawal matches an optional request and keeps request and anchor history", () => {
+  const source = "ses_continue_withdraw"
+  cli(["coordinator", home, "on"])
+  trackIdle(source)
+  const ready = readyInput(source)
+  expect(cli(["--ready", home], ready)).toBe("saved")
+  let result = runCli(["--withdraw", home], { source, revision: ready.revision, request: "msg_other_request" }, 2)
+  expect(reasonOf(result)).toBe("changed")
+  expect(sourceRow(source).ready).toMatchObject({ request: ready.request })
+  expect(cli(["--withdraw", home], { source, revision: ready.revision, request: ready.request })).toBe("saved")
+  expect(sourceRow(source).ready).toBeNull()
+  expect(cli(["--withdraw", home], { source, revision: ready.revision, request: ready.request })).toBe("saved")
+  result = runCli(["--claim-ready", home], ready, 2)
+  expect(reasonOf(result)).toBe("reserved")
+
+  result = runCli(["--ready", home], { ...ready, anchor: "msg_withdraw_anchor" }, 2)
+  expect(reasonOf(result)).toBe("reserved")
+  result = runCli(["--ready", home], { ...ready, request: "msg_withdraw_request" }, 2)
+  expect(reasonOf(result)).toBe("reserved")
+
+  const second = { ...ready, key: "next", anchor: "msg_withdraw_anchor_2", request: "msg_withdraw_request_2" }
+  expect(cli(["--ready", home], second)).toBe("saved")
+  expect(cli(["--withdraw", home], { source, revision: second.revision })).toBe("saved")
+  expect(sourceRow(source).ready).toBeNull()
+})
+
+test("holds, cancellation, archive and completion invalidate armed continuations", () => {
+  cli(["coordinator", home, "on"])
+  const source = "ses_continue_hold"
+  trackIdle(source)
+  const ready = readyInput(source)
+  expect(cli(["--ready", home], ready)).toBe("saved")
+  const held = syncSource(source, { latest: "msg_user_wait" })
+  expect(sourceRow(source).ready).toBeNull()
+  let result = runCli(["--claim-ready", home], { ...ready, generation: held.generation }, 2)
+  expect(reasonOf(result)).toBe("review")
+  const cleared = syncSource(source, { latest: "" })
+  expect(cleared.ready).toBeNull()
+  result = runCli(["--claim-ready", home], { ...ready, generation: cleared.generation }, 2)
+  expect(result.status).toBe(2)
+
+  const cancelled = "ses_continue_cancelled"
+  trackIdle(cancelled)
+  const cancelReady = readyInput(cancelled, { anchor: "msg_cancel_anchor", request: "msg_cancel_request" })
+  expect(cli(["--ready", home], cancelReady)).toBe("saved")
+  syncSource(cancelled, { latest: "msg_stop", cancel: "msg_stop" })
+  expect(sourceRow(cancelled)).toBeUndefined()
+  result = runCli(["--claim-ready", home], cancelReady, 2)
+  expect(reasonOf(result)).toBe("cancelled")
+
+  const archived = "ses_continue_archived"
+  trackIdle(archived)
+  const archiveReady = readyInput(archived, { anchor: "msg_archive_anchor", request: "msg_archive_request" })
+  expect(cli(["--ready", home], archiveReady)).toBe("saved")
+  const beforeArchive = sourceRow(archived)
+  cli(["--sync", home], [{
+    source: archived, revision: beforeArchive.revision, generation: beforeArchive.generation,
+    identity: "fixture", coverage: "archived",
+  }])
+  expect(sourceRow(archived)).toBeUndefined()
+  result = runCli(["--claim-ready", home], archiveReady, 2)
+  expect(reasonOf(result)).toBe("cancelled")
+
+  const downgraded = "ses_continue_downgrade"
+  trackIdle(downgraded)
+  const downReady = readyInput(downgraded, { anchor: "msg_down_anchor", request: "msg_down_request", key: "down_key" })
+  expect(cli(["--ready", home], downReady)).toBe("saved")
+  syncSource(downgraded, { coverage: "unavailable", reason: "offline" })
+  expect(sourceRow(downgraded).ready).toBeNull()
+  syncSource(downgraded)
+  expect(sourceRow(downgraded).ready).toBeNull()
+  expect(runCli(["--claim-ready", home], { ...downReady, generation: sourceRow(downgraded).generation }, 2).status).toBe(2)
+
+  const completed = "ses_continue_completed"
+  trackIdle(completed)
+  const doneReady = readyInput(completed, { anchor: "msg_done_anchor", request: "msg_done_request" })
+  expect(cli(["--ready", home], doneReady)).toBe("saved")
+  const acted = syncSource(completed, { action: "msg_action" })
+  cli(["verify-outcome", completed, "msg_action"])
+  expect(sourceRow(completed).ready).toBeNull()
+  result = runCli(["--claim-ready", home], { ...doneReady, generation: acted.generation }, 2)
+  expect(reasonOf(result)).toBe("completed")
+})
+
+test("pause, coordinator off, detach and untrack invalidate armed continuations without resurrection", () => {
+  cli(["coordinator", home, "on"])
+  const source = "ses_continue_coordinator"
+  trackIdle(source)
+  const ready = readyInput(source)
+  expect(cli(["--ready", home], ready)).toBe("saved")
+  cli(["coordinator", home, "off"])
+  expect(sourceRow(source).ready).toBeNull()
+  cli(["coordinator", home, "on"])
+  expect(sourceRow(source).ready).toBeNull()
+  expect(runCli(["--claim-ready", home], ready, 2).status).toBe(2)
+
+  const remote = "ses_continue_paused"
+  cli(["track", remote, "Check build", "https://fixture.invalid", "fixture", "1", "/project", "remote", "fixture"])
+  const remoteGrant = sourceRow(remote)
+  cli(["--sync", home], [{
+    source: remote, revision: remoteGrant.revision, generation: remoteGrant.generation,
+    identity: "fixture", coverage: "current", execution: "idle",
+    active_children: 0, total_children: 0,
+  }])
+  const remoteReady = readyInput(remote, { anchor: "msg_remote_anchor", request: "msg_remote_request" })
+  expect(cli(["--ready", home], remoteReady)).toBe("saved")
+  cli(["handoff-remote", remote, "off"])
+  expect(sourceRow(remote)).toMatchObject({ remote_handoff: "paused", ready: null })
+  expect(reasonOf(runCli(["--claim-ready", home], remoteReady, 2))).toBe("paused")
+
+  const untracked = "ses_continue_untracked"
+  trackIdle(untracked)
+  const untrackReady = readyInput(untracked, { anchor: "msg_untrack_anchor", request: "msg_untrack_request" })
+  expect(cli(["--ready", home], untrackReady)).toBe("saved")
+  cli(["untrack", untracked])
+  expect(sources().some((row: { source: string }) => row.source === untracked)).toBe(false)
+  cli(["track", untracked, "Fresh task"])
+  const fresh = sourceRow(untracked)
+  cli(["--sync", home], [{
+    source: untracked, revision: fresh.revision, generation: fresh.generation,
+    identity: "fixture", coverage: "current", execution: "idle",
+    active_children: 0, total_children: 0,
+  }])
+  expect(reasonOf(runCli(["--ready", home], {
+    ...untrackReady, revision: fresh.revision, generation: sourceRow(untracked).generation,
+  }, 2))).toBe("reserved")
+
+  const detached = "ses_continue_detached"
+  trackIdle(detached)
+  const detachReady = readyInput(detached, { anchor: "msg_detach_anchor", request: "msg_detach_request" })
+  expect(cli(["--ready", home], detachReady)).toBe("saved")
+  cli(["detach"])
+  expect(sources()).toBeNull()
+})
+
+test("continuation refuses active children, unknown children, stale pins and pending handoffs", () => {
+  cli(["coordinator", home, "on"])
+  const source = "ses_continue_guards"
+  trackIdle(source)
+  let result = runCli(["--ready", home], readyInput(source, { identity: "other" }), 2)
+  expect(reasonOf(result)).toBe("changed")
+  result = runCli(["--ready", home], readyInput(source, { generation: sourceRow(source).generation - 1 }), 2)
+  expect(reasonOf(result)).toBe("changed")
+  result = runCli(["--ready", home], readyInput(source, { step: "x".repeat(513) }), 2)
+  expect(reasonOf(result)).toBe("invalid-data")
+  result = runCli(["--ready", home], readyInput(source, { key: "bad key" }), 2)
+  expect(reasonOf(result)).toBe("invalid-data")
+  result = runCli(["--ready", home], readyInput(source, { anchor: "ses_wrong" }), 2)
+  expect(reasonOf(result)).toBe("invalid-data")
+  result = runCli(["--ready", home], { ...readyInput(source), key: undefined }, 2)
+  expect(reasonOf(result)).toBe("invalid-data")
+
+  const unknownChildren = "ses_continue_unknown_children"
+  trackIdle(unknownChildren, { active_children: -1, total_children: -1 })
+  expect(reasonOf(runCli(["--ready", home], readyInput(unknownChildren), 2))).toBe("changed")
+
+  const pending = "ses_continue_pending"
+  const grant = trackIdle(pending)
+  const notice = { revision: grant.revision, kind: "handoff", topic: "general", message: "msg_original" }
+  cli(["--notice", pending], notice)
+  expect(reasonOf(runCli(["--ready", home], readyInput(pending), 2))).toBe("reserved")
+  cli(["--admitted", pending], { ...notice, receipt: "msg_received" })
+  expect(reasonOf(runCli(["--ready", home], readyInput(pending), 2))).toBe("admitted")
+  const observed = syncSource(pending, {
+    generation: sourceRow(pending).generation,
+    deliveries: [{ id: "msg_received", state: "observed" }],
+  })
+  expect(cli(["--ready", home], readyInput(pending, { generation: observed.generation }))).toBe("saved")
+
+  const children = "ses_continue_children"
+  trackIdle(children)
+  const childReady = readyInput(children, { anchor: "msg_child_anchor", request: "msg_child_request" })
+  expect(cli(["--ready", home], childReady)).toBe("saved")
+  const busy = syncSource(children, { active_children: 1 })
+  expect(sourceRow(children).ready).toBeNull()
+  expect(runCli(["--claim-ready", home], { ...childReady, generation: busy.generation }, 2).status).toBe(2)
+})
+
+test("old schema upgrades safely and older writers still invalidate armed continuations", () => {
+  const source = "ses_continue_migrate"
+  cli(["coordinator", home, "on"])
+  trackIdle(source)
+  const ready = readyInput(source)
+  expect(cli(["--ready", home], ready)).toBe("saved")
+  const db = new Database(`${root}/data/broski/broski.db`, { readwrite: true })
+  try {
+    const oldNames = db.query("SELECT count(*) AS n FROM sqlite_schema WHERE name IN ('companion','coordinator','model_routes','projects','project_notices','project_status','admissions','remote_handoffs','paused_handoffs','follow_up')").get() as { n: number }
+    expect(oldNames.n).toBe(10)
+    // An older writer updating the project directly still invalidates through the schema.
+    db.run("UPDATE projects SET latest='msg_old_hold' WHERE source=?", [source])
+  } finally {
+    db.close()
+  }
+  expect(sourceRow(source).ready).toBeNull()
+
+  // Simulate a store created before the continuation objects existed.
+  const legacy = new Database(`${root}/data/broski/broski.db`, { readwrite: true })
+  try {
+    for (const trigger of [
+      "ready_projects_update", "ready_projects_delete", "ready_status_update",
+      "ready_coordinator_delete", "ready_paused_insert", "ready_notices_insert",
+    ]) legacy.run(`DROP TRIGGER IF EXISTS ${trigger}`)
+    legacy.run("DROP VIEW IF EXISTS ready_assignments")
+    legacy.run("DROP INDEX IF EXISTS ready_armed_revision")
+    legacy.run("DROP INDEX IF EXISTS ready_revision_key")
+    legacy.run("DROP TABLE IF EXISTS ready")
+  } finally {
+    legacy.close()
+  }
+  const upgraded = syncSource(source, { latest: "" })
+  expect(upgraded.ready).toBeNull()
+  const next = readyInput(source, { anchor: "msg_upgrade_anchor", request: "msg_upgrade_request" })
+  expect(cli(["--ready", home], next)).toBe("saved")
+  expect(sourceRow(source).ready).toMatchObject({ anchor: next.anchor, request: next.request })
+})
+
+test("a key cannot be re-registered for the same revision with a later anchor and different request", () => {
+  cli(["coordinator", home, "on"])
+  const busy = "ses_continue_key_busy"
+  cli(["track", busy, "Busy step"])
+  const grant = sourceRow(busy)
+  cli(["--sync", home], [{
+    source: busy, revision: grant.revision, generation: grant.generation, identity: "fixture",
+    coverage: "current", execution: "running", active_children: 0, total_children: 0,
+  }])
+  const busyReady = readyInput(busy, {
+    step: "Busy next step", anchor: "msg_busy_anchor", request: "msg_busy_request",
+    key: "same_key", advance: true,
+  })
+  expect(cli(["--ready", home], busyReady)).toBe("saved")
+  const idle = syncSource(busy)
+  expect(cli(["--claim-ready", home], { ...busyReady, generation: idle.generation })).toBe("saved")
+  expect(sourceRow(busy).ready).toBeNull()
+  let result = runCli(["--ready", home], readyInput(busy, {
+    step: "Later retry step", anchor: "msg_later_anchor", request: "msg_different_request",
+    key: "same_key", advance: false,
+  }), 2)
+  expect(reasonOf(result)).toBe("reserved")
+  expect(sourceRow(busy).ready).toBeNull()
+
+  const withdrawn = "ses_continue_key_withdrawn"
+  trackIdle(withdrawn)
+  const first = readyInput(withdrawn, { anchor: "msg_w_anchor1", request: "msg_w_req1", key: "withdraw_key" })
+  expect(cli(["--ready", home], first)).toBe("saved")
+  expect(cli(["--withdraw", home], { source: withdrawn, revision: first.revision })).toBe("saved")
+  result = runCli(["--ready", home], {
+    ...first, anchor: "msg_w_anchor2", request: "msg_w_req2", step: "Later withdrawn step",
+  }, 2)
+  expect(reasonOf(result)).toBe("reserved")
+  expect(sourceRow(withdrawn).ready).toBeNull()
+})
+
+test("armed readiness expires after its bounded interval and terminal values are erased", () => {
+  cli(["coordinator", home, "on"])
+  const source = "ses_continue_expiry"
+  trackIdle(source)
+  const ready = readyInput(source, { step: "expires after a day" })
+  expect(cli(["--ready", home], ready)).toBe("saved")
+  const path = `${root}/data/broski/broski.db`
+  {
+    const db = new Database(path, { readwrite: true })
+    try {
+      db.run("UPDATE ready SET created_at=0 WHERE request=?", [ready.request])
+    } finally {
+      db.close()
+    }
+  }
+  expect(sourceRow(source).ready).toBeNull()
+  let result = runCli(["--claim-ready", home], ready, 2)
+  expect(reasonOf(result)).toBe("reserved")
+  {
+    const db = new Database(path, { readwrite: true })
+    try {
+      const row = db.query("SELECT state, reason, step, identity, request, anchor, key FROM ready WHERE request=?").get(ready.request) as Record<string, unknown>
+      expect(row).toMatchObject({
+        state: "invalidated", reason: "expired", step: "", identity: "",
+        request: ready.request, anchor: ready.anchor, key: ready.key,
+      })
+      db.run("UPDATE ready SET created_at=0 WHERE request=?", [ready.request])
+    } finally {
+      db.close()
+    }
+  }
+
+  const fresh = { ...ready, anchor: "msg_expiry_anchor2", request: "msg_expiry_request2", key: "expiry_key2" }
+  expect(cli(["--ready", home], fresh)).toBe("saved")
+  {
+    const db = new Database(path, { readwrite: true })
+    try {
+      db.run("UPDATE ready SET created_at=0 WHERE request=?", [fresh.request])
+    } finally {
+      db.close()
+    }
+  }
+  expect(sourceRow(source).ready).toBeNull()
+  const third = { ...ready, anchor: "msg_expiry_anchor3", request: "msg_expiry_request3", key: "expiry_key3" }
+  expect(cli(["--ready", home], third)).toBe("saved")
+  expect(sourceRow(source).ready).toMatchObject({ request: third.request, key: third.key })
+
+  const scrubbed = "ses_continue_scrub"
+  trackIdle(scrubbed)
+  const claimReady = readyInput(scrubbed, {
+    step: "secret claim step", anchor: "msg_scrub_claim_anchor",
+    request: "msg_scrub_claim_request", key: "scrub_claim_key",
+  })
+  expect(cli(["--ready", home], claimReady)).toBe("saved")
+  expect(cli(["--claim-ready", home], claimReady)).toBe("saved")
+  {
+    const db = new Database(path, { readwrite: true })
+    try {
+      const row = db.query("SELECT state, step, identity, request, anchor, key FROM ready WHERE request=?").get(claimReady.request) as Record<string, unknown>
+      expect(row).toMatchObject({
+        state: "claimed", step: "", identity: "",
+        request: claimReady.request, anchor: claimReady.anchor, key: claimReady.key,
+      })
+    } finally {
+      db.close()
+    }
+  }
+
+  const untracked = "ses_continue_scrub_untrack"
+  trackIdle(untracked)
+  const untrackReady = readyInput(untracked, {
+    step: "secret untrack step", anchor: "msg_scrub_untrack_anchor",
+    request: "msg_scrub_untrack_request", key: "scrub_untrack_key",
+  })
+  expect(cli(["--ready", home], untrackReady)).toBe("saved")
+  cli(["untrack", untracked])
+  {
+    const db = new Database(path, { readwrite: true })
+    try {
+      const row = db.query("SELECT state, step, identity, request, anchor, key FROM ready WHERE request=?").get(untrackReady.request) as Record<string, unknown>
+      expect(row).toMatchObject({
+        state: "invalidated", step: "", identity: "",
+        request: untrackReady.request, anchor: untrackReady.anchor, key: untrackReady.key,
+      })
+    } finally {
+      db.close()
+    }
+  }
+
+  const detached = "ses_continue_scrub_detach"
+  trackIdle(detached)
+  const detachReady = readyInput(detached, {
+    step: "secret detach step", anchor: "msg_scrub_detach_anchor",
+    request: "msg_scrub_detach_request", key: "scrub_detach_key",
+  })
+  expect(cli(["--ready", home], detachReady)).toBe("saved")
+  cli(["detach"])
+  {
+    const db = new Database(path, { readwrite: true })
+    try {
+      const row = db.query("SELECT state, step, identity, request, anchor, key FROM ready WHERE request=?").get(detachReady.request) as Record<string, unknown>
+      expect(row).toMatchObject({
+        state: "invalidated", step: "", identity: "",
+        request: detachReady.request, anchor: detachReady.anchor, key: detachReady.key,
+      })
+    } finally {
+      db.close()
+    }
+  }
+})

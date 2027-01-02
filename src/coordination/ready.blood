@@ -1,0 +1,322 @@
+namespace broski
+
+// One explicit continuation step for a tracked project, tied to the lead's
+// current message and the adopted assistant's request. Armed rows are consumed
+// once; history rows keep only the replay guard after they end.
+@derive(std.Json)
+priv struct Ready {
+    source: str
+    revision: i64
+    generation: i64
+    identity: str
+    step: str
+    anchor: str
+    request: str
+    key: str
+    advance: bool
+}
+
+@derive(std.Json)
+priv struct ReadyWithdrawal {
+    source: str
+    revision: i64
+    request: str = ""
+}
+
+@derive(Copy)
+priv enum ReadyResult {
+    Saved
+    Invalid
+    Busy
+    Unreadable
+    Reserved
+    Admitted
+    Cancelled
+    Review
+    Completed
+    Paused
+    ReservationUnknown
+    Changed
+}
+
+
+priv fn ready_schema() -> bool needs { Storage } {
+    if !execute(r#"CREATE TABLE IF NOT EXISTS ready(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        revision INTEGER NOT NULL, source TEXT NOT NULL,
+        generation INTEGER NOT NULL, identity TEXT NOT NULL,
+        step TEXT NOT NULL, anchor TEXT NOT NULL, request TEXT NOT NULL,
+        key TEXT NOT NULL, advance INTEGER NOT NULL CHECK(advance IN (0,1)),
+        state TEXT NOT NULL CHECK(state IN ('armed','withdrawn','claimed','invalidated')) DEFAULT 'armed',
+        reason TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, ended_at INTEGER,
+        UNIQUE(source,request)
+    ) STRICT"#) { return false }
+    if !execute("CREATE UNIQUE INDEX IF NOT EXISTS ready_armed_revision ON ready(revision) WHERE state='armed'") { return false }
+    if !execute("CREATE UNIQUE INDEX IF NOT EXISTS ready_revision_key ON ready(revision,key)") { return false }
+    if !execute(r#"CREATE VIEW IF NOT EXISTS ready_assignments AS
+        SELECT p.source AS source, p.revision AS revision, s.identity AS identity,
+            p.generation AS generation, s.execution AS execution
+        FROM projects p JOIN project_status s USING(revision)
+        WHERE p.cancelled IS NULL AND p.coverage='current' AND p.latest IS NULL
+            AND s.verified IS NULL AND s.identity<>''
+            AND s.execution IN ('idle','running')
+            AND s.active_children=0 AND s.total_children>=0
+            AND EXISTS(SELECT 1 FROM companion)
+            AND EXISTS(SELECT 1 FROM coordinator WHERE slot=1)
+            AND NOT EXISTS(SELECT 1 FROM paused_handoffs ph WHERE ph.revision=p.revision)
+            AND NOT EXISTS(SELECT 1 FROM project_notices n LEFT JOIN admissions a
+                ON a.revision=n.revision AND a.kind=n.kind AND a.topic=n.topic
+                WHERE n.revision=p.revision AND (n.pending<>0 OR a.receipt IS NULL OR a.observed IS NULL))
+            AND NOT EXISTS(SELECT 1 FROM remote_handoffs rm
+                WHERE rm.revision=p.revision AND rm.state='attempted'
+                    AND NOT EXISTS(SELECT 1 FROM project_notices n JOIN admissions a USING(revision,kind,topic)
+                        WHERE n.revision=rm.revision AND n.kind='handoff' AND n.topic='general'
+                            AND a.receipt IS NOT NULL AND a.observed IS NOT NULL))"#) { return false }
+    if !execute(r#"CREATE TRIGGER IF NOT EXISTS ready_projects_update AFTER UPDATE ON projects
+        BEGIN
+            UPDATE ready SET state='invalidated', reason='changed', step='', identity='',
+                ended_at=CAST(unixepoch('subsec')*1000 AS INTEGER)
+            WHERE state='armed' AND revision=NEW.revision
+                AND NOT EXISTS(SELECT 1 FROM ready_assignments a
+                    WHERE a.source=ready.source AND a.revision=ready.revision AND a.identity=ready.identity);
+        END"#) { return false }
+    if !execute(r#"CREATE TRIGGER IF NOT EXISTS ready_projects_delete AFTER DELETE ON projects
+        BEGIN
+            UPDATE ready SET
+                state=CASE WHEN state='armed' THEN 'invalidated' ELSE state END,
+                reason=CASE WHEN state='armed' THEN 'removed' ELSE reason END,
+                ended_at=CASE WHEN state='armed' THEN CAST(unixepoch('subsec')*1000 AS INTEGER) ELSE ended_at END,
+                step='', identity=''
+            WHERE revision=OLD.revision AND (state='armed' OR step<>'' OR identity<>'');
+        END"#) { return false }
+    if !execute(r#"CREATE TRIGGER IF NOT EXISTS ready_status_update AFTER UPDATE ON project_status
+        BEGIN
+            UPDATE ready SET state='invalidated', reason='changed', step='', identity='',
+                ended_at=CAST(unixepoch('subsec')*1000 AS INTEGER)
+            WHERE state='armed' AND revision=NEW.revision
+                AND NOT EXISTS(SELECT 1 FROM ready_assignments a
+                    WHERE a.source=ready.source AND a.revision=ready.revision AND a.identity=ready.identity);
+        END"#) { return false }
+    if !execute(r#"CREATE TRIGGER IF NOT EXISTS ready_coordinator_delete AFTER DELETE ON coordinator
+        BEGIN
+            UPDATE ready SET state='invalidated', reason='coordinator-off', step='', identity='',
+                ended_at=CAST(unixepoch('subsec')*1000 AS INTEGER)
+            WHERE state='armed';
+        END"#) { return false }
+    if !execute(r#"CREATE TRIGGER IF NOT EXISTS ready_paused_insert AFTER INSERT ON paused_handoffs
+        BEGIN
+            UPDATE ready SET state='invalidated', reason='paused', step='', identity='',
+                ended_at=CAST(unixepoch('subsec')*1000 AS INTEGER)
+            WHERE state='armed' AND revision=NEW.revision;
+        END"#) { return false }
+    if !execute(r#"CREATE TRIGGER IF NOT EXISTS ready_notices_insert AFTER INSERT ON project_notices
+        BEGIN
+            UPDATE ready SET state='invalidated', reason='changed', step='', identity='',
+                ended_at=CAST(unixepoch('subsec')*1000 AS INTEGER)
+            WHERE state='armed' AND revision=NEW.revision
+                AND NOT EXISTS(SELECT 1 FROM ready_assignments a
+                    WHERE a.source=ready.source AND a.revision=ready.revision AND a.identity=ready.identity);
+        END"#) { return false }
+    true
+}
+
+priv fn ready_key(value: str) -> bool {
+    if value.len() < 1 || value.len() > 64 { return false }
+    let bytes: [u8] = value
+    for b in bytes {
+        if !(b >= 65 && b <= 90) && !(b >= 97 && b <= 122) && !(b >= 48 && b <= 57) && b != 95 && b != 45 { return false }
+    }
+    true
+}
+
+priv fn valid_ready(ready: Ready) -> bool {
+    sdk_id(ready.source,"ses_") && ready.revision > 0 && ready.generation >= 0 &&
+    !ready.identity.is_empty() && ready.identity.len() <= 2048 &&
+    valid_text(ready.step) && ready.step.len() <= 512 && !ready.step.contains("\n") && !ready.step.contains("\t") &&
+    sdk_id(ready.anchor,"msg_") && sdk_id(ready.request,"msg_") && ready_key(ready.key)
+}
+
+priv fn valid_withdrawal(withdrawal: ReadyWithdrawal) -> bool {
+    sdk_id(withdrawal.source,"ses_") && withdrawal.revision > 0 &&
+    (withdrawal.request.is_empty() || sdk_id(withdrawal.request,"msg_"))
+}
+
+priv fn ready_error(code: i64) -> ReadyResult {
+    if code == -2 { return .Busy }
+    .Unreadable
+}
+
+priv fn rollback_ready(code: i64, positive: ReadyResult) -> ReadyResult needs { Storage } {
+    let _ = execute("ROLLBACK")
+    if code == -2 { return .Busy }
+    if code < 0 { return .Unreadable }
+    positive
+}
+
+priv fn finish_ready(result: ReadyResult) -> ReadyResult needs { Storage } {
+    let commit = Storage.step("COMMIT","","")
+    if commit != 0 {
+        let _ = execute("ROLLBACK")
+        if commit == -2 { return .Busy }
+        return .Unreadable
+    }
+    result
+}
+
+priv fn ready_enabled() -> bool needs { Storage } {
+    Storage.step("SELECT count(*) FROM coordinator WHERE slot=1","","") == 1
+}
+
+// The eligibility view is the only place assignments are judged. This helper
+// only adds the specific refusal reason when the view has no row.
+priv fn ready_state(source: str, payload: str) -> i64 needs { Storage } {
+    let state = Storage.step(r#"SELECT coalesce((SELECT CASE WHEN a.execution='idle' THEN 0 ELSE 11 END
+        FROM ready_assignments a WHERE a.source=?1 AND a.revision=CAST(?2->>'revision' AS INTEGER)),12)"#,source,payload)
+    if state != 12 { return state }
+    Storage.step(r#"SELECT CASE
+        WHEN NOT EXISTS(SELECT 1 FROM projects p WHERE p.source=?1 AND p.revision=CAST(?2->>'revision' AS INTEGER)) THEN 6
+        WHEN EXISTS(SELECT 1 FROM projects p WHERE p.source=?1 AND p.revision=CAST(?2->>'revision' AS INTEGER)
+            AND p.cancelled IS NOT NULL) THEN 2
+        WHEN EXISTS(SELECT 1 FROM projects p WHERE p.source=?1 AND p.revision=CAST(?2->>'revision' AS INTEGER)
+            AND p.latest IS NOT NULL) THEN 3
+        WHEN EXISTS(SELECT 1 FROM project_status s WHERE s.revision=CAST(?2->>'revision' AS INTEGER)
+            AND s.verified IS NOT NULL) THEN 4
+        WHEN EXISTS(SELECT 1 FROM paused_handoffs ph WHERE ph.revision=CAST(?2->>'revision' AS INTEGER)) THEN 5
+        WHEN EXISTS(SELECT 1 FROM project_notices n LEFT JOIN admissions a
+            ON a.revision=n.revision AND a.kind=n.kind AND a.topic=n.topic
+            WHERE n.revision=CAST(?2->>'revision' AS INTEGER)
+                AND (n.pending<>0 OR a.receipt IS NULL)) THEN 7
+        WHEN EXISTS(SELECT 1 FROM project_notices n LEFT JOIN admissions a
+            ON a.revision=n.revision AND a.kind=n.kind AND a.topic=n.topic
+            WHERE n.revision=CAST(?2->>'revision' AS INTEGER)
+                AND a.receipt IS NOT NULL AND a.observed IS NULL) THEN 8
+        WHEN EXISTS(SELECT 1 FROM remote_handoffs rm
+            WHERE rm.revision=CAST(?2->>'revision' AS INTEGER) AND rm.state='attempted'
+                AND NOT EXISTS(SELECT 1 FROM project_notices n JOIN admissions a USING(revision,kind,topic)
+                    WHERE n.revision=rm.revision AND n.kind='handoff' AND n.topic='general'
+                        AND a.receipt IS NOT NULL AND a.observed IS NOT NULL)) THEN 9
+        ELSE 6 END"#,source,payload)
+}
+
+priv fn ready_outcome(code: i64) -> ReadyResult {
+    if code == 2 { return .Cancelled }
+    if code == 3 { return .Review }
+    if code == 4 { return .Completed }
+    if code == 5 { return .Paused }
+    if code == 7 { return .Reserved }
+    if code == 8 { return .Admitted }
+    if code == 9 { return .ReservationUnknown }
+    .Changed
+}
+
+priv fn expire_ready(source: str, payload: str) -> i64 needs { Storage } {
+    Storage.step(r#"UPDATE ready SET state='invalidated', reason='expired', step='', identity='',
+        ended_at=CAST(unixepoch('subsec')*1000 AS INTEGER)
+        WHERE state='armed' AND source=?1 AND revision=CAST(?2->>'revision' AS INTEGER)
+            AND created_at < CAST(unixepoch('subsec')*1000 AS INTEGER) - 86400000 RETURNING 1"#,source,payload)
+}
+
+priv fn register_ready(home: str, ready: Ready) -> ReadyResult needs { Storage } {
+    if !valid_ready(ready) { return .Invalid }
+    let begin = Storage.step("BEGIN IMMEDIATE","","")
+    if begin != 0 { return ready_error(begin) }
+    if !adopted(home) || !ready_enabled() { return rollback_ready(0, .Changed) }
+    let payload = std.json.encode(ready)
+    let state = ready_state(ready.source,payload)
+    if state < 0 { return rollback_ready(state, .Changed) }
+    if state != 0 && state != 11 { return rollback_ready(state, ready_outcome(state)) }
+    if (state == 11 && !ready.advance) || (state == 0 && ready.advance) { return rollback_ready(0, .Changed) }
+    let exact = Storage.step(r#"SELECT CASE WHEN a.generation=CAST(?2->>'generation' AS INTEGER)
+        AND a.identity=(?2->>'identity') THEN 1 ELSE 0 END
+        FROM ready_assignments a WHERE a.source=?1 AND a.revision=CAST(?2->>'revision' AS INTEGER)"#,ready.source,payload)
+    if exact != 1 { return rollback_ready(exact, .Changed) }
+    let expired = expire_ready(ready.source,payload)
+    if expired < 0 { return rollback_ready(expired, .Changed) }
+    let conflict = Storage.step(r#"SELECT CASE
+        WHEN EXISTS(SELECT 1 FROM ready WHERE revision=CAST(?2->>'revision' AS INTEGER) AND state='armed') THEN 1
+        WHEN EXISTS(SELECT 1 FROM ready WHERE source=?1 AND request=(?2->>'request')) THEN 2
+        WHEN EXISTS(SELECT 1 FROM ready WHERE revision=CAST(?2->>'revision' AS INTEGER) AND key=(?2->>'key')) THEN 3
+        WHEN EXISTS(SELECT 1 FROM ready WHERE revision=CAST(?2->>'revision' AS INTEGER) AND anchor=(?2->>'anchor')
+            AND (state<>'withdrawn' OR advance=0 OR (?2->>'advance')<>1)) THEN 4
+        ELSE 0 END"#,ready.source,payload)
+    if conflict != 0 { return rollback_ready(conflict, .Reserved) }
+    let inserted = Storage.step(r#"INSERT INTO ready(revision,source,generation,identity,step,anchor,request,key,advance,state,created_at)
+        VALUES(CAST(?2->>'revision' AS INTEGER),?1,CAST(?2->>'generation' AS INTEGER),?2->>'identity',?2->>'step',?2->>'anchor',?2->>'request',?2->>'key',
+            CASE WHEN (?2->>'advance')=1 THEN 1 ELSE 0 END,'armed',CAST(unixepoch('subsec')*1000 AS INTEGER))
+        RETURNING 1"#,ready.source,payload)
+    if inserted != 1 { return rollback_ready(inserted, .Reserved) }
+    finish_ready(.Saved)
+}
+
+priv fn withdraw_ready(home: str, withdrawal: ReadyWithdrawal) -> ReadyResult needs { Storage } {
+    if !valid_withdrawal(withdrawal) { return .Invalid }
+    let begin = Storage.step("BEGIN IMMEDIATE","","")
+    if begin != 0 { return ready_error(begin) }
+    if !adopted(home) { return rollback_ready(0, .Changed) }
+    let payload = std.json.encode(withdrawal)
+    let state = Storage.step(r#"SELECT CASE
+        WHEN NOT EXISTS(SELECT 1 FROM ready WHERE source=?1 AND revision=CAST(?2->>'revision' AS INTEGER) AND state='armed') THEN 0
+        WHEN (?2->>'request')='' OR EXISTS(SELECT 1 FROM ready WHERE source=?1
+            AND revision=CAST(?2->>'revision' AS INTEGER) AND state='armed' AND request=(?2->>'request')) THEN 1
+        ELSE 2 END"#,withdrawal.source,payload)
+    if state < 0 { return rollback_ready(state, .Changed) }
+    if state == 2 { return rollback_ready(state, .Changed) }
+    if state == 1 {
+        let updated = Storage.step(r#"UPDATE ready SET state='withdrawn', reason='withdrawn', step='', identity='',
+            ended_at=CAST(unixepoch('subsec')*1000 AS INTEGER)
+            WHERE source=?1 AND revision=CAST(?2->>'revision' AS INTEGER) AND state='armed'
+                AND ((?2->>'request')='' OR request=(?2->>'request')) RETURNING 1"#,withdrawal.source,payload)
+        if updated != 1 { return rollback_ready(updated, .Changed) }
+    }
+    finish_ready(.Saved)
+}
+
+priv fn claim_ready(home: str, ready: Ready) -> ReadyResult needs { Storage } {
+    if !valid_ready(ready) { return .Invalid }
+    let begin = Storage.step("BEGIN IMMEDIATE","","")
+    if begin != 0 { return ready_error(begin) }
+    if !adopted(home) || !ready_enabled() { return rollback_ready(0, .Changed) }
+    let payload = std.json.encode(ready)
+    let state = ready_state(ready.source,payload)
+    if state < 0 { return rollback_ready(state, .Changed) }
+    if state == 11 { return rollback_ready(0, .Changed) }
+    if state != 0 {
+        let invalidated = Storage.step(r#"UPDATE ready SET state='invalidated', reason='ineligible', step='', identity='',
+            ended_at=CAST(unixepoch('subsec')*1000 AS INTEGER)
+            WHERE state='armed' AND source=?1 AND revision=CAST(?2->>'revision' AS INTEGER)"#,ready.source,payload)
+        if invalidated < 0 { return rollback_ready(invalidated, .Changed) }
+        return finish_ready(ready_outcome(state))
+    }
+    let exact = Storage.step(r#"SELECT CASE WHEN a.generation=CAST(?2->>'generation' AS INTEGER)
+        AND a.identity=(?2->>'identity') THEN 1 ELSE 0 END
+        FROM ready_assignments a WHERE a.source=?1 AND a.revision=CAST(?2->>'revision' AS INTEGER)"#,ready.source,payload)
+    if exact != 1 { return rollback_ready(exact, .Changed) }
+    let claim = Storage.step(r#"SELECT CASE
+        WHEN EXISTS(SELECT 1 FROM ready WHERE revision=CAST(?2->>'revision' AS INTEGER) AND source=?1
+            AND state='armed' AND created_at >= CAST(unixepoch('subsec')*1000 AS INTEGER) - 86400000
+            AND anchor=(?2->>'anchor') AND request=(?2->>'request')
+            AND step=(?2->>'step') AND identity=(?2->>'identity') AND key=(?2->>'key')
+            AND advance=CASE WHEN (?2->>'advance')=1 THEN 1 ELSE 0 END) THEN 1
+        WHEN EXISTS(SELECT 1 FROM ready WHERE revision=CAST(?2->>'revision' AS INTEGER) AND source=?1
+            AND state='armed' AND created_at < CAST(unixepoch('subsec')*1000 AS INTEGER) - 86400000) THEN 2
+        WHEN EXISTS(SELECT 1 FROM ready WHERE revision=CAST(?2->>'revision' AS INTEGER) AND source=?1
+            AND state='armed') THEN 3
+        ELSE 4 END"#,ready.source,payload)
+    if claim == 2 {
+        let expired = expire_ready(ready.source,payload)
+        if expired < 0 { return rollback_ready(expired, .Changed) }
+        return finish_ready(.Reserved)
+    }
+    if claim != 1 {
+        if claim == 3 { return rollback_ready(claim, .Changed) }
+        return rollback_ready(claim, .Reserved)
+    }
+    let consumed = Storage.step(r#"UPDATE ready SET state='claimed', reason='claimed', step='', identity='',
+        ended_at=CAST(unixepoch('subsec')*1000 AS INTEGER)
+        WHERE state='armed' AND source=?1 AND revision=CAST(?2->>'revision' AS INTEGER)
+            AND anchor=(?2->>'anchor') AND request=(?2->>'request')
+            AND step=(?2->>'step') AND identity=(?2->>'identity') AND key=(?2->>'key')
+            AND advance=CASE WHEN (?2->>'advance')=1 THEN 1 ELSE 0 END RETURNING 1"#,ready.source,payload)
+    if consumed != 1 { return rollback_ready(consumed, .Reserved) }
+    finish_ready(.Saved)
+}

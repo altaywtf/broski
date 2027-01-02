@@ -10,7 +10,8 @@ import {
   independent, local, ownerSpec, policy, profileName, read, registered, remoteOrigin, run, runtime, source, sources,
 } from "./access"
 import { collectMessages } from "./messages"
-import { refreshSnapshot } from "./refresh"
+import { dispatchReady, withdrawSuperseded } from "./continuation"
+import { executionAt, refreshSnapshot } from "./refresh"
 import { build, clientFor, installPool, poolBuild, reconcileServices, type Binding } from "./service"
 
 const bindingOf = (grant: typeof source.Type) => {
@@ -42,6 +43,9 @@ function monitor(exe: string, connect: readonly Binding[]) {
   const { signal } = lifetime
   const dirty = new Set<string>()
   const localDirty = new Set<string>()
+  let armed = new Map<string, string>()
+  const deferred = new Set<string>()
+  let homeSettled = false
   const bindings = new Map<string,string>()
   const devices = new Map<string,string>()
   // One collection per device at a time. True asks for another afterwards.
@@ -167,17 +171,58 @@ function monitor(exe: string, connect: readonly Binding[]) {
         // A local event must never select an external grant with the same ID.
         const selected = (grants ?? []).filter(g => g.owner ? changed || dirty.has(g.source)
           : g.identity && (!previous || localDirty.has(g.source)))
+        const ready = config?.active && home && watching ? (grants ?? []).filter(g => g.ready) : []
+        const settled = homeSettled
+        const checks = ready.filter(g => (settled && deferred.has(g.source)) || armed.get(g.source) !== g.ready!.request ||
+          selected.some(item => item.revision === g.revision))
+        homeSettled = false
+        armed = new Map(ready.map(g => [g.source, g.ready!.request]))
+        for (const id of deferred) if (!armed.has(id)) deferred.delete(id)
+        // A completion can precede the store notification that exposes the
+        // registration. Reconcile it even if no lifecycle hint survived.
+        for (const item of checks)
+          if (!selected.includes(item)) selected.push(item)
         previous = key
         const externalIDs = new Set(external.map(g => g.source))
         dirty.clear()
         localDirty.clear()
-        if (!home || !selected.length) continue
+        if (home && (settled || checks.length) && ready.length)
+          await withdrawSuperseded(exe, home, ready, signal).catch(() => {})
+        if (!home || (!selected.length && !checks.length)) continue
         const superseded = (source: string) => invalidated || (externalIDs.has(source) ? dirty : localDirty).has(source)
-        const result = await Effect.runPromise(refreshSnapshot(exe,home,selected,true,superseded), { signal })
-        if ("reason" in result && result.hold) throw Error("Snapshot changed")
+        const running = new Set<string>()
+        if (selected.length) {
+          const result = await Effect.runPromise(refreshSnapshot(exe,home,selected,true,superseded), { signal })
+          if ("reason" in result && result.hold) throw Error("Snapshot changed")
+          if ("observations" in result) for (const row of result.observations ?? [])
+            if ("execution" in row && row.execution === "running") running.add(row.source)
+        }
+        if (checks.length) {
+          // Registration itself runs inside an assistant turn. Its final refresh
+          // can still advance generations. Wait for the assistant to finish.
+          const here = await Effect.runPromise(local(), { signal })
+          const execution = here && await Effect.runPromise(executionAt(here, home), { signal })
+          if (!execution || execution === "unknown") throw Error("Cannot check assistant execution")
+          if (execution === "running") {
+            for (const item of checks) deferred.add(item.source)
+            continue
+          }
+          // Refresh can revoke a step or change its generation. Never transfer it
+          // to another assignment, even if the session ID has been reused.
+          const fresh = Schema.decodeUnknownSync(sources)(await Effect.runPromise(run(exe,"--sources",home), { signal }))
+          for (const item of checks) {
+            deferred.delete(item.source)
+            const grant = fresh?.find(g => g.revision === item.revision && g.ready?.request === item.ready!.request)
+            if (!grant?.ready || running.has(grant.source) || superseded(grant.source) || signal.aborted) continue
+            // A refused or uncertain delivery must not tear down other devices' streams.
+            await dispatchReady(exe, home, grant, grant.ready, signal).catch(() => {})
+          }
+        }
         retry = 0
       }
     } catch {
+      // Retry observation only. A consumed claim is absent from --sources.
+      armed.clear()
       previous = ""
       if (!signal.aborted) {
         if (++retry >= 3) reconcileServices(new Map(), () => {})
@@ -242,7 +287,13 @@ function monitor(exe: string, connect: readonly Binding[]) {
       if (data) yield* read(here, `location?location[directory]=${encodeURIComponent(data.location.directory)}`)
     }).pipe(Effect.timeout("10 seconds"), Effect.ignore))
   }
-  const localChange = (id: string) => {
+  const localChange = (id: string, completion = false) => {
+    if (completion && id === assistant && armed.size) {
+      homeSettled = true
+      schedule()
+      return
+    }
+    if (completion && !armed.has(id)) return
     localDirty.add(id)
     schedule()
   }
