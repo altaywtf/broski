@@ -4,7 +4,9 @@ import { messageID, read, type Target } from "./access"
 export const readinessKey = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]{1,64}$/))
 export const readyReceipt = (key: string) => `Ready for ${key}. This signal grants no permission.`
 
-const history = Schema.Struct({ data: Schema.Array(Schema.Struct({
+const history = Schema.Struct({
+  cursor: Schema.optional(Schema.Struct({ next: Schema.optional(Schema.NullOr(Schema.String)) })),
+  data: Schema.Array(Schema.Struct({
   id: messageID, type: Schema.String, outcome: Schema.optional(Schema.String),
   finish: Schema.optional(Schema.String), error: Schema.optional(Schema.Unknown),
   time: Schema.Struct({ created: Schema.Int, completed: Schema.optional(Schema.Int) }),
@@ -44,13 +46,26 @@ export function readyReply(raw: unknown, key: string, prior?: { anchor: string, 
         found = true
       }
     }
-    if (prior?.advance && message.id === prior.anchor) return found ? reply.id : undefined
-    if (found && !prior?.advance) return reply.id
+    // Registration can catch the final reply while it is streaming. Its
+    // readiness tool is in the preceding assistant message of the same turn.
+    if (found && (!prior?.advance || prior.anchor === reply.id || message.id === prior.anchor)) return reply.id
+    if (prior?.advance && message.id === prior.anchor && message !== reply) return
   }
 }
 
 export async function readiness(endpoint: Target, source: string, key: string,
   prior?: { anchor: string, advance: boolean }, signal?: AbortSignal) {
-  const page = await Effect.runPromise(read(endpoint, `session/${source}/message?order=desc&limit=50`), { signal })
-  return readyReply(page, key, prior)
+  const data: (typeof history.Type.data[number])[] = []
+  let query = "order=desc"
+  for (let index = 0; index < 20; index++) {
+    const raw = await Effect.runPromise(read(endpoint, `session/${source}/message?${query}&limit=50`), { signal })
+    const page = Schema.decodeUnknownSync(history)(raw)
+    data.push(...page.data)
+    const next = page.cursor?.next
+    if (!prior?.advance || !prior.anchor || !next || !page.data.length ||
+        page.data.some((m, i) => m.id === prior.anchor || (m.type !== "assistant" && (index || i || m.type !== "idle"))))
+      return readyReply({ data }, key, prior)
+    if (next.length > 4096) return
+    query = `cursor=${encodeURIComponent(next)}`
+  }
 }

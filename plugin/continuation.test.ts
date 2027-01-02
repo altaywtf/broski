@@ -240,7 +240,7 @@ async function harness(options: { remote?: boolean } = {}): Promise<Harness> {
       const type = url.searchParams.get("type")
       if (type) rows = rows.filter(item => item.type === type)
       rows.sort((a, b) => Number(a.time?.created ?? 0) - Number(b.time?.created ?? 0))
-      if (url.searchParams.get("order") === "desc") rows.reverse()
+      if (url.searchParams.get("order") === "desc" || url.searchParams.has("cursor")) rows.reverse()
       const offset = Number(url.searchParams.get("cursor") ?? 0)
       const limit = url.searchParams.has("limit") ? Number(url.searchParams.get("limit")) : rows.length
       const slice = rows.slice(offset, offset + limit)
@@ -333,6 +333,17 @@ async function harness(options: { remote?: boolean } = {}): Promise<Harness> {
 
 const readyItem = (overrides: Partial<Ready> = {}): Ready => ({
   step: "Run the approved tests", anchor: "msg_reply", request: "msg_request", key: KEY, advance: false, ...overrides,
+})
+
+test("an uninterrupted long turn must reach its registration on the next page", async () => {
+  const h = await harness()
+  try {
+    h.leadMessages().unshift(...Array.from({ length: 55 }, (_, i) => replyMsg(`msg_build_${i}`, T + i, "tool-calls")))
+    const ready = h.arm(readyItem({ anchor: "msg_build_0", advance: true }))
+    await dispatchReady(h.exe, h.home, h.grant, ready, AbortSignal.timeout(5000))
+    expect(h.requests().some(path => path.includes("cursor=50"))).toBe(true)
+    expect(h.posts()).toHaveLength(1)
+  } finally { h.close() }
 })
 
 test("readyAnchor uses real readiness for idle and running registration", async () => {

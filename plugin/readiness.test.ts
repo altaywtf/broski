@@ -15,6 +15,10 @@ test("an explicit last tool can complete the registered turn without a new owner
   expect(readyReply({ data: [anchor] }, "verify", { anchor: "", advance: true })).toBe(anchor.id)
   const page = { data: [idle, reply, signal, anchor] }
   expect(readyReply(page, "verify", prior)).toBe(reply.id)
+  const streaming = { ...reply, finish: undefined, time: { created: 5 } }
+  expect(readyReply({ data: [streaming, signal] }, "verify", { anchor: "", advance: true })).toBe(reply.id)
+  expect(readyReply(page, "verify", { anchor: reply.id, advance: true })).toBe(reply.id)
+  expect(readyReply({ data: [reply, idle, signal] }, "verify", { anchor: reply.id, advance: true })).toBeUndefined()
   expect(readyReply(page, "verify", { anchor: reply.id, advance: false })).toBe(reply.id)
   expect(readyReply(page, "wrong", prior)).toBeUndefined()
   expect(readyReply(page, "verify", { ...prior, anchor: "msg_other" })).toBeUndefined()
