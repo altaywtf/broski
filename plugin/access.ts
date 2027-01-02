@@ -60,7 +60,7 @@ type Runtime = {
   writer: Semaphore.Semaphore, users: number, stop?: () => void
   // Devices that answer to another machine's assistant, and that machine's name.
   taken?: Map<string, string>
-  monitor?: { build: string, exe: string, key?: string, stop: () => void, collect?: () => void, reload?: () => void, device?: (origin: string) => Binding | undefined, devices?: () => Binding[] }
+  monitor?: { build: string, exe: string, key?: string, stop: () => void, collect?: () => void, reload?: () => void, localChange?: (id: string) => void, device?: (origin: string) => Binding | undefined, devices?: () => Binding[] }
 }
 const host = globalThis as typeof globalThis & { [runtimeKey]?: Runtime }
 export const runtime: Runtime = host[runtimeKey] ??= { writer: Semaphore.makeUnsafe(1), users: 0 }
@@ -127,11 +127,16 @@ export const read = (endpoint: Target, path: string, trace?: ReadTrace) => Effec
   catch: error => error instanceof RemoteReadError ? error : error instanceof Error ? error : Error("OpenCode read failed"),
 })
 
-export const sessionProblem = Effect.fnUntraced(function*(endpoint: Target, id: string, trace?: ReadTrace, observing = false):
-  Effect.fn.Return<{ data: typeof session.Type["data"] } | { reason: "changed" | "archived" }, unknown> {
+export const sessionRoot = Effect.fnUntraced(function*(endpoint: Target, id: string, trace?: ReadTrace, observing = false) {
   const { data } = yield* Schema.decodeUnknownEffect(session)(yield* read(endpoint, `session/${id}`, trace))
   if (data.id !== id || data.fork !== undefined || data.parentID !== undefined || (!observing && data.revert !== undefined) ||
-      !(data.time.created > 0 && data.projectID && projectDirectory(data.location.directory, endpoint.remote?.origin))) return { reason: "changed" }
+      !(data.time.created > 0 && data.projectID && projectDirectory(data.location.directory, endpoint.remote?.origin))) return
+  return data
+})
+export const sessionProblem = Effect.fnUntraced(function*(endpoint: Target, id: string, trace?: ReadTrace, observing = false):
+  Effect.fn.Return<{ data: typeof session.Type["data"] } | { reason: "changed" | "archived" }, unknown> {
+  const data = yield* sessionRoot(endpoint, id, trace, observing)
+  if (!data) return { reason: "changed" }
   if (data.time.archived !== undefined) return { reason: "archived" }
   return { data }
 })

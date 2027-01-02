@@ -273,7 +273,14 @@ and session identity must still match. Each service shares one authenticated
 client and event stream for checks and handoffs. On reconnect Broski checks
 for missed input before reporting activity.
 
-Check `broski brief` for holds. Identity changes, archives, clones,
+When OpenCode confirms that a previously checked conversation was archived,
+Broski stops tracking it. `broski brief` keeps the assignment as `archived`.
+Reopening the conversation doesn't restore the assignment. To start a new
+assignment, remove the old one with `broski untrack` and track it again.
+Hiding a conversation in the sidebar has no effect. Broski checks the
+session itself on refresh and checks remote sessions again on reconnect.
+
+Check `broski brief` for holds. Identity changes, clones,
 unverified moves, inaccessible services and incomplete history block
 tracking. Native OpenCode turns remain available.
 

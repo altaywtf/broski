@@ -20,10 +20,14 @@ latest evidence with its age.
 | `verified` | The owner verified the outcome. |
 | `stopped` | The assignment was cancelled. Work may still be running. |
 | `offline` | The service is unavailable. |
+| `moved` | The conversation changed projects or directories. Confirm its new location before tracking it again. |
 | `waiting` | Check for queued or pending inbox input, review or background jobs. |
 | `running` | The lead or a direct child is active. |
 | `idle` | The lead is idle. Check the result before marking it complete. |
-| `unknown` | The available evidence cannot establish the state, including an archived session, clone or unverified worktree move. |
+| `unknown` | The available evidence cannot establish the state, for example when a conversation was already archived at its first check. |
+
+Once Broski confirms an archive against a previously verified assignment,
+the conversation leaves the active list. Its history stays in `broski brief`.
 
 For `waiting`, check `state` and `reason`:
 

@@ -7,6 +7,7 @@ import { join } from "node:path"
 import { sources } from "./access"
 import { limits, refresh, refreshSnapshot } from "./refresh"
 import { reconcileServices } from "./service"
+import { movedReason, projectStatuses } from "./status"
 
 const T = 1_900_000_000_000
 const HOME = "ses_fixture_home"
@@ -400,6 +401,19 @@ test("ordinary turns keep reading no remote services across a retry", async () =
   expect(h.reads()).toBe(0)
   expect(h.calls().filter(call => call.op === "--sync")).toHaveLength(2)
   expect(h.calls().filter(call => call.op === "--sources")).toHaveLength(1)
+})
+
+test("archive history stays out of active status and a move is distinct from an outage", async () => {
+  const history = JSON.stringify({ identity: "Broski", responsibilities: [
+    { project: 1, task: "Old task", state: "archived", execution: "unknown" },
+    { project: 2, task: "Moved task", state: "unavailable", execution: "unknown", reason: movedReason },
+    { project: 3, task: "Offline task", state: "unavailable", execution: "unknown", reason: "OpenCode service unavailable or timed out." },
+  ] })
+  expect(projectStatuses(history, []).projects.map(row => row.status)).toEqual(["moved", "offline"])
+  const h = await harness({ sources: () => [], scenario: { brief: history } })
+  const text = await Effect.runPromise(refresh(h.exe, HOME, h.grants))
+  expect(text).toContain("Moved task")
+  expect(text).not.toContain("Old task")
 })
 
 test("a turn's list tells busy workers and earlier checks apart", async () => {

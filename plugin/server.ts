@@ -274,7 +274,17 @@ export default (exe: string): Plugin.Plugin => ({
       return p ? workersOf(p, [p.id, ...p.projects.map(({ source }) => source)]) : undefined
     })
     const stop = subscribe(exe, devices)
+    const lifecycle = new AbortController()
+    // Events only request a check. The service's current session record is authoritative.
+    const watch = async () => {
+      for await (const event of ctx.event.subscribe({
+        types: ["session.archived", "session.unarchived", "session.moved"], signal: lifecycle.signal,
+      })) runtime.monitor?.localChange?.(event.data.sessionID)
+    }
+    // The next assistant refresh also checks every local assignment.
+    void watch().catch(() => {})
     return async () => {
+      lifecycle.abort()
       stop()
       await dispose()
     }
