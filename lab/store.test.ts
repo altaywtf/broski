@@ -962,6 +962,19 @@ test("explicit continuation arms once on idle, stays private and claims only onc
   expect(reasonOf(result)).toBe("reserved")
 })
 
+test("one assistant message can register independent steps for different leads", () => {
+  cli(["coordinator", home, "on"])
+  for (const source of ["ses_first", "ses_second"]) {
+    trackIdle(source)
+    expect(cli(["--ready", home], readyInput(source))).toBe("saved")
+  }
+  for (const source of ["ses_first", "ses_second"]) {
+    const ready = readyInput(source)
+    expect(cli(["--claim-ready", home], ready)).toBe("saved")
+    expect(reasonOf(runCli(["--ready", home], { ...ready, anchor: "msg_later", key: "different" }, 2))).toBe("reserved")
+  }
+})
+
 test("running continuation registration advances once through idle", () => {
   const source = "ses_continue_running"
   const step = "Finish the running task, then continue"

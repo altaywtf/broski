@@ -44,6 +44,7 @@ function monitor(exe: string, connect: readonly Binding[]) {
   const dirty = new Set<string>()
   const localDirty = new Set<string>()
   let armed = new Map<string, string>()
+  const deferred = new Set<string>()
   let homeSettled = false
   const bindings = new Map<string,string>()
   const devices = new Map<string,string>()
@@ -171,10 +172,15 @@ function monitor(exe: string, connect: readonly Binding[]) {
         const selected = (grants ?? []).filter(g => g.owner ? changed || dirty.has(g.source)
           : g.identity && (!previous || localDirty.has(g.source)))
         const ready = config?.active && home && watching ? (grants ?? []).filter(g => g.ready) : []
-        const checks = ready.filter(g => homeSettled || armed.get(g.source) !== g.ready!.request ||
+        const checks = ready.filter(g => (homeSettled && deferred.has(g.source)) || armed.get(g.source) !== g.ready!.request ||
           selected.some(item => item.revision === g.revision))
         homeSettled = false
         armed = new Map(ready.map(g => [g.source, g.ready!.request]))
+        for (const id of deferred) if (!armed.has(id)) deferred.delete(id)
+        // A completion can precede the store notification that exposes the
+        // registration. Reconcile it even if no lifecycle hint survived.
+        for (const item of checks)
+          if (!selected.includes(item)) selected.push(item)
         previous = key
         const externalIDs = new Set(external.map(g => g.source))
         dirty.clear()
@@ -189,11 +195,17 @@ function monitor(exe: string, connect: readonly Binding[]) {
           // Registration itself runs inside an assistant turn. Its final refresh
           // can still advance generations. Wait for the assistant to finish.
           const here = await Effect.runPromise(local(), { signal })
-          if (!here || await Effect.runPromise(executionAt(here, home), { signal }) !== "idle") continue
+          const execution = here && await Effect.runPromise(executionAt(here, home), { signal })
+          if (!execution || execution === "unknown") throw Error("Cannot check assistant execution")
+          if (execution === "running") {
+            for (const item of checks) deferred.add(item.source)
+            continue
+          }
           // Refresh can revoke a step or change its generation. Never transfer it
           // to another assignment, even if the session ID has been reused.
           const fresh = Schema.decodeUnknownSync(sources)(await Effect.runPromise(run(exe,"--sources",home), { signal }))
           for (const item of checks) {
+            deferred.delete(item.source)
             const grant = fresh?.find(g => g.revision === item.revision && g.ready?.request === item.ready!.request)
             if (!grant?.ready || superseded(grant.source) || signal.aborted) continue
             // A refused or uncertain delivery must not tear down other devices' streams.
@@ -203,6 +215,8 @@ function monitor(exe: string, connect: readonly Binding[]) {
         retry = 0
       }
     } catch {
+      // Retry observation only. A consumed claim is absent from --sources.
+      armed.clear()
       previous = ""
       if (!signal.aborted) {
         if (++retry >= 3) reconcileServices(new Map(), () => {})

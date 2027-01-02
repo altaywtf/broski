@@ -4,6 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { source } from "./access"
 import { dispatchReady, readyAnchor, readyID } from "./continuation"
+import { grantLink } from "./links"
 import { readyReceipt } from "./readiness"
 import { clientFor, reconcileServices } from "./service"
 
@@ -164,6 +165,7 @@ async function harness(options: { remote?: boolean } = {}): Promise<Harness> {
       }),
     }),
   }
+  local.messages.get(HOME)![1].content[0].state.input.conversation = grantLink(grant)
   const requests: string[] = [], posts: Post[] = []
   let syntheticBehavior: ((post: Post) => Response | undefined) | undefined
   let closed = false
@@ -391,7 +393,7 @@ test("dispatchReady parks while running, ignores advanced latest, then uses the 
     await dispatchReady(h.exe, h.home, h.grant, ready, AbortSignal.timeout(5000))
     expect(h.posts()).toHaveLength(1)
     const [post] = h.posts()
-    expect(post!.body.id).toBe(readyID("msg_request"))
+    expect(post!.body.id).toBe(readyID(LEAD, "msg_request"))
     expect(post!.body.text).toContain("Run the approved tests")
     expect(post!.body.text).not.toContain("msg_request")
     expect(post!.body.description).toBe("Broski · ready work")
@@ -415,7 +417,7 @@ test("dispatchReady sends one local synthetic with the approved step and request
     expect(h.posts()).toHaveLength(1)
     const [post] = h.posts()
     expect(post).toMatchObject({ origin: LOCAL_ORIGIN, sessionID: LEAD, claimLogged: true })
-    expect(post!.body.id).toBe(readyID("msg_request"))
+    expect(post!.body.id).toBe(readyID(LEAD, "msg_request"))
     expect(post!.body.id).toMatch(/^msg_[A-Za-z0-9_-]+$/)
     expect(post!.body.delivery).toBe("steer")
     expect(post!.body.text).toContain("not from the user")
@@ -444,7 +446,7 @@ test("dispatchReady sends over HTTPS and allows attempted only with an observed 
     expect(allowed.posts()[0]).toMatchObject({
       origin: REMOTE_ORIGIN, sessionID: LEAD, auth: allowed.remote!.auth, claimLogged: true,
     })
-    expect(allowed.posts()[0]!.body.id).toBe(readyID("msg_request"))
+    expect(allowed.posts()[0]!.body.id).toBe(readyID(LEAD, "msg_request"))
   } finally { allowed.close() }
 
   const refused = await harness({ remote: true })
@@ -461,9 +463,10 @@ test("dispatchReady sends over HTTPS and allows attempted only with an observed 
 })
 
 test("readyID is deterministic and derived from the request", () => {
-  expect(readyID("msg_request")).toBe(readyID("msg_request"))
-  expect(readyID("msg_request")).not.toBe(readyID("msg_other"))
-  expect(readyID("msg_request")).toMatch(/^msg_[A-Za-z0-9_-]+$/)
+  expect(readyID(LEAD, "msg_request")).toBe(readyID(LEAD, "msg_request"))
+  expect(readyID(LEAD, "msg_request")).not.toBe(readyID(LEAD, "msg_other"))
+  expect(readyID(LEAD, "msg_request")).not.toBe(readyID("ses_other", "msg_request"))
+  expect(readyID(LEAD, "msg_request")).toMatch(/^msg_[A-Za-z0-9_-]+$/)
 })
 
 test("self loops and aborts never claim or post", async () => {
@@ -533,6 +536,11 @@ test("changed anchor, adopted user input, missing request and missing readiness 
     { name: "changed-anchor", mutate: h => h.leadMessages().push(replyMsg("msg_new", T + 500)) },
     { name: "home-user-input", mutate: h => h.homeMessages().push({ id: "msg_home_user", type: "user", text: "wait", time: { created: T + 500 } }) },
     { name: "home-active", mutate: h => h.local.active.add(HOME) },
+    { name: "home-wrong-link", mutate: h => { h.homeMessages()[1].content[0].state.input.conversation = "other" } },
+    { name: "home-device-replied", mutate: h => {
+      h.homeMessages().push({ id: "msg_device", type: "synthetic", text: "stop", time: { created: T + 400 } })
+      h.homeMessages().push(replyMsg("msg_answer", T + 500))
+    } },
     { name: "home-interrupted", mutate: h => h.homeMessages().push({ id: "msg_idle", type: "idle", outcome: "interrupted", time: { created: T + 450 } }) },
     { name: "home-tool-failed", mutate: h => { h.homeMessages()[1].content[0].state.status = "error" } },
     { name: "home-inbox", mutate: h => h.local.inbox.push({ id: "msg_wait", sessionID: HOME }) },

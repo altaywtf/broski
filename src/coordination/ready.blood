@@ -45,11 +45,11 @@ priv fn ready_schema() -> bool needs { Storage } {
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         revision INTEGER NOT NULL, source TEXT NOT NULL,
         generation INTEGER NOT NULL, identity TEXT NOT NULL,
-        step TEXT NOT NULL, anchor TEXT NOT NULL, request TEXT NOT NULL UNIQUE,
+        step TEXT NOT NULL, anchor TEXT NOT NULL, request TEXT NOT NULL,
         key TEXT NOT NULL, advance INTEGER NOT NULL CHECK(advance IN (0,1)),
         state TEXT NOT NULL CHECK(state IN ('armed','withdrawn','claimed','invalidated')) DEFAULT 'armed',
         reason TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, ended_at INTEGER,
-        UNIQUE(revision,anchor)
+        UNIQUE(revision,anchor), UNIQUE(source,request)
     ) STRICT"#) { return false }
     if !execute("CREATE UNIQUE INDEX IF NOT EXISTS ready_armed_revision ON ready(revision) WHERE state='armed'") { return false }
     if !execute("CREATE UNIQUE INDEX IF NOT EXISTS ready_revision_key ON ready(revision,key)") { return false }
@@ -234,7 +234,7 @@ priv fn register_ready(home: str, ready: Ready) -> ReadyResult needs { Storage }
     if expired < 0 { return rollback_ready(expired, .Changed) }
     let conflict = Storage.step(r#"SELECT CASE
         WHEN EXISTS(SELECT 1 FROM ready WHERE revision=CAST(?2->>'revision' AS INTEGER) AND state='armed') THEN 1
-        WHEN EXISTS(SELECT 1 FROM ready WHERE request=(?2->>'request')) THEN 2
+        WHEN EXISTS(SELECT 1 FROM ready WHERE source=?1 AND request=(?2->>'request')) THEN 2
         WHEN EXISTS(SELECT 1 FROM ready WHERE revision=CAST(?2->>'revision' AS INTEGER) AND key=(?2->>'key')) THEN 3
         WHEN EXISTS(SELECT 1 FROM ready WHERE revision=CAST(?2->>'revision' AS INTEGER) AND anchor=(?2->>'anchor')) THEN 4
         ELSE 0 END"#,ready.source,payload)

@@ -9,6 +9,7 @@ import {
   local, messageID, policy, run, sessionID, sessionProblem, sources, source, type Target,
 } from "./access"
 import { readiness } from "./readiness"
+import { grantLink } from "./links"
 import { executionAt, inspect } from "./refresh"
 import { clientFor } from "./service"
 import { inspectOwner } from "./tracked"
@@ -53,8 +54,8 @@ const readyPayload = (step: string) => ({
 })
 
 /** The one synthetic message ID for a requested continuation. */
-export const readyID = (request: string) =>
-  `msg_ready_${createHash("sha256").update(request).digest("hex").slice(0, 32)}`
+export const readyID = (source: string, request: string) =>
+  `msg_ready_${createHash("sha256").update(JSON.stringify([source, request])).digest("hex").slice(0, 32)}`
 
 const clientAt = (endpoint: Target) => endpoint.remote
   ? clientFor(endpoint.remote)
@@ -142,7 +143,9 @@ const probe = async (exe: string, home: string, input: typeof source.Type, expec
   }
 }
 
-const homeUnchanged = async (here: Endpoint, home: string, ready: Ready, signal: AbortSignal) => {
+const homeUnchanged = async ({ here, grant }: Probe, home: string, ready: Ready, signal: AbortSignal) => {
+  const conversation = grantLink(grant)
+  if (!conversation) throw new EvidenceError("Missing conversation link.")
   const client = clientAt(here)
   if (await checked(executionAt(here, home), signal) !== "idle")
     throw new EvidenceError("Adopted session is not idle.")
@@ -158,14 +161,15 @@ const homeUnchanged = async (here: Endpoint, home: string, ready: Ready, signal:
       if (message.id === ready.request) {
         if (message.type !== "assistant" || !message.time.completed || message.error ||
             !message.content.some(part => part.type === "tool" && part.name === "broski_continue" &&
-              part.state.status === "completed" && part.state.input.key === ready.key && part.state.input.step === ready.step))
+              part.state.status === "completed" && part.state.input.conversation === conversation &&
+              part.state.input.key === ready.key && part.state.input.step === ready.step))
           throw new EvidenceError("Continuation registration did not complete.")
         return
       }
       if (message.type === "idle" && message.outcome !== "succeeded" ||
           message.type === "assistant" && (message.error || !message.time.completed))
         throw new EvidenceError("Adopted session did not finish successfully.")
-      if (message.type === "user") throw new EvidenceError("Newer user input in the adopted session.")
+      if (message.type === "user" || message.type === "synthetic") throw new EvidenceError("Newer input in the adopted session.")
     }
     const next = page.cursor?.next ?? undefined
     if (!next) throw new EvidenceError("Ready request is missing from adopted history.")
@@ -176,7 +180,7 @@ const homeUnchanged = async (here: Endpoint, home: string, ready: Ready, signal:
 }
 
 const verifyReady = async (result: Probe, home: string, ready: Ready, signal: AbortSignal, requireIdle: boolean) => {
-  await homeUnchanged(result.here, home, ready, signal)
+  await homeUnchanged(result, home, ready, signal)
   if (result.execution === "running") {
     if (requireIdle) throw new EvidenceError("Lead is still running.")
     return
@@ -277,7 +281,7 @@ export async function dispatchReady(
       throw Error("Service changed before dispatch.")
     }
   }
-  const id = readyID(ready.request)
+  const id = readyID(grant.source, ready.request)
   const { description, text } = readyPayload(ready.step)
   let receipt: { type?: string; id?: string; sessionID?: string; payload?: { text?: string } } | undefined
   try {
