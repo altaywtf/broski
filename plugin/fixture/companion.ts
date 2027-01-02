@@ -1649,7 +1649,7 @@ const worktrees = Effect.fnUntraced(function*(dir: string, env: Record<string,st
     const archived = status()
     assert(archived.action && archived.evidence === evidence)
     await api(`session/${project}`, { archived: true }, "PATCH")
-    await turn(api, home, "archived worktree")
+    await eventually(() => status().state === "archived", "local archive without an assistant turn")
     const retired = status()
     assert.equal(retired.state, "archived")
     for (const field of ["session", "task", "conversation", "action", "evidence"] as const)
