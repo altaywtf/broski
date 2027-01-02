@@ -10,7 +10,7 @@ import {
   independent, local, ownerSpec, policy, profileName, read, registered, remoteOrigin, run, runtime, source, sources,
 } from "./access"
 import { collectMessages } from "./messages"
-import { dispatchReady } from "./continuation"
+import { dispatchReady, withdrawSuperseded } from "./continuation"
 import { executionAt, refreshSnapshot } from "./refresh"
 import { build, clientFor, installPool, poolBuild, reconcileServices, type Binding } from "./service"
 
@@ -172,7 +172,8 @@ function monitor(exe: string, connect: readonly Binding[]) {
         const selected = (grants ?? []).filter(g => g.owner ? changed || dirty.has(g.source)
           : g.identity && (!previous || localDirty.has(g.source)))
         const ready = config?.active && home && watching ? (grants ?? []).filter(g => g.ready) : []
-        const checks = ready.filter(g => (homeSettled && deferred.has(g.source)) || armed.get(g.source) !== g.ready!.request ||
+        const settled = homeSettled
+        const checks = ready.filter(g => (settled && deferred.has(g.source)) || armed.get(g.source) !== g.ready!.request ||
           selected.some(item => item.revision === g.revision))
         homeSettled = false
         armed = new Map(ready.map(g => [g.source, g.ready!.request]))
@@ -185,6 +186,8 @@ function monitor(exe: string, connect: readonly Binding[]) {
         const externalIDs = new Set(external.map(g => g.source))
         dirty.clear()
         localDirty.clear()
+        if (home && (settled || checks.length) && ready.length)
+          await withdrawSuperseded(exe, home, ready, signal).catch(() => {})
         if (!home || (!selected.length && !checks.length)) continue
         const superseded = (source: string) => invalidated || (externalIDs.has(source) ? dirty : localDirty).has(source)
         const running = new Set<string>()

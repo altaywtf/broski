@@ -144,6 +144,34 @@ const probe = async (exe: string, home: string, input: typeof source.Type, expec
 }
 
 const followUp = Schema.Struct({ broski: Schema.Struct({ followUp: Schema.Literal(true) }) })
+const ownerInput = (message: { type: string, metadata?: unknown }) =>
+  message.type === "user" || (message.type === "synthetic" && !Schema.is(followUp)(message.metadata))
+
+// Owner turns must not contact a lead. Walk the local history once, stopping
+// at each registration, and withdraw only requests preceded by newer input.
+export async function withdrawSuperseded(exe: string, home: string, grants: readonly (typeof source.Type)[], signal: AbortSignal) {
+  const pending = new Set(grants.flatMap(g => g.ready ? [g.ready.request] : []))
+  if (!pending.size) return
+  const here = await checked(local(), signal)
+  if (!here) return
+  const client = clientAt(here)
+  let cursor: string | undefined
+  let changed = false
+  for (let i = 0; i < 20 && pending.size; i++) {
+    const page = await client.message.list({ sessionID: home, limit: 50,
+      ...(cursor ? { cursor } : { order: "desc" }) }, { signal })
+    for (const message of page.data) {
+      if (pending.delete(message.id) && changed) {
+        for (const grant of grants) if (grant.ready?.request === message.id)
+          await withdraw(exe, home, grant, message.id)
+      }
+      if (ownerInput(message)) changed = true
+      if (!pending.size) return
+    }
+    cursor = page.cursor?.next ?? undefined
+    if (!cursor || cursor.length > 4096) return
+  }
+}
 
 const homeUnchanged = async ({ here, grant }: Probe, home: string, ready: Ready, signal: AbortSignal) => {
   const conversation = grantLink(grant)
@@ -173,8 +201,7 @@ const homeUnchanged = async ({ here, grant }: Probe, home: string, ready: Ready,
         throw new EvidenceError("Adopted session did not finish successfully.")
       // The step hook appends its own status snapshot during registration.
       // Device messages, including quiet notes, are separate input.
-      if (message.type === "synthetic" && Schema.is(followUp)(message.metadata)) continue
-      if (message.type === "user" || message.type === "synthetic") throw new EvidenceError("Newer input in the adopted session.")
+      if (ownerInput(message)) throw new EvidenceError("Newer input in the adopted session.")
     }
     const next = page.cursor?.next ?? undefined
     if (!next) throw new EvidenceError("Ready request is missing from adopted history.")

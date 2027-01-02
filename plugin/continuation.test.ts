@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { source } from "./access"
-import { dispatchReady, readyAnchor, readyID } from "./continuation"
+import { dispatchReady, readyAnchor, readyID, withdrawSuperseded } from "./continuation"
 import { grantLink } from "./links"
 import { readyReceipt } from "./readiness"
 import { clientFor, reconcileServices } from "./service"
@@ -602,6 +602,22 @@ test("remote clock ambiguity and stale grant evidence refuse and withdraw", asyn
     expect(stale.posts()).toHaveLength(0)
     expect(stale.calls().some(call => call.op === "--withdraw")).toBe(true)
   } finally { stale.close() }
+})
+
+test("owner changes clear only older steps, without contacting remote leads", async () => {
+  const h = await harness({ remote: true })
+  try {
+    const grant = { ...h.grant, ready: readyItem({ advance: true }) }
+    const check = () => withdrawSuperseded(h.exe, h.home, [grant], AbortSignal.timeout(5000))
+    h.homeMessages().push({ id: "msg_status", type: "synthetic", metadata: { broski: { followUp: true } }, time: { created: T + 350 } })
+    await check()
+    expect(h.calls()).toHaveLength(0)
+    h.homeMessages().push({ id: "msg_change", type: "user", text: "change the plan", time: { created: T + 400 } })
+    await check()
+    expect(h.calls()).toEqual([{ op: "--withdraw", id: HOME, input: { source: LEAD, revision: 1, request: "msg_request" } }])
+    expect(h.requests().filter(path => path.includes(REMOTE_ORIGIN) && !path.includes("/api/event"))).toHaveLength(0)
+    expect(h.posts()).toHaveLength(0)
+  } finally { h.close() }
 })
 
 test("the internal follow-up and final assistant reply are allowed", async () => {

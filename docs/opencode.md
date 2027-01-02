@@ -325,7 +325,10 @@ plugin. For example, if you already approved a build and its tests:
 Check `continuation` in `broski brief`. `armed` means pending. `claimed`
 means Broski consumed the step, even if delivery couldn't be confirmed.
 To withdraw a pending step, use `broski_continue` with the same link and
-key and `step: null`. `broski coordinator ses_home off` disables continuation
+key and `step: null`. New user or device input in the adopted conversation
+also cancels the pending step. While the lead is still working, the
+assistant can register a replacement with a fresh key in a new message.
+`broski coordinator ses_home off` disables continuation
 for all assignments. Neither operation retracts a delivery already claimed.
 If the service stops after claiming a step, check the lead's history.
 Broski won't retry an uncertain delivery.

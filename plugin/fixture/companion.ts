@@ -3973,18 +3973,29 @@ const continuationLocal = Effect.fnUntraced(function*(dir: string, env: Record<s
         const marker = "verify-home-change-lead"
         const release = await startBarrier(lead, marker, [
           shell("touch home-change-lead-work"),
-          readyTool(),
+          readyTool("replacement"),
         ], "Ready for verification.", "home-change-lead-work")
         const known = await syntheticIDs(api, lead)
         await register(lead, key, step, "register the home change check", "One step registered.")
-        assertArmed(lead, true)
+        const original = assertArmed(lead, true)
         await turn(api, home, "owner changed the plan")
+        await expectNoContinuation(lead, known, "newer owner input while running")
+        assert(Object.hasOwn(await activeSessions(api), lead))
+        const replacement = "Run only the approved smoke test"
+        await register(lead, "replacement", replacement, "register the revised plan", "One step registered.")
+        const revised = readyOf(cli, home, lead)
+        assert(revised && revised.anchor === original.anchor && revised.request !== original.request)
+        assert(Object.hasOwn(await activeSessions(api), lead))
+        assert.deepEqual(await syntheticIDs(api, lead), known)
         const beforeRelease = requests.length
         release()
-        await wait(api, lead)
-        await expectNoContinuation(lead, known, "newer owner input")
-        assert.equal(requests.length, beforeRelease + 1, "cancelled owner input added model turns")
-        console.log("PASS: local newer owner input in Glitch cancels continuation")
+        const fresh = await waitNewSynthetic(api, lead, known, "replacement continuation")
+        assert.equal(fresh.length, 1)
+        assert(fresh[0].text.includes(replacement) && !fresh[0].text.includes(step))
+        await quiet()
+        assert.equal((await syntheticMessages(api, lead)).length, known.size + 1)
+        assert.equal(requests.length, beforeRelease + 2)
+        console.log("PASS: owner change clears a busy registration and only its replacement runs once after readiness")
       }
 
       // Newer pending input on the lead after registration cancels continuation.
@@ -4092,6 +4103,7 @@ printf '%s\n' "$pw"
     const owner = yield* server(peer, ownerEnv)
     const expectedAuth = "Basic " + Buffer.from(`opencode:${fixturePassword}`).toString("base64")
     let disconnected = false
+    let remoteReads = 0
     let events = new AbortController()
     const withDate = (forward: (req: Request) => Promise<Response>) => async (req: Request) => {
       const response = await forward(req)
@@ -4103,6 +4115,7 @@ printf '%s\n' "$pw"
       tls: { key: readFileSync(tlsKey), cert: readFileSync(cert) },
       fetch: withDate(async req => {
         const url = new URL(req.url)
+        if (req.method === "GET" && url.pathname !== "/api/event") remoteReads++
         if (req.method !== "GET" && !(req.method === "POST" && /^\/api\/session\/ses_[\w-]+\/synthetic$/.test(url.pathname)))
           return new Response(null, { status: 405 })
         if (disconnected) return new Response(null, { status: 503 })
@@ -4218,8 +4231,24 @@ printf '%s\n' "$pw"
       }), "remote busy snapshot never settled")
       const busyKnown = await syntheticIDs(owner, busyLead)
       const homeBefore = list(await main(`session/${home}/message?limit=100`)).length
+      await register(busyLead, "original", "Run the original check", "register the original plan", "One step registered.")
+      const original = readyOf(cli, home, busyLead)!
+      assert(original && original.advance)
+      let seen = -1
+      assert(await poll(20, 500, () => {
+        if (seen === remoteReads) return true
+        seen = remoteReads
+      }), "registration checks never settled")
+      await turn(main, home, "change the original plan")
+      await until(() => !readyOf(cli, home, busyLead), "busy remote registration cleared")
+      assert.equal(remoteReads, seen, "ordinary owner turn contacted the remote lead")
+      assert.deepEqual(await syntheticIDs(owner, busyLead), busyKnown)
+      assert(Object.hasOwn(await activeSessions(owner), busyLead))
       await register(busyLead, key, step, "register the remote busy lead step", "One step registered.")
-      assertArmed(busyLead, true)
+      const replacement = assertArmed(busyLead, true)
+      assert.equal(replacement.anchor, original.anchor)
+      assert.notEqual(replacement.request, original.request)
+      console.log("PASS: owner change clears a busy HTTPS step without remote reads and permits replacement")
       assert.equal(briefRow(cli, busyLead).execution, "running", "store did not keep the running remote lead armed")
       assert(Object.hasOwn(await activeSessions(owner), busyLead), "remote lead left the barrier before release")
       assert(!Object.hasOwn(await activeSessions(main), home), "Glitch was active during remote registration")

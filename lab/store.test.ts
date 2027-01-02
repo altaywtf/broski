@@ -1018,6 +1018,21 @@ test("advance must match the assignment execution at registration", () => {
   expect(sourceRow(source).ready).toBeNull()
 })
 
+test("only a withdrawn busy step can be replaced at the same anchor with a fresh request and key", () => {
+  const source = "ses_replace"
+  cli(["coordinator", home, "on"])
+  trackIdle(source, { execution: "running" })
+  const first = readyInput(source, { advance: true })
+  expect(cli(["--ready", home], first)).toBe("saved")
+  expect(cli(["--withdraw", home], { source, revision: first.revision, request: first.request })).toBe("saved")
+  const next = { ...first, request: "msg_new", key: "new" }
+  for (const invalid of [{ ...next, key: first.key }, { ...next, request: first.request }])
+    expect(reasonOf(runCli(["--ready", home], invalid, 2))).toBe("reserved")
+  expect(cli(["--ready", home], next)).toBe("saved")
+  expect(runCli(["--withdraw", home], { source, revision: first.revision, request: first.request }, 2).status).toBe(2)
+  expect(sourceRow(source).ready.request).toBe(next.request)
+})
+
 test("withdrawal matches an optional request and keeps request and anchor history", () => {
   const source = "ses_continue_withdraw"
   cli(["coordinator", home, "on"])

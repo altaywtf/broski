@@ -1,7 +1,7 @@
 import type { Plugin } from "@opencode/plugin"
 import { Effect, Schema } from "effect"
 import { local, policy, run, sources, type Call } from "./access"
-import { readyAnchor } from "./continuation"
+import { readyAnchor, withdrawSuperseded } from "./continuation"
 import { currentBrief } from "./handoff"
 import { grantLink } from "./links"
 import { readinessKey } from "./readiness"
@@ -19,17 +19,24 @@ export async function scheduleStep(exe: string, ctx: Plugin.Context, call: Call,
   const options = { signal: call.signal }
   if (step !== null && (!step.trim() || Buffer.byteLength(step) > 512 || /\p{Cc}/u.test(step)))
     throw Error("Give one plain-text step of at most 512 bytes.")
-  const selected = () => Effect.runPromise(Effect.gen(function*() {
+  const selected = (replace = false) => Effect.runPromise(Effect.gen(function*() {
     const config = yield* Schema.decodeUnknownEffect(policy)(yield* run(exe, "--coordinator", ""))
     if (!config?.active || config.id !== home) return
     const grants = yield* Schema.decodeUnknownEffect(sources)(yield* run(exe, "--sources", home))
-    const grant = grants?.find(g => grantLink(g) === conversation)
-    if (!grant || (step === null ? grant.ready?.key !== key : grant.ready)) return
+    let grant = grants?.find(g => grantLink(g) === conversation)
+    if (!grant) return
     const here = yield* local()
     if (!here || !(yield* root(here, home)) || (step !== null && !(yield* currentBrief(here, home, call.messageID)))) return
+    if (replace && step !== null && grant.ready) {
+      const previous = grant
+      yield* Effect.tryPromise(signal => withdrawSuperseded(exe, home, [previous], signal))
+      const fresh = yield* Schema.decodeUnknownEffect(sources)(yield* run(exe, "--sources", home))
+      grant = fresh?.find(g => g.revision === previous.revision && grantLink(g) === conversation)
+    }
+    if (!grant || (step === null ? grant.ready?.key !== key : grant.ready)) return
     return grant
   }), options)
-  const before = await selected()
+  const before = await selected(true)
   if (!before) throw Error("Check coordinator mode, the current assignment link and any pending continuation.")
   await ctx.permission.assert({
     sessionID: home, agent: call.agent, action: "broski_continue", resources: [before.source], save: [],
