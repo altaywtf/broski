@@ -41,14 +41,6 @@ priv enum ReadyResult {
 
 
 priv fn ready_schema() -> bool needs { Storage } {
-    if Storage.step("SELECT count(*) FROM sqlite_schema WHERE name IN ('ready','ready_assignments','ready_armed_revision','ready_revision_key','ready_projects_update','ready_projects_delete','ready_status_update','ready_coordinator_delete','ready_paused_insert','ready_notices_insert')","","") == 10 &&
-        Storage.step("SELECT count(*) FROM sqlite_schema WHERE name='ready_valid'","","") == 0 {
-        return true
-    }
-    if !execute("DROP VIEW IF EXISTS ready_valid") { return false }
-    for name in ["ready_projects_update","ready_projects_delete","ready_status_insert","ready_status_update","ready_status_delete","ready_coordinator_delete","ready_companion_delete","ready_paused_insert","ready_notices_insert","ready_notices_update","ready_notices_delete","ready_admissions_insert","ready_admissions_update","ready_admissions_delete","ready_remote_insert","ready_remote_update","ready_remote_delete"] {
-        if !execute("DROP TRIGGER IF EXISTS $name") { return false }
-    }
     if !execute(r#"CREATE TABLE IF NOT EXISTS ready(
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         revision INTEGER NOT NULL, source TEXT NOT NULL,

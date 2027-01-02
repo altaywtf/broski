@@ -3929,7 +3929,7 @@ const continuationLocal = Effect.fnUntraced(function*(dir: string, env: Record<s
         release()
         await wait(api, lead)
         await expectNoContinuation(lead, known, "blocked lead")
-        assert.equal(requests.length, beforeRelease + 1, "blocked lead added model turns")
+        assert.equal(requests.length, beforeRelease, "blocked lead added model turns")
         assert((await assistantTranscript(api, lead)).includes("Blocked: waiting for approval."))
         console.log("PASS: local blocked lead does not continue")
       }
@@ -3987,13 +3987,11 @@ const continuationLocal = Effect.fnUntraced(function*(dir: string, env: Record<s
         const queued = idOf(await api(`session/${lead}/synthetic`, {
           text: "new input while armed", delivery: "queue", resume: false,
         })).id
-        const beforeRelease = requests.length
+        known.add(queued)
+        assert(list(await api(`session/${lead}/inbox`)).some(row => row.id === queued))
         release()
         await wait(api, lead)
         await expectNoContinuation(lead, known, "newer lead input")
-        assert.equal(requests.length, beforeRelease + 1, "newer lead input added model turns")
-        assert(list(await api(`session/${lead}/inbox`)).some(row => row.id === queued))
-        await api(`session/${lead}/inbox/${queued}`, undefined, "DELETE")
         console.log("PASS: local newer pending lead input cancels continuation")
       }
     })
@@ -4033,7 +4031,7 @@ const continuationHttps = Effect.fnUntraced(function*(dir: string, env: Record<s
   const csr = `${tlsDir}/req.csr`, cert = `${tlsDir}/cert.pem`, ext = `${tlsDir}/ext.cnf`
   writeFileSync(ext, "subjectAltName=DNS:localhost,IP:127.0.0.1\nextendedKeyUsage=serverAuth\n")
   execFileSync(openssl, ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", caKey, "-out", ca, "-days", "2",
-    "-subj", "/CN/Broski Continuation Fixture CA", "-addext", "basicConstraints=critical,CA:TRUE",
+    "-subj", "/CN=Broski Continuation Fixture CA", "-addext", "basicConstraints=critical,CA:TRUE",
     "-addext", "keyUsage=critical,keyCertSign,cRLSign"], { stdio: "ignore" })
   execFileSync(openssl, ["req", "-newkey", "rsa:2048", "-nodes", "-keyout", tlsKey, "-out", csr,
     "-subj", "/CN=localhost"], { stdio: "ignore" })
@@ -4385,12 +4383,21 @@ const lab = Effect.gen(function*() {
       cli("setup")
       // Simulate the schema in the previous release after an in-place upgrade.
       using old = new Database(`${dir}/data/broski/broski.db`, { readwrite: true, create: false })
+      const beforeContinuations = (db: Database) => {
+        for (const { name } of db.query<{ name: string }, []>(
+          "SELECT name FROM sqlite_schema WHERE type='trigger' AND name GLOB 'ready_*'").all())
+          db.run(`DROP TRIGGER "${name}"`)
+        db.run("DROP VIEW IF EXISTS ready_assignments")
+        db.run("DROP TABLE IF EXISTS ready")
+      }
+      beforeContinuations(old)
       old.run("DROP VIEW follow_up")
       old.run("DROP TABLE project_notices")
       old.run("DROP TABLE admissions")
       old.run("DROP TABLE project_status")
       old.run("ALTER TABLE projects DROP COLUMN owner")
       assert(cli("brief").includes(marker))
+      beforeContinuations(old)
       old.run("ALTER TABLE project_status DROP COLUMN active_children")
       old.run("ALTER TABLE project_status DROP COLUMN total_children")
       assert(cli("brief").includes(marker))
@@ -4402,6 +4409,7 @@ const lab = Effect.gen(function*() {
       assert(old.query("SELECT name FROM pragma_table_info('project_status') WHERE name='background'").get())
       old.run("ALTER TABLE project_status DROP COLUMN background")
       assert(cli("brief").includes(marker))
+      beforeContinuations(old)
       old.run("ALTER TABLE projects DROP COLUMN generation")
       assert(cli("--sources",home).includes(project))
       old.run("DROP VIEW follow_up")
@@ -4415,6 +4423,7 @@ const lab = Effect.gen(function*() {
         const grants = JSON.parse(cli("--sources",home)) as Array<{source:string; revision:number; generation:number}>
         {
           using legacy = new Database(`${dir}/data/broski/broski.db`, { readwrite: true, create: false })
+          beforeContinuations(legacy)
           for (const column of columns) legacy.run(`ALTER TABLE project_status DROP COLUMN ${column}`)
         }
         const refreshed = execFileSync(`${dir}/bin/broski`, [op,home], {

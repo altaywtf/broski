@@ -418,6 +418,8 @@ priv fn companion_brief(include_private: bool) -> Option<str> needs { Storage } 
              WHERE n.revision=projects.revision AND n.kind='handoff'),
             (SELECT 'paused' FROM paused_handoffs WHERE revision=projects.revision)),
         'execution',coalesce(execution,'unknown'),'observed_ms',observed,
+        'continuation',(SELECT CASE WHEN r.state='armed' AND r.created_at<=unixepoch('subsec')*1000-86400000
+            THEN 'expired' ELSE r.state END FROM ready r WHERE r.revision=projects.revision ORDER BY r.id DESC LIMIT 1),
         'action',action,'action_seen_ms',action_seen,'verified_outcome',verified,'verified_ms',verified_at,
         'outstanding',cancelled IS NULL AND verified IS NULL,
         'intervention',CASE WHEN EXISTS(SELECT 1 FROM follow_up f WHERE f.revision=projects.revision) THEN 'follow-up' END,

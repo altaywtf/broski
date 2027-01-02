@@ -1,47 +1,18 @@
-import { afterEach, expect, mock, setSystemTime, test } from "bun:test"
-import { Effect, Schema } from "effect"
+import { afterEach, expect, setSystemTime, test } from "bun:test"
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { source, type Target } from "./access"
+import { source } from "./access"
+import { dispatchReady, readyAnchor, readyID } from "./continuation"
+import { readyReceipt } from "./readiness"
 import { clientFor, reconcileServices } from "./service"
 
-type Grant = typeof source.Type & { follow: number }
+type RawGrant = typeof source.Type & { follow: number }
+type Grant = { -readonly [K in keyof RawGrant]: RawGrant[K] }
+type Ready = { step: string; anchor: string; request: string; key: string; advance: boolean }
 type Msg = Record<string, any>
-type ReadyPrior = { anchor: string; advance: boolean }
-type ReadinessFn = (endpoint: Target, source: string, key: string, prior?: ReadyPrior, signal?: AbortSignal) => Promise<string | undefined>
-type ReadinessCall = { endpoint: Target; source: string; key: string; prior?: ReadyPrior; signal?: AbortSignal }
 type Post = { origin: string; sessionID: string; body: any; auth: string | null; claimLogged: boolean }
 type Call = { op: string; id: string; input?: any }
-
-let readinessCalls: ReadinessCall[] = []
-let readinessImpl: ReadinessFn = async () => undefined
-let harnessForReadiness: Harness | undefined
-
-mock.module(new URL("./readiness.ts", import.meta.url).pathname, () => ({
-  readiness: (endpoint: Target, source: string, key: string, prior?: ReadyPrior, signal?: AbortSignal) => {
-    readinessCalls.push({ endpoint, source, key, prior, signal })
-    return readinessImpl(endpoint, source, key, prior, signal)
-  },
-}))
-
-const { dispatchReady, readyAnchor, readyID } = await import("./continuation")
-
-const T = 1_900_000_000_000
-const NOW = T + 10_000
-const HOME = "ses_fixture_home"
-const LEAD = "ses_fixture_lead"
-const LOCAL_ORIGIN = "http://127.0.0.1:4096"
-const REMOTE_ORIGIN = "https://fixture-owner.example"
-const ENV = ["HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CONFIG_HOME"] as const
-const originalFetch = globalThis.fetch
-const encoder = new TextEncoder()
-const cleanups: Array<() => void> = []
-
-afterEach(() => {
-  while (cleanups.length) cleanups.pop()!()
-})
-
 type SessionInfo = {
   id: string; projectID: string; location: { directory: string };
   time: { created: number; archived?: number }; title?: string;
@@ -54,11 +25,38 @@ type Fixture = {
   children: Array<{ id: string; parentID: string; fork?: unknown }>;
   failures: Map<string, number>; offset: number | null;
 }
+type Harness = {
+  exe: string; home: string; lead: string; local: Fixture; remote?: Fixture; grant: Grant;
+  leadMessages: () => Msg[]; homeMessages: () => Msg[]; leadSession: () => SessionInfo;
+  homeSession: () => SessionInfo; updateGrant: (patch: Partial<Grant>) => void;
+  arm: (ready: Ready | null) => Ready; writeSources: (list: unknown) => void;
+  writeCoordinator: (value?: Record<string, unknown>) => void;
+  setScenario: (value: Record<string, unknown>) => void;
+  calls: () => Call[]; clearLog: () => void; posts: () => Post[]; requests: () => string[];
+  onSynthetic: (fn?: (post: Post) => Response | undefined) => void;
+  waitForFile: (name: string, timeout?: number) => Promise<void>; releaseClaim: () => void;
+  close: () => void;
+}
+
+const T = 1_900_000_000_000
+const NOW = T + 10_000
+const HOME = "ses_fixture_home"
+const LEAD = "ses_fixture_lead"
+const KEY = "verify"
+const LOCAL_ORIGIN = "http://127.0.0.1:4096"
+const REMOTE_ORIGIN = "https://fixture-owner.example"
+const ENV = ["HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CONFIG_HOME"] as const
+const originalFetch = globalThis.fetch
+const encoder = new TextEncoder()
+const cleanups: Array<() => void> = []
+
+afterEach(() => {
+  while (cleanups.length) cleanups.pop()!()
+})
 
 const sessionInfo = (id: string, projectID: string, directory: string): SessionInfo => ({
   id, projectID, location: { directory }, time: { created: T },
 })
-
 const fixture = (name: string, origin: string, local: boolean, pid: number): Fixture => {
   const password = `secret-${name}`
   return {
@@ -68,6 +66,18 @@ const fixture = (name: string, origin: string, local: boolean, pid: number): Fix
     children: [], failures: new Map(), offset: 0,
   }
 }
+const marker = (key: string) => ({
+  type: "tool", name: "broski_ready", state: {
+    status: "completed", input: { key }, content: [{ type: "text", text: readyReceipt(key) }],
+  },
+})
+const signalMsg = (id: string, key: string, created = T + 180): Msg => ({
+  id, type: "assistant", finish: "tool-calls", time: { created, completed: created + 10 }, content: [marker(key)],
+})
+const replyMsg = (id: string, created = T + 200, finish = "stop"): Msg => ({
+  id, type: "assistant", finish, time: { created, completed: created + 50 },
+  content: [{ type: "text", text: "ready" }],
+})
 
 const fakeCli = (root: string) => `#!${process.execPath}
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs"
@@ -83,27 +93,35 @@ if (op === "--coordinator") {
 } else if (op === "--sources") {
   log({ op, id })
   process.stdout.write(readFileSync(state("sources.json"), "utf8"))
-} else if (op === "--claim-ready") {
-  const input = await Bun.stdin.text()
-  log({ op, id, input: JSON.parse(input) })
+} else if (op === "--claim-ready" || op === "--withdraw") {
+  const input = JSON.parse(await Bun.stdin.text())
+  log({ op, id, input })
   const opt = scenario()
-  if (opt.claimGate) {
+  if (op === "--claim-ready" && opt.claimGate) {
     writeFileSync(state("claim.started"), "1")
     while (!existsSync(state("claim.release"))) await Bun.sleep(5)
   }
-  if (opt.claimOnce) {
+  if (op === "--claim-ready" && opt.claimOnce) {
     try { writeFileSync(state("claim.once"), "1", { flag: "wx" }) }
     catch { process.stdout.write(opt.onceReply ?? "taken"); process.exit(0) }
   }
-  if (opt.claimFailure) {
+  if (op === "--claim-ready" && opt.claimFailure) {
     process.stderr.write("broski-reason: busy\\n")
     process.exit(2)
   }
-  process.stdout.write(opt.claimReply ?? "saved")
-} else if (op === "--withdraw") {
-  const input = await Bun.stdin.text()
-  log({ op, id, input: JSON.parse(input) })
-  process.stdout.write("withdrawn")
+  const consume = () => {
+    try {
+      const list = JSON.parse(readFileSync(state("sources.json"), "utf8"))
+      if (!Array.isArray(list)) return
+      for (const item of list) {
+        if (item.source === input.source && item.revision === input.revision && item.ready &&
+            (!input.request || item.ready.request === input.request)) item.ready = null
+      }
+      writeFileSync(state("sources.json"), JSON.stringify(list))
+    } catch {}
+  }
+  if (op === "--withdraw" || (opt.claimReply ?? "saved") === "saved") consume()
+  process.stdout.write(op === "--withdraw" ? "withdrawn" : opt.claimReply ?? "saved")
 } else {
   log({ op, id })
   process.stderr.write("broski-reason: invalid-data\\n")
@@ -111,23 +129,7 @@ if (op === "--coordinator") {
 }
 `
 
-type Harness = {
-  root: string; exe: string; home: string; lead: string; local: Fixture; remote?: Fixture;
-  grant: Grant; initialAnchor: string;
-  anchor: () => string; homeMessages: () => Msg[]; leadMessages: () => Msg[];
-  homeSession: () => SessionInfo; leadSession: () => SessionInfo;
-  writeSources: (list: unknown) => void; writeCoordinator: (value?: Record<string, unknown>) => void;
-  setScenario: (value: Record<string, unknown>) => void;
-  calls: () => Call[]; clearLog: () => void;
-  posts: () => Post[]; requests: () => string[];
-  onSynthetic: (fn?: (post: Post) => Response | undefined) => void;
-  waitForFile: (name: string, timeout?: number) => Promise<void>;
-  releaseClaim: () => void;
-  close: () => void;
-}
-
 async function harness(options: { remote?: boolean } = {}): Promise<Harness> {
-  readinessCalls = []
   const root = mkdtempSync(join(tmpdir(), "broski-continuation-"))
   const previous = Object.fromEntries(ENV.map(key => [key, process.env[key]])) as Record<typeof ENV[number], string | undefined>
   const homeDir = join(root, "home"), data = join(root, "data"), stateDir = join(root, "state"), config = join(root, "config")
@@ -138,42 +140,35 @@ async function harness(options: { remote?: boolean } = {}): Promise<Harness> {
   })
   const local = fixture("local", LOCAL_ORIGIN, true, process.pid)
   local.sessions.set(HOME, sessionInfo(HOME, "prj_home", "/synthetic/home"))
+  local.messages.set(HOME, [
+    { id: "msg_home_start", type: "user", text: "start", time: { created: T + 50 } },
+    { id: "msg_request", type: "assistant", time: { created: T + 150 }, content: [{ type: "text", text: "asked" }] },
+  ])
   const remote = options.remote ? fixture("owner", REMOTE_ORIGIN, false, process.pid + 5000) : undefined
   const leadFixture = remote ?? local
   const leadSession = sessionInfo(LEAD, "prj_lead", "/synthetic/lead")
   leadFixture.sessions.set(LEAD, leadSession)
-  leadFixture.messages.set(LEAD, [{
-    id: "msg_anchor", type: "assistant", agent: "build", finish: "stop",
-    time: { created: T + 200, completed: T + 250 },
-    content: [{ type: "text", text: "finished" }],
-  }])
-  local.messages.set(HOME, [
-    { id: "msg_home_start", type: "user", text: "start", time: { created: T + 50 } },
-    { id: "msg_step", type: "assistant", time: { created: T + 150 }, content: [{ type: "text", text: "registered" }] },
-  ])
+  leadFixture.messages.set(LEAD, [signalMsg("msg_signal", KEY), replyMsg("msg_reply")])
   const service = leadFixture.local ? "local" : leadFixture.origin
   const identity = JSON.stringify([
     service, leadFixture.hostname, leadSession.time.created, leadSession.projectID, leadSession.location.directory,
   ])
   const grant: Grant = {
-    source: LEAD, revision: 1, generation: 0, since: T - 1000, identity,
+    source: LEAD, revision: 1, generation: 0, since: T - 1000, identity, receipts: [], follow: 0, ready: null,
     ...(leadFixture.local ? {} : {
       owner: JSON.stringify({
         endpoint: leadFixture.origin, profile: leadFixture.profile, host: leadFixture.hostname,
         created: String(leadSession.time.created), directory: leadSession.location.directory,
       }),
     }),
-    receipts: [], follow: 0,
   }
-  const requests: string[] = []
-  const posts: Post[] = []
+  const requests: string[] = [], posts: Post[] = []
   let syntheticBehavior: ((post: Post) => Response | undefined) | undefined
   let closed = false
   const fixtures = new Map<string, Fixture>([[local.origin, local], ...(remote ? [[remote.origin, remote] as [string, Fixture]] : [])])
   setSystemTime(NOW)
   globalThis.fetch = (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
-    const raw = typeof input === "string" ? input : input instanceof URL ? input.href : input.url
-    const url = new URL(raw)
+    const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url)
     const owner = fixtures.get(url.origin)
     if (!owner) throw new TypeError("fixture transport unavailable")
     const method = init?.method ?? "GET"
@@ -182,9 +177,9 @@ async function harness(options: { remote?: boolean } = {}): Promise<Harness> {
       status, headers: owner.offset === null ? {} : { date: new Date(NOW + owner.offset).toUTCString() },
     })
     const headers = new Headers(init?.headers)
-    if (headers.get("authorization") !== owner.auth) return json({ _tag: "UnauthorizedError", message: "Authentication required" }, 401)
+    if (headers.get("authorization") !== owner.auth) return json({ _tag: "UnauthorizedError" }, 401)
     const failure = owner.failures.get(url.pathname)
-    if (failure) return json({ _tag: "FixtureError", message: "fixture failure" }, failure)
+    if (failure) return json({ _tag: "FixtureError" }, failure)
     if (url.pathname === "/api/info") return json({
       version: "1.2.3", pid: owner.pid, hostname: owner.hostname, urls: [owner.origin], paths: { tmp: "/tmp" },
     })
@@ -211,8 +206,7 @@ async function harness(options: { remote?: boolean } = {}): Promise<Harness> {
         claimLogged: readCalls().some(call => call.op === "--claim-ready"),
       }
       posts.push(post)
-      const custom = syntheticBehavior?.(post)
-      if (custom) return custom
+      if (syntheticBehavior) return syntheticBehavior(post) ?? json({ data: {} })
       return json({ data: {
         id: body.id, type: "synthetic", sessionID, time: { created: NOW }, text: body.text,
         description: body.description, payload: { text: body.text, description: body.description },
@@ -222,13 +216,10 @@ async function harness(options: { remote?: boolean } = {}): Promise<Harness> {
       return json({ data: Object.fromEntries([...owner.active].map(id => [id, { type: "running" }])) })
     if (url.pathname === "/api/session") {
       const parent = url.searchParams.get("parentID")
-      if (!parent) return json({ data: [], cursor: {} })
-      return json({ data: owner.children.filter(child => child.parentID === parent), cursor: {} })
+      return json({ data: parent ? owner.children.filter(child => child.parentID === parent) : [], cursor: {} })
     }
-    if (url.pathname === "/api/experimental/job") {
-      const id = url.searchParams.get("sessionID")
-      return json({ data: owner.jobs.filter(job => job.sessionID === id) })
-    }
+    if (url.pathname === "/api/experimental/job")
+      return json({ data: owner.jobs.filter(job => job.sessionID === url.searchParams.get("sessionID")) })
     const inboxMatch = /^\/api\/session\/([^/]+)\/inbox$/.exec(url.pathname)
     if (inboxMatch) {
       if (!owner.sessions.has(inboxMatch[1]!)) return json({ _tag: "SessionNotFoundError" }, 404)
@@ -269,38 +260,36 @@ async function harness(options: { remote?: boolean } = {}): Promise<Harness> {
     } catch { return [] }
   }
   const write = (name: string, value: unknown) => writeFileSync(join(root, name), JSON.stringify(value))
+  const writeSources = (list: unknown) => write("sources.json", list)
   const coordinator = (value: Record<string, unknown> = {}) => write("coordinator.json", {
     id: HOME, memory: "", active: true, worker: null, coordinator: null, projects: [], ...value,
   })
   coordinator()
-  write("sources.json", [grant])
+  writeSources([grant])
   write("scenario.json", {})
-  const serviceFile = (id: string, pid: number, origin: string, password: string) =>
-    JSON.stringify({ id, pid, url: origin, version: "1.2.3", password })
   writeFileSync(join(stateDir, "opencode", "service.json"),
-    serviceFile("fixture-local", process.pid, LOCAL_ORIGIN, local.password), { mode: 0o600 })
+    JSON.stringify({ id: "fixture-local", pid: process.pid, url: LOCAL_ORIGIN, version: "1.2.3", password: local.password }),
+    { mode: 0o600 })
   const exe = join(root, "broski-fixture")
   writeFileSync(exe, fakeCli(root), { mode: 0o755 })
   chmodSync(exe, 0o755)
-
-  let streamCleanup = () => {}
+  let stop = () => {}
   if (remote) {
     const ready = Promise.withResolvers<void>()
+    stop = () => reconcileServices(new Map(), () => {})
     reconcileServices(new Map([[remote.origin, {
       profile: remote.profile, roots: new Set([LEAD]),
       endpoint: { url: remote.origin, auth: { type: "basic" as const, username: "opencode", password: remote.password } },
     }]]), () => {
       try { clientFor({ origin: remote.origin, profile: remote.profile }); ready.resolve() } catch {}
     })
-    const timer = setTimeout(() => ready.reject(Error("Timed out connecting fixture remote service")), 2000)
+    const timer = setTimeout(() => ready.reject(Error("Timed out connecting remote fixture")), 2000)
     try { await ready.promise } finally { clearTimeout(timer) }
-    streamCleanup = () => reconcileServices(new Map(), () => {})
   }
-
   const close = () => {
     if (closed) return
     closed = true
-    streamCleanup()
+    stop()
     globalThis.fetch = originalFetch
     setSystemTime()
     for (const key of ENV) {
@@ -308,18 +297,17 @@ async function harness(options: { remote?: boolean } = {}): Promise<Harness> {
       if (value === undefined) delete process.env[key]
       else process.env[key] = value
     }
-    if (harnessForReadiness === api) harnessForReadiness = undefined
     rmSync(root, { recursive: true, force: true })
   }
   const api: Harness = {
-    root, exe, home: HOME, lead: LEAD, local, remote, grant,
-    initialAnchor: "msg_anchor",
-    anchor: () => leadMessagesApi.at(-1)?.id,
-    homeMessages: () => local.messages.get(HOME)!,
+    exe, home: HOME, lead: LEAD, local, remote, grant,
     leadMessages: () => leadFixture.messages.get(LEAD)!,
-    homeSession: () => local.sessions.get(HOME)!,
+    homeMessages: () => local.messages.get(HOME)!,
     leadSession: () => leadFixture.sessions.get(LEAD)!,
-    writeSources: list => write("sources.json", list),
+    homeSession: () => local.sessions.get(HOME)!,
+    updateGrant: patch => { Object.assign(grant, patch); writeSources([grant]) },
+    arm: ready => { grant.ready = ready; writeSources([grant]); return ready! },
+    writeSources,
     writeCoordinator: coordinator,
     setScenario: value => write("scenario.json", value),
     calls: readCalls,
@@ -337,342 +325,310 @@ async function harness(options: { remote?: boolean } = {}): Promise<Harness> {
     releaseClaim: () => writeFileSync(join(root, "claim.release"), "1"),
     close,
   }
-  const leadMessagesApi = leadFixture.messages.get(LEAD)!
-  harnessForReadiness = api
   cleanups.push(close)
   return api
 }
 
-const setDefaultReadiness = () => {
-  readinessImpl = async (_endpoint, _source, _key, prior) =>
-    prior?.anchor ? prior.anchor : harnessForReadiness?.anchor()
-}
-
-const readyItem = (h: Harness, key: string, request: string, overrides: Partial<{ step: string; anchor: string; advance: boolean }> = {}) => ({
-  step: "msg_step", anchor: h.initialAnchor, request, key, advance: false, ...overrides,
+const readyItem = (overrides: Partial<Ready> = {}): Ready => ({
+  step: "Run the approved tests", anchor: "msg_reply", request: "msg_request", key: KEY, advance: false, ...overrides,
 })
 
-test("readyAnchor returns the latest lead assistant anchor only for safe idle", async () => {
-  setDefaultReadiness()
-  const h = await harness()
+test("readyAnchor uses real readiness for idle and running registration", async () => {
+  const idle = await harness()
   try {
-    const controller = new AbortController()
-    const result = await readyAnchor(h.exe, h.home, h.grant, "key-idle", controller.signal)
-    expect(result).toEqual({ anchor: "msg_anchor", advance: false })
-    expect(readinessCalls).toHaveLength(1)
-    expect(readinessCalls[0]).toMatchObject({
-      endpoint: { url: LOCAL_ORIGIN }, source: LEAD, key: "key-idle", prior: undefined,
-    })
-    expect(h.calls().some(call => call.op === "--claim-ready" || call.op === "--withdraw")).toBe(false)
-    expect(h.posts()).toHaveLength(0)
-  } finally { h.close() }
-})
+    expect(await readyAnchor(idle.exe, idle.home, idle.grant, KEY, AbortSignal.timeout(5000)))
+      .toEqual({ anchor: "msg_reply", advance: false })
+    expect(idle.calls().some(call => call.op === "--claim-ready" || call.op === "--withdraw")).toBe(false)
+    expect(idle.posts()).toHaveLength(0)
+  } finally { idle.close() }
 
-test("readyAnchor uses the running assistant anchor and advance=true while the lead is busy", async () => {
-  setDefaultReadiness()
-  const h = await harness()
+  const busy = await harness()
   try {
-    h.local.active.add(LEAD)
-    h.leadMessages().push({
-      id: "msg_running_anchor", type: "assistant", time: { created: T + 300 },
-      content: [{ type: "tool", id: "call_1", name: "fixture", state: { status: "running", input: {} } }],
+    busy.local.active.add(LEAD)
+    busy.leadMessages().splice(0, busy.leadMessages().length, {
+      id: "msg_running", type: "assistant", finish: "tool-calls", time: { created: T + 180, completed: T + 190 },
+      content: [{ type: "text", text: "working" }],
     })
-    readinessImpl = async (_endpoint, _source, _key, prior) =>
-      prior?.anchor ? prior.anchor : "msg_running_anchor"
-    const result = await readyAnchor(h.exe, h.home, h.grant, "key-busy", AbortSignal.timeout(5000))
-    expect(result).toEqual({ anchor: "msg_running_anchor", advance: true })
-    expect(readinessCalls[0]?.prior).toEqual({ anchor: "", advance: true })
-    expect(h.calls().some(call => call.op === "--claim-ready" || call.op === "--withdraw")).toBe(false)
-  } finally { h.close() }
+    expect(await readyAnchor(busy.exe, busy.home, busy.grant, KEY, AbortSignal.timeout(5000)))
+      .toEqual({ anchor: "msg_running", advance: true })
+    expect(busy.calls().some(call => call.op === "--claim-ready" || call.op === "--withdraw")).toBe(false)
+  } finally { busy.close() }
 })
 
-test("dispatchReady stays quiet while the lead is still running, then dispatches after completion", async () => {
-  setDefaultReadiness()
+test("dispatchReady parks while running, ignores advanced latest, then uses the latest final reply", async () => {
   const h = await harness()
   try {
     h.local.active.add(LEAD)
+    h.leadMessages().splice(0, h.leadMessages().length, {
+      id: "msg_running", type: "assistant", finish: "tool-calls", time: { created: T + 180, completed: T + 190 },
+      content: [{ type: "text", text: "working" }],
+    })
+    const ready = h.arm(readyItem({ anchor: "msg_running", advance: true }))
     h.leadMessages().push({
-      id: "msg_running_anchor", type: "assistant", time: { created: T + 300 },
-      content: [{ type: "tool", id: "call_1", name: "fixture", state: { status: "running", input: {} } }],
+      id: "msg_running_later", type: "assistant", finish: "tool-calls", time: { created: T + 195, completed: T + 199 },
+      content: [{ type: "text", text: "still working" }],
     })
-    const ready = readyItem(h, "key-running", "request-running", {
-      anchor: "msg_running_anchor", advance: true,
-    })
-    readinessImpl = async (_endpoint, _source, _key, prior) =>
-      prior?.anchor ? prior.anchor : "msg_running_anchor"
     await dispatchReady(h.exe, h.home, h.grant, ready, AbortSignal.timeout(5000))
     expect(h.calls().some(call => call.op === "--claim-ready" || call.op === "--withdraw")).toBe(false)
     expect(h.posts()).toHaveLength(0)
-    // Completion event retriggers dispatch; the same running assistant message is now completed.
+    // Completion chain: the running anchor completed its broski_ready tool and a final reply followed.
     h.local.active.delete(LEAD)
-    readinessCalls = []
+    h.leadMessages().splice(0, h.leadMessages().length,
+      signalMsg("msg_running", KEY), replyMsg("msg_reply", T + 220))
     await dispatchReady(h.exe, h.home, h.grant, ready, AbortSignal.timeout(5000))
-    expect(readinessCalls).toHaveLength(2)
-    expect(readinessCalls.every(call => call.prior?.anchor === "msg_running_anchor" && call.prior?.advance === true)).toBe(true)
     expect(h.posts()).toHaveLength(1)
-    expect(h.posts()[0]?.body.id).toBe(readyID("request-running"))
+    const [post] = h.posts()
+    expect(post!.body.id).toBe(readyID("msg_request"))
+    expect(post!.body.text).toContain("Run the approved tests")
+    expect(post!.body.text).not.toContain("msg_request")
+    expect(post!.body.description).toBe("Broski · ready work")
+    expect(post!.claimLogged).toBe(true)
     const claims = h.calls().filter(call => call.op === "--claim-ready")
     expect(claims).toHaveLength(1)
-    expect(claims[0]?.input).toMatchObject({
+    expect(claims[0]?.input).toEqual({
       source: LEAD, revision: 1, generation: 0, identity: h.grant.identity,
-      step: "msg_step", anchor: "msg_running_anchor", request: "request-running",
-      key: "key-running", advance: true,
+      step: "Run the approved tests", anchor: "msg_running", request: "msg_request", key: KEY, advance: true,
     })
+    expect(h.calls().some(call => call.op === "--withdraw")).toBe(false)
   } finally { h.close() }
 })
 
-test("dispatchReady sends one synthetic local continuation with the exact request ID", async () => {
-  setDefaultReadiness()
+test("dispatchReady sends one local synthetic with the approved step and request ID", async () => {
   const h = await harness()
   try {
-    const ready = readyItem(h, "key-local", "write the tests")
+    const ready = h.arm(readyItem())
+    h.updateGrant({ generation: 1 })
     await dispatchReady(h.exe, h.home, h.grant, ready, AbortSignal.timeout(5000))
     expect(h.posts()).toHaveLength(1)
     const [post] = h.posts()
     expect(post).toMatchObject({ origin: LOCAL_ORIGIN, sessionID: LEAD, claimLogged: true })
-    expect(post!.body.id).toBe(readyID("write the tests"))
+    expect(post!.body.id).toBe(readyID("msg_request"))
     expect(post!.body.id).toMatch(/^msg_[A-Za-z0-9_-]+$/)
     expect(post!.body.delivery).toBe("steer")
-    expect(post!.body.description).toBe("Broski · ready work")
     expect(post!.body.text).toContain("not from the user")
-    expect(post!.body.text).toContain("write the tests")
-    expect(post!.body.type).toBeUndefined()
-    const calls = h.calls()
-    expect(calls.map(call => call.op)).toEqual([
+    expect(post!.body.text).toContain("Run the approved tests")
+    expect(h.calls().filter(call => call.op === "--claim-ready")[0]?.input).toMatchObject({
+      generation: 1, step: "Run the approved tests", anchor: "msg_reply",
+      request: "msg_request", key: KEY, advance: false,
+    })
+    expect(h.calls().map(call => call.op)).toEqual([
       "--coordinator", "--sources", "--claim-ready", "--coordinator", "--sources",
     ])
-    expect(calls.find(call => call.op === "--claim-ready")?.input).toEqual({
-      source: LEAD, revision: 1, generation: 0, identity: h.grant.identity,
-      step: "msg_step", anchor: "msg_anchor", request: "write the tests",
-      key: "key-local", advance: false,
-    })
-    expect(calls.some(call => call.op === "--withdraw")).toBe(false)
-    expect(readinessCalls).toHaveLength(2)
-    expect(readinessCalls.every(call => call.prior?.anchor === "msg_anchor" && call.prior?.advance === false)).toBe(true)
     expect(h.requests().some(path => /\/prompt|\/command|\/notice|\/handoff/.test(path))).toBe(false)
   } finally { h.close() }
 })
 
-test("dispatchReady dispatches over HTTPS to a verified remote owner", async () => {
-  setDefaultReadiness()
-  const h = await harness({ remote: true })
+test("dispatchReady sends over HTTPS and allows attempted only with an observed handoff receipt", async () => {
+  const allowed = await harness({ remote: true })
   try {
-    const ready = readyItem(h, "key-https", "remote next step")
-    await dispatchReady(h.exe, h.home, h.grant, ready, AbortSignal.timeout(5000))
-    expect(h.posts()).toHaveLength(1)
-    const [post] = h.posts()
-    expect(post).toMatchObject({
-      origin: REMOTE_ORIGIN, sessionID: LEAD, auth: h.remote!.auth, claimLogged: true,
+    const ready = allowed.arm(readyItem())
+    allowed.updateGrant({
+      remote_handoff: "attempted",
+      receipts: [{ id: "msg_handoff_receipt", kind: "handoff", observed: NOW }],
     })
-    expect(post!.body.id).toBe(readyID("remote next step"))
-    expect(readinessCalls[0]?.endpoint.url).toBe(REMOTE_ORIGIN)
-    expect(readinessCalls[0]?.endpoint.remote?.origin).toBe(REMOTE_ORIGIN)
-    expect(h.posts().some(item => item.origin === LOCAL_ORIGIN)).toBe(false)
-    expect(h.posts()[0]?.body.text).not.toContain("user prompt")
-  } finally { h.close() }
+    await dispatchReady(allowed.exe, allowed.home, allowed.grant, ready, AbortSignal.timeout(5000))
+    expect(allowed.posts()).toHaveLength(1)
+    expect(allowed.posts()[0]).toMatchObject({
+      origin: REMOTE_ORIGIN, sessionID: LEAD, auth: allowed.remote!.auth, claimLogged: true,
+    })
+    expect(allowed.posts()[0]!.body.id).toBe(readyID("msg_request"))
+  } finally { allowed.close() }
+
+  const refused = await harness({ remote: true })
+  try {
+    const ready = refused.arm(readyItem())
+    refused.updateGrant({ remote_handoff: "attempted", receipts: [] })
+    await expect(dispatchReady(
+      refused.exe, refused.home, refused.grant, ready, AbortSignal.timeout(5000),
+    )).rejects.toThrow()
+    expect(refused.posts()).toHaveLength(0)
+    expect(refused.calls().some(call => call.op === "--claim-ready")).toBe(false)
+    expect(refused.calls().some(call => call.op === "--withdraw")).toBe(true)
+  } finally { refused.close() }
 })
 
 test("readyID is deterministic and derived from the request", () => {
-  expect(readyID("same request")).toBe(readyID("same request"))
-  expect(readyID("same request")).not.toBe(readyID("other request"))
-  expect(readyID("same request")).toMatch(/^msg_[A-Za-z0-9_-]+$/)
+  expect(readyID("msg_request")).toBe(readyID("msg_request"))
+  expect(readyID("msg_request")).not.toBe(readyID("msg_other"))
+  expect(readyID("msg_request")).toMatch(/^msg_[A-Za-z0-9_-]+$/)
 })
 
-test("self loops are refused without claiming or posting", async () => {
-  setDefaultReadiness()
+test("self loops and aborts never claim or post", async () => {
   const h = await harness()
   try {
     const selfGrant = { ...h.grant, source: h.home }
-    expect(await readyAnchor(h.exe, h.home, selfGrant, "key-self", AbortSignal.timeout(5000))).toBeUndefined()
-    await expect(dispatchReady(h.exe, h.home, selfGrant, readyItem(h, "key-self", "self"), AbortSignal.timeout(5000))).rejects.toThrow()
+    expect(await readyAnchor(h.exe, h.home, selfGrant, KEY, AbortSignal.timeout(5000))).toBeUndefined()
+    await expect(dispatchReady(
+      h.exe, h.home, selfGrant, readyItem(), AbortSignal.timeout(5000),
+    )).rejects.toThrow()
+    expect(h.calls()).toHaveLength(0)
+    const controller = new AbortController()
+    controller.abort()
+    expect(await readyAnchor(h.exe, h.home, h.grant, KEY, controller.signal)).toBeUndefined()
+    await expect(dispatchReady(
+      h.exe, h.home, h.grant, readyItem(), controller.signal,
+    )).rejects.toThrow()
     expect(h.posts()).toHaveLength(0)
     expect(h.calls()).toHaveLength(0)
   } finally { h.close() }
 })
 
-test("dispatchReady refuses and invalidates evidence for every hold", async () => {
+test("holds and unsafe evidence refuse both paths and withdraw after arming", async () => {
   const cases: Array<{ name: string; mutate: (h: Harness) => void }> = [
-    { name: "hold-review", mutate: h => h.writeSources([{ ...h.grant, hold: "review" }]) },
-    { name: "hold-completed", mutate: h => h.writeSources([{ ...h.grant, hold: "completed" }]) },
-    { name: "paused", mutate: h => h.writeSources([{ ...h.grant, remote_handoff: "paused" }]) },
-    { name: "attempt", mutate: h => h.writeSources([{ ...h.grant, attempt: "msg_attempt" }]) },
-    { name: "attempted-handoff", mutate: h => h.writeSources([{ ...h.grant, remote_handoff: "attempted" }]) },
-    { name: "pending-receipt", mutate: h => h.writeSources([{ ...h.grant, receipts: [{ id: "msg_receipt", kind: "handoff", observed: null }] }]) },
+    { name: "hold-review", mutate: h => h.updateGrant({ hold: "review" }) },
+    { name: "hold-completed", mutate: h => h.updateGrant({ hold: "completed" }) },
+    { name: "paused", mutate: h => h.updateGrant({ remote_handoff: "paused" }) },
+    { name: "attempt", mutate: h => h.updateGrant({ attempt: "msg_attempt" }) },
+    { name: "attempted-no-receipt", mutate: h => h.updateGrant({ remote_handoff: "attempted", receipts: [] }) },
+    { name: "pending-receipt", mutate: h => h.updateGrant({ receipts: [{ id: "msg_receipt", kind: "handoff", observed: null }] }) },
     { name: "inbox", mutate: h => h.local.inbox.push({ id: "msg_inbox", sessionID: LEAD, type: "synthetic", delivery: "queue", payload: { text: "wait" }, time: { created: T } }) },
     { name: "job", mutate: h => h.local.jobs.push({ kind: "shell", id: "job_1", sessionID: LEAD, status: "running", time: { started: T }, shellID: "sh_1", command: "sleep" }) },
     { name: "active-child", mutate: h => { h.local.children.push({ id: "ses_child", parentID: LEAD }); h.local.active.add("ses_child") } },
     { name: "user-input", mutate: h => h.leadMessages().push({ id: "msg_user_new", type: "user", text: "stop", time: { created: T + 300 } }) },
     { name: "archived", mutate: h => { h.leadSession().time.archived = T + 400 } },
     { name: "moved", mutate: h => { h.leadSession().location.directory = "/synthetic/moved" } },
-    { name: "stale-revision", mutate: h => h.writeSources([{ ...h.grant, revision: 2 }]) },
-    { name: "stale-generation", mutate: h => h.writeSources([{ ...h.grant, generation: 1 }]) },
-    { name: "unverified-identity", mutate: h => h.writeSources([{ ...h.grant, identity: JSON.stringify(["local", "fixture-local", T, "prj_lead", "/other"]) }]) },
+    { name: "unverified-identity", mutate: h => h.updateGrant({ identity: JSON.stringify(["local", "fixture-local", T, "prj_lead", "/other"]) }) },
     { name: "non-current", mutate: h => h.local.failures.set(`/api/session/${LEAD}/inbox`, 500) },
-    { name: "adopted-session-wrong", mutate: h => h.writeCoordinator({ id: "ses_other" }) },
+    { name: "adopted-wrong", mutate: h => h.writeCoordinator({ id: "ses_other" }) },
     { name: "adopted-inactive", mutate: h => h.writeCoordinator({ active: false }) },
     { name: "home-archived", mutate: h => { h.homeSession().time.archived = T + 400 } },
     { name: "home-forked", mutate: h => { h.homeSession().parentID = "ses_parent" } },
   ]
   for (const item of cases) {
-    setDefaultReadiness()
-    readinessCalls = []
     const h = await harness()
     try {
       item.mutate(h)
-      const ready = readyItem(h, `key-${item.name}`, `request-${item.name}`)
-      const controller = new AbortController()
-      expect(await readyAnchor(h.exe, h.home, h.grant, `key-${item.name}`, controller.signal)).toBeUndefined()
+      const ready = readyItem({ request: `msg_${item.name.replace(/[^A-Za-z0-9_-]/g, "_")}` })
+      expect(await readyAnchor(h.exe, h.home, h.grant, KEY, AbortSignal.timeout(5000))).toBeUndefined()
       h.clearLog()
-      await expect(dispatchReady(h.exe, h.home, h.grant, ready, controller.signal)).rejects.toThrow()
+      h.arm(ready)
+      await expect(dispatchReady(
+        h.exe, h.home, h.grant, ready, AbortSignal.timeout(5000),
+      )).rejects.toThrow()
       expect(h.posts()).toHaveLength(0)
       const calls = h.calls()
       expect(calls.some(call => call.op === "--claim-ready")).toBe(false)
       const withdrawals = calls.filter(call => call.op === "--withdraw")
       expect(withdrawals).toHaveLength(1)
-      expect(withdrawals[0]?.input).toEqual({
-        source: LEAD, revision: 1, request: `request-${item.name}`,
-      })
+      expect(withdrawals[0]?.input).toEqual({ source: LEAD, revision: 1, request: ready.request })
     } finally { h.close() }
   }
 }, 30000)
 
-test("a remote clock ambiguity refuses ready work and invalidates it", async () => {
-  setDefaultReadiness()
-  const h = await harness({ remote: true })
-  try {
-    h.remote!.offset = null
-    const ready = readyItem(h, "key-clock", "request-clock")
-    expect(await readyAnchor(h.exe, h.home, h.grant, "key-clock", AbortSignal.timeout(5000))).toBeUndefined()
-    h.clearLog()
-    await expect(dispatchReady(h.exe, h.home, h.grant, ready, AbortSignal.timeout(5000))).rejects.toThrow()
-    expect(h.posts()).toHaveLength(0)
-    expect(h.calls().some(call => call.op === "--withdraw")).toBe(true)
-    expect(h.calls().some(call => call.op === "--claim-ready")).toBe(false)
-  } finally { h.close() }
-})
-
-test("changed anchor, newer adopted user input, missing readiness and self-hold never claim", async () => {
-  const cases: Array<{
-    name: string; mutate: (h: Harness) => void; readiness?: ReadinessFn;
-  }> = [
-    {
-      name: "changed-anchor",
-      mutate: h => h.leadMessages().push({
-        id: "msg_new_assistant", type: "assistant", time: { created: T + 500 },
-        content: [{ type: "text", text: "new" }],
-      }),
-    },
-    {
-      name: "home-user-input",
-      mutate: h => h.homeMessages().push({
-        id: "msg_home_new_user", type: "user", text: "wait", time: { created: T + 500 },
-      }),
-    },
-    {
-      name: "home-user-after-reply",
-      mutate: h => {
-        h.homeMessages().push({ id: "msg_home_new_user", type: "user", text: "wait", time: { created: T + 400 } })
-        h.homeMessages().push({ id: "msg_home_reply", type: "assistant", time: { created: T + 500 }, content: [{ type: "text", text: "ok" }] })
-      },
-    },
-    {
-      name: "home-step-missing",
-      mutate: h => { h.local.messages.set(HOME, h.homeMessages().filter(item => item.type !== "assistant")) },
-    },
-    {
-      name: "readiness-missing",
-      mutate: () => {},
-      readiness: async () => undefined,
-    },
+test("changed anchor, adopted user input, missing request and missing readiness withdraw without claiming", async () => {
+  const cases: Array<{ name: string; mutate: (h: Harness, ready: Ready) => void }> = [
+    { name: "changed-anchor", mutate: h => h.leadMessages().push(replyMsg("msg_new", T + 500)) },
+    { name: "home-user-input", mutate: h => h.homeMessages().push({ id: "msg_home_user", type: "user", text: "wait", time: { created: T + 500 } }) },
+    { name: "home-active", mutate: h => h.local.active.add(HOME) },
+    { name: "home-inbox", mutate: h => h.local.inbox.push({ id: "msg_wait", sessionID: HOME }) },
+    { name: "home-user-after-reply", mutate: h => {
+      h.homeMessages().push({ id: "msg_home_user", type: "user", text: "wait", time: { created: T + 400 } })
+      h.homeMessages().push(replyMsg("msg_home_reply", T + 500))
+    } },
+    { name: "home-request-missing", mutate: h => { h.local.messages.set(HOME, [replyMsg("msg_other_home", T + 500)]) } },
+    { name: "readiness-missing", mutate: (_h, ready) => { ready.key = "other" } },
   ]
   for (const item of cases) {
-    setDefaultReadiness()
-    readinessCalls = []
     const h = await harness()
     try {
-      const ready = readyItem(h, `key-${item.name}`, `request-${item.name}`)
-      item.mutate(h)
-      if (item.readiness) readinessImpl = item.readiness
-      await expect(dispatchReady(h.exe, h.home, h.grant, ready, AbortSignal.timeout(5000))).rejects.toThrow()
+      const ready = readyItem()
+      item.mutate(h, ready)
+      h.arm(ready)
+      await expect(dispatchReady(
+        h.exe, h.home, h.grant, ready, AbortSignal.timeout(5000),
+      )).rejects.toThrow()
       expect(h.posts()).toHaveLength(0)
       const calls = h.calls()
       expect(calls.some(call => call.op === "--claim-ready")).toBe(false)
       const withdrawals = calls.filter(call => call.op === "--withdraw")
       expect(withdrawals).toHaveLength(1)
-      expect(withdrawals[0]?.input).toEqual({ source: LEAD, revision: 1, request: `request-${item.name}` })
-      if (item.name === "readiness-missing") {
-        expect(readinessCalls).toHaveLength(1)
-        expect(readinessCalls[0]?.prior).toEqual({ anchor: "msg_anchor", advance: false })
-      }
+      expect(withdrawals[0]?.input).toEqual({ source: LEAD, revision: 1, request: "msg_request" })
     } finally { h.close() }
   }
 }, 30000)
 
+test("remote clock ambiguity and stale grant evidence refuse and withdraw", async () => {
+  const remote = await harness({ remote: true })
+  try {
+    remote.remote!.offset = null
+    expect(await readyAnchor(remote.exe, remote.home, remote.grant, KEY, AbortSignal.timeout(5000))).toBeUndefined()
+    const ready = remote.arm(readyItem())
+    remote.clearLog()
+    await expect(dispatchReady(
+      remote.exe, remote.home, remote.grant, ready, AbortSignal.timeout(5000),
+    )).rejects.toThrow()
+    expect(remote.posts()).toHaveLength(0)
+    expect(remote.calls().some(call => call.op === "--withdraw")).toBe(true)
+    expect(remote.calls().some(call => call.op === "--claim-ready")).toBe(false)
+  } finally { remote.close() }
+
+  const stale = await harness()
+  try {
+    stale.updateGrant({ revision: 2 })
+    const old = { ...stale.grant, revision: 1 }
+    const ready = readyItem()
+    stale.arm(ready)
+    expect(await readyAnchor(stale.exe, stale.home, old, KEY, AbortSignal.timeout(5000))).toBeUndefined()
+    stale.clearLog()
+    await expect(dispatchReady(
+      stale.exe, stale.home, old, ready, AbortSignal.timeout(5000),
+    )).rejects.toThrow()
+    expect(stale.posts()).toHaveLength(0)
+    expect(stale.calls().some(call => call.op === "--withdraw")).toBe(true)
+  } finally { stale.close() }
+})
+
 test("a later assistant reply in the adopted session is allowed", async () => {
-  setDefaultReadiness()
   const h = await harness()
   try {
-    h.homeMessages().push({
-      id: "msg_home_reply", type: "assistant", time: { created: T + 400 }, content: [{ type: "text", text: "noted" }],
-    })
-    await dispatchReady(h.exe, h.home, h.grant, readyItem(h, "key-reply", "request-reply"), AbortSignal.timeout(5000))
+    const ready = h.arm(readyItem())
+    h.homeMessages().push(replyMsg("msg_home_reply", T + 400))
+    await dispatchReady(h.exe, h.home, h.grant, ready, AbortSignal.timeout(5000))
     expect(h.posts()).toHaveLength(1)
   } finally { h.close() }
 })
 
 test("evidence changed while claiming is withdrawn and never posted", async () => {
-  setDefaultReadiness()
-  const h = await harness()
+  const anchorRace = await harness()
   try {
-    h.setScenario({ claimGate: true })
-    const ready = readyItem(h, "key-race", "request-race")
-    const pending = dispatchReady(h.exe, h.home, h.grant, ready, AbortSignal.timeout(5000))
-    await h.waitForFile("claim.started")
-    h.leadMessages().push({
-      id: "msg_raced_assistant", type: "assistant", time: { created: T + 600 },
-      content: [{ type: "text", text: "raced" }],
-    })
-    h.releaseClaim()
+    anchorRace.setScenario({ claimGate: true })
+    const ready = anchorRace.arm(readyItem())
+    const pending = dispatchReady(anchorRace.exe, anchorRace.home, anchorRace.grant, ready, AbortSignal.timeout(5000))
+    await anchorRace.waitForFile("claim.started")
+    anchorRace.leadMessages().push(replyMsg("msg_raced", T + 600))
+    anchorRace.releaseClaim()
     await expect(pending).rejects.toThrow()
-    expect(h.posts()).toHaveLength(0)
-    const withdrawals = h.calls().filter(call => call.op === "--withdraw")
-    expect(withdrawals).toHaveLength(1)
-    expect(withdrawals[0]?.input).toEqual({ source: LEAD, revision: 1, request: "request-race" })
-  } finally { h.close() }
+    expect(anchorRace.posts()).toHaveLength(0)
+    expect(anchorRace.calls().filter(call => call.op === "--withdraw")).toHaveLength(1)
+  } finally { anchorRace.close() }
+
+  const sourceRace = await harness()
+  try {
+    sourceRace.setScenario({ claimGate: true })
+    const ready = sourceRace.arm(readyItem())
+    const pending = dispatchReady(sourceRace.exe, sourceRace.home, sourceRace.grant, ready, AbortSignal.timeout(5000))
+    await sourceRace.waitForFile("claim.started")
+    sourceRace.writeSources([{ ...sourceRace.grant, generation: 1 }])
+    sourceRace.releaseClaim()
+    await expect(pending).rejects.toThrow()
+    expect(sourceRace.posts()).toHaveLength(0)
+    expect(sourceRace.calls().filter(call => call.op === "--withdraw")).toHaveLength(1)
+  } finally { sourceRace.close() }
 })
 
-test("a source change while claiming is withdrawn and never posted", async () => {
-  setDefaultReadiness()
-  const h = await harness()
-  try {
-    h.setScenario({ claimGate: true })
-    const ready = readyItem(h, "key-source-race", "request-source-race")
-    const pending = dispatchReady(h.exe, h.home, h.grant, ready, AbortSignal.timeout(5000))
-    await h.waitForFile("claim.started")
-    h.writeSources([{ ...h.grant, generation: 1 }])
-    h.releaseClaim()
-    await expect(pending).rejects.toThrow()
-    expect(h.posts()).toHaveLength(0)
-    expect(h.calls().filter(call => call.op === "--withdraw")).toHaveLength(1)
-  } finally { h.close() }
-})
-
-test("a running lead with another hold is withdrawn, not parked", async () => {
-  setDefaultReadiness()
+test("running with another hold is withdrawn, not parked", async () => {
   const h = await harness()
   try {
     h.local.active.add(LEAD)
-    h.leadMessages().push({
-      id: "msg_running_anchor", type: "assistant", time: { created: T + 300 },
-      content: [{ type: "tool", id: "call_1", name: "fixture", state: { status: "running", input: {} } }],
+    h.leadMessages().splice(0, h.leadMessages().length, {
+      id: "msg_running", type: "assistant", finish: "tool-calls", time: { created: T + 180, completed: T + 190 },
+      content: [{ type: "text", text: "working" }],
     })
-    const ready = readyItem(h, "key-running-hold", "request-running-hold", {
-      anchor: "msg_running_anchor", advance: true,
-    })
-    readinessImpl = async (_endpoint, _source, _key, prior) =>
-      prior?.anchor ? prior.anchor : "msg_running_anchor"
-    h.homeMessages().push({ id: "msg_home_new_user", type: "user", text: "stop", time: { created: T + 600 } })
-    await expect(dispatchReady(h.exe, h.home, h.grant, ready, AbortSignal.timeout(5000))).rejects.toThrow()
+    const ready = h.arm(readyItem({ anchor: "msg_running", advance: true }))
+    h.homeMessages().push({ id: "msg_home_user", type: "user", text: "stop", time: { created: T + 600 } })
+    await expect(dispatchReady(
+      h.exe, h.home, h.grant, ready, AbortSignal.timeout(5000),
+    )).rejects.toThrow()
     expect(h.posts()).toHaveLength(0)
     expect(h.calls().some(call => call.op === "--claim-ready")).toBe(false)
     expect(h.calls().some(call => call.op === "--withdraw")).toBe(true)
@@ -680,11 +636,10 @@ test("a running lead with another hold is withdrawn, not parked", async () => {
 })
 
 test("concurrent dispatch claims atomically once and posts once", async () => {
-  setDefaultReadiness()
   const h = await harness()
   try {
     h.setScenario({ claimOnce: true })
-    const ready = readyItem(h, "key-concurrent", "request-concurrent")
+    const ready = h.arm(readyItem())
     const results = await Promise.allSettled([
       dispatchReady(h.exe, h.home, h.grant, ready, AbortSignal.timeout(5000)),
       dispatchReady(h.exe, h.home, h.grant, ready, AbortSignal.timeout(5000)),
@@ -692,62 +647,43 @@ test("concurrent dispatch claims atomically once and posts once", async () => {
     expect(results.filter(result => result.status === "fulfilled")).toHaveLength(1)
     expect(results.filter(result => result.status === "rejected")).toHaveLength(1)
     expect(h.posts()).toHaveLength(1)
-    expect(h.calls().filter(call => call.op === "--claim-ready").length).toBeGreaterThanOrEqual(1)
   } finally { h.close() }
 })
 
-test("a failed claim and an ambiguous synthetic receipt are never retried", async () => {
-  setDefaultReadiness()
+test("failed claims and ambiguous receipts are never retried", async () => {
   const failed = await harness()
   try {
     failed.setScenario({ claimFailure: true })
+    const ready = failed.arm(readyItem())
     await expect(dispatchReady(
-      failed.exe, failed.home, failed.grant,
-      readyItem(failed, "key-claim-fail", "request-claim-fail"), AbortSignal.timeout(5000),
+      failed.exe, failed.home, failed.grant, ready, AbortSignal.timeout(5000),
     )).rejects.toThrow()
     expect(failed.posts()).toHaveLength(0)
     expect(failed.calls().filter(call => call.op === "--claim-ready")).toHaveLength(1)
   } finally { failed.close() }
 
-  const ambiguous = await harness()
+  const wrong = await harness()
   try {
-    ambiguous.onSynthetic(post => Response.json({
-      data: {
-        id: `${String(post.body.id)}_wrong`, type: "synthetic", sessionID: post.sessionID,
-        time: { created: NOW }, text: post.body.text, payload: { text: post.body.text },
-      },
-    }))
+    const ready = wrong.arm(readyItem())
+    wrong.onSynthetic(post => Response.json({ data: {
+      id: `${String(post.body.id)}_wrong`, type: "synthetic", sessionID: post.sessionID,
+      time: { created: NOW }, text: post.body.text, payload: { text: post.body.text },
+    } }))
     await expect(dispatchReady(
-      ambiguous.exe, ambiguous.home, ambiguous.grant,
-      readyItem(ambiguous, "key-ambiguous", "request-ambiguous"), AbortSignal.timeout(5000),
+      wrong.exe, wrong.home, wrong.grant, ready, AbortSignal.timeout(5000),
     )).rejects.toThrow()
-    expect(ambiguous.posts()).toHaveLength(1)
-    expect(ambiguous.calls().filter(call => call.op === "--claim-ready")).toHaveLength(1)
-  } finally { ambiguous.close() }
+    expect(wrong.posts()).toHaveLength(1)
+    expect(wrong.calls().filter(call => call.op === "--claim-ready")).toHaveLength(1)
+  } finally { wrong.close() }
 
   const failedPost = await harness()
   try {
+    const ready = failedPost.arm(readyItem())
     failedPost.onSynthetic(() => Response.json({ _tag: "FixtureError" }, { status: 500 }))
     await expect(dispatchReady(
-      failedPost.exe, failedPost.home, failedPost.grant,
-      readyItem(failedPost, "key-post-fail", "request-post-fail"), AbortSignal.timeout(5000),
+      failedPost.exe, failedPost.home, failedPost.grant, ready, AbortSignal.timeout(5000),
     )).rejects.toThrow()
     expect(failedPost.posts()).toHaveLength(1)
     expect(failedPost.calls().filter(call => call.op === "--claim-ready")).toHaveLength(1)
   } finally { failedPost.close() }
-})
-
-test("an aborted dispatch never claims or posts", async () => {
-  setDefaultReadiness()
-  const h = await harness()
-  try {
-    const controller = new AbortController()
-    controller.abort()
-    expect(await readyAnchor(h.exe, h.home, h.grant, "key-abort", controller.signal)).toBeUndefined()
-    await expect(dispatchReady(
-      h.exe, h.home, h.grant, readyItem(h, "key-abort", "request-abort"), controller.signal,
-    )).rejects.toThrow()
-    expect(h.posts()).toHaveLength(0)
-    expect(h.calls()).toHaveLength(0)
-  } finally { h.close() }
 })

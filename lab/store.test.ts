@@ -934,6 +934,7 @@ test("explicit continuation arms once on idle, stays private and claims only onc
   })
   expect(brief()).not.toContain(step)
   expect(brief()).not.toContain(ready.request)
+  expect(brief()).toContain('"continuation":"armed"')
   expect(brief()).not.toContain(ready.key)
   expect(JSON.stringify(rows())).not.toContain(step)
   expect(cli(["--route", source])).not.toContain(step)
@@ -945,12 +946,13 @@ test("explicit continuation arms once on idle, stays private and claims only onc
   let result = runCli(["--claim-ready", home], ready, 2)
   expect(reasonOf(result)).toBe("changed")
   expect(sourceRow(source).ready).not.toBeNull()
-  result = runCli(["--ready", home], { ...ready, anchor: "msg_other_anchor", request: "msg_other_request" }, 2)
+  result = runCli(["--ready", home], { ...ready, generation: fresh.generation, anchor: "msg_other_anchor", request: "msg_other_request" }, 2)
   expect(reasonOf(result)).toBe("reserved")
   expect(sourceRow(source).ready.request).toBe(ready.request)
 
   const current = { ...ready, generation: fresh.generation }
   expect(cli(["--claim-ready", home], current)).toBe("saved")
+  expect(brief()).toContain('"continuation":"claimed"')
   expect(sourceRow(source).ready).toBeNull()
   result = runCli(["--claim-ready", home], current, 2)
   expect(reasonOf(result)).toBe("reserved")
@@ -1023,7 +1025,7 @@ test("withdrawal matches an optional request and keeps request and anchor histor
   result = runCli(["--ready", home], { ...ready, request: "msg_withdraw_request" }, 2)
   expect(reasonOf(result)).toBe("reserved")
 
-  const second = { ...ready, anchor: "msg_withdraw_anchor_2", request: "msg_withdraw_request_2" }
+  const second = { ...ready, key: "next", anchor: "msg_withdraw_anchor_2", request: "msg_withdraw_request_2" }
   expect(cli(["--ready", home], second)).toBe("saved")
   expect(cli(["--withdraw", home], { source, revision: second.revision })).toBe("saved")
   expect(sourceRow(source).ready).toBeNull()
@@ -1048,9 +1050,9 @@ test("holds, cancellation, archive and completion invalidate armed continuations
   trackIdle(cancelled)
   const cancelReady = readyInput(cancelled, { anchor: "msg_cancel_anchor", request: "msg_cancel_request" })
   expect(cli(["--ready", home], cancelReady)).toBe("saved")
-  const stopped = syncSource(cancelled, { latest: "msg_stop", cancel: "msg_stop" })
-  expect(sourceRow(cancelled).ready).toBeNull()
-  result = runCli(["--claim-ready", home], { ...cancelReady, generation: stopped.generation }, 2)
+  syncSource(cancelled, { latest: "msg_stop", cancel: "msg_stop" })
+  expect(sourceRow(cancelled)).toBeUndefined()
+  result = runCli(["--claim-ready", home], cancelReady, 2)
   expect(reasonOf(result)).toBe("cancelled")
 
   const archived = "ses_continue_archived"
@@ -1206,7 +1208,6 @@ test("old schema upgrades safely and older writers still invalidate armed contin
       "ready_coordinator_delete", "ready_paused_insert", "ready_notices_insert",
     ]) legacy.run(`DROP TRIGGER IF EXISTS ${trigger}`)
     legacy.run("DROP VIEW IF EXISTS ready_assignments")
-    legacy.run("DROP VIEW IF EXISTS ready_valid")
     legacy.run("DROP INDEX IF EXISTS ready_armed_revision")
     legacy.run("DROP INDEX IF EXISTS ready_revision_key")
     legacy.run("DROP TABLE IF EXISTS ready")

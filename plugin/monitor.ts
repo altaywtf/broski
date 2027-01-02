@@ -11,7 +11,7 @@ import {
 } from "./access"
 import { collectMessages } from "./messages"
 import { dispatchReady } from "./continuation"
-import { refreshSnapshot } from "./refresh"
+import { executionAt, refreshSnapshot } from "./refresh"
 import { build, clientFor, installPool, poolBuild, reconcileServices, type Binding } from "./service"
 
 const bindingOf = (grant: typeof source.Type) => {
@@ -44,6 +44,7 @@ function monitor(exe: string, connect: readonly Binding[]) {
   const dirty = new Set<string>()
   const localDirty = new Set<string>()
   let armed = new Map<string, string>()
+  let homeSettled = false
   const bindings = new Map<string,string>()
   const devices = new Map<string,string>()
   // One collection per device at a time. True asks for another afterwards.
@@ -170,8 +171,9 @@ function monitor(exe: string, connect: readonly Binding[]) {
         const selected = (grants ?? []).filter(g => g.owner ? changed || dirty.has(g.source)
           : g.identity && (!previous || localDirty.has(g.source)))
         const ready = config?.active && home && watching ? (grants ?? []).filter(g => g.ready) : []
-        const checks = ready.filter(g => armed.get(g.source) !== g.ready!.request ||
+        const checks = ready.filter(g => homeSettled || armed.get(g.source) !== g.ready!.request ||
           selected.some(item => item.revision === g.revision))
+        homeSettled = false
         armed = new Map(ready.map(g => [g.source, g.ready!.request]))
         previous = key
         const externalIDs = new Set(external.map(g => g.source))
@@ -184,6 +186,10 @@ function monitor(exe: string, connect: readonly Binding[]) {
           if ("reason" in result && result.hold) throw Error("Snapshot changed")
         }
         if (checks.length) {
+          // Registration itself runs inside an assistant turn. Its final refresh
+          // can still advance generations. Wait for the assistant to finish.
+          const here = await Effect.runPromise(local(), { signal })
+          if (!here || await Effect.runPromise(executionAt(here, home), { signal }) !== "idle") continue
           // Refresh can revoke a step or change its generation. Never transfer it
           // to another assignment, even if the session ID has been reused.
           const fresh = Schema.decodeUnknownSync(sources)(await Effect.runPromise(run(exe,"--sources",home), { signal }))
@@ -262,6 +268,11 @@ function monitor(exe: string, connect: readonly Binding[]) {
     }).pipe(Effect.timeout("10 seconds"), Effect.ignore))
   }
   const localChange = (id: string, completion = false) => {
+    if (completion && id === assistant && armed.size) {
+      homeSettled = true
+      schedule()
+      return
+    }
     if (completion && !armed.has(id)) return
     localDirty.add(id)
     schedule()
