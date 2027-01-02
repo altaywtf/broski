@@ -3101,6 +3101,10 @@ printf '%s\n' "$pw"
     const archiveTarget = await create(owner, "External Archive", peer)
     cli("track", archiveTarget.id, "external archive task", externalOrigin, hostname(),
       String(archiveTarget.time.created), peer, "archive-owner", fixtureProfile)
+    // Place this action beyond the remote clock's uncertainty around enrollment.
+    histories.set(`/api/session/${archiveTarget.id}`, {
+      since: sources().find(row => row.source === archiveTarget.id)!.since, prior: new Map(), seen: new Set(),
+    })
     await call(home)
     assert.equal(briefRow(cli, archiveTarget.id).state, "active")
     assert(savedPin(dir, archiveTarget.id))
@@ -3128,6 +3132,7 @@ printf '%s\n' "$pw"
     assert(!sourceRows(cli, home).some(row => row.source === archiveTarget.id))
     assert(!rowOf(unarchivedCall.value.projects as Array<Record<string, unknown>>, archiveTarget.id))
     cli("untrack", archiveTarget.id)
+    histories.delete(`/api/session/${archiveTarget.id}`)
     cli("track", archiveTarget.id, "external archive re-tracked", externalOrigin, hostname(),
       String(archiveTarget.time.created), peer, "archive-owner", fixtureProfile)
     await call(home)
