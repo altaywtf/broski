@@ -665,6 +665,19 @@ test("follow-up notes identify the session without its private number or task te
   }])
 })
 
+test("archived history neither competes with nor inherits the cancellation limit", () => {
+  using db = new Database(`${root}/data/broski/broski.db`, { readwrite: true })
+  const insert = db.prepare("INSERT INTO projects(slot,source,task,since,coverage,cancelled) VALUES (1,?,'Test',1,?,?)")
+  for (let i = 0; i < 17; i++) {
+    insert.run(`ses_stop${i}`, "current", `msg_stop${i}`)
+    insert.run(`ses_archived${i}`, "archived", "archived")
+  }
+  const history = rows()
+  expect(history.filter((row: { state: string }) => row.state === "archived")).toHaveLength(17)
+  expect(history.filter((row: { state: string }) => row.state === "cancelled")).toHaveLength(16)
+  expect(JSON.parse(cli(["--refresh", home], [])).responsibilities).toHaveLength(16)
+})
+
 test("archived retirement preserves evidence, history and status and leaves no grant or route", () => {
   const source = "ses_archive_active"
   const reviewSource = "ses_archive_review"

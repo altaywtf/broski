@@ -347,7 +347,7 @@ describe("local refusal reasons", () => {
         location: { directory: "/synthetic/project" }, time: { created: T, archived: T + 1 } }
     } },
     { name: "moved", fragment: "moved to another directory", setup: h => {
-      h.state.sessions[TARGET] = { id: TARGET, projectID: "prj_target",
+      h.state.sessions[TARGET] = { id: TARGET, projectID: "prj_other",
         location: { directory: "/synthetic/moved" }, time: { created: T } }
     } },
     { name: "changed", fragment: "changed or was replaced", setup: h => {

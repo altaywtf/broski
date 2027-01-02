@@ -255,9 +255,13 @@ export const inspectOwner = Effect.fnUntraced(function*(here: Endpoint, grant: P
   const identity = JSON.stringify([service, server.hostname, data.time.created, data.projectID, pinnedDirectory])
   if (identity.length > 2048 || (grant.identity && grant.identity !== identity)) return ownerFailure("changed")
   const directory = data.location.directory
-  if (pinnedDirectory !== directory &&
-      !(yield* worktreeMoved(endpoint, pinnedDirectory, data, trace).pipe(Effect.catch(() => Effect.succeed(false)))))
-    return ownerFailure(pins ? "moved" : "changed")
+  if (pinnedDirectory !== directory) {
+    const verified = yield* worktreeMoved(endpoint, pinnedDirectory, data, trace).pipe(
+      Effect.catch(() => Effect.succeed(undefined)),
+    )
+    if (verified === undefined) return ownerFailure("service-unavailable", "OpenCode service unavailable or timed out.")
+    if (!verified) return ownerFailure("moved")
+  }
   return { endpoint, identity, directory, instance: record?.id, title: capTitle(data.title ?? ""),
     created: data.time.created, archived: data.time.archived }
 })

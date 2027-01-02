@@ -207,8 +207,13 @@ for (const directory of ["C:\\My Repo\\src", "d:/My Repo/src"]) {
     a.worktree = { root: directory, directory: `${directory}-branch` }
     a.session.location.directory = a.worktree.directory
     expect(await observe(pinned)).toMatchObject(current)
+    for (const path of ["/api/location", "/api/worktree"]) {
+      a.failures.set(path, 503)
+      expect(await observe(pinned)).toMatchObject({ coverage: "unavailable", reason: "OpenCode service unavailable or timed out." })
+      a.failures.delete(path)
+    }
     a.worktree.directory += "-other"
-    expect(await observe(pinned)).toMatchObject({ coverage: "unavailable" })
+    expect(await observe(pinned)).toMatchObject({ coverage: "unavailable", reason: expect.stringContaining("moved") })
   })
 }
 
